@@ -1,0 +1,365 @@
+# System declarations: how the system works, checked against the code
+
+Status: **design brainstorm, 2026-11-29. Nothing here is built.** Every
+construct needs an owner ruling (§10). The worked examples (§6) use the three
+device programs in `tests/metal/devices/`, and every code fact quoted from
+them is real.
+
+## 1. The point
+
+A developer should be able to **declare, in high-level terms, how the system
+works**: its parts, who talks to whom, in what order, what each part owns,
+and how fast a chain must be. They should also be able to **look at it**.
+That declaration lives beside the functional code. It is not a comment, and
+it is not a schema someone keeps in step by hand.
+
+The declaration relates to the code the way an **interface relates to its
+implementation**:
+
+- The declaration **compiles down** to constructs the code must satisfy:
+  component contracts, local protocols and resource tokens.
+- The code states which contract it fulfils, as explicitly as `satisfies`
+  (conformance in Tuck is explicit, never structural).
+- The compiler checks the two against each other. When they disagree it says
+  **which side is wrong**, using the same blame rule Tuck already applies to
+  effects:
+
+| | Effects today | System declarations |
+|---|---|---|
+| The code does **more** than declared | TK-EF01, an **error at the code**: "declare `[io]` or don't call it" | an error at the code site: an undeclared raise, call, send, write or bind |
+| The declaration claims **more** than the code does | TK-EF02, a **warning at the declaration**: "remove `[io]`" | a warning at the declaration line: stale, or not built yet (`pending`) |
+
+## 2. The formal basis, and what each part covers
+
+These are the established theories that cover the most of the design. Each
+one earns its place by covering a large part of it.
+
+| Concept | What it is | What it covers here | Already in Tuck |
+|---|---|---|---|
+| **Multiparty session types** (Honda, Yoshida, Carbone 2008) | One *global* protocol for all participants. *Projection* turns it into a *local* protocol per participant; each participant is checked against its projection. If all conform, there is no deadlock and no out-of-order message | **The compile-down itself:** the `system` block's interactions are the global protocol, each component gets its local one, and its code is checked against that | — |
+| **Typestate** (Strom & Yemini 1986) | The operations allowed on a value depend on the state it is in | Ordering inside one component: init before use, arm before enable | `transitions:` with flow analysis (branch joins, `match` narrowing) |
+| **Affine types** (from linear logic; Wadler 1990) | A value may be used at most once. *Linear*: exactly once | Resources: a buffer lent to DMA, a bus transaction, a lease returned on completion | The ownership checker already tracks live / moved / dropped on every path, internally |
+| **Interface automata** (de Alfaro & Henzinger 2001) | Each component is an automaton of inputs and outputs; two are compatible if some environment can make them work together | Reusable `device` parts: are two parts' protocols compatible when wired? | — |
+| **AADL flow latency** (SAE AS5506) | End-to-end latency is the sum of each element's worst case along a declared flow | Timing, kept realistic: **a sum of declared upper bounds**, compared to the chain's budget | — |
+
+Projection is the important one. "The system block compiles down to
+constructs, like interfaces to implementation" is exactly what projection
+does, and the theory already says what a well-formed global protocol is and
+what conformance guarantees. We don't have to invent the semantics.
+
+## 3. Three layers, three small languages
+
+Tuck already uses a different small syntax per layer: `mixin`, `object`,
+`registry`, `register`, `bind`. The system layer adds two, and reuse works
+through `+`, as it does for objects and mixins.
+
+### `device`: a reusable part's contract (an interface for hardware)
+
+A `device` says what a part needs from the board, what it tells the system,
+what may be asked of it, in what order, and how long its steps take at most.
+It says nothing about its code.
+
+```tuck
+device Ds3231:
+  needs bus: I2c [address: 0x68]
+  needs alarm: Line [edge: falling]
+  raises Minute [signal]                       # what it tells the system
+  serves armMinuteAlarm, acknowledge, readClock    # what may be asked of it
+  protocol:                                    # its local protocol, a typestate
+    Unarmed -> Armed: armMinuteAlarm
+    Armed -> Alarmed: Minute
+    Alarmed -> Armed: acknowledge
+    Alarmed -> Alarmed: readClock
+  bounds:
+    acknowledge <= 400 us [assumed]            # 4 bytes at 100 kHz, plus margin
+    readClock <= 900 us [assumed]
+```
+
+Reuse with `+`, the same set-union composition as records and objects:
+
+```tuck
+device PulseCounter:
+  needs timer: Timer [mode: external_clock]
+  serves count
+  bounds:
+    count <= 1 us
+
+device FlowMeter: + PulseCounter
+  facts: 450 pulses per litre                  # YF-S201: F = 7.5 x Q
+```
+
+### `system`: the instances, the wiring, the global protocol, the budgets
+
+```tuck
+system Irrigation:
+  rtc:    Ds3231 on bus I2C1, alarm EXTI0 [priority: 3]
+  flow:   FlowMeter on timer TIM2
+  valve:  ServoValve on pwm TIM3.CH1
+  garden: Controller
+
+  boot:                                        # the init phase: ordered
+    valve.close; rtc.armMinuteAlarm; rtc.enableLine
+  loop:                                        # the run phase: the global protocol
+    rtc.Minute -> garden
+    garden -> rtc: acknowledge, then readClock
+    garden -> flow: count
+    garden -> valve: open | close
+
+  never garden waits                           # a prohibition over reachability
+  chain rtc.Minute -> garden -> valve within 5 ms
+```
+
+### The code side: `fulfils`, as explicit as `satisfies`
+
+```tuck
+# ds3231.tuck, the driver
+fulfils Ds3231
+
+# irrigation.tuck
+actor Garden [queue: 4]:
+  fulfils Irrigation.garden
+  ...
+```
+
+The code names the contract it implements. The system names the instances.
+`bind` (and D12's instance binding, once built) is how the board's actual
+lines, buses and timers reach the code, so `rtc: Ds3231 on bus I2C1, alarm
+EXTI0` and today's `bind EXTI0 -> onRtcAlarm` are two views of one fact. The
+system declaration can **generate** the `bind`, or check one written by hand.
+
+## 4. What the system compiles down to
+
+| Declared | Compiles to | Checked how |
+|---|---|---|
+| `device D` | a **component contract**: needs, raises, serves, local protocol, bounds | code that `fulfils D` must provide every `serves` and raise every `raises`, and nothing undeclared; effects as a subset, like interface conformance |
+| `x: D on ...` | an **instance**: D's contract with the board resources attached, and a generated `bind` | the resources exist on the board (TK-BD06 style); no resource is claimed twice |
+| `loop:` and `boot:` | the **global protocol**, projected into a local protocol per component | each component's handlers and calls are checked against its projection: flow analysis over its code, the same machinery as `transitions:` |
+| `lends` and buffers (§5) | an **affine token type** per lent resource | the ownership checker: the token is moved exactly once, never used after hand-off, and returned |
+| `never ...` | a reachability obligation | over call, send and raise edges (`calleeDecl`) and effects |
+| `chain ... within T` | a **budget sum**: the bounds along the chain, plus queueing | arithmetic over the declarations; every bound marked `assumed` or `measured` |
+
+## 5. Ownership hand-off with affine tokens
+
+This is where the affine types from the earlier notes land, and it is the one
+place the system layer reaches into function signatures:
+
+```tuck
+system Quad:
+  motors: DshotOut
+  motors owns Tim4Burst, lends to DMA1.S6 until DMA1.S6.Done
+```
+
+That compiles to a token type `Lease[Tim4Burst]`:
+
+- `DMA1_S6CR.EN = true` (starting the stream) **takes** the token. Until
+  `Done` returns it, any write to `Tim4Burst` is an error at the write:
+  roadmap 6.3, "using a buffer during its transfer is a compile error".
+- The completion event carries it back, `on DMA1.S6.Done({lease})`, as an
+  actor message or an event payload: the one-way hand-off Tuck already has.
+- A token can't be duplicated or dropped on any path. That is the ownership
+  checker's existing live / moved / dropped analysis, exposed as a type.
+
+The one new piece of function-level syntax this needs, here and for local
+protocols, is a **state in a signature**:
+`fn finish({t: Transfer.Armed}) -> Transfer.Done`. Today a parameter starts
+at the full variant set, so the state is lost at every call.
+
+## 6. Tested against the three device programs
+
+Each program is declared as in §3. Then every architecture-relevant element
+in its code (each `bind`, `[irq]` fn, actor, handler, raise, register block,
+buffer and extern) is traced to the declaration line that accounts for it.
+What does **not** trace is the finding.
+
+### 6.1 Irrigation controller (`tests/metal/devices/irrigation/`)
+
+The declaration is the `system Irrigation` above, with `ServoValve` and
+`Controller` declared like `Ds3231`.
+
+| Code element | Accounted for by |
+|---|---|
+| `bind EXTI0 -> onRtcAlarm [priority: 3]` | `rtc: Ds3231 ... alarm EXTI0 [priority: 3]` (and could be generated from it) |
+| `fn onRtcAlarm` clears `EXTI_PR`, raises `ClockEvents.Minute` | `Ds3231 raises Minute` |
+| `actor Garden`, `on ClockEvents.Minute` | `garden: Controller`; `rtc.Minute -> garden` |
+| `acknowledgeAlarm`, then `readClock` in the handler | `garden -> rtc: acknowledge, then readClock`; the order is checked against the projection |
+| `flowCount` reads `TIM2_CNT` | `garden -> flow: count`; `flow ... on timer TIM2` |
+| `servoUs` writes `TIM3_CCR1` | `garden -> valve: open \| close` |
+| main: `setupServoPwm(closed)`, then `armMinuteAlarm`, then `setupAlarmLine` | `boot:` order: arm **before** enabling the line, or the first alarm is lost |
+| `schedule.tuck`, `plan`, `dueSlot`, `step` | **not accounted for, and shouldn't need to be**: pure code (finding F1) |
+| `setupClocksAndPins`, `setupI2c` touch `RCC_APB2ENR` and the GPIO configuration registers | **not accounted for** (finding F2) |
+
+### 6.2 MP3 voice recorder (`tests/metal/devices/recorder/`)
+
+```tuck
+system Recorder:
+  buttons: ButtonPad on lines EXTI0, EXTI1, EXTI2 [priority: 3, queue: 4]
+  tick:    Ticker on timer TIM2 [1 kHz, priority: 2]
+  codec:   Vs1063 on spi SPI1, dreq PB1
+  card:    SdCard on spi SPI2
+  knob:    Encoder on timer TIM4
+  app:     RecorderApp
+
+  loop:
+    buttons.Pressed -> app
+    tick.Tick -> app
+    app -> codec: startRecording, then (wordsWaiting, nextWord)*, then
+                  cancelEncoding, then encoderStopped, then endFillByte
+    app -> card: writeBlock* | readBlock*
+    app -> codec: sendAudio*
+    app -> knob: count
+
+  never codec and card share a bus          # SPI1 and SPI2: different buses
+```
+
+| Code element | Accounted for by |
+|---|---|
+| three `bind`s at priority 3 with `queue: 4`, one handler each | `buttons: ButtonPad on lines EXTI0..2`: one **device with three lines** (finding F4) |
+| `bind TIM2 -> onTimer [priority: 2]`, raises `Tick` | `tick: Ticker on timer TIM2` |
+| `actor Recorder`, handlers `Pressed` and `Tick` | `app`, the two event edges |
+| `session.Mode [sealed]` and its `transitions:` | **already a local protocol**, written by hand. The system's `app -> codec` sequence would project to the same order. Two declarations of one order is the risk (finding F5) |
+| the VS1063 encode sequence: start, poll HDAT1, cancel, wait for stop, read `endFillByte` | `app -> codec: ...`; the datasheet's §11.6 procedure, declared once in `device Vs1063` |
+| SD `writeBlock` / `readBlock` on SPI2 | `app -> card` |
+| `EXTI_PR` written by all three button handlers | **not accounted for**: a shared, write-1-to-clear register (finding F2) |
+| `RCC_APB1ENR` / `RCC_APB2ENR`, GPIO and AFIO writes in `setupPins` / `setupSpi` | **not accounted for** (finding F2) |
+
+### 6.3 Radio-controlled quad (`tests/metal/devices/drone/`)
+
+```tuck
+system Quad:
+  radio:  CrsfReceiver on uart USART2 [priority: 2, queue: 64]
+  imu:    Icm42688 on spi SPI1, ready EXTI4 [priority: 1]
+  clock:  MicrosClock on timer TIM2
+  motors: DshotOut on timers TIM4.CH1-2, TIM3.CH3-4
+  flight: FlightController
+
+  loop:
+    radio.Byte -> flight
+    imu.Ready -> flight
+    flight -> imu: readGyro
+    flight -> motors: write
+
+  motors owns Tim4Burst, Tim3Burst, lends to DMA1 until done
+  never radio -> motors                     # the sticks reach the motors only through flight
+  chain imu.Ready -> flight -> motors within 1 ms
+```
+
+| Code element | Accounted for by |
+|---|---|
+| `bind USART2 -> onUsart2 [priority: 2, queue: 64]` | `radio: ... [priority: 2, queue: 64]` |
+| `bind EXTI4 -> onImuReady [priority: 1]` | `imu: ... ready EXTI4 [priority: 1]` |
+| `onUsart2` reads `USART2_DR` **and `TIM2_CNT`** | `radio`, but it reads `clock`'s timer: an undeclared edge, `radio -> clock`. The check would **catch this**, and it's a real dependency worth seeing (finding F3) |
+| `actor Flight`, its two handlers | `flight`, the two event edges |
+| `readGyro`, called synchronously inside Flight's handler | `flight -> imu: readGyro`. It runs in **flight's** context (finding F6) |
+| `dshotWrite` fills the bursts and starts DMA1 streams 2 and 6 | `flight -> motors: write`; `motors owns ... lends to DMA1`; the affine lease (§5) |
+| `flight.tuck`: CRSF parsing, PID, mixer, DShot frames | pure (finding F1) |
+| `setupPeripherals`, `setupDshot`: RCC, GPIO, timers, DMA | `boot:` (finding F2) |
+
+## 7. What the examples found
+
+- **F1. Pure code needs no place in the system.** `schedule`, `session` and
+  `flight` (all the decision-making) have no effects and no state, so they
+  can't take part in an interaction. Rule: anything effect-free and
+  stateless is exempt from accounting. That keeps the declaration short,
+  and it rewards the pure-module split all three programs already use.
+- **F2. Shared board registers belong to no single component.** RCC enable
+  bits, GPIO and AFIO configuration, `EXTI_PR`: every driver's setup touches
+  them, and every button handler writes `EXTI_PR`. They need a `board` part
+  with an access rule per register: `EXTI_PR [w1c]` (ruled D3, not built)
+  needs no ownership, because a write-1-to-clear write can't disturb another
+  line, and RCC writes are allowed in `boot:` only. **The system has phases**:
+  `boot:` may configure everything, `loop:` may not. That is typestate on the
+  system itself.
+- **F3. The check finds real hidden edges.** The drone's radio handler
+  timestamps bytes with the microsecond timer, so `radio` depends on `clock`.
+  Nobody would draw that edge, and it matters: the radio's correctness
+  depends on the clock's prescaler. This is the payoff case for "the code does
+  more than declared".
+- **F4. One device can need several lines.** Three buttons on three EXTI
+  lines are one part: `on lines EXTI0, EXTI1, EXTI2`. The device's `needs`
+  must allow a list.
+- **F5. Two declarations of one order is a risk.** The recorder's sealed
+  `Mode` transitions and a system-level codec sequence describe overlapping
+  facts. Rule: the device's `protocol:` **is** a sealed state type, and code
+  may name it (`var mode: Vs1063.Protocol`) instead of declaring its own.
+  Declare once, use from both layers.
+- **F6. A component isn't an execution context.** `readGyro` belongs to
+  `imu` but runs inside `flight`'s handler. Edges must say whether they are
+  events (the receiver's context), messages (the receiver's queue) or calls
+  (the **caller's** context). Only that lets the budget sum (§8) and the ISR
+  audit attribute time and preemption correctly.
+- **F7. `bind` and the system overlap.** Every `bind` in the three programs
+  is fully determined by the system's `on ... [priority, queue]`. Either the
+  system generates the `bind`s, or `bind` stays and is checked against it.
+  Generating them means the board wiring is written once.
+
+## 8. Timing: a sum of upper bounds, nothing cleverer
+
+Realistic, and always checkable:
+
+1. **Every element on a chain declares an upper bound:** a handler's
+   worst case, a bus transaction, a queue's wait (at most its depth times its
+   consumer's period, when the period is declared).
+2. **The checker adds them along `chain ... within T`.** If the sum exceeds
+   `T`, that's an error on the chain line, listing every term. The developer
+   sees what eats the budget.
+3. **Every bound is either `[assumed]` or `[measured]`.** A measured bound
+   names its evidence: a Renode run's cycle count (#232's direction), or a
+   trace. The report says "within 1 ms (3 of 5 terms assumed)" and never
+   hides the assumption.
+4. **Preemption by more urgent handlers is added once per chain**, which is
+   honest when their periods are unknown. It's pessimistic, but it's an
+   upper bound. Real response-time analysis is a later refinement, possible
+   only where periods are declared.
+
+For the drone's `chain imu.Ready -> flight -> motors within 1 ms`, the terms
+are: the EXTI4 handler, signal delivery, Flight's `GyroReady` handler
+(`readGyro`'s SPI burst, three PID steps, the mixer, the DShot frame
+building), and `dshotWrite`'s stream start. Each is a bound a developer can
+estimate and Renode can measure.
+
+## 9. Seeing it
+
+The same checked model, rendered:
+
+- **The system picture:** components, typed edges, priorities, owned
+  resources. Declared-but-absent edges are dashed; undeclared code edges are
+  red; `pending` edges are grey.
+- **Zoom:** a component's members, then the code sites behind one edge.
+- **Projections:** dataflow, events and priorities, ownership and leases,
+  one chain's budget terms, everything upstream of one queue.
+- **A protocol view per component:** its projected local protocol, drawn as
+  the state machine its code must follow.
+
+Because every view is a filter over one model that is checked against the
+code, no two views can disagree, and none can disagree with the binary.
+
+## 10. Decisions for the owner
+
+1. **The three constructs and their names:** `device`, `system`, `fulfils`.
+2. **Where a component's membership lives:** `fulfils` in the code
+   (interface style, explicit, recommended), or a member list in the system
+   block (one place to read), or both checked against each other.
+3. **Generate `bind` from the system, or check it** (F7).
+4. **Phases (`boot:` and `loop:`) as system-level typestate** (F2).
+5. **The state-in-signature syntax** (`{t: Transfer.Armed}`), which local
+   protocols and affine leases both need.
+6. **Blame strictness:** "the code does more" as an error always, or as a
+   warning until a project opts in, as the errors policy works.
+7. **Escapes:** `pending` (planned, not drift), `[allow: "reason"]` (kept on
+   purpose, listed forever), and `tuck system --accept` (rewrite the
+   declaration from the code, reviewed as a diff).
+
+## 11. A build order, once ruled
+
+1. **The model and the report, no new checks.** `tuck system FILE` derives
+   the as-built graph (most of it exists: `audit --events`, `audit --isr`,
+   call edges, binds) and renders it. No syntax yet, and it shows what real
+   programs look like.
+2. **`device` + `system` + `fulfils`, membership and edges only.** The
+   two-way check with the blame rule. F3-style findings start appearing.
+3. **Local protocols by projection.** Built on the `transitions:` flow
+   analysis, plus state in signatures.
+4. **Affine leases for `lends`.** Built on the ownership checker; closes
+   roadmap 6.3.
+5. **Budgets.** The sum, assumed vs measured, then Renode evidence for
+   measured bounds.
