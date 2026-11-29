@@ -1,7 +1,7 @@
 # System declarations: how the system works, checked against the code
 
-Status: **design brainstorm, 2026-11-29. Nothing here is built.** Every
-construct needs an owner ruling (§10). The worked examples (§6) use the three
+Status: **design brainstorm, 2026-11-29. Nothing here is built.** Owner
+rulings so far are in §10. The rest of the constructs still need one. The worked examples (§6) use the three
 device programs in `tests/metal/devices/`, and every code fact quoted from
 them is real.
 
@@ -124,15 +124,56 @@ actor Garden [queue: 4]:
 The code names the contract it implements. The system names the instances.
 `bind` (and D12's instance binding, once built) is how the board's actual
 lines, buses and timers reach the code, so `rtc: Ds3231 on bus I2C1, alarm
-EXTI0` and today's `bind EXTI0 -> onRtcAlarm` are two views of one fact. The
-system declaration can **generate** the `bind`, or check one written by hand.
+EXTI0` and today's `bind EXTI0 -> onRtcAlarm` are two views of one fact.
+**The `bind` stays hand-written, and the system checks it** (owner,
+2026-11-29): line, priority and queue must agree.
 
-## 4. What the system compiles down to
+## 4. Connections are effects (owner, 2026-11-29)
+
+The interaction check is **not** code analysis. It works exactly like
+effects, which "originate only at declared signatures" (overview §11): each
+call is checked against what the caller has declared, and nothing is
+inferred from what a body happens to do. Connections are one more family of
+tags with the same mechanics:
+
+| A tag comes from | Declared where | Example |
+|---|---|---|
+| calling an operation a device `serves` | the device's `serves` line | `readClock` carries `[talks: rtc]` for the instance it was bound to |
+| raising an event, sending a message | the registry, the actor | `ClockEvents.raise Minute` carries `[raises: Minute]` |
+| touching a register | the register's declaration, once a device claims it in `needs` | `TIM2_CNT` carries `[hw: clock]` |
+| a `bind` | the `bind` | `bind EXTI0 -> onRtcAlarm` carries `[line: EXTI0]` |
+
+A component's declared edges are its **allowed set**, the way a fn's
+`[io: ...]` is. The check is the effect check:
+
+- **A member reaches a tag its component doesn't declare:** reported at the
+  call, raise or register access, like TK-EF01. The drone's `onUsart2`
+  reading `TIM2_CNT` carries `[hw: clock]`, and `radio` declares no edge to
+  `clock`, so finding F3 falls out of a tag comparison, not an analysis.
+- **The component declares an edge no member reaches:** reported at the
+  declaration line, like TK-EF02.
+- **Strictness is opt-in** (owner, 2026-11-29): warnings by default; errors
+  when the project opts in, as the `errors` policy does.
+
+Type checking, effects and everything else keep working unchanged: this is
+an additional family of tags, checked by the same pass at the same call
+edges (`calleeDecl`), across modules and from the cache, as effects are.
+A **connection manifest** would follow the effect manifest (`tuck effects
+--write / --check`), so a change to the system's wiring is a reviewed diff in
+CI.
+
+What stays outside the effect model, each on machinery Tuck already has:
+
+- **Order** (local protocols): flow analysis, the `transitions:` checker.
+- **Leases** (§5): the ownership checker's live / moved / dropped analysis.
+- **Budgets** (§8): addition over declared bounds.
+
+## 4a. What the system compiles down to
 
 | Declared | Compiles to | Checked how |
 |---|---|---|
 | `device D` | a **component contract**: needs, raises, serves, local protocol, bounds | code that `fulfils D` must provide every `serves` and raise every `raises`, and nothing undeclared; effects as a subset, like interface conformance |
-| `x: D on ...` | an **instance**: D's contract with the board resources attached, and a generated `bind` | the resources exist on the board (TK-BD06 style); no resource is claimed twice |
+| `x: D on ...` | an **instance**: D's contract with the board resources attached | the resources exist on the board (TK-BD06 style); no resource is claimed twice; every hand-written `bind` agrees with it (owner: check, don't generate) |
 | `loop:` and `boot:` | the **global protocol**, projected into a local protocol per component | each component's handlers and calls are checked against its projection: flow analysis over its code, the same machinery as `transitions:` |
 | `lends` and buffers (§5) | an **affine token type** per lent resource | the ownership checker: the token is moved exactly once, never used after hand-off, and returned |
 | `never ...` | a reachability obligation | over call, send and raise edges (`calleeDecl`) and effects |
@@ -178,7 +219,7 @@ The declaration is the `system Irrigation` above, with `ServoValve` and
 
 | Code element | Accounted for by |
 |---|---|
-| `bind EXTI0 -> onRtcAlarm [priority: 3]` | `rtc: Ds3231 ... alarm EXTI0 [priority: 3]` (and could be generated from it) |
+| `bind EXTI0 -> onRtcAlarm [priority: 3]` | `rtc: Ds3231 ... alarm EXTI0 [priority: 3]`, which checks it |
 | `fn onRtcAlarm` clears `EXTI_PR`, raises `ClockEvents.Minute` | `Ds3231 raises Minute` |
 | `actor Garden`, `on ClockEvents.Minute` | `garden: Controller`; `rtc.Minute -> garden` |
 | `acknowledgeAlarm`, then `readClock` in the handler | `garden -> rtc: acknowledge, then readClock`; the order is checked against the projection |
@@ -288,9 +329,8 @@ system Quad:
   (the **caller's** context). Only that lets the budget sum (§8) and the ISR
   audit attribute time and preemption correctly.
 - **F7. `bind` and the system overlap.** Every `bind` in the three programs
-  is fully determined by the system's `on ... [priority, queue]`. Either the
-  system generates the `bind`s, or `bind` stays and is checked against it.
-  Generating them means the board wiring is written once.
+  is fully determined by the system's `on ... [priority, queue]`. Ruled:
+  `bind` stays, and the system checks it.
 
 ## 8. Timing: a sum of upper bounds, nothing cleverer
 
@@ -333,21 +373,31 @@ The same checked model, rendered:
 Because every view is a filter over one model that is checked against the
 code, no two views can disagree, and none can disagree with the binary.
 
-## 10. Decisions for the owner
+## 10. Decisions
+
+Ruled 2026-11-29:
+
+- **`bind` is checked, not generated.** It stays hand-written; the system
+  checks its line, priority and queue.
+- **Blame strictness is opt-in.** Warnings by default, errors when a project
+  opts in, as the errors policy works.
+- **No `--accept`.** The declaration is never rewritten from the code. A
+  change to the architecture is an edit to the declaration, made by a person.
+  `pending` (planned, not drift) and `[allow: "reason"]` (kept on purpose,
+  listed forever) stay. The connection manifest (§4) makes every change a
+  reviewed diff.
+- **Connections are checked like effects:** declaration against tags, not by
+  analysing the code (§4).
+
+Still open:
 
 1. **The three constructs and their names:** `device`, `system`, `fulfils`.
 2. **Where a component's membership lives:** `fulfils` in the code
-   (interface style, explicit, recommended), or a member list in the system
+   (interface style, explicit, recommended), a member list in the system
    block (one place to read), or both checked against each other.
-3. **Generate `bind` from the system, or check it** (F7).
-4. **Phases (`boot:` and `loop:`) as system-level typestate** (F2).
-5. **The state-in-signature syntax** (`{t: Transfer.Armed}`), which local
+3. **Phases (`boot:` and `loop:`) as system-level typestate** (F2).
+4. **The state-in-signature syntax** (`{t: Transfer.Armed}`), which local
    protocols and affine leases both need.
-6. **Blame strictness:** "the code does more" as an error always, or as a
-   warning until a project opts in, as the errors policy works.
-7. **Escapes:** `pending` (planned, not drift), `[allow: "reason"]` (kept on
-   purpose, listed forever), and `tuck system --accept` (rewrite the
-   declaration from the code, reviewed as a diff).
 
 ## 11. A build order, once ruled
 
@@ -355,8 +405,10 @@ code, no two views can disagree, and none can disagree with the binary.
    the as-built graph (most of it exists: `audit --events`, `audit --isr`,
    call edges, binds) and renders it. No syntax yet, and it shows what real
    programs look like.
-2. **`device` + `system` + `fulfils`, membership and edges only.** The
-   two-way check with the blame rule. F3-style findings start appearing.
+2. **`device` + `system` + `fulfils`, membership and edges only.** A new tag
+   family in the effect checker (§4), with the blame rule and opt-in
+   strictness, plus the connection manifest. F3-style findings start
+   appearing.
 3. **Local protocols by projection.** Built on the `transitions:` flow
    analysis, plus state in signatures.
 4. **Affine leases for `lends`.** Built on the ownership checker; closes
