@@ -13,8 +13,9 @@ import ../harness
 const Dev = currentSourcePath().parentDir / ".." / "metal" / "devices"
 
 proc says(t: var T, name: string, cmd: string, wanted: seq[string], wantRc = 0,
-          file = "", dir = "", extra: seq[string] = @[]) =
-  ## `tuck <cmd> FILE [extra]`; every text in `wanted` appears, and the exit status.
+          file = "", dir = "", extra: seq[string] = @[], absent: seq[string] = @[]) =
+  ## `tuck <cmd> FILE [extra]`; every text in `wanted` appears, none in
+  ## `absent` does, and the exit status.
   let d = if dir == "": t.curDir else: dir
   let idx = t.needCmd(@["./tuck", cmd, d / (if file == "": "t.tuck" else: file)] & extra)
   if t.phase == pCollect: return
@@ -22,6 +23,8 @@ proc says(t: var T, name: string, cmd: string, wanted: seq[string], wantRc = 0,
   var missing: seq[string]
   for w in wanted:
     if not text.contains(w): missing.add w
+  for a in absent:
+    if text.contains(a): missing.add "(absent) " & a
   if rc == wantRc and missing.len == 0: t.ok name
   else: t.no name, "rc=" & $rc & ", missing " & $missing & ": " & text
 
@@ -243,6 +246,65 @@ fn main() -> int [fulfils: board]:
   return 0
 """
 
+const Sessions = """
+device Broker:
+  serves connect, publish, close
+  handle Session
+  protocol per Session:
+    start: Closed
+    end: Closed
+    Closed -> Open: connect
+    Open -> Open: publish
+    Open -> Closed: close
+
+device App:
+  serves run
+
+device Board:
+
+system S:
+  broker: Broker
+  app: App
+  board: Board
+    phase: boot
+
+  board -> app: run
+  app -> broker: connect, publish, close
+
+type Session = {id: int}
+
+fn connect({id: int}) -> !Session [io, fulfils: broker]:
+  return {id: id} Session
+
+fn publish({s: Session, v: int}) [fulfils: broker]:
+  return
+
+fn close({s: Session}) [fulfils: broker]:
+  return
+
+fn run() -> int [io, fulfils: app]:
+  let a = {id: 1} connect
+  if not a.ok:
+    return 1
+  enter a: Open
+  let b = {id: 2} connect
+  if not b.ok:
+    {s: a.value} close
+    enter a: Closed
+    return 1
+  enter b: Open
+  {s: a.value, v: 5} publish
+  {s: b.value, v: 6} publish
+  {s: a.value} close
+  enter a: Closed
+  {s: b.value} close
+  enter b: Closed
+  return 0
+
+fn main() -> int [io, fulfils: board]:
+  return run
+"""
+
 proc run*(t: var T) =
   # --- the three device programs match their declarations -----------------
   for (dir, prog) in [("drone", "drone.tuck"), ("irrigation", "irrigation.tuck"),
@@ -418,6 +480,41 @@ proc run*(t: var T) =
   t.src Prog.replace("    On -> On: readSensor", "    On -> On: readSensor ok")
   t.badCheck "a protocol label is one operation; the code enters the state",
              "a protocol label is one operation or event; the code enters the state it leads to"
+
+  # --- many connections: a protocol per value of a handle type -----------
+  t.src Sessions
+  t.says "two sessions, each opened, used and closed in its own order", "system",
+         @["The code matches the declaration."]
+  t.hostRuns "a program holding two sessions runs the same on every backend", 0
+  let early = Sessions.replace("  enter b: Open\n  {s: a.value, v: 5} publish\n",
+                               "  {s: b.value, v: 7} publish\n  enter b: Open\n  {s: a.value, v: 5} publish\n")
+  t.src early
+  t.says "one session used before it is open, while the other is open", "system",
+         @["t.tuck:" & $lineOf(early, "{s: b.value, v: 7} publish") &
+           ": [TK-SY15] b.publish is out of order: Broker's Session protocol allows it from " &
+           "Open, and here b can only be Closed"]
+  let leak = Sessions.replace("  {s: b.value} close\n  enter b: Closed\n", "")
+  t.src leak
+  t.says "a session left open at the end", "system",
+         @["t.tuck:" & $lineOf(leak, "  let b = {id: 2} connect") &
+           ": [TK-SY15] `b` can reach the end of run (line " & $lineOf(leak, "  return 0") &
+           ") in Open: a Session may only be dropped in Closed"]
+  t.src Sessions.replace("    {s: a.value} close\n    enter a: Closed\n    return 1", "    return 1")
+  t.says "the failure path of the second connect leaves the first open", "system",
+         @["[TK-SY15] `a` can reach the end of run (line"]
+  t.src Sessions.replace("  enter b: Closed\n  return 0", "  enter b: Closed\n  {s: a.value, v: 9} publish\n  return 0")
+  t.says "a closed session used again", "system",
+         @["[TK-SY15] a.publish is out of order: Broker's Session protocol allows it from Open, " &
+           "and here a can only be Closed"]
+  t.src Sessions.replace("  {s: a.value} close\n  enter a: Closed\n  {s: b", "  enter a: Closed\n  {s: b")
+  t.says "a session entering a state with no call that makes the move", "system",
+         @["[TK-SY15] enter a: Closed, but nothing on every path here makes that move, and here a can be Open"]
+  t.src Sessions.replace("  enter a: Open\n  let b", "  enter a: Opne\n  let b")
+  t.says "a misspelled state is said once, not cascaded", "system",
+         @["[TK-SY18] enter a: Opne, but Broker's protocol per Session has no state Opne (it has Closed, Open)"],
+         absent = @["a.close is out of order", "a.publish is out of order"]
+  t.src Sessions.replace("  protocol per Session:", "  protocol per Sesion:")
+  t.badCheck "a per-value protocol names the device's handle type", "`protocol per X:` names the device's `handle` type"
 
   # --- pending edges (TK-SY19) and the connection manifest ---------------
   t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n  work -> tick: onTick [pending]\n")

@@ -279,7 +279,13 @@ proc checkEnterNames(md: var SysModel) =
     for body in d.ownExprs:
       if body == nil: continue
       for n in body.nodes:
-        if n.kind != exkEnter or n.enterTarget notin md.instOf: continue
+        if n.kind != exkEnter: continue
+        if n.enterTarget notin md.instOf:
+          if not toSeq(md.devices.values).anyIt(it.handle != ""):
+            md.atCode(dcSyUnknownName, Site(file: path, line: n.span.line),
+              "enter " & n.enterTarget & ": " & n.enterState & ", but " & n.enterTarget &
+              " is not an instance of " & md.sys.name)
+          continue
         let dev = md.devOf(n.enterTarget)
         var states: HashSet[string]
         for t in dev.protocol:

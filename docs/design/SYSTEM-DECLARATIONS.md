@@ -486,6 +486,7 @@ Every check below runs in `tuck check` and is pinned in
 | leases: `B.lend` an affine `Lease`, `lease.address`, `lease.release` | `compiler/system_lease.nim`, every program, errors | TK-SY16 |
 | pins: GPIO accesses decoded to pins, held to `pins:` | `compiler/system_pins.nim` | TK-SY17 |
 | explicit moves: `enter rtc: Armed`, allowed where a call on every path made the move possible (its own node, `exkEnter`; emits nothing) | `compiler/parser_expr.nim`, `compiler/system_protocol.nim` | TK-SY15, TK-SY18 |
+| many connections: `handle Session` and `protocol per Session:` (with `end:` states) in a device; each value of the handle type has its own state, opened by an operation returning it, moved by `enter s: Open`, required to be in an `end:` state at every exit; a rename (`let t = s.value`) follows it, any other use hands it on | `compiler/system_session.nim` | TK-SY15, TK-SY18 |
 | hardware rules (registers, lines, pins) always errors | `compiler/system_check.nim` (`HardwareRules`), `tuck.nim` | TK-SY06, 07, 09, 10, 17 |
 | `a -> b: op [pending]`: planned, not stale; reported once the code makes it | `compiler/system_check.nim` | TK-SY19 |
 | the connection manifest: `tuck system FILE --manifest / --write:PATH / --check:PATH` (the wiring as built, a reviewed diff); the three programs carry theirs | `compiler/system_manifest.nim` | exit 1 on a change |
@@ -505,7 +506,7 @@ Chosen where §10 left a question open (the owner's to confirm or change):
 Not built: projection of one global protocol onto several parts (§5; today
 each device's own protocol is checked at its callers); `[allow: "reason"]`
 (where it attaches is not settled: an undeclared connection kept on purpose
-is, today, simply declared); measured evidence from Renode for bounds; a
-protocol per VALUE (many connections or handles, each in its own state,
-which network protocols need); a pin's own configure-before-use order.
+is, today, simply declared); measured evidence from Renode for bounds;
+sessions kept in a collection (a `Seq[Session]` is not followed, element by
+element); a pin's own configure-before-use order.
 

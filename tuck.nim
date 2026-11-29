@@ -83,7 +83,7 @@ import compiler/isr_access  # `tuck audit --isr`: shared-state inventory
 import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
 import compiler/kernel_rules   # what a kernel module may not contain
 import compiler/system_check   # the system layer: device / system / fulfils
-import compiler/system_protocol, compiler/system_lease, compiler/system_pins, compiler/system_manifest  # ...and its protocol order (TK-SY15)
+import compiler/system_protocol, compiler/system_lease, compiler/system_pins, compiler/system_manifest, compiler/system_session  # ...and its protocol order (TK-SY15)
 import compiler/event_audit # `tuck audit --events`: the event surface
 import compiler/timing_report  # `tuck timing`: stack + critical-section reports
 import compiler/report_format  # JSON + SARIF emitters for reports
@@ -1146,6 +1146,7 @@ proc systemModel(prog: seq[LoadedModule]): SysModel =
   result.checkConnections(mods)
   checkProtocols(semLayer, result)
   checkPins(semLayer, result)
+  checkSessions(semLayer, result)
 
 var systemReport = false   ## `tuck system`: it prints the findings itself
 
