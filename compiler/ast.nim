@@ -425,6 +425,8 @@ type
                  # fn whose WHOLE body is `...` becomes a pending stub
                  # (ast_query.markUnimplemented); elsewhere — an actor
                  # body, an errors handler — it stays a no-op.
+    exkEnter     # `enter rtc: Armed` — the code moves a device to a protocol state
+                 # (system layer); checked by system_protocol, emits nothing
     exkImport
     exkSend      # `ActorType send handler {payload}` — enqueue to an actor
     exkSelect    # task-body `on select:` — wait on read/timeout branches
@@ -713,6 +715,9 @@ type
       discardVal*: Expr   # nil = bare `discard`, a pure no-op statement
     of exkTripleDot:
       discard             # `...` carries nothing; the node IS the statement
+    of exkEnter:
+      enterTarget*: string  # the instance (`rtc`) or a session variable (`s`)
+      enterState*: string   # the protocol state it enters
     of exkImport:
       path*: seq[string]
     of exkSend:

@@ -1231,6 +1231,7 @@ proc genExpr*(ctx: var CodegenCtx, e: Expr): string =
   of exkRaise: ctx.genRaise(e)
   of exkDiscard: ctx.genDiscard(e)
   of exkTripleDot: "discard"   # `...` outside a fn body: a no-op statement
+  of exkEnter: "discard"       # a protocol state move: checked, nothing to run
   of exkChain:
     raiseAssert "codegen: a `..` chain reached the emitter; lowering_chains " &
       "rewrites every one into statements"

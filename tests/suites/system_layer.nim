@@ -7,7 +7,7 @@
 ## more (at the code site) or the declaration claiming more (at its line).
 ## Warnings by default; `system NAME [strict]:` makes `tuck check` fail.
 
-import std/[os, strutils]
+import std/[os, strutils, algorithm]
 import ../harness
 
 const Dev = currentSourcePath().parentDir / ".." / "metal" / "devices"
@@ -127,8 +127,10 @@ actor Worker [queue: 4, fulfils: work]:
     n += 1
     if n > 3:
       ack
+      enter pinger: Idle
       return
     ack
+    enter pinger: Idle
 
 fn main() -> int [fulfils: board]:
   return 0
@@ -270,7 +272,7 @@ proc run*(t: var T) =
 
   t.src Prog.replace("bind EXTI0 -> onTick [priority: 2]", "bind EXTI0 -> onTick [priority: 1]")
   t.says "a bind that disagrees with its instance's line", "system",
-         @["[TK-SY09] bind EXTI0 [priority: 1, queue: -1] disagrees with tick's lines EXTI0 [priority: 2"]
+         @["[TK-SY09] bind EXTI0 [priority: 1, queue: -1] disagrees with tick's lines EXTI0 [priority: 2"], wantRc = 1
 
   t.src Prog.replace("actor Worker [queue: 4, fulfils: work]:", "actor Worker [queue: 4]:")
   t.says "an actor in no instance (the closed world)", "system",
@@ -326,13 +328,14 @@ proc run*(t: var T) =
 
   t.src Handshake.replace("""    if n > 3:
       ack
+      enter pinger: Idle
       return""", """    if n > 3:
       return""")
   t.says "a path that skips the answer leaves the device stuck", "system",
          @["[TK-SY15] the Ev.Ping handler can leave pinger in Fired, from which Ev.Ping never " &
            "comes again (Pinger's protocol raises it from Idle)"]
 
-  t.src Handshake.replace("    n += 1\n", "    n += 1\n    ack\n")
+  t.src Handshake.replace("    n += 1\n", "    n += 1\n    ack\n    enter pinger: Idle\n")
   t.says "an answer given twice is out of order from every state", "system",
          @["[TK-SY15] pinger.ack is out of order: Pinger's protocol allows it from Fired, " &
            "and here pinger can only be Idle"]
@@ -372,40 +375,49 @@ proc run*(t: var T) =
          @["The code matches the declaration."]
   t.src Pins.replace("  GPIOA_BSRR.BSRR = ledOn\n", "  GPIOA_BSRR.BSRR = ledOn + 1\n")
   t.says "a set/reset bit for a pin no instance owns", "system",
-         @["[TK-SY17] led drives PA0 (GPIOA_BSRR), which no instance owns: claim it with `pins:` in led"]
+         @["[TK-SY17] led drives PA0 (GPIOA_BSRR), which no instance owns: claim it with `pins:` in led"], wantRc = 1
   t.src Pins.replace("  return GPIOA_IDR.IDR3", "  GPIOA_BSRR.BSRR = 1048576\n  return GPIOA_IDR.IDR3")
   t.says "a pin another part owns", "system",
-         @["[TK-SY17] button drives PA4 (GPIOA_BSRR), which led owns (pins:)"]
+         @["[TK-SY17] button drives PA4 (GPIOA_BSRR), which led owns (pins:)"], wantRc = 1
   t.src Pins.replace("    pins: PA3 [in]", "    pins: PA4 [in]")
   t.says "reading a pin another part owns, and a pin claimed twice", "system",
          @["[TK-SY17] button reads PA3 (GPIOA_IDR), which no instance owns",
-           "[TK-SY17] PA4 is claimed by both led and button"]
+           "[TK-SY17] PA4 is claimed by both led and button"], wantRc = 1
   t.src Pins.replace("fn blink() [fulfils: led]:\n  GPIOA_BSRR.BSRR = ledOn",
                      "fn blink() [fulfils: led]:\n  var v: u32 = 16\n  GPIOA_BSRR.BSRR = v")
   t.says "a set/reset value the check cannot compute", "system",
-         @["[TK-SY17] led writes GPIOA_BSRR with a value the check cannot compute"]
+         @["[TK-SY17] led writes GPIOA_BSRR with a value the check cannot compute"], wantRc = 1
 
-  # --- an operation whose result decides the next state ------------------
-  let fallible = Prog.replace("    Off -> On: setupSensor\n",
-      "    Off -> On: setupSensor ok\n    Off -> Off: setupSensor err\n").replace(
-      "fn setupSensor() [fulfils: Sensor]:\n  return\n",
-      "fn setupSensor() -> !int [io, fulfils: Sensor]:\n  return 1\n").replace(
-      "fn main() -> int [fulfils: board]:\n  setupSensor\n  return 0\n",
-      "fn main() -> int [io, fulfils: board]:\n  let up = setupSensor\n  if not up.ok:\n" &
-      "    return 1\n  let first = readSensor\n  return 0\n").replace(
+  # --- every move is written: `enter x: State` (ruled 2026-11-29) --------
+  let noCall = Handshake.replace("    ack\n    enter pinger: Idle\n", "    enter pinger: Idle\n")
+  t.src noCall
+  t.says "entering a state no call on the path leads to", "system",
+         @["t.tuck:" & $(noCall.splitLines.len - noCall.splitLines.reversed.find("    enter pinger: Idle")) &
+           ": [TK-SY15] enter pinger: Idle, but nothing on every path here makes that move: " &
+           "Pinger's protocol enters Idle from Fired by ack, and here pinger can be Fired"]
+  t.src Handshake.replace("    ack\n    enter pinger: Idle\n", "    if n > 1:\n      ack\n    enter pinger: Idle\n")
+  t.says "a call on only one path does not make the move on both", "system",
+         @["[TK-SY15] enter pinger: Idle, but nothing on every path here makes that move"]
+  t.src Handshake.replace("    ack\n    enter pinger: Idle\n", "    ack\n")
+  t.says "a call alone does not move the device: the handler leaves it Fired", "system",
+         @["[TK-SY15] the Ev.Ping handler can leave pinger in Fired"]
+  t.src Handshake.replace("    ack\n    enter pinger: Idle\n", "    ack\n    enter pinger: Idel\n")
+  t.says "an enter names a state of the protocol", "system",
+         @["[TK-SY18] enter pinger: Idel, but Pinger's protocol has no state Idel (it has Fired, Idle)"]
+  let booted = Prog.replace("fn main() -> int [fulfils: board]:\n  setupSensor\n",
+      "fn main() -> int [fulfils: board]:\n  setupSensor\n  enter sensor: On\n  let first = readSensor\n").replace(
       "  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n  board -> sensor: readSensor\n")
-  t.src fallible
-  t.says "past `if not up.ok: return`, only the ok edge was taken", "system",
-         @["The code matches the declaration."]
-  let onFailure = fallible.replace("  if not up.ok:\n    return 1\n",
-                                   "  if not up.ok:\n    let x = readSensor\n    return 1\n")
-  t.src onFailure
-  t.says "where the setup failed, the device is still Off", "system",
-         @["t.tuck:" & $lineOf(onFailure, "    let x = readSensor") &
-           ": [TK-SY15] sensor.readSensor is out of order: Sensor's protocol allows it " &
-           "from On, and here sensor can only be Off"]
-  t.src fallible.replace("    Off -> Off: setupSensor err", "    Off -> Off: setupSensor maybe")
-  t.badCheck "an outcome is ok or err", "a protocol label is `operation`, `operation ok` or `operation err`"
+  t.src booted
+  t.says "after the setup and its enter, boot may read", "system", @["The code matches the declaration."]
+  t.src booted.replace("  enter sensor: On\n", "")
+  t.says "without the enter, the sensor is still Off", "system",
+         @["[TK-SY15] sensor.readSensor is out of order: Sensor's protocol allows it from On, " &
+           "and here sensor can only be Off"]
+  t.src "fn main() -> int:\n  enter rtc: Armed\n  return 0\n"
+  t.badCheck "an enter with no system names nothing", "TK-SY18.*enter rtc: Armed, but the program declares no system"
+  t.src Prog.replace("    On -> On: readSensor", "    On -> On: readSensor ok")
+  t.badCheck "a protocol label is one operation; the code enters the state",
+             "a protocol label is one operation or event; the code enters the state it leads to"
 
   # --- pending edges (TK-SY19) and the connection manifest ---------------
   t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n  work -> tick: onTick [pending]\n")
@@ -424,6 +436,11 @@ proc run*(t: var T) =
            @["connection manifest unchanged"],
            file = prog & ".tuck", dir = Dev / dir,
            extra = @["--check:" & Dev / dir / (prog & ".connections")]
+
+  # --- hardware is strict whatever the system says (owner, 2026-11-29) ----
+  t.src Prog.replace("bind EXTI0 -> onTick [priority: 2]", "bind EXTI0 -> onTick [priority: 1]")
+  t.says "a bind that disagrees with its line fails tuck check, [strict] or not", "check",
+         @["System Error [TK-SY09]", "1 hardware disagreement(s) with system S"], wantRc = 1
 
   # --- strictness is opt-in (ruled 2026-11-29) -----------------------------
   t.src Prog.replace("    n += readSensor", "    n += 1")

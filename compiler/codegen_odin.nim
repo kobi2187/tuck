@@ -1929,6 +1929,7 @@ proc genOdinExpr*(ctx: var OdinCodegenCtx, e: Expr): string =
     # emits nothing — genStmt already skips an empty statement cleanly.
     ctx.genOdinDiscard(e)
   of exkTripleDot: ""   # `...` outside a fn body: a no-op statement
+  of exkEnter: ""       # a protocol state move: checked, nothing to run
   of exkChain:
     raiseAssert "codegen_odin: a `..` chain reached the emitter; " &
       "lowering_chains rewrites every one into statements"

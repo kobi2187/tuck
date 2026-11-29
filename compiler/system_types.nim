@@ -15,7 +15,6 @@ type
     ## is one of the device's operations (`serves`, `setup`) or one of the
     ## events it raises.
     frm*, to*, label*: string
-    outcome*: string      ## "ok" / "err": the edge a fallible operation takes on that result; "" either
     line*: int
 
   SysPin* = object
@@ -31,6 +30,10 @@ type
     bounds*: seq[SysBound]
     protoStart*: string           ## the protocol's state at power-up; "" = no protocol
     protocol*: seq[SysTransition]
+    handle*: string               ## `handle Session`: a type whose every value is a session
+    perStart*: string             ## `protocol per Session:`'s start
+    perEnds*: seq[string]         ## its `end:` states: where a session may be dropped
+    perProtocol*: seq[SysTransition]
     line*: int
 
   SysInstance* = object

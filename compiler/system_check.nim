@@ -66,6 +66,11 @@ type
 
 proc key*(d: Decl): int = int(uint32(d.id))
 
+const HardwareRules* = {dcSyForeignRegister, dcSyUnclaimedRegister, dcSyBindMismatch,
+                        dcSyUnboundLine, dcSyPin}
+  ## Always errors, `[strict]` or not (owner, 2026-11-29: "hw should be
+  ## strict"): registers, pins and interrupt lines are the board itself.
+
 proc siteOf*(path: string, sp: Span): Site = Site(file: path, line: sp.line)
 
 proc `$`*(s: Site): string = extractFilename(s.file) & ":" & $s.line

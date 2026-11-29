@@ -15,8 +15,7 @@ device Icm42688:
   bounds: onImuReady <= 2 us [assumed], readGyro <= 40 us [assumed]
   protocol:
     start: Off
-    Off -> Ready: start ok
-    Off -> Off: start err                 # no WHO_AM_I answer: still off
+    Off -> Ready: start
     Ready -> Ready: readGyro, FcEvents.GyroReady
 
 fulfils Icm42688

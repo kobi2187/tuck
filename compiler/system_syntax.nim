@@ -58,24 +58,26 @@ proc addIncludes(dev: var DeviceDef, text: string) =
   for x in text.split('+'):
     if x.strip != "": dev.includes.add x.strip
 
-proc protocolLine(dev: var DeviceDef, t: string, ln: int) =
-  ## `start: Unarmed` or `Armed -> Alarmed: Minute`.
+proc protocolLine(dev: var DeviceDef, t: string, ln: int, perHandle = false) =
+  ## `start: Unarmed`, `end: Closed` (per handle) or `Armed -> Alarmed: Minute`.
   if t.startsWith("start:"):
-    dev.protoStart = t.after("start:").strip
+    if perHandle: dev.perStart = t.after("start:").strip
+    else: dev.protoStart = t.after("start:").strip
+    return
+  if t.startsWith("end:"):
+    if not perHandle: bad(ln, "`end:` belongs to a `protocol per Handle:`")
+    dev.perEnds.add splitList(t.after("end:"))
     return
   let colon = t.find(':')
   let ends = (if colon >= 0: t[0 ..< colon] else: "").split("->")
   if colon < 0 or ends.len != 2: bad(ln, "a protocol line is `From -> To: operation`")
   for item in splitList(t[colon + 1 .. ^1]):   # `Ready -> Ready: read, write`
-    # `Off -> Ready: start ok` / `Off -> Off: start err`: the edge a fallible
-    # operation takes on that result, as a guard on it (`if r.ok:`) tells.
-    let words = item.splitWhitespace
-    if words.len > 2 or (words.len == 2 and words[1] notin ["ok", "err"]):
-      bad(ln, "a protocol label is `operation`, `operation ok` or `operation err`: " & item)
-    dev.protocol.add SysTransition(frm: ends[0].strip, to: ends[1].strip,
-                                   label: words[0],
-                                   outcome: (if words.len == 2: words[1] else: ""),
-                                   line: ln)
+    if item.splitWhitespace.len != 1:
+      bad(ln, "a protocol label is one operation or event; the code enters the " &
+              "state it leads to (`enter x: State`): " & item)
+    let tr = SysTransition(frm: ends[0].strip, to: ends[1].strip, label: item, line: ln)
+    if perHandle: dev.perProtocol.add tr
+    else: dev.protocol.add tr
 
 proc deviceLine(dev: var DeviceDef, t: string, ln: int) =
   if t.startsWith("raises "): dev.raises.add splitList(t.after("raises "))
@@ -83,15 +85,16 @@ proc deviceLine(dev: var DeviceDef, t: string, ln: int) =
   elif t.startsWith("setup "): dev.setup.add splitList(t.after("setup "))
   elif t.startsWith("+"): dev.addIncludes(t)
   elif t.startsWith("bounds:"): dev.bounds.add parseBounds(t.after("bounds:"), ln)
+  elif t.startsWith("handle "): dev.handle = t.after("handle ").strip
   elif t.startsWith("needs ") or t.startsWith("facts"): discard   # documentation
-  else: bad(ln, "a device line is raises, serves, setup, + Part, bounds:, protocol:, needs or facts: " & t)
+  else: bad(ln, "a device line is raises, serves, setup, handle, + Part, bounds:, protocol:, needs or facts: " & t)
 
 proc parseDeviceBlock*(lines: seq[string], first: int): DeviceDef =
   ## `lines[0]` is the `device NAME[: + A + B]:` line, at source line `first`.
   let head = lines[0].strip.after("device ").strip(chars = {':', ' '}).split(':')
   result = DeviceDef(name: head[0].strip, line: first)
   if head.len > 1: result.addIncludes(head[1])
-  var inProtocol = false
+  var inProtocol, perHandle = false
   var protoIndent = 0
   for i in 1 ..< lines.len:
     let line = stripComment(lines[i])
@@ -99,12 +102,15 @@ proc parseDeviceBlock*(lines: seq[string], first: int): DeviceDef =
     let ln = first + i
     let t = line.strip
     if inProtocol and indentOf(line) > protoIndent:
-      result.protocolLine(t, ln)
+      result.protocolLine(t, ln, perHandle)
       continue
     inProtocol = false
-    if t == "protocol:":
+    if t == "protocol:" or (t.startsWith("protocol per ") and t.endsWith(":")):
       inProtocol = true
+      perHandle = t != "protocol:"
       protoIndent = indentOf(line)
+      if perHandle and t["protocol per ".len .. ^2].strip != result.handle:
+        bad(ln, "`protocol per X:` names the device's `handle` type, declared before it")
     else: result.deviceLine(t, ln)
 
 proc instanceLine(inst: var SysInstance, t: string, ln: int) =

@@ -1149,21 +1149,41 @@ proc systemModel(prog: seq[LoadedModule]): SysModel =
 
 var systemReport = false   ## `tuck system`: it prints the findings itself
 
+proc refuseStrayEnter(prog: seq[LoadedModule]) =
+  ## `enter x: S` moves a part of a declared system; with none it names nothing.
+  for lm in prog:
+    for body in lm.m.bodies:
+      for n in body.nodes:
+        if n.kind == exkEnter:
+          die(lm.path & ":" & $n.span.line & ":1: " & withSeverity(dcSyUnknownName, "Error",
+              "enter " & n.enterTarget & ": " & n.enterState & ", but the program declares no system"))
+
 proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
   ## When the program declares a `system`, each disagreement between it and
   ## the code is printed at its own file and line: a warning, or an error
   ## under `system NAME [strict]:` (ruled 2026-11-29, opt-in strictness).
   var mods: seq[ModuleRow]
   for lm in prog: mods.add (lm.name, lm.path, lm.m)
-  if not hasSystem(mods) or systemReport: return
+  if systemReport: return
+  if not hasSystem(mods):
+    refuseStrayEnter(prog)
+    return
   let md = systemModel(prog)
-  let severity = if md.sys.strict: "Error" else: "Warning"
-  var errors = 0
+  var errors, hardware = 0
   for f in md.found:
     if f.side == "budget": continue
+    # Hardware is strict whatever the system says: a register, a pin or an
+    # interrupt line that two parts both drive, or that the wiring does not
+    # match, is a fault on the board, not a drift in a picture.
+    let hw = f.code in HardwareRules
+    let severity = if md.sys.strict or hw: "Error" else: "Warning"
     stderr.writeLine(f.file & ":" & $f.line & ":1: " & withSeverity(f.code, severity, f.msg))
-    inc errors
-  if md.sys.strict and errors > 0:
+    if hw: inc hardware
+    elif md.sys.strict: inc errors
+  if hardware > 0:
+    die("tuck: " & $hardware & " hardware disagreement(s) with system " & md.sys.name &
+        " (registers, pins and interrupt lines are always checked strictly)")
+  if errors > 0:
     die("tuck: " & $errors & " disagreement(s) with system " & md.sys.name & " [strict]")
 
 proc checkLeaseRules(prog: seq[LoadedModule]) =
@@ -1695,7 +1715,9 @@ when isMainModule:
     if systemManifestVerb(md, mods, opts): quit(0)
     if "--mermaid" in opts: stdout.write mermaid(md)
     else: stdout.write render(md)
-    quit(if md.sys.strict and md.found.anyIt(it.side != "budget"): 1 else: 0)
+    let failing = md.found.anyIt(it.code in HardwareRules or
+                                 (md.sys.strict and it.side != "budget"))
+    quit(if failing: 1 else: 0)
   of "audit":
     if not opts.anyIt(it in ["--isr", "--events"]):
       die("tuck audit: name a report (--isr or --events). Try `tuck help audit`.")

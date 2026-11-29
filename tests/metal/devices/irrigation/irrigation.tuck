@@ -56,10 +56,13 @@ actor Garden [queue: 4, fulfils: garden]:
     alarms = alarms + 1
 
   on ClockEvents.Minute() [io]:
-    let ack = acknowledgeAlarm
-    if not ack.ok:
+    # Until the status is written the DS3231 holds INT low and never alarms
+    # again: shut the valve and keep trying, then the clock is armed again.
+    var ack = acknowledgeAlarm
+    for not ack.ok:
       failSafe
-      return
+      ack = acknowledgeAlarm
+    enter rtc: Armed
     let c = readClock
     if not c.ok:
       failSafe
@@ -78,9 +81,11 @@ fn main() -> int [io, fulfils: board]:
   setupFlowCounter
   setupServoPwm {us: servoClosedUs}       # power up with the valve shut
   setupI2c
+  enter rtc: Unarmed
   let armed = armMinuteAlarm
   if not armed.ok:
     return 1
+  enter rtc: Armed
   setupAlarmLine
   # From here the controller is interrupt-driven: sleep until the RTC's
   # minute alarm, let Garden handle it, sleep again. Forever.

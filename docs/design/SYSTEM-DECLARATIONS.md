@@ -429,6 +429,20 @@ Ruled 2026-11-29:
 - **Connections are checked like effects:** declaration against tags, not by
   analysing the code (§4).
 
+Ruled later on 2026-11-29:
+
+- **Every protocol move is written:** `enter x: State`. A call does not
+  change a device's state; it makes the edges it labels possible, and the
+  code enters the new state once it knows the operation did its work. The
+  check allows an `enter` only where a call on every path to it made that
+  move possible. Staying in a state needs nothing, and a device's own event
+  moves it on arrival (the hardware moved, not the code). This replaced the
+  provisional `op ok` / `op err` edges.
+- **Hardware is strict:** a disagreement about registers (TK-SY06, 07), an
+  interrupt line (TK-SY09, 10) or a pin (TK-SY17) is an error whether or not
+  the system is `[strict]`; the rest stays opt-in. Leases (TK-SY16) were
+  errors already.
+
 Still open:
 
 1. **The three constructs and their names:** `device`, `system`, `fulfils`.
@@ -471,7 +485,8 @@ Every check below runs in `tuck check` and is pinned in
 | protocol order: typestate over each device's `protocol:` at every caller | `compiler/system_protocol.nim` | TK-SY15 |
 | leases: `B.lend` an affine `Lease`, `lease.address`, `lease.release` | `compiler/system_lease.nim`, every program, errors | TK-SY16 |
 | pins: GPIO accesses decoded to pins, held to `pins:` | `compiler/system_pins.nim` | TK-SY17 |
-| protocol edges that depend on a result: `Off -> Ready: start ok`, `Off -> Off: start err`; a guard on the result (`if r.ok:`, `if not r.ok: return`) picks the edge | `compiler/system_syntax.nim`, `compiler/system_protocol.nim` | TK-SY15 |
+| explicit moves: `enter rtc: Armed`, allowed where a call on every path made the move possible (its own node, `exkEnter`; emits nothing) | `compiler/parser_expr.nim`, `compiler/system_protocol.nim` | TK-SY15, TK-SY18 |
+| hardware rules (registers, lines, pins) always errors | `compiler/system_check.nim` (`HardwareRules`), `tuck.nim` | TK-SY06, 07, 09, 10, 17 |
 | `a -> b: op [pending]`: planned, not stale; reported once the code makes it | `compiler/system_check.nim` | TK-SY19 |
 | the connection manifest: `tuck system FILE --manifest / --write:PATH / --check:PATH` (the wiring as built, a reviewed diff); the three programs carry theirs | `compiler/system_manifest.nim` | exit 1 on a change |
 | `tuck system FILE [--mermaid]` | `tuck.nim` | |
@@ -486,9 +501,6 @@ Chosen where §10 left a question open (the owner's to confirm or change):
 4. No state in signatures yet: the protocol is checked by following calls
    into helpers instead, and a lease's state is tracked per variable.
 
-5. An outcome-dependent edge is written `operation ok` / `operation err`
-   (provisional syntax), and only a guard on the bound result (`let r =
-   dev.op` then `r.ok`) picks one; an unguarded result keeps both possible.
 
 Not built: projection of one global protocol onto several parts (§5; today
 each device's own protocol is checked at its callers); `[allow: "reason"]`

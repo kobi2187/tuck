@@ -98,9 +98,10 @@ actor Flight [queue: 64, fulfils: flight]:
 
 fn main() -> int [io, fulfils: board]:
   setupPeripherals
-  let imu = start
-  if not imu.ok:
+  let gyro = start
+  if not gyro.ok:
     return 1                         # no gyro: never arm
+  enter imu: Ready
   # Interrupt-driven from here: the radio and the gyro raise events, Flight
   # handles them, and between interrupts the CPU sleeps.
   {pred: :forever} runTasksUntil
