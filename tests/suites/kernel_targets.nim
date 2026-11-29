@@ -45,7 +45,8 @@ proc loads(t: var T, name, src, slot, exercise: string, wants: seq[string]) =
   let outDir = getTempDir() / ("tuck-kmod-" & slot)
   let ko = outDir / (src.extractFilename.changeFileExt("") & ".ko")
   let cmd = "./tuck b " & quoteShell(src) & " --target:linux-kmod -o:" &
-            quoteShell(outDir) & " >/dev/null 2>&1 || { echo BUILD_FAILED; exit 3; }; " &
+            quoteShell(outDir) & " >" & quoteShell(outDir & ".log") & " 2>&1 || " &
+            "{ echo BUILD_FAILED; tail -40 " & quoteShell(outDir & ".log") & "; exit 3; }; " &
             "TUCK_KMOD_EXERCISE=" & quoteShell(exercise) &
             " tools/kernel/linux-run.sh " & quoteShell(ko)
   let idx = t.needCmd(@["sh", "-c", cmd], vRun)
@@ -65,7 +66,8 @@ proc windowsBuilds(t: var T, name, src, slot: string, imports: seq[string]) =
   let outDir = getTempDir() / ("tuck-kmd-" & slot)
   let sys = outDir / (src.extractFilename.changeFileExt("") & ".sys")
   let cmd = "./tuck b " & quoteShell(src) & " --target:windows-kmd -o:" &
-            quoteShell(outDir) & " >/dev/null 2>&1 || { echo BUILD_FAILED; exit 3; }; " &
+            quoteShell(outDir) & " >" & quoteShell(outDir & ".log") & " 2>&1 || " &
+            "{ echo BUILD_FAILED; tail -40 " & quoteShell(outDir & ".log") & "; exit 3; }; " &
             "x86_64-w64-mingw32-objdump -p " & quoteShell(sys) & "; " &
             "x86_64-w64-mingw32-nm " & quoteShell(sys) & " | grep -w DriverEntry"
   let idx = t.needCmd(@["sh", "-c", cmd], vBuild)
