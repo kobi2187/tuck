@@ -161,6 +161,18 @@ fn main() -> int:
           "pool_stale", "pool-stale", 1,
           @["PANIC: TUCK POOL: read of slot 0, which nobody holds"],
           board = "lm3s6965evb")
+  # Renode (tools/metal/renode-run.sh): the Blue Pill's STM32F103, its
+  # console on USART1 and its exit a `TUCK_EXIT` line. The same programs as
+  # under QEMU, on the chip the device programs were written for.
+  if findExe("renode") != "" or fileExists("/opt/renode/renode"):
+    for (stage, slot, rc, want) in [("exit_code", "bp-exit", 3, "TUCK_EXIT 3"),
+                                    ("bind_systick", "bp-systick", 0, "BEAT_OK"),
+                                    ("actor_ring", "bp-ring", 0, "ACTOR_RING_OK"),
+                                    ("pool_dma", "bp-pool", 0, "POOL_DMA_OK")]:
+      t.metal("on Renode's STM32F103 (bluepill): " & stage, stage, slot, rc,
+              @[want], board = "bluepill")
+  else:
+    t.skip "Renode boards (no renode on PATH or in /opt/renode)"
   # The device programs build for a board and fail CLEANLY with no device on
   # the bus: QEMU models no DS3231 or SD card, so each bounded wait times out
   # and main returns 1, rather than hanging (124) or faulting.
@@ -179,7 +191,7 @@ fn main() -> int:
                                "--board:lm3s6965evb", "--concurrency:stackful"])
     if t.phase != pCollect:
       let (rc1, out1) = t.resultOf(bad)
-      if rc1 != 0 and "available: lm3s6965evb, stm32vldiscovery" in out1:
+      if rc1 != 0 and "available: bluepill, lm3s6965evb, stm32vldiscovery" in out1:
         t.ok "an unknown --board is refused, naming the boards"
       else: t.no "an unknown --board is refused, naming the boards", out1
       let (rc2, out2) = t.resultOf(stackful)

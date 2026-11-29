@@ -72,6 +72,12 @@ if [ ! -f "$ELF" ]; then
   echo "!!! no ELF produced"
   exit 1
 fi
+# A board simulated by Renode instead (`renode = ...` in its board.conf):
+# hand the ELF over; its console is a UART and its exit a `TUCK_EXIT` line.
+if grep -qE '^renode *=' "$BOARD_DIR/board.conf"; then
+  echo "=== renode run (board=$BOARD) ==="
+  exec "$ROOT/tools/metal/renode-run.sh" "$ELF" "$BOARD_DIR"
+fi
 # Machine-readable handle for `tuck decode-crash --log:FILE`: one captured
 # log then carries both the fault record and the ELF it refers to.
 echo "ELF=$ELF"
