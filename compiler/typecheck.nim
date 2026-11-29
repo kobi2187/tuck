@@ -2272,6 +2272,15 @@ proc isNoValue(t: Type): bool =
   ## assignment are both statements, so an `if` may have one of each (#148).
   t != nil and t.kind == tkNamed and t.name in ["void", "unit"]
 
+proc noValueSide(what, side: string, valueT: Type): string =
+  ## A value `if`/`match` where one side yields no value — it returns, or it
+  ## is a statement — and another yields `valueT`. It was reported as
+  ## "int vs unit", which names no mistake (audit Y19).
+  "Type Error: this " & what & " is used as a value, but " & side &
+    " produces no value (it returns, or is a statement) where the others " &
+    "produce " & typeName(valueT) & ". Fix: give it a value, or use the " &
+    "statement " & what & " and assign in each branch"
+
 proc synthIf(tc: var TypeChecker, e: Expr): Type =
   ## Branches that produce values must agree on the type.
   tc.checkCondition(e.cond, e.span)
@@ -2280,6 +2289,9 @@ proc synthIf(tc: var TypeChecker, e: Expr): Type =
   if e.elseBranch != nil and not isFlexible(thenT) and not isFlexible(elseT) and
      not (isNoValue(thenT) and isNoValue(elseT)) and
      not tc.compatible(thenT, elseT) and not tc.compatible(elseT, thenT):
+    if isNoValue(thenT) != isNoValue(elseT):
+      fail(noValueSide("if", "the " & (if isNoValue(thenT): "then" else: "else") &
+                       " branch", if isNoValue(thenT): elseT else: thenT), e.span)
     fail("Type Error: if branches produce different types: " &
          typeName(thenT) & " vs " & typeName(elseT), e.span)
   if isFlexible(thenT): elseT else: thenT
@@ -2398,6 +2410,8 @@ proc unifyArmType(tc: var TypeChecker, armT: var Type, t: Type, sp: Span) =
   if isNoValue(t) and isNoValue(armT): return
   if not isFlexible(t) and not isFlexible(armT) and
      not tc.compatible(t, armT) and not tc.compatible(armT, t):
+    if isNoValue(t) != isNoValue(armT):
+      fail(noValueSide("match", "an arm", if isNoValue(t): armT else: t), sp)
     fail("Type Error: match arms produce different types: " &
          typeName(armT) & " vs " & typeName(t), sp)
   if isFlexible(armT): armT = t
@@ -4582,6 +4596,26 @@ proc asGroupRequirement(tc: var TypeChecker, e: Expr, calleeName: string): Type 
         return substituteGroup(want.fnReturnType, selfT, groupBindings(g, bound))
   nil
 
+proc asBoundIfaceRequirement(tc: var TypeChecker, e: Expr, calleeName: string): Type =
+  ## `{self: x} v` inside `fn run[T: Src]`, with `x: T`: the CONTRACT's `v`,
+  ## as `x.v` already was (asBoundIfaceCall) and as a group's requirement is
+  ## (asGroupRequirement). It fell to the flat signature table, which held a
+  ## `v` only while some object satisfying Src happened to exist — so the
+  ## body was checked against that one object, and a library whose interface
+  ## nobody satisfied yet did not check at all ("'v' is not a declared
+  ## callable", found with audit M14).
+  if calleeName == "" or tc.currentBounds.len == 0: return nil
+  for tp, _ in tc.currentBounds:
+    let iname = tc.ifaceBoundOf(tp)
+    if iname == "": continue
+    let mem = tc.contractMember(iname, calleeName)
+    if mem == nil or not tc.payloadCarriesTypeParam(e, tp): continue
+    for a in e.args: discard tc.synthesize(a)
+    let subs = boundSubst(mem, tc.namedType(tp, e.span), tc.namedType(iname, e.span))
+    let ret = substType(mem.fnReturnType, subs)   # no `->` is `-> void` (R5)
+    return (if ret == nil: Type(span: e.span, kind: tkNamed, name: "void") else: ret)
+  nil
+
 proc checkAmbiguousImports(tc: var TypeChecker, e: Expr, calleeName: string) =
   ## Check if the callee name is ambiguously imported.
   if calleeName == "" or not tc.ambiguousImports.hasKey(calleeName) or
@@ -4638,6 +4672,8 @@ proc synthCall(tc: var TypeChecker, e: Expr): Type =
   # imports exporting its name is the situation a group exists for (A14).
   let viaGroup = tc.asGroupRequirement(e, calleeName)
   if viaGroup != nil: return viaGroup
+  let viaIface = tc.asBoundIfaceRequirement(e, calleeName)
+  if viaIface != nil: return viaIface
   tc.checkAmbiguousImports(e, calleeName)
   result = tc.asBuiltinOrEchoCall(e, calleeName)
   if result != nil: return
@@ -4768,7 +4804,7 @@ proc synthLit(tc: var TypeChecker, e: Expr): Type =
     let known = evalConstExpr(tc.module, e)
     let value = if known.isSome and tc.negatedLit: -known.get else: known.get(0)
     if e.litKind == lkInt and known.isSome and not fitsIn(want.name, value):
-      fail(dcTyCastOutOfRange, e.litValue & " does not fit " & want.name &
+      fail(dcTyCastOutOfRange, (if tc.negatedLit: "-" else: "") & e.litValue & " does not fit " & want.name &
            "; write a type it fits, or a smaller value", e.span)
     return tc.namedType(want.name, e.span)
   tc.namedType(base, e.span)
@@ -5479,22 +5515,29 @@ proc failIfErrorsUndeclared(tc: TypeChecker, ets: seq[string], sp: Span) =
            ". Fix: add " & en & " to its [error: ...], or handle the error here",
            sp)
 
-proc constructAsStated(tc: TypeChecker, e: Expr) =
-  ## `let a: P = {x: 1}` — a bare record literal under a stated named record
-  ## type is that type's construction, `{x: 1} P`. The literal at a place that
-  ## names its type is legal (failIfAnonymousForNamed), but no backend built
-  ## it: each printed an anonymous record where a `P` was declared (audit Y12).
-  ## Rewritten here, once, so every backend sees an ordinary construction.
-  let t = e.declType
-  if e.assignVal == nil or e.assignVal.kind != exkStruct or t == nil or
-     t.kind != tkNamed or t.qualifier.len > 0: return
+proc constructedAs(tc: TypeChecker, v: Expr, t: Type): Expr =
+  ## `v`, a bare record literal where named record type `t` is stated, as
+  ## that type's construction, `{x: 1} P`; any other `v` unchanged. The
+  ## literal at a place that names its type is legal
+  ## (failIfAnonymousForNamed), but no backend built it: each printed an
+  ## anonymous record where a `P` was declared (audit Y12).
+  var t = t
+  # `-> P?`, `-> !P`, `-> !?P`: the value held is the P (wrapped after).
+  if t != nil and t.kind == tkApp and t.base != nil and t.base.kind == tkNamed and
+     t.base.name in ["?", "!", "!?"] and t.args.len == 1:
+    t = t.args[0]
+  if v == nil or v.kind != exkStruct or t == nil or t.kind != tkNamed or
+     t.qualifier.len > 0: return v
   let d = tc.typeDecls.getOrDefault(t.name, nil)
-  if d == nil or d.kind != tkRecord: return
-  let lit = e.assignVal
-  e.assignVal = Expr(id: newNodeId(), span: lit.span, kind: exkCall,
-                     callee: Expr(id: newNodeId(), span: t.span, kind: exkVar,
-                                  name: t.name),
-                     args: @[lit])
+  if d == nil or d.kind != tkRecord: return v
+  Expr(id: newNodeId(), span: v.span, kind: exkCall,
+       callee: Expr(id: newNodeId(), span: t.span, kind: exkVar, name: t.name),
+       args: @[v])
+
+proc constructAsStated(tc: TypeChecker, e: Expr) =
+  ## `let a: P = {x: 1}` — rewritten here, once, so every backend sees an
+  ## ordinary construction.
+  e.assignVal = tc.constructedAs(e.assignVal, e.declType)
 
 proc synthDeclAssign(tc: var TypeChecker, e: Expr) =
   ## A fresh binding. spec 4.4b: a tracked type starts at the RHS's set.
@@ -5711,6 +5754,17 @@ proc forgetGuardsUnder(tc: var TypeChecker, e: Expr, valT: Type) =
   if e.target != nil and e.target.kind == exkField and writesIntoSlabCell(e.target):
     tc.forgetFieldPaths(e.target.fieldName)
 
+proc statedTypeOf(tc: TypeChecker, target: Expr, typed: Type): Type =
+  ## The type a place was declared at, as written: a variable is bound at
+  ## its resolved type (a record's shape), and its declaration keeps the
+  ## name (`var s: Stats`). Anything else, the type it was synthesized at.
+  if target == nil or target.kind != exkVar: return typed
+  let (found, b) = tc.lookup(target.name)
+  if found and b.site != nil and b.site.kind == exkAssign and
+     b.site.declType != nil:
+    return b.site.declType
+  typed
+
 proc synthReassign(tc: var TypeChecker, e: Expr) =
   ## Assignment to an existing binding.
   tc.failIfTargetUnbound(e)
@@ -5726,6 +5780,8 @@ proc synthReassign(tc: var TypeChecker, e: Expr) =
   # After the target is typed: a write through a slab reference is known by
   # the deref stamp synthesizing it leaves (writesIntoSlabCell).
   tc.failIfTargetImmutable(e)
+  # `s = {x: 1}` into a `P` place: P's construction (Y12).
+  e.assignVal = tc.constructedAs(e.assignVal, tc.statedTypeOf(e.target, targetT))
   let valT = tc.synthAssignVal(e, targetT)
   if not tc.compatible(valT, targetT):
     fail("Type Error: cannot assign " & typeName(valT) & " to " &
@@ -5735,8 +5791,61 @@ proc synthReassign(tc: var TypeChecker, e: Expr) =
     tc.noteVarGiven(e, targetT, valT)
   tc.forgetGuardsUnder(e, valT)
 
+proc blockValueSpan(v: Expr): Span =
+  ## Where a value `if` or `match` holds an indented block as a branch or
+  ## arm value, at any depth of branch values; a zero span when none does.
+  if v == nil: return
+  case v.kind
+  of exkIf:
+    if v.elseBranch == nil: return
+    for b in [v.thenBranch, v.elseBranch]:
+      if b.kind == exkBlock: return v.span
+      let inner = blockValueSpan(b)
+      if inner.line > 0: return inner
+  of exkMatch:
+    if v.subject == nil: return    # a decision table keeps its per-row returns
+    for arm in v.arms:
+      if arm.body == nil: continue
+      # The pattern's span: the arm's own ends where the block does.
+      if arm.body.kind == exkBlock:
+        return if arm.pattern != nil: arm.pattern.span else: arm.span
+      let inner = blockValueSpan(arm.body)
+      if inner.line > 0: return inner
+  else: discard
+
+proc failIfBlockAsValue(v: Expr) =
+  ## A value `if` or `match` is written inline: `if c: a else: b`, `Pat: v`.
+  ## An indented block is the statement form, which has no value (R2/R3,
+  ## examples/39: the shape alone says which, so the source never reads two
+  ## ways; kept by the owner 2026-11-24, "less forms"). Taken as a value, a
+  ## block `if` built to a wrong value on Odin and D (audit Y19) and a block
+  ## match arm built on no backend.
+  let at = blockValueSpan(v)
+  if at.line == 0: return
+  let what = if v.kind == exkMatch: "a `match` arm" else: "an `if` branch"
+  fail("Type Error: " & what & " that is an indented block is the statement " &
+       "form and has no value. Fix: write the value inline (`if c: a else: b`, " &
+       "`Pat: value`), move the work into a fn, or declare the binding first " &
+       "and assign it in each branch", at)
+
+proc failIfValueIfLacksElse(v: Expr) =
+  ## A value `if` gives a value on every path (examples/39; ruled again
+  ## 2026-11-24); with no `else` there is none when the condition is false.
+  ## It checked clean and no backend built it.
+  if v == nil or v.kind != exkIf or v.elseBranch != nil: return
+  fail("Type Error: this `if` is used as a value but has no `else`, so " &
+       "there is no value when its condition is false. Fix: add an `else` " &
+       "branch with a value", v.span)
+
+proc failIfNotAValue(v: Expr) =
+  ## The shapes of `if`/`match` that are written where a value goes but give
+  ## none.
+  failIfValueIfLacksElse(v)
+  failIfBlockAsValue(v)
+
 proc synthAssign(tc: var TypeChecker, e: Expr): Type =
   ## An assignment is a statement: it yields unit.
+  failIfNotAValue(e.assignVal)
   if e.isDecl and e.target != nil and e.target.kind == exkVar:
     tc.synthDeclAssign(e)
   else:
@@ -5782,6 +5891,8 @@ proc checkReturnValue(tc: var TypeChecker, e: Expr) =
     return
   let what = "return value of '" & tc.currentFn & "'"
   tc.failIfBareForInvariantType(e.returnVal, tc.currentRet, what)
+  # `return {x: 1}` from a fn declaring `-> P`: P's construction (Y12).
+  e.returnVal = tc.constructedAs(e.returnVal, tc.currentRet)
   let retIface = tc.ifaceElemSlot(tc.currentRet)
   if retIface != "" and e.returnVal.kind == exkList:
     tc.checkIfaceElems(retIface, e.returnVal, what)
@@ -5832,6 +5943,7 @@ proc failValueWithoutReturnType(tc: TypeChecker, e: Expr) =
 proc synthReturn(tc: var TypeChecker, e: Expr): Type =
   ## A return checks its value against the fn's declared return type; a body
   ## that declares none takes no value at all.
+  failIfNotAValue(e.returnVal)
   if e.returnVal != nil and tc.currentRet != nil:
     tc.checkReturnValue(e)
     if isWrapper(tc.currentRet):
@@ -6171,6 +6283,33 @@ proc asQualifiedValue(tc: var TypeChecker, e: Expr, key: string): Type =
     return tc.synthesize(e)
   nil
 
+proc isActorMemberDecl(tc: TypeChecker, d: Decl, owners: seq[string]): bool =
+  ## Is `d` a member fn of one of the actors `owners` names?
+  for a in owners:
+    let ad = tc.module.findDecl(dkActor, a)
+    if ad == nil: continue
+    for h in ad.handlers:
+      if h == d: return true
+  false
+
+proc failIfMemberRef(tc: TypeChecker, e: Expr, key: string) =
+  ## `:bump` naming an actor's member fn is refused. A member runs on its
+  ## actor's `self`, so a reference to it is a BOUND method, which no backend
+  ## builds: outside the actor it checked clean and named nothing (and would
+  ## have touched the actor's state from main's thread); inside it, every
+  ## backend still emitted a bare `bump` it could not resolve (audit
+  ## c_member/b). A program is Tuck on every backend or none.
+  if e.modulePath.len != 0 or key notin tc.actorMemberOwner: return
+  let owners = tc.actorMemberOwner[key]
+  # A free fn of the same name is what a bare reference means. Actor members
+  # are collected beside top-level fns, so "top level" is asked of the decl.
+  let d = tc.topLevelFnDecl.getOrDefault(key)
+  if d != nil and not tc.isActorMemberDecl(d, owners): return
+  fail(dcTyUndeclared, "'" & key & "' is a member of actor '" & owners[0] &
+       "', and a reference to an actor's member is not supported (it would " &
+       "need the actor's state). Fix: call it inside the actor, or declare " &
+       "the fn at top level", e.span)
+
 proc synthQualified(tc: var TypeChecker, e: Expr): Type =
   ## `:name` is a FUNCTION REFERENCE (`{add: :plus}`, `waitUntil {pred:
   ## :ready}`). Resolving it to a real tkFunc keeps the signature — params and
@@ -6194,6 +6333,7 @@ proc synthQualified(tc: var TypeChecker, e: Expr): Type =
   if not tc.fnSigs.hasKey(key):
     fail(dcTyUndeclared, "'" & key & "' is not a declared function" &
          spellingHint(e.qualName), e.span)
+  tc.failIfMemberRef(e, key)
   let sig = tc.sigOf(key)
   var ps: seq[Type]
   var names: seq[string]
@@ -6581,7 +6721,15 @@ proc checkFnBody(tc: var TypeChecker, name: string, params: seq[Param],
   tc.currentRet = ret
   tc.currentFn = name
   tc.bodyBlock = body
+  # A value body's tail `{x: 1}` under `-> P` is P's construction, as a
+  # `return {x: 1}` is (Y12).
+  let tailV = implicitTailValue(body)
+  if tailV != nil and tailV.kind == exkStruct:
+    body.stmts[^1] = tc.constructedAs(tailV, ret)
   let bodyT = tc.synthesize(body)
+  # A value body's tail `match` is its return value (implicitTailValue).
+  if ret != nil and not (ret.kind == tkNamed and ret.name == "void"):
+    failIfBlockAsValue(implicitTailValue(body))
 
   if tc.tailIsImplicitReturn(body, bodyT, ret) and
      not tc.compatible(bodyT, ret):
@@ -7288,6 +7436,9 @@ type
     ## What every module exports, gathered before any module is checked, so an
     ## import can be resolved regardless of declaration order.
     byMod: Table[string, Table[string, seq[FnSig]]]
+    allByMod: Table[string, Table[string, seq[FnSig]]]
+                              ## the same, `public:` or not: what a clone of a
+                              ## module's generic may call (iface_generics.cloneReach)
     pendByMod: Table[string, Table[string, Span]]
     importsByMod: Table[string, seq[string]]
     boundsByMod: Table[string, Table[string, seq[seq[Type]]]]
@@ -7369,10 +7520,13 @@ proc collectProgramSigs(mods: seq[tuple[name, path: string, m: Module]]): Progra
       ## Does `n` leave this module: everything when there is no `public:` list,
       ## else only the listed names (and anything already qualified).
       not restricted or n in allowed or "::" in n
-    var sigs: Table[string, seq[FnSig]]
+    var sigs, all: Table[string, seq[FnSig]]
     for n, sg in tc.fnSigs:
-      if visible(n) and not tc.onlyMembersNamed(m, n): sigs[n] = sg
+      if tc.onlyMembersNamed(m, n): continue
+      all[n] = sg
+      if visible(n): sigs[n] = sg
     result.byMod[name] = sigs
+    result.allByMod[name] = all
     result.pendByMod[name] = tc.pendingFns
     result.importsByMod[name] = moduleImports(m)
     var groups: Table[string, Decl]
@@ -7460,6 +7614,14 @@ proc importScopeFor(sigs: ProgramSigs, preSigs: Table[string, seq[SigInfo]],
   for imp in sigs.importsByMod[name]:
     if sigs.byMod.hasKey(imp): result.importChecked(sigs, imp)
     else: result.importPrebuilt(preSigs, imp)
+  # What this module's clones of another module's generics call, though this
+  # module cannot name it itself: qualified only, for the clone (audit M14).
+  for key in cloneReach.getOrDefault(name):
+    let sep = key.find("::")
+    let owner = key[0 ..< sep]
+    let fname = key[sep + 2 .. ^1]
+    if sigs.allByMod.hasKey(owner) and sigs.allByMod[owner].hasKey(fname):
+      result.extern[key] = sigs.allByMod[owner][fname]
 
 type ModuleScope* = object
   ## What one module's imports put in its scope, as the checker decided it:
@@ -7985,6 +8147,7 @@ proc typecheckExpanding*(mods: var seq[tuple[name, path: string, m: Module]],
   ##
   ## `var`: expansion adds and drops declarations, and `Module` is a value —
   ## the caller must see the module lists this leaves.
+  cloneReach.clear()
   result = checkProgramOnce(mods, preSigs)
   var rounds = 0
   while true:

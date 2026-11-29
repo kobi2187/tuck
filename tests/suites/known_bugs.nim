@@ -6202,8 +6202,57 @@ fn run[T: Src]({x: T}) -> int:
   let b = {self: x} v
   return a + b
 """)
-  t.quietly: t.badCheck "A146: a clone needing a name the caller cannot reach says which", "its body calls 'secret' of module 'lib'"
-  t.bugFixed "A146: a clone needing a name the caller cannot reach says which"
+  # The end state (ledger: "a restriction, not the end state"): the clone was
+  # written in the library's scope, so it calls the library's private
+  # `secret`; it was refused, asking the library to publish it. 1002 & 0xFF.
+  t.quietly: t.hostRuns "A146: a clone calls the library's private fn", 234
+  t.bugFixed "A146: a clone calls the library's private fn"
+  t.src """
+import lib
+
+fn main() -> int:
+  return {n: 1} lib::secret
+"""
+  t.addFile("lib.tuck", """public:
+  Src run
+
+interface Src:
+  fn v({self: Self}) -> int
+fn secret({n: int}) -> int:
+  return n + 1000
+fn run[T: Src]({x: T}) -> int:
+  let a = {n: 1} secret
+  let b = {self: x} v
+  return a + b
+""")
+  t.quietly: t.badCheck "A146: ...but the caller itself still cannot name it", "secret"
+  t.bugFixed "A146: ...but the caller itself still cannot name it"
+  t.src """
+import lib
+
+object Foo:
+  satisfies Src
+  k: int
+  fn v({self: Foo}) -> int:
+    return self.k
+
+fn main() -> int:
+  let f = {k: 1} Foo
+  return {x: f} run
+"""
+  t.addFile("util.tuck", """fn plus1000({n: int}) -> int:
+  return n + 1000
+""")
+  t.addFile("lib.tuck", """import util
+interface Src:
+  fn v({self: Self}) -> int
+fn run[T: Src]({x: T}) -> int:
+  let a = {n: 1} plus1000
+  let b = {self: x} v
+  return a + b
+""")
+  t.quietly: t.hostRuns "A146: a clone calls a fn of the library's own import", 234
+  t.bugFixed "A146: a clone calls a fn of the library's own import"
 
   # A147 (audit M13): `ea::conv` on an extern with `[emit: "toUpperAscii"]`
   # went out as `ea.conv`: the Nim emitter looked the emit name up by the
@@ -8278,5 +8327,543 @@ fn main() -> int [io]:
 """
   t.quietly: t.hostRuns "A183: an operand left of a pause is read before it", 1
   t.bugFixed "A183: an operand left of a pause is read before it"
+
+  # A184 (class H). A `match` used as a value over a PAYLOAD sum built on Nim
+  # and D but not Odin: its ternary compared the union against `SessKind`, an
+  # enum only payload-free sums have. The union's variant is tested through
+  # the sum's generated `_is_` procs now.
+  t.src """
+type Sess:
+  | Idle
+  | Open({id: int})
+  | Done({code: int})
+
+fn score({s: Sess}) -> int:
+  let v = match s:
+    Idle: 1
+    Open: s.id
+    Done: s.code
+  return v
+
+fn main() -> int:
+  let a = {s: Sess.Open {id: 4}} score
+  let b = {s: Sess.Idle} score
+  return a + b
+"""
+  t.quietly: t.hostRuns "A184: a value match over a payload sum builds on Odin", 5
+  t.bugFixed "A184: a value match over a payload sum builds on Odin"
+  # A value whose own control flow writes a name — the subject reassigned in
+  # an arm of `let z = match s:` — was read whole by the SSA mirror, the write
+  # counted as a read, and the checker stopped: "the SSA mirror is malformed".
+  # Since the ruling of 2026-11-24 (A192) a value-match arm may not be a
+  # block, so this program is refused by its shape; the pin keeps that the
+  # checker says so rather than reporting a malformed SSA mirror.
+  t.src """
+type D:
+  | A({n: int})
+  | B
+
+fn main() -> int [io]:
+  var s = D.A {n: 1}
+  let z = match s:
+    A:
+      s = D.B
+      0
+    _: 1
+  return z
+"""
+  t.quietly: t.badCheck "A184: a write inside a value's own control flow is not a read", "indented block is the statement form"
+  t.bugFixed "A184: a write inside a value's own control flow is not a read"
+
+  # A185 (class G, C15): a task awaited from an actor handler did not build
+  # on Nim under stackless: "undeclared identifier: tuckSlExit". The emitted
+  # module is `codeReordering`, and `tuckSlRet` found the frame's exit proc
+  # by `mixin`, a dependency the reordering cannot see, so the stages landed
+  # above it. The stage now passes `tuckSlExit` explicitly.
+  t.src """
+actor A [queue: 4]:
+  n: int = 0
+  on go():
+    n += 1
+
+task worker({k: int}) -> {r: int} [io]:
+  A send go {}
+  return {r: 1}
+
+actor B [queue: 4]:
+  m: int = 0
+  on go():
+    let r = {k: 1} worker
+    m += r.r
+
+fn main() -> int:
+  B send go {}
+  return 0
+"""
+  t.quietly: t.hostRuns "A185: a task awaited from an actor handler builds", 0
+  t.bugFixed "A185: a task awaited from an actor handler builds"
+
+  # A186 (class G, C8/C10/C17). Each built on two backends and failed on the
+  # third. C8: `return err X` in a stackless frame on Nim wrapped the frame's
+  # finish twice. C10: a pool handle type the user WROTE (`h: ReadingsHandle`)
+  # reached Nim and Odin undeclared; only D's type mapper knew it was the
+  # runtime's PoolHandle. C17: an actor with fields and no handlers had no
+  # singleton on Nim, so reading `Grow.items` did not build.
+  t.src """
+import console
+
+type Boom:
+  | Bad
+
+fn say({text: str}) [io]:
+  {text: text} console::printLine
+
+fn mayFail({n: int}) -> !{v: int} [io, error: Boom]:
+  {text: "mayFail"} say
+  if n > 1:
+    return err Boom.Bad
+  return {v: n}
+
+task t1({k: int}) -> {r: int} [io]:
+  let r = {n: k} mayFail
+  if not r.ok:
+    return {r: 99}
+  return {r: r.value.v}
+
+fn main() -> int [io]:
+  let r = {k: 1} t1
+  return r.r
+"""
+  t.quietly: t.hostRuns "A186: return err X from a stackless frame", 1, "mayFail"
+  t.bugFixed "A186: return err X from a stackless frame"
+  t.src """
+type Reading:
+  value: int
+
+pool Readings = Reading [count: 2]
+
+type Holder = {h: ReadingsHandle}
+
+fn rel({h: ReadingsHandle}):
+  Readings.release {h: h}
+
+fn main() -> int:
+  let h = Readings.acquire
+  if not h.ok:
+    return 100
+  {h: h.value} rel
+  return 0
+"""
+  t.quietly: t.hostRuns "A186: a written pool handle type is the runtime's", 0
+  t.bugFixed "A186: a written pool handle type is the runtime's"
+  t.src """
+actor Grow [queue: 8]:
+  name: str = "hello"
+  items: Seq[int] = [1, 2, 3]
+
+fn main() -> int:
+  let a = Grow.name
+  let c = Grow.items
+  return a.len + c.len
+"""
+  t.quietly: t.hostRuns "A186: an actor with fields and no handlers", 8
+  t.bugFixed "A186: an actor with fields and no handlers"
+
+  # A187 (class G, c_member/b): `:bump` naming an actor's member fn checked
+  # clean and built on no backend, inside the actor or out (a member needs
+  # its actor's state: a reference to it is a bound method). Refused; a free
+  # fn of the same name is still what a bare reference means.
+  t.src """
+fnsig Op = {} -> int
+type Box = {op: Op}
+
+actor A [queue: 8]:
+  n: int = 0
+  fn bump() -> int:
+    n += 1
+    return n
+  on go():
+    n += 1
+
+fn main() -> int:
+  A send go {}
+  let c = {op: :bump} Box
+  return {} c.op
+"""
+  t.quietly: t.badCheck "A187: a reference to an actor's member is refused", "member of actor 'A'"
+  t.bugFixed "A187: a reference to an actor's member is refused"
+  t.src """
+fnsig Op = {} -> int
+type Box = {op: Op}
+
+actor A [queue: 8]:
+  n: int = 0
+  fn bump() -> int:
+    n += 1
+    return n
+  on go():
+    n += 1
+
+fn bump() -> int:
+  return 7
+
+fn main() -> int:
+  let c = {op: :bump} Box
+  return {} c.op
+"""
+  t.okCheck "A187: ...but a free fn of the same name is referenced"
+
+  # A188 (class G, C9). Under stackless, a frame local stated as an interface
+  # (`let o: Runner = o0`) became a frame field of the VALUE's type (R1), and
+  # wrapping into the interface no longer fit (no backend built it). And a
+  # call through an interface whose member waits (`o.run`, [io]) ran on the
+  # frame's own stack and the runtime stopped: no call edge reaches a
+  # satisfier, so none was a frame. A stated type now wins for the field,
+  # and such a dispatch runs on a helper stack.
+  t.src """
+import console
+
+interface Runner:
+  fn run({self: Self}) -> int
+
+object R1:
+  satisfies Runner
+  k: int
+  fn run({self: R1}) -> int:
+    return self.k
+
+fn say({text: str}) [io]:
+  {text: text} console::printLine
+
+task t1({k: int}) -> {r: int} [io]:
+  let o0 = {k: 4} R1
+  let o: Runner = o0
+  {text: "mid"} say
+  let c = o.run
+  return {r: c}
+
+fn main() -> int [io]:
+  let r = {k: 1} t1
+  return r.r
+"""
+  t.quietly: t.hostRuns "A188: a frame local stated as an interface", 4, "mid"
+  t.bugFixed "A188: a frame local stated as an interface"
+  t.src """
+import console
+import time
+
+fn say({text: str}) [io]:
+  {text: text} console::printLine
+
+fn pausing({tag: str}) -> int [io]:
+  {text: "pausing " + tag} say
+  {ms: 3} time::sleepMs
+  return 1
+
+fnsig Op = {tag: str} -> int [io]
+type Box = {op: Op}
+
+interface Runner:
+  fn run({self: Self}) -> int [io]
+
+object R1:
+  satisfies Runner
+  k: int
+  fn run({self: R1}) -> int [io]:
+    let x = {tag: "iface"} pausing
+    return x + self.k
+
+fn generic[T]({x: T}) -> int [io]:
+  let y = {tag: "generic"} pausing
+  return y
+
+task t1({k: int}) -> {r: int} [io]:
+  let b = {op: :pausing} Box
+  let a = {tag: "fnsig"} b.op
+  let o0 = {k: 1} R1
+  let o: Runner = o0
+  let c = o.run
+  let g = {x: 5} generic
+  {text: "done"} say
+  return {r: a + c + g}
+
+fn main() -> int [io]:
+  let r = {k: 1} t1
+  return r.r
+"""
+  t.quietly: t.hostRuns "A188: an interface call that waits, in a task", 4, "pausing iface\\s+pausing generic\\s+done"
+  t.bugFixed "A188: an interface call that waits, in a task"
+
+  # A189 (class G, C14): under stackful, main awaiting a task that awaits a
+  # child which SLEEPS hung on every backend. The parent's await yields in a
+  # loop, so something was always ready, and main's await loop polled the
+  # reactor only when nothing was: the child's timer never fired. The
+  # reactor is polled on every step now. (Stackless parks the frame, and
+  # was right.)
+  t.src """
+import time
+
+task child({n: u32}) -> {r: int} [io]:
+  {ms: n} time::sleepMs
+  return {r: 1}
+
+task parent({k: int}) -> {r: int} [io]:
+  let a = {n: 5} child
+  return {r: a.r + 2}
+
+fn main() -> int [io]:
+  let p = {k: 0} parent
+  return p.r
+"""
+  t.quietly: t.hostRuns "A189: an await of a task awaiting a sleeping child", 3
+  t.bugFixed "A189: an await of a task awaiting a sleeping child"
+
+  # A190 (class I). An error inside an imported module named the ENTRY file
+  # at the module's line (E18/M11): the whole-program name and registry
+  # checks reported against the entry; each module's check now names its
+  # own file. TK-TY41 dropped the sign (`-200` read "200"), a value `if` or
+  # `match` with a returning branch said "int vs unit", and TK-EF02 fired for
+  # a bare unused `[io]` only (Y19, EF02). A block-bodied `if` taken as a
+  # value — the statement form by R2 — checked and built to a wrong value on
+  # Odin and D; it is refused, saying so.
+  t.src """
+import drv
+
+fn main() -> int:
+  return 0
+"""
+  t.addFile "drv.tuck", """
+fn my_val() -> int:
+  return 1
+
+fn myVal() -> int:
+  return 2
+"""
+  t.quietly: t.badCheck "A190: an error in an import names the import's file", "drv\\.tuck:4:1.*TK-TY50"
+  t.bugFixed "A190: an error in an import names the import's file"
+  t.src """
+fn main() -> int:
+  let a: i8 = -200
+  return 0
+"""
+  t.quietly: t.badCheck "A190: TK-TY41 keeps the sign", "-200 does not fit i8"
+  t.bugFixed "A190: TK-TY41 keeps the sign"
+  t.src """
+fn f({c: bool}) -> int:
+  let x = if c: 5 else: return 0
+  return x
+
+fn main() -> int:
+  return {c: true} f
+"""
+  t.quietly: t.badCheck "A190: a returning branch in a value if says so", "else branch produces no value"
+  t.bugFixed "A190: a returning branch in a value if says so"
+  t.src """
+fn main() -> int:
+  let k = 3
+  let v = if k > 5:
+    1
+  else:
+    2
+  return v
+"""
+  t.quietly: t.badCheck "A190: a block-bodied if is not a value", "statement form and has no value"
+  t.bugFixed "A190: a block-bodied if is not a value"
+  t.src """
+fn main() -> int:
+  let k = 3
+  let v = if k > 5: 1 else: 2
+  var w = 0
+  if k > 5:
+    w = 1
+  else:
+    w = 2
+  return v + w
+"""
+  t.quietly: t.runs "A190: ...the value if and the statement if still work", 4
+  t.bugFixed "A190: ...the value if and the statement if still work"
+
+  # A191 (found with M14): a library declaring an interface-bounded generic
+  # whose body calls a requirement in payload form (`{self: x} v`) did not
+  # check at all when nothing in the program satisfied the interface yet:
+  # the call fell to the flat signature table, which held a `v` only while
+  # some satisfier existed. It is typed from the contract now.
+  t.src """
+import lib
+
+fn main() -> int:
+  return 0
+"""
+  t.addFile("lib.tuck", """interface Src:
+  fn v({self: Self}) -> int
+fn run[T: Src]({x: T}) -> int:
+  let b = {self: x} v
+  return b + 1
+""")
+  t.quietly: t.okCheck "A191: an uninstantiated generic's requirement call checks"
+  t.bugFixed "A191: an uninstantiated generic's requirement call checks"
+
+  # A192 (kept by the owner 2026-11-24: "less forms"): a value `match` is
+  # written with inline arms, like a value `if` (R2/R3, examples/39: an
+  # indented block is the statement form). An arm that was a block checked
+  # clean and built on no backend; it is refused, nested or as a body's tail
+  # match too. The statement match with block arms, and the inline value
+  # match, are unchanged.
+  t.src """
+fn main() -> int:
+  let n = 3
+  let x = match n:
+    1: 10
+    _:
+      let d = n * 2
+      d + 1
+  return x
+"""
+  t.quietly: t.badCheck "A192: a value match arm that is a block is refused", ":5:5.*match` arm that is an indented block"
+  t.bugFixed "A192: a value match arm that is a block is refused"
+  t.src """
+fn pick({n: int}) -> int:
+  match n:
+    1: 10
+    _:
+      let d = n * 2
+      d + 1
+
+fn main() -> int:
+  return {n: 3} pick
+"""
+  t.quietly: t.badCheck "A192: ...as a body's tail match too", "indented block is the statement form"
+  t.bugFixed "A192: ...as a body's tail match too"
+  t.src """
+fn main() -> int:
+  let n = 1
+  let x = match n:
+    1: match n:
+      0: 1
+      _:
+        let z = n * 3
+        z
+    _: 7
+  return x
+"""
+  t.quietly: t.badCheck "A192: ...and nested in an arm's value", "indented block is the statement form"
+  t.bugFixed "A192: ...and nested in an arm's value"
+  t.src """
+fn pick({n: int}) -> int:
+  match n:
+    1: 10
+    _: n * 2 + 1
+
+fn main() -> int:
+  let n = 3
+  var x = 0
+  match n:
+    1: x = 10
+    _:
+      let d = n * 2
+      x = d + 1
+  let y = match n:
+    1: 1
+    _: 2
+  return x + y + ({n: 3} pick)
+"""
+  t.quietly: t.hostRuns "A192: ...the statement match and inline value matches still run", 16
+  t.bugFixed "A192: ...the statement match and inline value matches still run"
+
+  # A193: an `if` used as a value with no `else`, one-line or block, checked
+  # clean and built on no backend; it has no value when the condition is
+  # false (examples/39 said so; nothing enforced it). The statement `if`
+  # without `else` is unchanged.
+  t.src """
+fn main() -> int:
+  let k = 3
+  let v = if k > 5: 1
+  return v
+"""
+  t.quietly: t.badCheck "A193: a value if with no else is refused", "has no `else`"
+  t.bugFixed "A193: a value if with no else is refused"
+  t.src """
+fn main() -> int:
+  let k = 3
+  let v = if k > 5:
+    let a = 1
+    a
+  return v
+"""
+  t.quietly: t.badCheck "A193: ...block-bodied too", "has no `else`"
+  t.bugFixed "A193: ...block-bodied too"
+  t.src """
+fn main() -> int:
+  let k = 3
+  var w = 1
+  if k > 5:
+    w = 2
+  if k < 5: w = w + 10
+  return w
+"""
+  t.quietly: t.runs "A193: ...the statement if without else still runs", 11
+  t.bugFixed "A193: ...the statement if without else still runs"
+
+  # A194 (found re-validating #197): a bare record literal where a named
+  # record type is stated built on no backend outside a `let x: P = {...}`
+  # (the Y12 fix, A174, covered declarations only). Returned (`return {...}`
+  # or a body's tail) from `-> P`, `-> P?`; assigned to a `var s: P` or to a
+  # field of type P; and from an imported module. Each printed an anonymous
+  # record where a P was declared. The checker makes it P's construction
+  # (constructedAs), at every place that states the type.
+  t.src """
+type Stats = {size: int, count: int}
+
+fn tail() -> Stats:
+  {size: 5, count: 6}
+
+fn opt({k: int}) -> Stats?:
+  if k > 0:
+    return {size: k, count: 1}
+  return none
+
+fn main() -> int:
+  var s: Stats = {size: 1, count: 1}
+  s = {size: 10, count: 20}
+  let t = {} tail
+  let o = {k: 2} opt
+  var extra = 0
+  if o.ok:
+    extra = o.value.size
+  return s.size + t.size + extra
+"""
+  t.quietly: t.hostRuns "A194: a bare record returned or assigned as a named record builds", 17
+  t.bugFixed "A194: a bare record returned or assigned as a named record builds"
+  t.src """
+type Inner = {a: int}
+type Outer = {inner: Inner, n: int}
+
+fn main() -> int:
+  var o: Outer = {inner: {a: 1}, n: 2}
+  o.inner = {a: 40}
+  var p = {} mk
+  p = {inner: {a: 3}, n: 4}
+  return o.inner.a + p.n
+
+fn mk() -> Outer:
+  return {inner: {a: 0}, n: 0}
+"""
+  t.quietly: t.hostRuns "A194: ...into a field, and nested", 44
+  t.bugFixed "A194: ...into a field, and nested"
+  t.src """
+import lib197
+
+fn main() -> int:
+  let s = {} lib197::mk
+  return s.size
+"""
+  t.addFile "lib197.tuck", """
+type Stats = {size: int, count: int}
+
+fn mk() -> Stats:
+  return {size: 1, count: 2}
+"""
+  t.quietly: t.hostRuns "A194: ...returned from an imported module", 1
+  t.bugFixed "A194: ...returned from an imported module"
 
   t.finish()

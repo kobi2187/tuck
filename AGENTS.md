@@ -48,6 +48,13 @@ rules; this file is about HOW to fix things.
 - A program is Tuck on every backend or on none: something that builds on Odin
   and D but not on Nim (or any other split) is refused by the checker, not
   left to a host compiler.
+- A value `if`/`match` gives a value on every branch. A branch that leaves the
+  fn (`let x = if c: 5 else: return 0`) is refused, not an early exit
+  (owner, 2026-11-24).
+- A value `if` or `match` is written inline (`if c: a else: b`, `Pat: v`);
+  an indented block is the statement form and has no value, for `match` arms
+  as for `if` branches (R2/R3, examples/39). Fewer forms, a simple language
+  (owner, 2026-11-24, after trying block values). A value `if` needs `else`.
 
 ## 4. Organise the work
 
