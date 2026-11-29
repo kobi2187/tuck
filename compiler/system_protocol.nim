@@ -45,6 +45,9 @@ type
     depth: int
     modByPath: Table[string, Module]
     exits: States            ## the states at every `return` of the root body
+    results: Table[string, (States, States)]
+      ## `let r = dev.op` for an op with `ok`/`err` edges: the states only
+      ## its success leads to, and those only its failure does
 
 proc protoOf(md: SysModel, inst: SysInstance): Proto =
   result = Proto(inst: inst.name, dev: md.deviceOf(inst.device))
@@ -66,6 +69,14 @@ proc sourcesOf(p: Proto, label: string): seq[string] =
 proc targetsOf(p: Proto, label: string): States =
   for t in p.dev.protocol:
     if t.label == label: result.incl t.to
+
+proc outcomeStep(p: Proto, s: States, label, outcome: string): States =
+  ## The states `label` leads to from `s` on that result (or on either).
+  for t in p.dev.protocol:
+    if t.label == label and t.frm in s and t.outcome in ["", outcome]: result.incl t.to
+
+proc hasOutcomes(p: Proto, label: string): bool =
+  p.dev.protocol.anyIt(it.label == label and it.outcome != "")
 
 proc flow(f: var Flow, e: Expr, s: States): States
 
@@ -119,6 +130,41 @@ proc flowLoop(f: var Flow, entry: States, cond, body: Expr): States =
     if joined == result: break
     result = joined
 
+proc protoLabel(f: var Flow, n: Expr): string =
+  ## The protocol operation of this instance that `n` calls, or "".
+  if n == nil or n.kind notin {exkCall, exkVar} or currentFile notin f.modByPath: return ""
+  let callee = f.res.resolvedCallee(f.modByPath[currentFile], n)
+  if callee == nil or f.md.owner.getOrDefault(key(callee)) != f.p.inst: return ""
+  let label = writtenName(callee)
+  if label in f.p.labels: label else: ""
+
+proc assignFlow(f: var Flow, e: Expr, s: States): States =
+  ## `let r = dev.op`: as any call, and for an op whose edges depend on its
+  ## result, what each result leads to, for a later guard on `r`.
+  result = f.flowChildren(e, s)
+  if not e.isDecl or e.target == nil or e.target.kind != exkVar: return
+  let label = f.protoLabel(e.assignVal)
+  if label == "" or not f.p.hasOutcomes(label): return
+  let ok = f.p.outcomeStep(s, label, "ok")
+  let err = f.p.outcomeStep(s, label, "err")
+  f.results[e.target.name] = (ok - err, err - ok)
+
+proc guardSplit(f: Flow, cond: Expr, c: States): (States, States) =
+  ## `if r.ok:` / `if not r.ok:` on a recorded result: the branch where it
+  ## succeeded drops the states only failure leads to, and the other way.
+  var g = cond
+  var negated = false
+  if g != nil and g.kind == exkUnary and g.unaryOp == uoNot:
+    g = g.operand
+    negated = true
+  if g == nil or g.kind != exkField or g.fieldName != "ok" or g.receiver == nil or
+     g.receiver.kind != exkVar or g.receiver.name notin f.results:
+    return (c, c)
+  let (okOnly, errOnly) = f.results[g.receiver.name]
+  let whenOk = c - errOnly
+  let whenErr = c - okOnly
+  if negated: (whenErr, whenOk) else: (whenOk, whenErr)
+
 proc flow(f: var Flow, e: Expr, s: States): States =
   if e == nil or s.len == 0: return s
   case e.kind
@@ -127,7 +173,9 @@ proc flow(f: var Flow, e: Expr, s: States): States =
     for st in e.stmts: result = f.flow(st, result)
   of exkIf:
     let c = f.flow(e.cond, s)
-    result = f.flow(e.thenBranch, c) + (if e.elseBranch != nil: f.flow(e.elseBranch, c) else: c)
+    let (onThen, onElse) = f.guardSplit(e.cond, c)
+    result = f.flow(e.thenBranch, onThen) +
+             (if e.elseBranch != nil: f.flow(e.elseBranch, onElse) else: onElse)
   of exkMatch:
     let c = f.flow(e.subject, s)
     for arm in e.arms: result = result + f.flow(arm.body, c)
@@ -142,6 +190,8 @@ proc flow(f: var Flow, e: Expr, s: States): States =
   of exkCall, exkVar:
     result = f.flowChildren(e, s)
     result = f.callIn(e, result, currentFile)
+  of exkAssign:
+    result = f.assignFlow(e, s)
   else:
     result = f.flowChildren(e, s)
 
@@ -152,6 +202,7 @@ proc bodyFlow(f: var Flow, d: Decl, start: States): States =
   let saved = currentFile
   currentFile = path
   f.exits = initHashSet[string]()
+  f.results.clear
   var s = start
   for body in d.ownExprs:
     if body != nil: s = f.flow(body, s)

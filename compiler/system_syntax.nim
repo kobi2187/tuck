@@ -66,9 +66,16 @@ proc protocolLine(dev: var DeviceDef, t: string, ln: int) =
   let colon = t.find(':')
   let ends = (if colon >= 0: t[0 ..< colon] else: "").split("->")
   if colon < 0 or ends.len != 2: bad(ln, "a protocol line is `From -> To: operation`")
-  for label in splitList(t[colon + 1 .. ^1]):   # `Ready -> Ready: read, write`
+  for item in splitList(t[colon + 1 .. ^1]):   # `Ready -> Ready: read, write`
+    # `Off -> Ready: start ok` / `Off -> Off: start err`: the edge a fallible
+    # operation takes on that result, as a guard on it (`if r.ok:`) tells.
+    let words = item.splitWhitespace
+    if words.len > 2 or (words.len == 2 and words[1] notin ["ok", "err"]):
+      bad(ln, "a protocol label is `operation`, `operation ok` or `operation err`: " & item)
     dev.protocol.add SysTransition(frm: ends[0].strip, to: ends[1].strip,
-                                   label: label, line: ln)
+                                   label: words[0],
+                                   outcome: (if words.len == 2: words[1] else: ""),
+                                   line: ln)
 
 proc deviceLine(dev: var DeviceDef, t: string, ln: int) =
   if t.startsWith("raises "): dev.raises.add splitList(t.after("raises "))

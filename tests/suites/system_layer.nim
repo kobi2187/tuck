@@ -385,6 +385,28 @@ proc run*(t: var T) =
   t.says "a set/reset value the check cannot compute", "system",
          @["[TK-SY17] led writes GPIOA_BSRR with a value the check cannot compute"]
 
+  # --- an operation whose result decides the next state ------------------
+  let fallible = Prog.replace("    Off -> On: setupSensor\n",
+      "    Off -> On: setupSensor ok\n    Off -> Off: setupSensor err\n").replace(
+      "fn setupSensor() [fulfils: Sensor]:\n  return\n",
+      "fn setupSensor() -> !int [io, fulfils: Sensor]:\n  return 1\n").replace(
+      "fn main() -> int [fulfils: board]:\n  setupSensor\n  return 0\n",
+      "fn main() -> int [io, fulfils: board]:\n  let up = setupSensor\n  if not up.ok:\n" &
+      "    return 1\n  let first = readSensor\n  return 0\n").replace(
+      "  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n  board -> sensor: readSensor\n")
+  t.src fallible
+  t.says "past `if not up.ok: return`, only the ok edge was taken", "system",
+         @["The code matches the declaration."]
+  let onFailure = fallible.replace("  if not up.ok:\n    return 1\n",
+                                   "  if not up.ok:\n    let x = readSensor\n    return 1\n")
+  t.src onFailure
+  t.says "where the setup failed, the device is still Off", "system",
+         @["t.tuck:" & $lineOf(onFailure, "    let x = readSensor") &
+           ": [TK-SY15] sensor.readSensor is out of order: Sensor's protocol allows it " &
+           "from On, and here sensor can only be Off"]
+  t.src fallible.replace("    Off -> Off: setupSensor err", "    Off -> Off: setupSensor maybe")
+  t.badCheck "an outcome is ok or err", "a protocol label is `operation`, `operation ok` or `operation err`"
+
   # --- pending edges (TK-SY19) and the connection manifest ---------------
   t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n  work -> tick: onTick [pending]\n")
   t.says "a [pending] edge is planned: listed, not reported as stale", "system",

@@ -471,6 +471,9 @@ Every check below runs in `tuck check` and is pinned in
 | protocol order: typestate over each device's `protocol:` at every caller | `compiler/system_protocol.nim` | TK-SY15 |
 | leases: `B.lend` an affine `Lease`, `lease.address`, `lease.release` | `compiler/system_lease.nim`, every program, errors | TK-SY16 |
 | pins: GPIO accesses decoded to pins, held to `pins:` | `compiler/system_pins.nim` | TK-SY17 |
+| protocol edges that depend on a result: `Off -> Ready: start ok`, `Off -> Off: start err`; a guard on the result (`if r.ok:`, `if not r.ok: return`) picks the edge | `compiler/system_syntax.nim`, `compiler/system_protocol.nim` | TK-SY15 |
+| `a -> b: op [pending]`: planned, not stale; reported once the code makes it | `compiler/system_check.nim` | TK-SY19 |
+| the connection manifest: `tuck system FILE --manifest / --write:PATH / --check:PATH` (the wiring as built, a reviewed diff); the three programs carry theirs | `compiler/system_manifest.nim` | exit 1 on a change |
 | `tuck system FILE [--mermaid]` | `tuck.nim` | |
 
 Chosen where §10 left a question open (the owner's to confirm or change):
@@ -483,10 +486,14 @@ Chosen where §10 left a question open (the owner's to confirm or change):
 4. No state in signatures yet: the protocol is checked by following calls
    into helpers instead, and a lease's state is tracked per variable.
 
+5. An outcome-dependent edge is written `operation ok` / `operation err`
+   (provisional syntax), and only a guard on the bound result (`let r =
+   dev.op` then `r.ok`) picks one; an unguarded result keeps both possible.
+
 Not built: projection of one global protocol onto several parts (§5; today
-each device's own protocol is checked at its callers); `pending` and
-`[allow: "reason"]`; the connection manifest; measured evidence from Renode
-for bounds; an operation whose result decides the next protocol state (a
-fallible operation's transition applies on its error path too); a pin's own
-configure-before-use order.
+each device's own protocol is checked at its callers); `[allow: "reason"]`
+(where it attaches is not settled: an undeclared connection kept on purpose
+is, today, simply declared); measured evidence from Renode for bounds; a
+protocol per VALUE (many connections or handles, each in its own state,
+which network protocols need); a pin's own configure-before-use order.
 

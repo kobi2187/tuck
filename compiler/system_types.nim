@@ -15,6 +15,7 @@ type
     ## is one of the device's operations (`serves`, `setup`) or one of the
     ## events it raises.
     frm*, to*, label*: string
+    outcome*: string      ## "ok" / "err": the edge a fallible operation takes on that result; "" either
     line*: int
 
   SysPin* = object
