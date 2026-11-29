@@ -12,17 +12,19 @@ system Recorder:
     line: TIM2 [priority: 2]
   codec: Vs1063
     hw: SPI1_
+    pins: PA4 [out], PB0 [out], PB1 [in]   # XCS, XDCS, DREQ
   card: SdCard
     hw: SPI2_
+    pins: PB12 [out]                       # card CS
   knob: Encoder
     hw: TIM4_
   app: RecorderApp
   board: Board
     phase: boot
 
-  # Write-1-to-clear and set/reset registers: each part touches only its own
-  # bits, so sharing the register is safe. Ownership is really per pin.
-  shared: EXTI_PR, GPIOA_BSRR, GPIOB_BSRR, GPIOB_IDR
+  # EXTI_PR is write-1-to-clear: each part clears only its own line. The
+  # GPIO ports are owned per pin (pins:), checked at every access.
+  shared: EXTI_PR
 
   buttons -> app: RecorderEvents.Pressed
   tick -> app: RecorderEvents.Tick

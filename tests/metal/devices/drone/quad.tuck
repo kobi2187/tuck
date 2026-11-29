@@ -21,6 +21,7 @@ system Quad:
     line: USART2 [priority: 2, queue: 64]
   imu: Icm42688
     hw: SPI1_
+    pins: PA4 [out]                     # chip select
     line: EXTI4 [priority: 1]
   clock: MicrosClock
     hw: TIM2_
@@ -30,7 +31,7 @@ system Quad:
   board: Board
     phase: boot
 
-  shared: EXTI_PR, GPIOA_BSRR
+  shared: EXTI_PR
 
   radio -> flight: FcEvents.Byte
   radio -> clock: micros                # each byte stamped with its arrival time

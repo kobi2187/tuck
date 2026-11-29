@@ -173,6 +173,74 @@ fn main() -> int:
   return t + h - 1
 """
 
+const Pins = """
+registry Ev:
+  | Ping()  [signal]
+
+register GPIOA_BSRR at 0x40010810:
+  BSRR: bits 0..31 [write]
+
+register GPIOA_IDR at 0x40010808:
+  IDR3: bit 3 [read]
+
+register GPIOA_CRL at 0x40010800:
+  PIN4: bits 16..19 [read, write]
+
+const ledOn: u32 = 16
+
+device Tick:
+  raises Ev.Ping
+
+device Led:
+  serves blink
+
+device Button:
+  serves pressed
+
+device Work:
+
+device Board:
+
+system S:
+  tick: Tick
+    line: EXTI0 [priority: 2]
+  led: Led
+    pins: PA4 [out]
+  button: Button
+    pins: PA3 [in]
+  work: Work
+  board: Board
+    phase: boot
+
+  tick -> work: Ev.Ping
+  work -> led: blink
+  work -> button: pressed
+
+fn onTick() [irq, irq_safe, no_alloc, fulfils: tick]:
+  Ev.raise Ping
+
+bind EXTI0 -> onTick [priority: 2]
+
+fn blink() [fulfils: led]:
+  GPIOA_BSRR.BSRR = ledOn
+  GPIOA_BSRR.BSRR = 1048576
+
+fn pressed() -> bool [fulfils: button]:
+  return GPIOA_IDR.IDR3
+
+actor Worker [queue: 4, fulfils: work]:
+  n: int = 0
+  on Ev.Ping():
+    blink
+    if pressed:
+      n += 1
+
+fn main() -> int [fulfils: board]:
+  GPIOA_CRL.PIN4 = 3
+  GPIOA_BSRR.BSRR = 1
+  return 0
+"""
+
 proc run*(t: var T) =
   # --- the three device programs match their declarations -----------------
   for (dir, prog) in [("drone", "drone.tuck"), ("irrigation", "irrigation.tuck"),
@@ -297,6 +365,25 @@ proc run*(t: var T) =
   t.badCheck "a loop that breaks out with the lease live", "TK-SY16.*can reach the end of main"
   t.src Lending.replace("fn complete(l: Lease):\n  l.release", "fn complete(l: Lease):\n  let a = l.address")
   t.badCheck "a lease parameter is the callee's to release", "TK-SY16.*`l` can reach the end of complete"
+
+  # --- pins (TK-SY17): a GPIO port is owned per pin ----------------------
+  t.src Pins
+  t.says "each part touches only its own pins (boot configures any)", "system",
+         @["The code matches the declaration."]
+  t.src Pins.replace("  GPIOA_BSRR.BSRR = ledOn\n", "  GPIOA_BSRR.BSRR = ledOn + 1\n")
+  t.says "a set/reset bit for a pin no instance owns", "system",
+         @["[TK-SY17] led drives PA0 (GPIOA_BSRR), which no instance owns: claim it with `pins:` in led"]
+  t.src Pins.replace("  return GPIOA_IDR.IDR3", "  GPIOA_BSRR.BSRR = 1048576\n  return GPIOA_IDR.IDR3")
+  t.says "a pin another part owns", "system",
+         @["[TK-SY17] button drives PA4 (GPIOA_BSRR), which led owns (pins:)"]
+  t.src Pins.replace("    pins: PA3 [in]", "    pins: PA4 [in]")
+  t.says "reading a pin another part owns, and a pin claimed twice", "system",
+         @["[TK-SY17] button reads PA3 (GPIOA_IDR), which no instance owns",
+           "[TK-SY17] PA4 is claimed by both led and button"]
+  t.src Pins.replace("fn blink() [fulfils: led]:\n  GPIOA_BSRR.BSRR = ledOn",
+                     "fn blink() [fulfils: led]:\n  var v: u32 = 16\n  GPIOA_BSRR.BSRR = v")
+  t.says "a set/reset value the check cannot compute", "system",
+         @["[TK-SY17] led writes GPIOA_BSRR with a value the check cannot compute"]
 
   # --- strictness is opt-in (ruled 2026-11-29) -----------------------------
   t.src Prog.replace("    n += readSensor", "    n += 1")
