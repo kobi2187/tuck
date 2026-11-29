@@ -23,7 +23,7 @@ registry FcEvents:
 fn onUsart2() [irq, irq_safe, no_alloc]:
   ## Reading DR clears RXNE (and, after the SR read, an overrun).
   let b = USART2_DR.DR
-  let t = TIM2_CNT.CNT ^int
+  let t = micros                    # the clock's time, asked of the clock
   FcEvents.raise Byte {data: b ~u8, at: t}
 
 fn onImuReady() [irq, irq_safe, no_alloc]:

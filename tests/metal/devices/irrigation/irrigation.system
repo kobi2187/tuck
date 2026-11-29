@@ -1,0 +1,55 @@
+# The irrigation controller, declared (PROTOTYPE format; see
+# docs/design/SYSTEM-DECLARATIONS.md). `tuck system irrigation.tuck
+# --decl:irrigation.system` says where the code and this disagree.
+
+device Ds3231:
+  raises ClockEvents.Minute
+  serves acknowledgeAlarm, readClock
+  setup setupI2c, armMinuteAlarm, setupAlarmLine
+  bounds: onRtcAlarm <= 2 us [assumed], acknowledgeAlarm <= 400 us [assumed], readClock <= 900 us [assumed]
+
+device PulseCounter:
+  serves flowCount
+  setup setupFlowCounter
+  bounds: flowCount <= 1 us [assumed]
+
+device FlowMeter: + PulseCounter
+  facts: 450 pulses per litre
+
+device ServoValve:
+  serves servoUs
+  setup setupServoPwm
+  bounds: servoUs <= 1 us [assumed]
+
+device Controller:
+  bounds: Minute <= 200 us [assumed]
+
+device Board:
+  setup setupClocksAndPins
+
+system Irrigation:
+  rtc: Ds3231
+    members: ds3231, irrigation.onRtcAlarm, bluepill.setupI2c, bluepill.setupAlarmLine
+    hw: I2C1_
+    line: EXTI0 [priority: 3]
+  flow: FlowMeter
+    members: bluepill.flowCount, bluepill.setupFlowCounter
+    hw: TIM2_
+  valve: ServoValve
+    members: bluepill.servoUs, bluepill.setupServoPwm
+    hw: TIM3_
+  garden: Controller
+    members: actor Garden
+  board: Board
+    members: bluepill.setupClocksAndPins, irrigation.main
+    phase: boot
+
+  shared: EXTI_PR
+
+  rtc -> garden: ClockEvents.Minute
+  garden -> rtc: acknowledgeAlarm, readClock
+  garden -> flow: flowCount
+  garden -> valve: servoUs
+
+  never garden -> board
+  chain rtc -> garden -> valve within 5000 us

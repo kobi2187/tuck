@@ -59,7 +59,7 @@ A `device` says what a part needs from the board, what it tells the system,
 what may be asked of it, in what order, and how long its steps take at most.
 It says nothing about its code.
 
-```tuck
+```text
 device Ds3231:
   needs bus: I2c [address: 0x68]
   needs alarm: Line [edge: falling]
@@ -77,7 +77,7 @@ device Ds3231:
 
 Reuse with `+`, the same set-union composition as records and objects:
 
-```tuck
+```text
 device PulseCounter:
   needs timer: Timer [mode: external_clock]
   serves count
@@ -90,7 +90,7 @@ device FlowMeter: + PulseCounter
 
 ### `system`: the instances, the wiring, the global protocol, the budgets
 
-```tuck
+```text
 system Irrigation:
   rtc:    Ds3231 on bus I2C1, alarm EXTI0 [priority: 3]
   flow:   FlowMeter on timer TIM2
@@ -111,7 +111,7 @@ system Irrigation:
 
 ### The code side: `fulfils`, as explicit as `satisfies`
 
-```tuck
+```text
 # ds3231.tuck, the driver
 fulfils Ds3231
 
@@ -184,7 +184,7 @@ What stays outside the effect model, each on machinery Tuck already has:
 This is where the affine types from the earlier notes land, and it is the one
 place the system layer reaches into function signatures:
 
-```tuck
+```text
 system Quad:
   motors: DshotOut
   motors owns Tim4Burst, lends to DMA1.S6 until DMA1.S6.Done
@@ -231,7 +231,7 @@ The declaration is the `system Irrigation` above, with `ServoValve` and
 
 ### 6.2 MP3 voice recorder (`tests/metal/devices/recorder/`)
 
-```tuck
+```text
 system Recorder:
   buttons: ButtonPad on lines EXTI0, EXTI1, EXTI2 [priority: 3, queue: 4]
   tick:    Ticker on timer TIM2 [1 kHz, priority: 2]
@@ -265,7 +265,7 @@ system Recorder:
 
 ### 6.3 Radio-controlled quad (`tests/metal/devices/drone/`)
 
-```tuck
+```text
 system Quad:
   radio:  CrsfReceiver on uart USART2 [priority: 2, queue: 64]
   imu:    Icm42688 on spi SPI1, ready EXTI4 [priority: 1]
@@ -372,6 +372,45 @@ The same checked model, rendered:
 
 Because every view is a filter over one model that is checked against the
 code, no two views can disagree, and none can disagree with the binary.
+
+## 9a. The prototype (2026-11-29): what fitting it to real code taught
+
+`tuck system FILE --decl:X.system` (`compiler/system_decl.nim`,
+`tests/suites/system_decl.nim`) checks a program against a declaration in a
+separate `.system` file. The checks are the effect-style tag comparison of
+§4, plus binds, the closed world, `never` and budget sums. All three device
+programs now match a declaration written from intent
+(`tests/metal/devices/*/*.system`). Getting there found:
+
+- **Real disagreements, on both sides.**
+  - *The code was wrong:* the drone's radio handler read `TIM2_CNT`, the
+    clock's register. The fix went into the code: the radio asks the clock
+    (`micros`, now `[irq_safe]`, which the ISR rules then required). The
+    declaration states the dependency (`radio -> clock: micros`).
+  - *The declaration was wrong:* boot also sets up DShot, and the declaration
+    left that out.
+  - *The intent was wrong, twice.* "Never buttons ~> card" was false: a press
+    reaches the card through the app, and that is the design. "Never radio ->
+    motors" meant "not directly".
+- **Refinements the code forced:**
+  - **`setup` operations.** Boot calls every part's setup function, and
+    requiring an edge for each was pure ceremony. A device lists them
+    (`setup setupI2c, armMinuteAlarm`). Boot code may call any instance's
+    setup operations, and setup code may configure shared registers. A setup
+    operation called from the running system is an error. That is phases
+    (F2) in practice.
+  - **`never a -> b` means no direct edge; `never a ~> b` means not
+    reachable at all.** Both were needed in the first hour.
+  - **An instance may have several lines** (F4, confirmed): the recorder's
+    button pad.
+  - **F8: ownership is per pin, not per register.** The codec and the card
+    both write `GPIOB_BSRR`, an atomic set/reset register, each for its own
+    pins. The prototype lists such registers as `shared:`. The real design
+    should claim pins (`pins: PA4, PB1`) and judge the value written.
+- **The tags are the ones the checker already records.** Calls with no
+  arguments are written as a bare name; the checker's side table
+  (`Resolution.call`) holds the call it resolved, so the comparison never
+  re-derives a callee from a name.
 
 ## 10. Decisions
 

@@ -82,6 +82,7 @@ import compiler/frames   # `tuck frames`: the stackless colouring (#216)
 import compiler/isr_access  # `tuck audit --isr`: shared-state inventory
 import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
 import compiler/kernel_rules   # what a kernel module may not contain
+import compiler/system_decl    # `tuck system`: PROTOTYPE of the system layer
 import compiler/event_audit # `tuck audit --events`: the event surface
 import compiler/timing_report  # `tuck timing`: stack + critical-section reports
 import compiler/report_format  # JSON + SARIF emitters for reports
@@ -1618,6 +1619,26 @@ when isMainModule:
       for d in lm.m.decls:
         if d == nil or d.kind notin {dkFn, dkTask}: continue
         echo ssa_query.render(ssaOf(semLayer, d, ssChecked).fn)
+  of "system":
+    # PROTOTYPE (docs/design/SYSTEM-DECLARATIONS.md): the program against a
+    # `.system` declaration. Findings are warnings unless `--strict`.
+    var declPath = ""
+    for o in opts:
+      if o.startsWith("--decl:"): declPath = o["--decl:".len .. ^1]
+    if declPath == "": die("tuck system: name the declaration: --decl:FILE.system")
+    var sysDecl: SystemDecl
+    try: sysDecl = parseSystem(declPath)
+    except ValueError, IOError: die("tuck system: " & getCurrentExceptionMsg())
+    if "--mermaid" in opts:
+      stdout.write mermaid(sysDecl)
+      quit(0)
+    let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
+    var mods: seq[ModuleRow]
+    for lm in prog: mods.add (lm.name, lm.path, lm.m)
+    let found = check(sysDecl, semLayer, mods)
+    stdout.write render(sysDecl, found)
+    if "--strict" in opts and found.anyIt(it.side in ["code", "declaration"]): quit(1)
+    quit(0)
   of "audit":
     if not opts.anyIt(it in ["--isr", "--events"]):
       die("tuck audit: name a report (--isr or --events). Try `tuck help audit`.")

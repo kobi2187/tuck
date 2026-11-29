@@ -1,0 +1,62 @@
+# The MP3 voice recorder, declared (PROTOTYPE format; see
+# docs/design/SYSTEM-DECLARATIONS.md).
+
+device ButtonPad:
+  raises RecorderEvents.Pressed
+  setup setupButtons
+
+device Ticker:
+  raises RecorderEvents.Tick
+  setup setupTicker
+
+device Vs1063:
+  serves startRecording, wordsWaiting, nextWord, cancelEncoding, encoderStopped, endFillByte, sendAudio, setVolume
+
+device SdCard:
+  serves init, writeBlock, readBlock
+
+device Encoder:
+  serves encoderClicks
+  setup setupEncoder
+
+device RecorderApp:
+
+device Board:
+  setup setupPins, setupSpi
+
+system Recorder:
+  buttons: ButtonPad
+    members: recorder.onRecordButton, recorder.onPlayButton, recorder.onStopButton, board.setupButtons
+    line: EXTI0, EXTI1, EXTI2 [priority: 3, queue: 4]
+  tick: Ticker
+    members: recorder.onTimer, board.setupTicker
+    hw: TIM2_
+    line: TIM2 [priority: 2]
+  codec: Vs1063
+    members: vs1063
+    hw: SPI1_
+  card: SdCard
+    members: sdcard
+    hw: SPI2_
+  knob: Encoder
+    members: board.encoderClicks, board.setupEncoder
+    hw: TIM4_
+  app: RecorderApp
+    members: actor Recorder
+  board: Board
+    members: board.setupPins, board.setupSpi, recorder.main
+    phase: boot
+
+  # Write-1-to-clear and set/reset registers: each part touches only its own
+  # bits, so sharing the register is safe. Ownership is really per pin (F8).
+  shared: EXTI_PR, GPIOA_BSRR, GPIOB_BSRR, GPIOB_IDR
+
+  buttons -> app: RecorderEvents.Pressed
+  tick -> app: RecorderEvents.Tick
+  app -> codec: startRecording, wordsWaiting, nextWord, cancelEncoding, encoderStopped, endFillByte, sendAudio, setVolume
+  app -> card: writeBlock, readBlock
+  app -> knob: encoderClicks
+  board -> card: init
+
+  never codec -> card                   # the two SPI parts never talk to each other
+  never buttons -> card                 # a press reaches the card only through the app
