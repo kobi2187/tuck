@@ -423,9 +423,8 @@ Ruled 2026-11-29:
   opts in, as the errors policy works.
 - **No `--accept`.** The declaration is never rewritten from the code. A
   change to the architecture is an edit to the declaration, made by a person.
-  `pending` (planned, not drift) and `[allow: "reason"]` (kept on purpose,
-  listed forever) stay. The connection manifest (§4) makes every change a
-  reviewed diff.
+  `pending` (planned, not drift) stays. The connection manifest (§4) makes
+  every change a reviewed diff.
 - **Connections are checked like effects:** declaration against tags, not by
   analysing the code (§4).
 
@@ -438,6 +437,9 @@ Ruled later on 2026-11-29:
   move possible. Staying in a state needs nothing, and a device's own event
   moves it on arrival (the hardware moved, not the code). This replaced the
   provisional `op ok` / `op err` edges.
+- **No `[allow]`.** A disagreement kept on purpose is declared instead: an
+  edge, a `shared:` register, a `pending` edge. Hardware rules are strict
+  anyway, so there is nothing left for an exception marker to cover.
 - **Hardware is strict:** a disagreement about registers (TK-SY06, 07), an
   interrupt line (TK-SY09, 10) or a pin (TK-SY17) is an error whether or not
   the system is `[strict]`; the rest stays opt-in. Leases (TK-SY16) were
@@ -504,9 +506,7 @@ Chosen where §10 left a question open (the owner's to confirm or change):
 
 
 Not built: projection of one global protocol onto several parts (§5; today
-each device's own protocol is checked at its callers); `[allow: "reason"]`
-(where it attaches is not settled: an undeclared connection kept on purpose
-is, today, simply declared); measured evidence from Renode for bounds;
+each device's own protocol is checked at its callers); measured evidence from Renode for bounds;
 sessions kept in a collection (a `Seq[Session]` is not followed, element by
 element); a pin's own configure-before-use order.
 
