@@ -50,13 +50,14 @@ type
     sys*: SystemDef
     sysFile*: string
     devices*: Table[string, DeviceDef]
+    deviceFile*: Table[string, string]   ## device name -> the file declaring it
     owner*: Table[int, string]          ## decl id -> instance
     declSite*: Table[int, Site]
     declName*: Table[int, string]
     declOf*: Table[int, Decl]
     modOf*: Table[int, (string, Module)]
     handlersOf*: Table[string, seq[int]]    ## "Reg.Ev" -> handler decl ids
-    actorOfHandler: Table[int, string]
+    actorOfHandler*: Table[int, string]   ## a lifted registry forwarder -> its actor
     setupOps*: Table[string, HashSet[string]]
     instOf*: Table[string, SysInstance]
     facts*: seq[Fact]
@@ -122,7 +123,9 @@ proc indexProgram(md: var SysModel, mods: seq[ModuleRow]) =
       of dkActor:
         for h in d.handlers:
           if h != nil: md.indexDecl(h, path, m)
-      of dkDevice: md.devices[d.device.name] = d.device
+      of dkDevice:
+        md.devices[d.device.name] = d.device
+        md.deviceFile[d.device.name] = path
       of dkSystem:
         md.sys = d.system
         md.sysFile = path

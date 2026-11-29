@@ -42,6 +42,10 @@ device Sensor:
   serves readSensor
   setup setupSensor
   bounds: readSensor <= 5 us [measured]
+  protocol:
+    start: Off
+    Off -> On: setupSensor
+    On -> On: readSensor
 
 device Work:
   bounds: Ping <= 10 us [assumed]
@@ -80,6 +84,53 @@ actor Worker [queue: 4, fulfils: work]:
 
 fn main() -> int [fulfils: board]:
   setupSensor
+  return 0
+"""
+
+const Handshake = """
+registry Ev:
+  | Ping()  [signal]
+
+device Pinger:
+  raises Ev.Ping
+  serves ack
+  protocol:
+    start: Idle
+    Idle -> Fired: Ev.Ping
+    Fired -> Idle: ack
+
+device Work:
+
+device Board:
+
+system S:
+  pinger: Pinger
+    line: EXTI0 [priority: 2]
+  work: Work
+  board: Board
+    phase: boot
+
+  pinger -> work: Ev.Ping
+  work -> pinger: ack
+
+fn onTick() [irq, irq_safe, no_alloc, fulfils: pinger]:
+  Ev.raise Ping
+
+bind EXTI0 -> onTick [priority: 2]
+
+fn ack() [fulfils: Pinger]:
+  return
+
+actor Worker [queue: 4, fulfils: work]:
+  n: int = 0
+  on Ev.Ping():
+    n += 1
+    if n > 3:
+      ack
+      return
+    ack
+
+fn main() -> int [fulfils: board]:
   return 0
 """
 
@@ -150,6 +201,34 @@ proc run*(t: var T) =
                      "fn readSensor() -> int [irq_safe, no_alloc, fulfils: S.sensor]:")
   t.says "fulfils may name the instance, qualified by its system", "system",
          @["The code matches the declaration."]
+
+  # --- protocol order (TK-SY15): typestate over the device's protocol ------
+  t.src Prog.replace("fn main() -> int [fulfils: board]:\n  setupSensor",
+                     "fn main() -> int [fulfils: board]:\n  let early = readSensor\n  setupSensor")
+  t.says "boot uses an operation before its setup", "system",
+         @["[TK-SY15] sensor.readSensor is out of order: Sensor's protocol allows it from On, " &
+           "and here sensor can only be Off"]
+
+  t.src Prog.replace("    On -> On: readSensor", "    On -> On: readSenser")
+  t.says "a protocol naming an operation the device does not have", "system",
+         @["[TK-SY18] Sensor's protocol names 'readSenser'"]
+
+  t.src Handshake
+  t.says "a handler that always answers its device leaves it ready for the next event",
+         "system", @["The code matches the declaration."]
+
+  t.src Handshake.replace("""    if n > 3:
+      ack
+      return""", """    if n > 3:
+      return""")
+  t.says "a path that skips the answer leaves the device stuck", "system",
+         @["[TK-SY15] the Ev.Ping handler can leave pinger in Fired, from which Ev.Ping never " &
+           "comes again (Pinger's protocol raises it from Idle)"]
+
+  t.src Handshake.replace("    n += 1\n", "    n += 1\n    ack\n")
+  t.says "an answer given twice is out of order from every state", "system",
+         @["[TK-SY15] pinger.ack is out of order: Pinger's protocol allows it from Fired, " &
+           "and here pinger can only be Idle"]
 
   # --- strictness is opt-in (ruled 2026-11-29) -----------------------------
   t.src Prog.replace("    n += readSensor", "    n += 1")

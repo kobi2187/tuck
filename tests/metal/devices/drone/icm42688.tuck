@@ -13,6 +13,10 @@ device Icm42688:
   serves readGyro
   setup start
   bounds: onImuReady <= 2 us [assumed], readGyro <= 40 us [assumed]
+  protocol:
+    start: Off
+    Off -> Ready: start
+    Ready -> Ready: readGyro, FcEvents.GyroReady
 
 fulfils Icm42688
 
