@@ -235,7 +235,7 @@ proc odinNamedBuiltin(ctx: var OdinCodegenCtx, name: string): string =
   of "void": "void"
   of "u8": "u8"
   of "u16": "u16"
-  of "u32": "u32"
+  of "u32", "Lease": "u32"        # a Lease is its buffer's address
   of "u64": "u64"
   of "i8": "i8"
   of "i16": "i16"

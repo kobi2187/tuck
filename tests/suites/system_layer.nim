@@ -134,6 +134,45 @@ fn main() -> int [fulfils: board]:
   return 0
 """
 
+const Lending = """
+buffer Burst: Array[8, u32]
+
+fn complete(l: Lease):
+  l.release
+
+fn transfer(x: int) -> int:
+  Burst[0] = 3 ~u32
+  let lease = Burst.lend
+  let a = lease.address
+  if x > 3:
+    lease.release
+    return 2
+  defer:
+    lease.release
+  if a == 0 ~u32:
+    return 1
+  return 0
+
+fn handOver() -> int:
+  let lease = Burst.lend
+  complete {l: lease}
+  return Burst.len
+
+fn main() -> int:
+  var n = 0
+  loop:
+    let lease = Burst.lend
+    n += 1
+    if n > 2:
+      lease.release
+      break
+    lease.release
+  Burst[1] = 4 ~u32
+  let t = transfer {x: 1}
+  let h = handOver
+  return t + h - 1
+"""
+
 proc run*(t: var T) =
   # --- the three device programs match their declarations -----------------
   for (dir, prog) in [("drone", "drone.tuck"), ("irrigation", "irrigation.tuck"),
@@ -229,6 +268,35 @@ proc run*(t: var T) =
   t.says "an answer given twice is out of order from every state", "system",
          @["[TK-SY15] pinger.ack is out of order: Pinger's protocol allows it from Fired, " &
            "and here pinger can only be Idle"]
+
+  # --- leases (TK-SY16): a DMA buffer lent to hardware is affine -----------
+  t.src Lending
+  t.okCheck "a lease released or handed on, on every path, checks"
+  t.emits "Nim: release is the runtime's barrier", "tuckLeaseRelease\\("
+  t.hostRuns "a lending program runs the same on every backend", 7
+  t.src Lending.replace("  let a = lease.address\n", "  let a = lease.address\n  Burst[2] = 1 ~u32\n")
+  t.badCheck "the CPU touching a lent buffer", "TK-SY16.*Burst is lent to hardware .`lease`, line " & $lineOf(Lending, "  let lease = Burst.lend") &
+             ". until `lease.release`"
+  let leaky = Lending.replace("    lease.release\n    return 2", "    return 2")
+  t.src leaky
+  t.badCheck "a path that returns with the lease still live",
+             "TK-SY16.*`lease` .Burst.lend. can reach the end of transfer .line " &
+             $lineOf(leaky, "    return 2") & ". unreleased"
+  t.src Lending.replace("  defer:\n    lease.release\n", "  lease.release\n  lease.release\n")
+  t.badCheck "a lease released twice", "TK-SY16.*`lease` is already released here, so it cannot be released"
+  t.src Lending.replace("  complete {l: lease}\n", "  complete {l: lease}\n  let b = lease.address\n")
+  t.badCheck "a lease used after it was handed on", "TK-SY16.*`lease` is already handed on here"
+  t.src Lending.replace("  return Burst.len", "  Burst[0] = 1 ~u32\n  return Burst.len")
+  t.badCheck "the buffer touched after its lease was handed on",
+             "TK-SY16.*the lease was handed on: whoever holds it releases it"
+  t.src Lending.replace("    let lease = Burst.lend\n    n += 1", "    let lease = Burst.lend\n    let again = Burst.lend\n    again.release\n    n += 1")
+  t.badCheck "a buffer lent twice", "TK-SY16.*Burst is lent already .`lease`"
+  t.src Lending.replace("  let a = lease.address\n", "  let a = lease.address\n  let b = Burst.lend.address\n")
+  t.badCheck "a lend nobody names cannot be released", "TK-SY16.*Burst.lend makes a lease, which must be named"
+  t.src Lending.replace("    if n > 2:\n      lease.release\n      break", "    if n > 2:\n      break")
+  t.badCheck "a loop that breaks out with the lease live", "TK-SY16.*can reach the end of main"
+  t.src Lending.replace("fn complete(l: Lease):\n  l.release", "fn complete(l: Lease):\n  let a = l.address")
+  t.badCheck "a lease parameter is the callee's to release", "TK-SY16.*`l` can reach the end of complete"
 
   # --- strictness is opt-in (ruled 2026-11-29) -----------------------------
   t.src Prog.replace("    n += readSensor", "    n += 1")

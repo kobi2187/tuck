@@ -14,7 +14,7 @@ import std.stdio : stdout;
 import std.conv : text, to;
 import std.array : join;
 import core.sys.posix.unistd : pipe2, read, write, posixClose = close;
-import core.atomic : cas, atomicLoad, atomicStore;
+import core.atomic : cas, atomicLoad, atomicStore, atomicFence;
 
 // The coroutine engine is a separate file but the SAME facade: emitted code
 // reaches everything through `rt`, so tuck_rt re-exports it — mirroring
@@ -2658,3 +2658,8 @@ R openSource(R)(long ms)
 {
     return tuckRec!(R, "fd")(cast(long) tuckTimerSource(ms));
 }
+
+/// `lease.release` (the system layer's affine Lease): the transfer is done and
+/// the buffer is the CPU's again. A full fence, so what the hardware wrote is
+/// what the CPU reads next (hosted: there is no DMA, the fence is harmless).
+void tuckLeaseRelease(uint lease) @nogc nothrow { atomicFence(); }

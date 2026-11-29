@@ -395,6 +395,14 @@ proc tuckOverflowTrap*(ty, op: string) {.noreturn.} =
     discard op
     tuckFatal("arithmetic overflow on a [trapping] integer")
 
+proc tuckLeaseRelease*(lease: uint32) {.inline.} =
+  ## `lease.release` (the system layer's affine Lease): the transfer is done
+  ## and the buffer is the CPU's again. A barrier, so what the hardware wrote
+  ## is what the CPU reads next. The checker made sure nothing touched the
+  ## buffer while it was lent.
+  discard lease
+  when defined(freestanding): tuckBarrierNow()
+
 proc tuckBufferAddress*[T](b: var T): uint32 =
   ## `NAME.address` (owner ruling 2026-11-23): the buffer's address as a
   ## NUMBER for a peripheral register, never a pointer Tuck code can follow.

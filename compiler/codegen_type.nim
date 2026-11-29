@@ -40,7 +40,7 @@ proc nimPrimitive*(name: string): string =
   of "void": "void"
   of "u8": "uint8"
   of "u16": "uint16"
-  of "u32": "uint32"
+  of "u32", "Lease": "uint32"     # a Lease is its buffer's address
   of "u64": "uint64"
   of "i8": "int8"
   of "i16": "int16"

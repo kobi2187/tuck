@@ -27,7 +27,7 @@ device MicrosClock:
 device DshotOut:
   serves dshotWrite
   setup setupDshot
-  bounds: dshotWrite <= 30 us [assumed]
+  bounds: dshotWrite <= 60 us [assumed]   # the fill, and the 57 us burst it waits out
 
 device Board:
   setup setupPeripherals
@@ -243,7 +243,6 @@ fn setupDshot() [fulfils: DshotOut]:
   DMA1_S6CR.MSIZE = 2
   DMA1_S6CR.PL = 3
   DMA1_S6PAR.PA = tim4Dmar
-  DMA1_S6M0AR.M0A = Tim4Burst.address
   DMA1_S2CR.CHSEL = 5
   DMA1_S2CR.DIR = 1
   DMA1_S2CR.MINC = true
@@ -251,14 +250,15 @@ fn setupDshot() [fulfils: DshotOut]:
   DMA1_S2CR.MSIZE = 2
   DMA1_S2CR.PL = 3
   DMA1_S2PAR.PA = tim3Dmar
-  DMA1_S2M0AR.M0A = Tim3Burst.address
   TIM4_CR1.CEN = true
   TIM3_CR1.CEN = true
 
 fn dshotWrite({m1: Seq[int], m2: Seq[int], m3: Seq[int], m4: Seq[int]}) [fulfils: DshotOut]:
-  ## Lay the four motors' compare values out as the bursts write them, then
-  ## start both streams. A stream turns itself off when its 34 words are
-  ## out (57 us), long before the next 1 kHz loop rearms it.
+  ## Lay the four motors' compare values out as the bursts write them, lend
+  ## both bursts to DMA and start the streams. A stream turns itself off
+  ## when its 34 words are out (57 us); until then the bursts are the DMA
+  ## engine's, so the leases are released only once both EN bits clear
+  ## (TK-SY16: the CPU touching a lent burst is a compile error).
   for i in 0 .. 16:
     Tim4Burst[2 * i] = m1[i] ~u32
     Tim4Burst[2 * i + 1] = m2[i] ~u32
@@ -268,8 +268,16 @@ fn dshotWrite({m1: Seq[int], m2: Seq[int], m3: Seq[int], m4: Seq[int]}) [fulfils
   DMA1_LIFCR.CLR = 0x3D0000           # stream 2: the same bits
   DMA1_S6NDTR.NDT = burstWords
   DMA1_S2NDTR.NDT = burstWords
+  let tim4 = Tim4Burst.lend
+  let tim3 = Tim3Burst.lend
+  DMA1_S6M0AR.M0A = tim4.address
+  DMA1_S2M0AR.M0A = tim3.address
   DMA1_S6CR.EN = true
   DMA1_S2CR.EN = true
+  for DMA1_S6CR.EN or DMA1_S2CR.EN:
+    discard
+  tim4.release
+  tim3.release
 
 fn setupPeripherals() [fulfils: Board]:
   RCC_AHB1ENR.GPIOAEN = true

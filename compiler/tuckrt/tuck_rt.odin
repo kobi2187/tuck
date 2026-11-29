@@ -2718,3 +2718,10 @@ nowMs :: proc() -> NowMs {
 sleepMs :: proc(ms: u32) {
 	tuckSleep(int(ms))   // from main, the scheduler runs for the duration
 }
+
+// `lease.release` (the system layer's affine Lease): the transfer is done and
+// the buffer is the CPU's again. A full fence, so what the hardware wrote is
+// what the CPU reads next (hosted: there is no DMA, the fence is harmless).
+tuckLeaseRelease :: proc "contextless" (lease: u32) {
+	intrinsics.atomic_thread_fence(.Seq_Cst)
+}

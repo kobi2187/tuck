@@ -375,9 +375,10 @@ code, no two views can disagree, and none can disagree with the binary.
 
 ## 9a. The prototype (2026-11-29): what fitting it to real code taught
 
-`tuck system FILE --decl:X.system` (`compiler/system_decl.nim`,
-`tests/suites/system_decl.nim`) checks a program against a declaration in a
-separate `.system` file. The checks are the effect-style tag comparison of
+The prototype, `tuck system FILE --decl:X.system`, checked a program against
+a declaration in a separate `.system` file. It has since been replaced by the
+in-language `device` / `system` / `fulfils` (`compiler/system_check.nim`,
+`tests/suites/system_layer.nim`); what it taught stands. The checks are the effect-style tag comparison of
 §4, plus binds, the closed world, `never` and budget sums. All three device
 programs now match a declaration written from intent
 (`tests/metal/devices/*/*.system`). Getting there found:

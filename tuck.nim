@@ -83,7 +83,7 @@ import compiler/isr_access  # `tuck audit --isr`: shared-state inventory
 import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
 import compiler/kernel_rules   # what a kernel module may not contain
 import compiler/system_check   # the system layer: device / system / fulfils
-import compiler/system_protocol  # ...and its protocol order (TK-SY15)
+import compiler/system_protocol, compiler/system_lease  # ...and its protocol order (TK-SY15)
 import compiler/event_audit # `tuck audit --events`: the event surface
 import compiler/timing_report  # `tuck timing`: stack + critical-section reports
 import compiler/report_format  # JSON + SARIF emitters for reports
@@ -1140,6 +1140,13 @@ proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
   if md.sys.strict and errors > 0:
     die("tuck: " & $errors & " disagreement(s) with system " & md.sys.name & " [strict]")
 
+proc checkLeaseRules(prog: seq[LoadedModule]) =
+  ## Leases (TK-SY16) are the language's, not the system declaration's: a
+  ## buffer lent to hardware is checked in every program, as errors.
+  let leases = checkLeases(semLayer, prog.mapIt((it.path, it.m)))
+  for f in leases: stderr.writeLine(renderLease(f))
+  if leases.len > 0: die("tuck: " & $leases.len & " lease error(s)")
+
 proc checkProgram(path: string, needBodies = false,
                   verifyStages = false): seq[LoadedModule] =
   ## The whole front end for one entry file: load the import closure, inject
@@ -1191,6 +1198,7 @@ proc checkProgram(path: string, needBodies = false,
   # block's priority ceiling, for the Nim emitter (bare-metal roadmap 2.4).
   semLayer.criticalCeilings = criticalCeilings(semLayer, result[result.high].m)
   checkSystemLayer(path, result)
+  checkLeaseRules(result)
   try:
     gateIsrShared(result)
     if kernelBuildTarget != ktNone:
