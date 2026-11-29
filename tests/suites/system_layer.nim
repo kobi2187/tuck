@@ -13,10 +13,10 @@ import ../harness
 const Dev = currentSourcePath().parentDir / ".." / "metal" / "devices"
 
 proc says(t: var T, name: string, cmd: string, wanted: seq[string], wantRc = 0,
-          file = "", dir = "") =
-  ## `tuck <cmd> FILE`; every text in `wanted` appears, and the exit status.
+          file = "", dir = "", extra: seq[string] = @[]) =
+  ## `tuck <cmd> FILE [extra]`; every text in `wanted` appears, and the exit status.
   let d = if dir == "": t.curDir else: dir
-  let idx = t.needCmd(@["./tuck", cmd, d / (if file == "": "t.tuck" else: file)])
+  let idx = t.needCmd(@["./tuck", cmd, d / (if file == "": "t.tuck" else: file)] & extra)
   if t.phase == pCollect: return
   let (rc, text) = resultOf(t, idx)
   var missing: seq[string]
@@ -384,6 +384,24 @@ proc run*(t: var T) =
                      "fn blink() [fulfils: led]:\n  var v: u32 = 16\n  GPIOA_BSRR.BSRR = v")
   t.says "a set/reset value the check cannot compute", "system",
          @["[TK-SY17] led writes GPIOA_BSRR with a value the check cannot compute"]
+
+  # --- pending edges (TK-SY19) and the connection manifest ---------------
+  t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n  work -> tick: onTick [pending]\n")
+  t.says "a [pending] edge is planned: listed, not reported as stale", "system",
+         @["The code matches the declaration.", "Pending (planned, not built yet):",
+           "work -> tick: onTick"]
+  t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor: readSensor [pending]\n")
+  t.says "a [pending] edge the code makes is built", "system",
+         @["[TK-SY19] work -> sensor: readSensor is marked [pending], but the code makes it"]
+  t.src Prog
+  t.says "the connection manifest lists what the code does", "system",
+         @["call work -> sensor: readSensor", "event tick -> work: Ev.Ping",
+           "bind EXTI0 -> onTick [priority: 2, queue: -1]"], extra = @["--manifest"]
+  for (dir, prog) in [("drone", "drone"), ("irrigation", "irrigation"), ("recorder", "recorder")]:
+    t.says "the " & dir & " program's wiring matches its reviewed manifest", "system",
+           @["connection manifest unchanged"],
+           file = prog & ".tuck", dir = Dev / dir,
+           extra = @["--check:" & Dev / dir / (prog & ".connections")]
 
   # --- strictness is opt-in (ruled 2026-11-29) -----------------------------
   t.src Prog.replace("    n += readSensor", "    n += 1")

@@ -93,6 +93,8 @@ proc ownerOf(md: SysModel, port: char, num: int): string =
       if p.port == port and p.num == num: return inst.name
 
 proc report(w: var PinWalk, site: Site, comp: string, u: PinUse) =
+  for n in u.pins:
+    w.md[].pinUses.incl comp & (if u.write: " drives P" else: " reads P") & $u.port & $n
   let verb = if u.write: " drives " else: " reads "
   if u.pins.len == 0:
     let k = $site & u.reg

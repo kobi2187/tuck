@@ -259,6 +259,7 @@ type
     dcSyLease = "TK-SY16"               ## a lent buffer touched, or a lease not returned
     dcSyPin = "TK-SY17"                 ## a pin another instance owns, or no instance owns
     dcSyUnknownName = "TK-SY18"         ## a system, instance or device that is not declared
+    dcSyPendingBuilt = "TK-SY19"        ## an edge marked [pending] that the code already makes
     dcReReadOnly = "TK-RE01"            ## writing a field declared [read]
     dcReWriteOnly = "TK-RE02"           ## reading a field declared [write]
     dcReBitRange = "TK-RE03"            ## a bit index outside the register's width
@@ -1347,6 +1348,8 @@ proc ruleExplanation(d: DiagCode): string =
     "A GPIO pin belongs to one instance (`pins:`). This access drives or reads a pin another instance owns, or one no instance owns. Fix: claim the pin in the instance that uses it, or ask the owner through an operation."
   of dcSyUnknownName:
     "A `fulfils`, an instance or an edge names a system, instance or device that is not declared. Fix: correct the name, or declare it."
+  of dcSyPendingBuilt:
+    "An edge marked `[pending]` is planned: the code does not make it yet, so no TK-SY08 is reported for it. This one the code now makes, so it is built. Fix: drop `[pending]` from the edge."
   of dcRgNameClash:
     "Registry names are unique across the program, because a handler names " &
     "its registry (`on UartEvents.Rx`) and must reach exactly one. Fix: " &

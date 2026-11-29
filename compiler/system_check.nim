@@ -62,6 +62,7 @@ type
     instOf*: Table[string, SysInstance]
     facts*: seq[Fact]
     found*: seq[SysFinding]
+    pinUses*: HashSet[string]         ## `imu drives PA4`: what the code does, for the manifest
 
 proc key*(d: Decl): int = int(uint32(d.id))
 
@@ -341,11 +342,17 @@ proc checkFacts(md: var SysModel, used: var Backed) =
     of fkHw: md.checkHw(f)
 
 proc checkUnbacked(md: var SysModel, used: Backed) =
+  ## A declared edge the code does not make is stale; a `[pending]` one is
+  ## planned, until the code makes it, when it is built and says so.
   for e in md.sys.edges:
     for it in (if e.items.len == 0: @[""] else: e.items):
-      if (e.frm, e.to, it) notin used:
-        md.atDecl(dcSyUnbackedEdge, e.line, "declared " & e.frm & " -> " & e.to &
-                  (if it == "": "" else: ": " & it) & ", but no code does it")
+      let what = e.frm & " -> " & e.to & (if it == "": "" else: ": " & it)
+      let made = (e.frm, e.to, it) in used
+      if e.pending and made:
+        md.atDecl(dcSyPendingBuilt, e.line, what & " is marked [pending], but the code " &
+                  "makes it: it is built, drop [pending]")
+      elif not e.pending and not made:
+        md.atDecl(dcSyUnbackedEdge, e.line, "declared " & what & ", but no code does it")
 
 proc checkOneBind(md: var SysModel, d: Decl, site: Site) =
   var inst = ""
@@ -500,6 +507,12 @@ proc render*(md: SysModel): string =
   section("The code does more than declared (fix the code, or declare it):", code, result)
   section("The declaration claims more than the code does (stale, or not built yet):", decl, result)
   section("Budgets:", fs.filterIt(it.side == "budget"), result)
+  let planned = md.sys.edges.filterIt(it.pending)
+  if planned.len > 0:
+    result.add "\nPending (planned, not built yet):\n"
+    for e in planned:
+      result.add "  " & extractFilename(md.sysFile) & ":" & $e.line & ": " & e.frm &
+                 " -> " & e.to & (if e.items.len > 0: ": " & e.items.join(", ") else: "") & "\n"
   if code.len == 0 and decl.len == 0: result.add "\nThe code matches the declaration.\n"
 
 proc mermaid*(md: SysModel): string =
@@ -510,6 +523,7 @@ proc mermaid*(md: SysModel): string =
       (if inst.bindLines.len > 0: "<br/>" & inst.bindLines.join(", ") & " p" &
          $inst.bindPriority else: "") & "\"]\n"
   for e in md.sys.edges:
-    result.add "  " & e.frm & " -->|" & e.items.join(", ") & "| " & e.to & "\n"
+    let arrow = if e.pending: " -.->|pending: " else: " -->|"
+    result.add "  " & e.frm & arrow & e.items.join(", ") & "| " & e.to & "\n"
   for n in md.sys.nevers:
     result.add "  " & n.frm & " -. never .-x " & n.to & "\n"

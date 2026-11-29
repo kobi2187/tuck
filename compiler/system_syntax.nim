@@ -131,12 +131,15 @@ proc chainLine(t: string, ln: int): SysChain =
              budgetUs: parseInt(w[1].strip.split(' ')[0]), line: ln)
   except ValueError: bad(ln, "a chain's budget is a whole number of us")
 
-proc edgeLine(t: string, ln: int): SysEdge =
-  ## `a -> b: x, y`
+proc edgeLine(text: string, ln: int): SysEdge =
+  ## `a -> b: x, y`, or `a -> b: x [pending]` (planned, not built yet)
+  var t = text
+  let pending = t.endsWith("[pending]")
+  if pending: t = t[0 ..< t.len - "[pending]".len].strip
   let colon = t.find(':')
   let ends = (if colon >= 0: t[0 ..< colon] else: t).split("->")
   if ends.len != 2: bad(ln, "an edge is `a -> b: operation, Registry.Event`")
-  SysEdge(frm: ends[0].strip, to: ends[1].strip, line: ln,
+  SysEdge(frm: ends[0].strip, to: ends[1].strip, line: ln, pending: pending,
           items: (if colon >= 0: splitList(t[colon + 1 .. ^1]) else: @[]))
 
 proc systemLine(r: var SystemDef, t: string, ln: int): bool =

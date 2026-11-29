@@ -83,7 +83,7 @@ import compiler/isr_access  # `tuck audit --isr`: shared-state inventory
 import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
 import compiler/kernel_rules   # what a kernel module may not contain
 import compiler/system_check   # the system layer: device / system / fulfils
-import compiler/system_protocol, compiler/system_lease, compiler/system_pins  # ...and its protocol order (TK-SY15)
+import compiler/system_protocol, compiler/system_lease, compiler/system_pins, compiler/system_manifest  # ...and its protocol order (TK-SY15)
 import compiler/event_audit # `tuck audit --events`: the event surface
 import compiler/timing_report  # `tuck timing`: stack + critical-section reports
 import compiler/report_format  # JSON + SARIF emitters for reports
@@ -703,6 +703,31 @@ proc effectsVerb(prog: seq[LoadedModule], opts: seq[string]) =
       for c in changes: echo "  ", c
       quit(1)
     echo "effect manifest unchanged"
+
+proc systemManifestVerb(md: SysModel, mods: seq[ModuleRow], opts: seq[string]): bool =
+  ## `tuck system --manifest | --write:PATH | --check:PATH`: the connection
+  ## manifest printed, written or compared (exit 1 on a change). False when
+  ## none was asked for.
+  var writeTo, checkAgainst = ""
+  for o in opts:
+    if o.startsWith("--write:"): writeTo = o["--write:".len .. ^1]
+    elif o.startsWith("--check:"): checkAgainst = o["--check:".len .. ^1]
+  if writeTo == "" and checkAgainst == "" and "--manifest" notin opts: return false
+  let manifest = connectionManifest(md, mods)
+  if "--manifest" in opts: stdout.write manifest
+  if writeTo != "":
+    writeFile(writeTo, manifest)
+    echo "wrote ", writeTo
+  if checkAgainst != "":
+    if not fileExists(checkAgainst):
+      die("tuck: no connection manifest at " & checkAgainst & " (write one with --write:PATH)")
+    let changes = manifestChanges(readFile(checkAgainst), manifest)
+    if changes.len > 0:
+      echo "connection manifest changed (", changes.len, " line(s)) against ", checkAgainst, ":"
+      for c in changes: echo "  ", c
+      quit(1)
+    echo "connection manifest unchanged"
+  true
 
 proc dieSemanticError(path: string, err: ref SemanticError) {.noreturn.} =
   ## typecheckProgram's own errors already carry file:line:col in `err.msg`
@@ -1666,6 +1691,7 @@ when isMainModule:
     for lm in prog: mods.add (lm.name, lm.path, lm.m)
     if not hasSystem(mods): die("tuck system: " & path & " declares no `system`")
     let md = systemModel(prog)
+    if systemManifestVerb(md, mods, opts): quit(0)
     if "--mermaid" in opts: stdout.write mermaid(md)
     else: stdout.write render(md)
     quit(if md.sys.strict and md.found.anyIt(it.side != "budget"): 1 else: 0)

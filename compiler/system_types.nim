@@ -43,6 +43,7 @@ type
   SysEdge* = object
     frm*, to*: string
     items*: seq[string]           ## for a `never`, "reach" marks `~>`
+    pending*: bool                ## `a -> b: op [pending]`: planned, not built yet
     line*: int
 
   SysChain* = object
