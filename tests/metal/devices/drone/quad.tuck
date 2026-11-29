@@ -1,0 +1,45 @@
+# How the quad works, declared (docs/design/SYSTEM-DECLARATIONS.md): its parts,
+# who talks to whom, what each owns, what must never happen, how fast the
+# control path must be. The code says which part it implements (`fulfils`);
+# `tuck check` holds the two to each other, and `tuck system drone.tuck`
+# prints the comparison (`--mermaid` draws it).
+#
+# The parts' contracts live beside their drivers (`device Icm42688` in
+# icm42688.tuck; the clock, the DShot output and the board in f405.tuck).
+# The two below belong to this application.
+
+device CrsfReceiver:
+  raises FcEvents.Byte
+  bounds: onUsart2 <= 3 us [assumed]
+
+device FlightController:
+  bounds: GyroReady <= 120 us [assumed]
+
+system Quad:
+  radio: CrsfReceiver
+    hw: USART2_
+    line: USART2 [priority: 2, queue: 64]
+  imu: Icm42688
+    hw: SPI1_
+    pins: PA4 [out]                     # chip select
+    line: EXTI4 [priority: 1]
+  clock: MicrosClock
+    hw: TIM2_
+  motors: DshotOut
+    hw: TIM3_, TIM4_, DMA1_
+  flight: FlightController
+  board: Board
+    phase: boot
+
+  shared: EXTI_PR
+
+  radio -> flight: FcEvents.Byte
+  radio -> clock: micros                # each byte stamped with its arrival time
+  imu -> flight: FcEvents.GyroReady
+  flight -> imu: readGyro
+  flight -> clock: micros
+  flight -> motors: dshotWrite
+
+  never radio -> motors                 # not directly: the sticks reach the motors through flight
+  never imu ~> radio                    # the gyro path never even reaches the radio
+  chain imu -> flight -> motors within 1000 us

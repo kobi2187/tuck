@@ -148,6 +148,7 @@ proc declKind*(d: Decl): NameKind =
   of dkArena: nkArena
   of dkRegister, dkBuffer: nkRegister
   of dkBind: nkFn       # never mangled: a bind declares no name
+  of dkDevice, dkSystem, dkFulfils: nkFn   # never mangled: nothing is emitted
   of dkRegistry: nkRegistry
   of dkMixin, dkExtern, dkPending, dkExpr, dkStaticAssert, dkErrors,
      dkResources, dkImport, dkSelect, dkSatisfies, dkGroup,

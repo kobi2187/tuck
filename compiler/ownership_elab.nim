@@ -200,7 +200,8 @@ type
 
 const PlainNames = ["int", "i8", "i16", "i32", "i64", "u8", "u16", "u32",
                     "u64", "usize", "f32", "f64", "float", "bool", "char",
-                    "void", "unit"]
+                    "void", "unit",
+                    "Lease"]   # its buffer's address; system_lease.nim owns its lifetime
 
 proc ownsNothing(res: Resolution, m: Module, t: Type, depth = 0,
                  strShared = false): bool

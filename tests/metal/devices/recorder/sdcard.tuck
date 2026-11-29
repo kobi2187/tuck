@@ -6,6 +6,12 @@
 import board
 import seq
 
+# The part's contract (the system layer).
+device SdCard:
+  serves init, writeBlock, readBlock
+
+fulfils SdCard
+
 type CardError:
   | NoCard          # CMD0 never answered: no card in the slot
   | OldCard         # not version 2.00+ / not high capacity

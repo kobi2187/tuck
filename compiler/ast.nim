@@ -24,6 +24,8 @@
 
 import hashes, std/options, std/tables
 import module_ids
+import system_types
+export system_types
 export module_ids
 
 type
@@ -423,6 +425,8 @@ type
                  # fn whose WHOLE body is `...` becomes a pending stub
                  # (ast_query.markUnimplemented); elsewhere — an actor
                  # body, an errors handler — it stays a no-op.
+    exkEnter     # `enter rtc: Armed` — the code moves a device to a protocol state
+                 # (system layer); checked by system_protocol, emits nothing
     exkImport
     exkSend      # `ActorType send handler {payload}` — enqueue to an actor
     exkSelect    # task-body `on select:` — wait on read/timeout branches
@@ -711,6 +715,9 @@ type
       discardVal*: Expr   # nil = bare `discard`, a pure no-op statement
     of exkTripleDot:
       discard             # `...` carries nothing; the node IS the statement
+    of exkEnter:
+      enterTarget*: string  # the instance (`rtc`) or a session variable (`s`)
+      enterState*: string   # the protocol state it enters
     of exkImport:
       path*: seq[string]
     of exkSend:
@@ -921,6 +928,13 @@ type
                 # APPLICATION wires an interrupt line to a driver's `[irq]` fn
                 # (owner ruling 2026-11-22, DESIGN-interrupt-events §5). The
                 # driver names no line, priority or queue size.
+    dkDevice    # `device NAME:` — a part's contract: what it raises, serves,
+                # runs at setup, its protocol and bounds (the system layer,
+                # docs/design/SYSTEM-DECLARATIONS.md). Emits nothing.
+    dkSystem    # `system NAME:` — the parts wired together: instances, their
+                # hardware, edges, prohibitions, budgets. Emits nothing.
+    dkFulfils   # `fulfils System.instance` — this MODULE implements that
+                # instance, as `satisfies` names an interface. Emits nothing.
     dkStaticAssert
     dkErrors  # global error policy declaration (spec 4.9)
     dkResources # `resources:` — the OS-handle kinds this program registers
@@ -1109,6 +1123,8 @@ type
                                 # parameters the body owns (rule P). A call
                                 # hands them over; the copying wrapper `f`
                                 # of a moved twin copies each one first.
+      fnFulfils*: string # `[fulfils: radio]`: the system instance this fn
+                         # belongs to (the system layer); "" = its module's
       isUrgent*: bool    # `on reset() [urgent]:` — taken ahead of every
                          # ordinary message (spec §9.1, message priority)
       isOnHandler*: bool # spelled `on name(...)`: in an actor, a MESSAGE
@@ -1202,6 +1218,12 @@ type
       bindAs*: string        # `as Console`: a channel per binding (ruled, not built)
       bindPriority*: int     # NVIC priority, 0 = most urgent; -1 = not given
       bindQueue*: int        # messages a [stream] event it raises may hold; -1 = not given
+    of dkDevice:
+      device*: DeviceDef
+    of dkSystem:
+      system*: SystemDef
+    of dkFulfils:
+      fulfilsTarget*: string  # `Quad.radio` or `radio`
     of dkStaticAssert:
       assertExpr*: Expr
     of dkErrors:

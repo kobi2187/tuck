@@ -7,6 +7,20 @@
 import board
 import session
 
+# The part's contract (the system layer).
+device Vs1063:
+  serves startRecording, wordsWaiting, nextWord, cancelEncoding, encoderStopped, endFillByte, sendAudio, setVolume
+  protocol:                     # the datasheet's encoding procedure (v1.33 §11.6)
+    start: Idle
+    Idle -> Idle: setVolume, sendAudio
+    Idle -> Encoding: startRecording
+    Encoding -> Encoding: wordsWaiting, nextWord, setVolume
+    Encoding -> Stopping: cancelEncoding
+    Stopping -> Stopping: encoderStopped, wordsWaiting, nextWord
+    Stopping -> Idle: endFillByte
+
+fulfils Vs1063
+
 type CodecError:
   | NotReady
 

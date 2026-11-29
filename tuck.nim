@@ -82,6 +82,8 @@ import compiler/frames   # `tuck frames`: the stackless colouring (#216)
 import compiler/isr_access  # `tuck audit --isr`: shared-state inventory
 import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
 import compiler/kernel_rules   # what a kernel module may not contain
+import compiler/system_check   # the system layer: device / system / fulfils
+import compiler/system_protocol, compiler/system_lease, compiler/system_pins, compiler/system_manifest, compiler/system_session  # ...and its protocol order (TK-SY15)
 import compiler/event_audit # `tuck audit --events`: the event surface
 import compiler/timing_report  # `tuck timing`: stack + critical-section reports
 import compiler/report_format  # JSON + SARIF emitters for reports
@@ -702,6 +704,31 @@ proc effectsVerb(prog: seq[LoadedModule], opts: seq[string]) =
       quit(1)
     echo "effect manifest unchanged"
 
+proc systemManifestVerb(md: SysModel, mods: seq[ModuleRow], opts: seq[string]): bool =
+  ## `tuck system --manifest | --write:PATH | --check:PATH`: the connection
+  ## manifest printed, written or compared (exit 1 on a change). False when
+  ## none was asked for.
+  var writeTo, checkAgainst = ""
+  for o in opts:
+    if o.startsWith("--write:"): writeTo = o["--write:".len .. ^1]
+    elif o.startsWith("--check:"): checkAgainst = o["--check:".len .. ^1]
+  if writeTo == "" and checkAgainst == "" and "--manifest" notin opts: return false
+  let manifest = connectionManifest(md, mods)
+  if "--manifest" in opts: stdout.write manifest
+  if writeTo != "":
+    writeFile(writeTo, manifest)
+    echo "wrote ", writeTo
+  if checkAgainst != "":
+    if not fileExists(checkAgainst):
+      die("tuck: no connection manifest at " & checkAgainst & " (write one with --write:PATH)")
+    let changes = manifestChanges(readFile(checkAgainst), manifest)
+    if changes.len > 0:
+      echo "connection manifest changed (", changes.len, " line(s)) against ", checkAgainst, ":"
+      for c in changes: echo "  ", c
+      quit(1)
+    echo "connection manifest unchanged"
+  true
+
 proc dieSemanticError(path: string, err: ref SemanticError) {.noreturn.} =
   ## typecheckProgram's own errors already carry file:line:col in `err.msg`
   ## (they name a `.tuck:` file); effect errors from verifyModuleEffects do
@@ -1111,6 +1138,62 @@ proc narrowingEntries(): seq[string] =
                (if s.checked: "  [checked: " & s.value & " fits]"
                 else: "  [unproven]"))
 
+proc systemModel(prog: seq[LoadedModule]): SysModel =
+  ## The program against its `system` declaration (compiler/system_check).
+  var mods: seq[ModuleRow]
+  for lm in prog: mods.add (lm.name, lm.path, lm.m)
+  result = buildModel(semLayer, mods)
+  result.checkConnections(mods)
+  checkProtocols(semLayer, result)
+  checkPins(semLayer, result)
+  checkSessions(semLayer, result)
+
+var systemReport = false   ## `tuck system`: it prints the findings itself
+
+proc refuseStrayEnter(prog: seq[LoadedModule]) =
+  ## `enter x: S` moves a part of a declared system; with none it names nothing.
+  for lm in prog:
+    for body in lm.m.bodies:
+      for n in body.nodes:
+        if n.kind == exkEnter:
+          die(lm.path & ":" & $n.span.line & ":1: " & withSeverity(dcSyUnknownName, "Error",
+              "enter " & n.enterTarget & ": " & n.enterState & ", but the program declares no system"))
+
+proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
+  ## When the program declares a `system`, each disagreement between it and
+  ## the code is printed at its own file and line: a warning, or an error
+  ## under `system NAME [strict]:` (ruled 2026-11-29, opt-in strictness).
+  var mods: seq[ModuleRow]
+  for lm in prog: mods.add (lm.name, lm.path, lm.m)
+  if systemReport: return
+  if not hasSystem(mods):
+    refuseStrayEnter(prog)
+    return
+  let md = systemModel(prog)
+  var errors, hardware = 0
+  for f in md.found:
+    if f.side == "budget": continue
+    # Hardware is strict whatever the system says: a register, a pin or an
+    # interrupt line that two parts both drive, or that the wiring does not
+    # match, is a fault on the board, not a drift in a picture.
+    let hw = f.code in HardwareRules
+    let severity = if md.sys.strict or hw: "Error" else: "Warning"
+    stderr.writeLine(f.file & ":" & $f.line & ":1: " & withSeverity(f.code, severity, f.msg))
+    if hw: inc hardware
+    elif md.sys.strict: inc errors
+  if hardware > 0:
+    die("tuck: " & $hardware & " hardware disagreement(s) with system " & md.sys.name &
+        " (registers, pins and interrupt lines are always checked strictly)")
+  if errors > 0:
+    die("tuck: " & $errors & " disagreement(s) with system " & md.sys.name & " [strict]")
+
+proc checkLeaseRules(prog: seq[LoadedModule]) =
+  ## Leases (TK-SY16) are the language's, not the system declaration's: a
+  ## buffer lent to hardware is checked in every program, as errors.
+  let leases = checkLeases(semLayer, prog.mapIt((it.path, it.m)))
+  for f in leases: stderr.writeLine(renderLease(f))
+  if leases.len > 0: die("tuck: " & $leases.len & " lease error(s)")
+
 proc checkProgram(path: string, needBodies = false,
                   verifyStages = false): seq[LoadedModule] =
   ## The whole front end for one entry file: load the import closure, inject
@@ -1162,6 +1245,8 @@ proc checkProgram(path: string, needBodies = false,
   # After the last check, which resets the side table: each `critical:`
   # block's priority ceiling, for the Nim emitter (bare-metal roadmap 2.4).
   semLayer.criticalCeilings = criticalCeilings(semLayer, result[result.high].m)
+  checkSystemLayer(path, result)
+  checkLeaseRules(result)
   try:
     gateIsrShared(result)
     if kernelBuildTarget != ktNone:
@@ -1619,6 +1704,21 @@ when isMainModule:
       for d in lm.m.decls:
         if d == nil or d.kind notin {dkFn, dkTask}: continue
         echo ssa_query.render(ssaOf(semLayer, d, ssChecked).fn)
+  of "system":
+    # The program's `system` declaration as a report (every disagreement, by
+    # side, and each chain's budget) or a picture (`--mermaid`).
+    systemReport = true
+    let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
+    var mods: seq[ModuleRow]
+    for lm in prog: mods.add (lm.name, lm.path, lm.m)
+    if not hasSystem(mods): die("tuck system: " & path & " declares no `system`")
+    let md = systemModel(prog)
+    if systemManifestVerb(md, mods, opts): quit(0)
+    if "--mermaid" in opts: stdout.write mermaid(md)
+    else: stdout.write render(md)
+    let failing = md.found.anyIt(it.code in HardwareRules or
+                                 (md.sys.strict and it.side != "budget"))
+    quit(if failing: 1 else: 0)
   of "audit":
     if not opts.anyIt(it in ["--isr", "--events"]):
       die("tuck audit: name a report (--isr or --events). Try `tuck help audit`.")

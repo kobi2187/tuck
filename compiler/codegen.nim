@@ -624,6 +624,22 @@ proc genPayloadSumField(ctx: var CodegenCtx, e: Expr): string =
     return receiverStr & "." & sumPayloadField(owner) & "." & e.fieldName
   ""
 
+proc bufferOrLeaseField(ctx: var CodegenCtx, e: Expr): string =
+  ## A buffer's `.address` / `.lend` (its address as a number, behind a
+  ## barrier) and `.len` (N); a Lease's fields. "" for any other receiver.
+  if e.receiver == nil: return ""
+  if e.receiver.kind == exkBufferRef:
+    if e.fieldName in ["address", "lend"]:
+      return "tuckBufferAddress(" & e.receiver.refName & ")"
+    return e.receiver.refName & ".len"
+  let recvT = ctx.res.typeFor(e.receiver)
+  if recvT != nil and recvT.kind == tkNamed and recvT.name == "Lease":
+    # a Lease IS the address; release is a barrier (the CPU then sees what
+    # the transfer wrote)
+    if e.fieldName == "release": return "tuckLeaseRelease(" & ctx.genExpr(e.receiver) & ")"
+    return ctx.genExpr(e.receiver)
+  ""
+
 proc genFieldAccess(ctx: var CodegenCtx, e: Expr, ind: string): string =
   ## A `.name` access: a payload field, interface dispatch, a resolved call, a
   ## sum-variant construction, an actor singleton's field, or a plain read.
@@ -642,11 +658,8 @@ proc genFieldAccess(ctx: var CodegenCtx, e: Expr, ind: string): string =
     let regPrefix = registerAccessorPrefix(ctx.module, e.receiver.refName,
                                            e.fieldName)
     if regPrefix != "": return regPrefix & "_get()"
-  if e.receiver != nil and e.receiver.kind == exkBufferRef:
-    # `.address` publishes the buffer (a barrier) and is its address as a
-    # number; `.len` is N.
-    if e.fieldName == "address": return "tuckBufferAddress(" & e.receiver.refName & ")"
-    return e.receiver.refName & ".len"
+  let dma = ctx.bufferOrLeaseField(e)
+  if dma != "": return dma
   let sumField = ctx.genPayloadSumField(e)
   if sumField != "": return sumField
   ctx.genExpr(e.receiver) & "." & e.fieldName
@@ -1218,6 +1231,7 @@ proc genExpr*(ctx: var CodegenCtx, e: Expr): string =
   of exkRaise: ctx.genRaise(e)
   of exkDiscard: ctx.genDiscard(e)
   of exkTripleDot: "discard"   # `...` outside a fn body: a no-op statement
+  of exkEnter: "discard"       # a protocol state move: checked, nothing to run
   of exkChain:
     raiseAssert "codegen: a `..` chain reached the emitter; lowering_chains " &
       "rewrites every one into statements"

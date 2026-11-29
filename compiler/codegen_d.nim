@@ -817,6 +817,20 @@ proc dPayloadSumField(ctx: var DCodegenCtx, e: Expr): string =
   ""
 
 
+proc dBufferOrLeaseField(ctx: var DCodegenCtx, e: Expr): string =
+  ## A buffer's `.address` / `.lend` (hosted: only for show) and `.len`; a
+  ## Lease IS its buffer's address, and `.release` is a fence.
+  if e.receiver == nil: return ""
+  if e.receiver.kind == exkBufferRef:
+    if e.fieldName in ["address", "lend"]:
+      return "cast(uint)cast(size_t)&" & e.receiver.refName
+    return "cast(long)" & e.receiver.refName & ".length"
+  let leaseT = ctx.res.typeFor(e.receiver)
+  if leaseT != nil and leaseT.kind == tkNamed and leaseT.name == "Lease":
+    if e.fieldName == "release": return "rt.tuckLeaseRelease(" & ctx.genDExpr(e.receiver) & ")"
+    return ctx.genDExpr(e.receiver)
+  ""
+
 proc genDFieldRead(ctx: var DCodegenCtx, e: Expr): string =
   ## A `.name` that is a READ, not a call — the tail of genDField once every
   ## call-shaped interpretation has declined.
@@ -829,11 +843,8 @@ proc genDFieldRead(ctx: var DCodegenCtx, e: Expr): string =
   if e.receiver != nil and e.receiver.kind == exkActorRef:
     return ctx.dActorPkg(e.receiver.refName) &
       actorSingletonName(e.receiver.refName) & "." & e.fieldName
-  # A buffer's `.address` (hosted: only for show) and `.len`.
-  if e.receiver != nil and e.receiver.kind == exkBufferRef:
-    if e.fieldName == "address":
-      return "cast(uint)cast(size_t)&" & e.receiver.refName
-    return "cast(long)" & e.receiver.refName & ".length"
+  let dma = ctx.dBufferOrLeaseField(e)
+  if dma != "": return dma
   # A register field is a raw pointer with no real field — reading it means
   # calling the getter genDRegister already emitted for it.
   if e.receiver != nil and e.receiver.kind == exkRegisterRef:
@@ -1699,6 +1710,7 @@ proc genDExpr*(ctx: var DCodegenCtx, e: Expr): string =
     elif e.discardVal.kind == exkVar: "cast(void) " & ctx.genDExpr(e.discardVal)
     else: ctx.genDExpr(e.discardVal)
   of exkTripleDot: ""   # `...` outside a fn body: a no-op statement
+  of exkEnter: ""       # a protocol state move: checked, nothing to run
   of exkImport: ""   # imports are assembled by dImports from realModules
   of exkIfaceCall: ctx.genDIfaceCall(e)
   of exkIfaceIs:

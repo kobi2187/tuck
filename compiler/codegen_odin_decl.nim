@@ -1571,6 +1571,7 @@ proc genOdinDecl*(ctx: var OdinCodegenCtx, d: Decl): string =
   of dkRegister: ctx.genRegister(d, ind)
   of dkBuffer: ind & d.name & ": [" & $d.bufCount & "]" & ctx.odinType(d.bufElem) & "\n"
   of dkBind: ""     # interrupts are a bare-metal build, which is Nim only
+  of dkDevice, dkSystem, dkFulfils: ""   # the system layer is checked, never emitted
   of dkRegistry: ctx.genRegistry(d)
   of dkStaticAssert: ctx.collectStaticAssert(d)
   of dkErrors: ctx.genErrHandler(d, ind)

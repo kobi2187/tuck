@@ -1,0 +1,549 @@
+## The system layer (docs/design/SYSTEM-DECLARATIONS.md): `device`, `system`
+## and `fulfils`, checked by `tuck check` against the code, reported by
+## `tuck system FILE`.
+##
+## The three device programs match their declarations. A small program,
+## mutated once per rule, shows each check firing on its side: the code doing
+## more (at the code site) or the declaration claiming more (at its line).
+## Warnings by default; `system NAME [strict]:` makes `tuck check` fail.
+
+import std/[os, strutils, algorithm]
+import ../harness
+
+const Dev = currentSourcePath().parentDir / ".." / "metal" / "devices"
+
+proc says(t: var T, name: string, cmd: string, wanted: seq[string], wantRc = 0,
+          file = "", dir = "", extra: seq[string] = @[], absent: seq[string] = @[]) =
+  ## `tuck <cmd> FILE [extra]`; every text in `wanted` appears, none in
+  ## `absent` does, and the exit status.
+  let d = if dir == "": t.curDir else: dir
+  let idx = t.needCmd(@["./tuck", cmd, d / (if file == "": "t.tuck" else: file)] & extra)
+  if t.phase == pCollect: return
+  let (rc, text) = resultOf(t, idx)
+  var missing: seq[string]
+  for w in wanted:
+    if not text.contains(w): missing.add w
+  for a in absent:
+    if text.contains(a): missing.add "(absent) " & a
+  if rc == wantRc and missing.len == 0: t.ok name
+  else: t.no name, "rc=" & $rc & ", missing " & $missing & ": " & text
+
+proc lineOf(src, needle: string): int =
+  let lines = src.splitLines
+  for i, l in lines:
+    if needle in l: return i + 1
+
+const Prog = """
+registry Ev:
+  | Ping()  [signal]
+
+device Tick:
+  raises Ev.Ping
+  bounds: onTick <= 2 us [assumed]
+
+device Sensor:
+  serves readSensor
+  setup setupSensor
+  bounds: readSensor <= 5 us [measured]
+  protocol:
+    start: Off
+    Off -> On: setupSensor
+    On -> On: readSensor
+
+device Work:
+  bounds: Ping <= 10 us [assumed]
+
+device Board:
+
+system S:
+  tick: Tick
+    line: EXTI0 [priority: 2]
+  sensor: Sensor
+  work: Work
+  board: Board
+    phase: boot
+
+  tick -> work: Ev.Ping
+  work -> sensor: readSensor
+
+  never tick -> sensor
+  chain tick -> work -> sensor within 100 us
+
+fn onTick() [irq, irq_safe, no_alloc, fulfils: tick]:
+  Ev.raise Ping
+
+bind EXTI0 -> onTick [priority: 2]
+
+fn readSensor() -> int [irq_safe, no_alloc, fulfils: Sensor]:
+  return 7
+
+fn setupSensor() [fulfils: Sensor]:
+  return
+
+actor Worker [queue: 4, fulfils: work]:
+  n: int = 0
+  on Ev.Ping():
+    n += readSensor
+
+fn main() -> int [fulfils: board]:
+  setupSensor
+  return 0
+"""
+
+const Handshake = """
+registry Ev:
+  | Ping()  [signal]
+
+device Pinger:
+  raises Ev.Ping
+  serves ack
+  protocol:
+    start: Idle
+    Idle -> Fired: Ev.Ping
+    Fired -> Idle: ack
+
+device Work:
+
+device Board:
+
+system S:
+  pinger: Pinger
+    line: EXTI0 [priority: 2]
+  work: Work
+  board: Board
+    phase: boot
+
+  pinger -> work: Ev.Ping
+  work -> pinger: ack
+
+fn onTick() [irq, irq_safe, no_alloc, fulfils: pinger]:
+  Ev.raise Ping
+
+bind EXTI0 -> onTick [priority: 2]
+
+fn ack() [fulfils: Pinger]:
+  return
+
+actor Worker [queue: 4, fulfils: work]:
+  n: int = 0
+  on Ev.Ping():
+    n += 1
+    if n > 3:
+      ack
+      enter pinger: Idle
+      return
+    ack
+    enter pinger: Idle
+
+fn main() -> int [fulfils: board]:
+  return 0
+"""
+
+const Lending = """
+buffer Burst: Array[8, u32]
+
+fn complete(l: Lease):
+  l.release
+
+fn transfer(x: int) -> int:
+  Burst[0] = 3 ~u32
+  let lease = Burst.lend
+  let a = lease.address
+  if x > 3:
+    lease.release
+    return 2
+  defer:
+    lease.release
+  if a == 0 ~u32:
+    return 1
+  return 0
+
+fn handOver() -> int:
+  let lease = Burst.lend
+  complete {l: lease}
+  return Burst.len
+
+fn main() -> int:
+  var n = 0
+  loop:
+    let lease = Burst.lend
+    n += 1
+    if n > 2:
+      lease.release
+      break
+    lease.release
+  Burst[1] = 4 ~u32
+  let t = transfer {x: 1}
+  let h = handOver
+  return t + h - 1
+"""
+
+const Pins = """
+registry Ev:
+  | Ping()  [signal]
+
+register GPIOA_BSRR at 0x40010810:
+  BSRR: bits 0..31 [write]
+
+register GPIOA_IDR at 0x40010808:
+  IDR3: bit 3 [read]
+
+register GPIOA_CRL at 0x40010800:
+  PIN4: bits 16..19 [read, write]
+
+const ledOn: u32 = 16
+
+device Tick:
+  raises Ev.Ping
+
+device Led:
+  serves blink
+
+device Button:
+  serves pressed
+
+device Work:
+
+device Board:
+
+system S:
+  tick: Tick
+    line: EXTI0 [priority: 2]
+  led: Led
+    pins: PA4 [out]
+  button: Button
+    pins: PA3 [in]
+  work: Work
+  board: Board
+    phase: boot
+
+  tick -> work: Ev.Ping
+  work -> led: blink
+  work -> button: pressed
+
+fn onTick() [irq, irq_safe, no_alloc, fulfils: tick]:
+  Ev.raise Ping
+
+bind EXTI0 -> onTick [priority: 2]
+
+fn blink() [fulfils: led]:
+  GPIOA_BSRR.BSRR = ledOn
+  GPIOA_BSRR.BSRR = 1048576
+
+fn pressed() -> bool [fulfils: button]:
+  return GPIOA_IDR.IDR3
+
+actor Worker [queue: 4, fulfils: work]:
+  n: int = 0
+  on Ev.Ping():
+    blink
+    if pressed:
+      n += 1
+
+fn main() -> int [fulfils: board]:
+  GPIOA_CRL.PIN4 = 3
+  GPIOA_BSRR.BSRR = 1
+  return 0
+"""
+
+const Sessions = """
+device Broker:
+  serves connect, publish, close
+  handle Session
+  protocol per Session:
+    start: Closed
+    end: Closed
+    Closed -> Open: connect
+    Open -> Open: publish
+    Open -> Closed: close
+
+device App:
+  serves run
+
+device Board:
+
+system S:
+  broker: Broker
+  app: App
+  board: Board
+    phase: boot
+
+  board -> app: run
+  app -> broker: connect, publish, close
+
+type Session = {id: int}
+
+fn connect({id: int}) -> !Session [io, fulfils: broker]:
+  return {id: id} Session
+
+fn publish({s: Session, v: int}) [fulfils: broker]:
+  return
+
+fn close({s: Session}) [fulfils: broker]:
+  return
+
+fn run() -> int [io, fulfils: app]:
+  let a = {id: 1} connect
+  if not a.ok:
+    return 1
+  enter a: Open
+  let b = {id: 2} connect
+  if not b.ok:
+    {s: a.value} close
+    enter a: Closed
+    return 1
+  enter b: Open
+  {s: a.value, v: 5} publish
+  {s: b.value, v: 6} publish
+  {s: a.value} close
+  enter a: Closed
+  {s: b.value} close
+  enter b: Closed
+  return 0
+
+fn main() -> int [io, fulfils: board]:
+  return run
+"""
+
+proc run*(t: var T) =
+  # --- the three device programs match their declarations -----------------
+  for (dir, prog) in [("drone", "drone.tuck"), ("irrigation", "irrigation.tuck"),
+                      ("recorder", "recorder.tuck")]:
+    t.says("the " & dir & " program matches its system declaration", "system",
+           @["The code matches the declaration."], file = prog, dir = Dev / dir)
+
+  # --- the small program, as declared -------------------------------------
+  t.src Prog
+  t.okCheck "device, system and fulfils check as declarations"
+  t.says "a program that matches its declaration", "system",
+         @["The code matches the declaration.",
+           "chain tick -> work -> sensor fits 100 us: 17 us",
+           "2 assumed, 1 measured"]
+  t.omits "the system layer emits nothing", "readSensorX"
+
+  # --- the code does more than declared: at the code ----------------------
+  let noEdge = Prog.replace("  work -> sensor: readSensor\n", "")
+  t.src noEdge
+  t.says "an undeclared call is reported at the call, by tuck check", "check",
+         @["t.tuck:" & $lineOf(noEdge, "n += readSensor") & ":1: System Warning [TK-SY01]: " &
+           "work calls sensor.readSensor, but the system declares no edge work -> sensor"]
+
+  t.src Prog.replace("  serves readSensor\n", "")
+  t.says "a call to an operation the device does not serve", "system",
+         @["[TK-SY03] sensor (Sensor) does not serve 'readSensor'"]
+
+  t.src Prog.replace("bind EXTI0 -> onTick [priority: 2]", "bind EXTI0 -> onTick [priority: 1]")
+  t.says "a bind that disagrees with its instance's line", "system",
+         @["[TK-SY09] bind EXTI0 [priority: 1, queue: -1] disagrees with tick's lines EXTI0 [priority: 2"], wantRc = 1
+
+  t.src Prog.replace("actor Worker [queue: 4, fulfils: work]:", "actor Worker [queue: 4]:")
+  t.says "an actor in no instance (the closed world)", "system",
+         @["[TK-SY11] actor Worker belongs to no instance"]
+
+  t.src Prog.replace("  Ev.raise Ping", "  Ev.raise Ping\n  let x = readSensor")
+  t.says "a `never` the code breaks", "system",
+         @["[TK-SY12] never tick -> sensor, but the code has tick -> sensor"]
+
+  t.src Prog.replace("    n += readSensor", "    n += readSensor\n    setupSensor")
+  t.says "a setup operation called outside boot", "system",
+         @["[TK-SY14] work calls sensor.setupSensor, a setup operation, outside boot"]
+
+  # --- the declaration claims more: at the declaration line ---------------
+  t.src Prog.replace("    n += readSensor", "    n += 1")
+  t.says "a declared edge no code makes is reported at the declaration", "system",
+         @["The declaration claims more than the code does",
+           "t.tuck:" & $lineOf(Prog, "work -> sensor: readSensor") &
+           ": [TK-SY08] declared work -> sensor: readSensor, but no code does it"]
+
+  t.src Prog.replace("within 100 us", "within 10 us")
+  t.says "a chain whose bounds add up past its budget", "system",
+         @["[TK-SY13] chain tick -> work -> sensor EXCEEDS 10 us: 17 us"]
+
+  # --- fulfils ------------------------------------------------------------
+  t.src Prog.replace("[irq, irq_safe, no_alloc, fulfils: tick]", "[irq, irq_safe, no_alloc, fulfils: tock]")
+  t.says "fulfils naming no instance or device", "system",
+         @["[TK-SY18] fulfils names 'tock', which is neither an instance of S nor a device"]
+
+  t.src Prog.replace("  sensor: Sensor\n", "  sensor: Sensor\n  spare: Sensor\n")
+  t.says "fulfils naming a device with two instances must name one", "system",
+         @["fulfils Sensor: the system has 2 instances of it (sensor, spare); name one: fulfils S.sensor"]
+
+  t.src Prog.replace("fn readSensor() -> int [irq_safe, no_alloc, fulfils: Sensor]:",
+                     "fn readSensor() -> int [irq_safe, no_alloc, fulfils: S.sensor]:")
+  t.says "fulfils may name the instance, qualified by its system", "system",
+         @["The code matches the declaration."]
+
+  # --- protocol order (TK-SY15): typestate over the device's protocol ------
+  t.src Prog.replace("fn main() -> int [fulfils: board]:\n  setupSensor",
+                     "fn main() -> int [fulfils: board]:\n  let early = readSensor\n  setupSensor")
+  t.says "boot uses an operation before its setup", "system",
+         @["[TK-SY15] sensor.readSensor is out of order: Sensor's protocol allows it from On, " &
+           "and here sensor can only be Off"]
+
+  t.src Prog.replace("    On -> On: readSensor", "    On -> On: readSenser")
+  t.says "a protocol naming an operation the device does not have", "system",
+         @["[TK-SY18] Sensor's protocol names 'readSenser'"]
+
+  t.src Handshake
+  t.says "a handler that always answers its device leaves it ready for the next event",
+         "system", @["The code matches the declaration."]
+
+  t.src Handshake.replace("""    if n > 3:
+      ack
+      enter pinger: Idle
+      return""", """    if n > 3:
+      return""")
+  t.says "a path that skips the answer leaves the device stuck", "system",
+         @["[TK-SY15] the Ev.Ping handler can leave pinger in Fired, from which Ev.Ping never " &
+           "comes again (Pinger's protocol raises it from Idle)"]
+
+  t.src Handshake.replace("    n += 1\n", "    n += 1\n    ack\n    enter pinger: Idle\n")
+  t.says "an answer given twice is out of order from every state", "system",
+         @["[TK-SY15] pinger.ack is out of order: Pinger's protocol allows it from Fired, " &
+           "and here pinger can only be Idle"]
+
+  # --- leases (TK-SY16): a DMA buffer lent to hardware is affine -----------
+  t.src Lending
+  t.okCheck "a lease released or handed on, on every path, checks"
+  t.emits "Nim: release is the runtime's barrier", "tuckLeaseRelease\\("
+  t.hostRuns "a lending program runs the same on every backend", 7
+  t.src Lending.replace("  let a = lease.address\n", "  let a = lease.address\n  Burst[2] = 1 ~u32\n")
+  t.badCheck "the CPU touching a lent buffer", "TK-SY16.*Burst is lent to hardware .`lease`, line " & $lineOf(Lending, "  let lease = Burst.lend") &
+             ". until `lease.release`"
+  let leaky = Lending.replace("    lease.release\n    return 2", "    return 2")
+  t.src leaky
+  t.badCheck "a path that returns with the lease still live",
+             "TK-SY16.*`lease` .Burst.lend. can reach the end of transfer .line " &
+             $lineOf(leaky, "    return 2") & ". unreleased"
+  t.src Lending.replace("  defer:\n    lease.release\n", "  lease.release\n  lease.release\n")
+  t.badCheck "a lease released twice", "TK-SY16.*`lease` is already released here, so it cannot be released"
+  t.src Lending.replace("  complete {l: lease}\n", "  complete {l: lease}\n  let b = lease.address\n")
+  t.badCheck "a lease used after it was handed on", "TK-SY16.*`lease` is already handed on here"
+  t.src Lending.replace("  return Burst.len", "  Burst[0] = 1 ~u32\n  return Burst.len")
+  t.badCheck "the buffer touched after its lease was handed on",
+             "TK-SY16.*the lease was handed on: whoever holds it releases it"
+  t.src Lending.replace("    let lease = Burst.lend\n    n += 1", "    let lease = Burst.lend\n    let again = Burst.lend\n    again.release\n    n += 1")
+  t.badCheck "a buffer lent twice", "TK-SY16.*Burst is lent already .`lease`"
+  t.src Lending.replace("  let a = lease.address\n", "  let a = lease.address\n  let b = Burst.lend.address\n")
+  t.badCheck "a lend nobody names cannot be released", "TK-SY16.*Burst.lend makes a lease, which must be named"
+  t.src Lending.replace("    if n > 2:\n      lease.release\n      break", "    if n > 2:\n      break")
+  t.badCheck "a loop that breaks out with the lease live", "TK-SY16.*can reach the end of main"
+  t.src Lending.replace("fn complete(l: Lease):\n  l.release", "fn complete(l: Lease):\n  let a = l.address")
+  t.badCheck "a lease parameter is the callee's to release", "TK-SY16.*`l` can reach the end of complete"
+
+  # --- pins (TK-SY17): a GPIO port is owned per pin ----------------------
+  t.src Pins
+  t.says "each part touches only its own pins (boot configures any)", "system",
+         @["The code matches the declaration."]
+  t.src Pins.replace("  GPIOA_BSRR.BSRR = ledOn\n", "  GPIOA_BSRR.BSRR = ledOn + 1\n")
+  t.says "a set/reset bit for a pin no instance owns", "system",
+         @["[TK-SY17] led drives PA0 (GPIOA_BSRR), which no instance owns: claim it with `pins:` in led"], wantRc = 1
+  t.src Pins.replace("  return GPIOA_IDR.IDR3", "  GPIOA_BSRR.BSRR = 1048576\n  return GPIOA_IDR.IDR3")
+  t.says "a pin another part owns", "system",
+         @["[TK-SY17] button drives PA4 (GPIOA_BSRR), which led owns (pins:)"], wantRc = 1
+  t.src Pins.replace("    pins: PA3 [in]", "    pins: PA4 [in]")
+  t.says "reading a pin another part owns, and a pin claimed twice", "system",
+         @["[TK-SY17] button reads PA3 (GPIOA_IDR), which no instance owns",
+           "[TK-SY17] PA4 is claimed by both led and button"], wantRc = 1
+  t.src Pins.replace("fn blink() [fulfils: led]:\n  GPIOA_BSRR.BSRR = ledOn",
+                     "fn blink() [fulfils: led]:\n  var v: u32 = 16\n  GPIOA_BSRR.BSRR = v")
+  t.says "a set/reset value the check cannot compute", "system",
+         @["[TK-SY17] led writes GPIOA_BSRR with a value the check cannot compute"], wantRc = 1
+
+  # --- every move is written: `enter x: State` (ruled 2026-11-29) --------
+  let noCall = Handshake.replace("    ack\n    enter pinger: Idle\n", "    enter pinger: Idle\n")
+  t.src noCall
+  t.says "entering a state no call on the path leads to", "system",
+         @["t.tuck:" & $(noCall.splitLines.len - noCall.splitLines.reversed.find("    enter pinger: Idle")) &
+           ": [TK-SY15] enter pinger: Idle, but nothing on every path here makes that move: " &
+           "Pinger's protocol enters Idle from Fired by ack, and here pinger can be Fired"]
+  t.src Handshake.replace("    ack\n    enter pinger: Idle\n", "    if n > 1:\n      ack\n    enter pinger: Idle\n")
+  t.says "a call on only one path does not make the move on both", "system",
+         @["[TK-SY15] enter pinger: Idle, but nothing on every path here makes that move"]
+  t.src Handshake.replace("    ack\n    enter pinger: Idle\n", "    ack\n")
+  t.says "a call alone does not move the device: the handler leaves it Fired", "system",
+         @["[TK-SY15] the Ev.Ping handler can leave pinger in Fired"]
+  t.src Handshake.replace("    ack\n    enter pinger: Idle\n", "    ack\n    enter pinger: Idel\n")
+  t.says "an enter names a state of the protocol", "system",
+         @["[TK-SY18] enter pinger: Idel, but Pinger's protocol has no state Idel (it has Fired, Idle)"]
+  let booted = Prog.replace("fn main() -> int [fulfils: board]:\n  setupSensor\n",
+      "fn main() -> int [fulfils: board]:\n  setupSensor\n  enter sensor: On\n  let first = readSensor\n").replace(
+      "  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n  board -> sensor: readSensor\n")
+  t.src booted
+  t.says "after the setup and its enter, boot may read", "system", @["The code matches the declaration."]
+  t.src booted.replace("  enter sensor: On\n", "")
+  t.says "without the enter, the sensor is still Off", "system",
+         @["[TK-SY15] sensor.readSensor is out of order: Sensor's protocol allows it from On, " &
+           "and here sensor can only be Off"]
+  t.src "fn main() -> int:\n  enter rtc: Armed\n  return 0\n"
+  t.badCheck "an enter with no system names nothing", "TK-SY18.*enter rtc: Armed, but the program declares no system"
+  t.src Prog.replace("    On -> On: readSensor", "    On -> On: readSensor ok")
+  t.badCheck "a protocol label is one operation; the code enters the state",
+             "a protocol label is one operation or event; the code enters the state it leads to"
+
+  # --- many connections: a protocol per value of a handle type -----------
+  t.src Sessions
+  t.says "two sessions, each opened, used and closed in its own order", "system",
+         @["The code matches the declaration."]
+  t.hostRuns "a program holding two sessions runs the same on every backend", 0
+  let early = Sessions.replace("  enter b: Open\n  {s: a.value, v: 5} publish\n",
+                               "  {s: b.value, v: 7} publish\n  enter b: Open\n  {s: a.value, v: 5} publish\n")
+  t.src early
+  t.says "one session used before it is open, while the other is open", "system",
+         @["t.tuck:" & $lineOf(early, "{s: b.value, v: 7} publish") &
+           ": [TK-SY15] b.publish is out of order: Broker's Session protocol allows it from " &
+           "Open, and here b can only be Closed"]
+  let leak = Sessions.replace("  {s: b.value} close\n  enter b: Closed\n", "")
+  t.src leak
+  t.says "a session left open at the end", "system",
+         @["t.tuck:" & $lineOf(leak, "  let b = {id: 2} connect") &
+           ": [TK-SY15] `b` can reach the end of run (line " & $lineOf(leak, "  return 0") &
+           ") in Open: a Session may only be dropped in Closed"]
+  t.src Sessions.replace("    {s: a.value} close\n    enter a: Closed\n    return 1", "    return 1")
+  t.says "the failure path of the second connect leaves the first open", "system",
+         @["[TK-SY15] `a` can reach the end of run (line"]
+  t.src Sessions.replace("  enter b: Closed\n  return 0", "  enter b: Closed\n  {s: a.value, v: 9} publish\n  return 0")
+  t.says "a closed session used again", "system",
+         @["[TK-SY15] a.publish is out of order: Broker's Session protocol allows it from Open, " &
+           "and here a can only be Closed"]
+  t.src Sessions.replace("  {s: a.value} close\n  enter a: Closed\n  {s: b", "  enter a: Closed\n  {s: b")
+  t.says "a session entering a state with no call that makes the move", "system",
+         @["[TK-SY15] enter a: Closed, but nothing on every path here makes that move, and here a can be Open"]
+  t.src Sessions.replace("  enter a: Open\n  let b", "  enter a: Opne\n  let b")
+  t.says "a misspelled state is said once, not cascaded", "system",
+         @["[TK-SY18] enter a: Opne, but Broker's protocol per Session has no state Opne (it has Closed, Open)"],
+         absent = @["a.close is out of order", "a.publish is out of order"]
+  t.src Sessions.replace("  protocol per Session:", "  protocol per Sesion:")
+  t.badCheck "a per-value protocol names the device's handle type", "`protocol per X:` names the device's `handle` type"
+
+  # --- pending edges (TK-SY19) and the connection manifest ---------------
+  t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n  work -> tick: onTick [pending]\n")
+  t.says "a [pending] edge is planned: listed, not reported as stale", "system",
+         @["The code matches the declaration.", "Pending (planned, not built yet):",
+           "work -> tick: onTick"]
+  t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor: readSensor [pending]\n")
+  t.says "a [pending] edge the code makes is built", "system",
+         @["[TK-SY19] work -> sensor: readSensor is marked [pending], but the code makes it"]
+  t.src Prog
+  t.says "the connection manifest lists what the code does", "system",
+         @["call work -> sensor: readSensor", "event tick -> work: Ev.Ping",
+           "bind EXTI0 -> onTick [priority: 2, queue: -1]"], extra = @["--manifest"]
+  for (dir, prog) in [("drone", "drone"), ("irrigation", "irrigation"), ("recorder", "recorder")]:
+    t.says "the " & dir & " program's wiring matches its reviewed manifest", "system",
+           @["connection manifest unchanged"],
+           file = prog & ".tuck", dir = Dev / dir,
+           extra = @["--check:" & Dev / dir / (prog & ".connections")]
+
+  # --- hardware is strict whatever the system says (owner, 2026-11-29) ----
+  t.src Prog.replace("bind EXTI0 -> onTick [priority: 2]", "bind EXTI0 -> onTick [priority: 1]")
+  t.says "a bind that disagrees with its line fails tuck check, [strict] or not", "check",
+         @["System Error [TK-SY09]", "1 hardware disagreement(s) with system S"], wantRc = 1
+
+  # --- strictness is opt-in (ruled 2026-11-29) -----------------------------
+  t.src Prog.replace("    n += readSensor", "    n += 1")
+  t.says "a disagreement is a warning: tuck check still passes", "check",
+         @["System Warning [TK-SY08]"], wantRc = 0
+  t.src Prog.replace("    n += readSensor", "    n += 1").replace("system S:", "system S [strict]:")
+  t.says "under `system S [strict]:` it is an error and tuck check fails", "check",
+         @["System Error [TK-SY08]", "1 disagreement(s) with system S [strict]"], wantRc = 1
+  t.finish()

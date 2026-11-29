@@ -1035,6 +1035,15 @@ proc contextualStmt(p: var Parser, sp: Span): Expr =
   of "acquire":
     if p.peek().kind in {tkIdent, tkLBrace}:
       return p.parseResourceOp(sp, exkAcquire)
+  of "enter":
+    # `enter rtc: Armed`: the code moves a device (or a session) to a state
+    # of its protocol, explicitly (owner, 2026-11-29: every move is written).
+    if p.peek().kind == tkIdent and p.peek(2).kind == tkColon and p.peek(3).kind == tkIdent:
+      discard p.advance()
+      let target = p.advance().value
+      discard p.advance()
+      let state = p.advance().value
+      return Expr(span: sp, kind: exkEnter, enterTarget: target, enterState: state)
   else: discard
   nil
 

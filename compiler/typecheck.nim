@@ -1879,8 +1879,18 @@ proc bufferFieldType(tc: var TypeChecker, e: Expr): Type =
   ## ruling 2026-11-23); `.len` is N.
   if e.fieldName == "address": return tc.namedType("u32", e.span)
   if e.fieldName == "len": return tc.namedType("int", e.span)
-  fail("Type Error: a buffer has `.address` and `.len`, and its elements " &
-       "by index; no field '" & e.fieldName & "'", e.span)
+  # `.lend` hands the buffer to hardware: an affine Lease (the system layer,
+  # system_lease.nim), whose `.address` the DMA register takes.
+  if e.fieldName == "lend": return Type(span: e.span, kind: tkNamed, name: "Lease")
+  fail("Type Error: a buffer has `.address`, `.lend` and `.len`, and its " &
+       "elements by index; no field '" & e.fieldName & "'", e.span)
+
+proc leaseFieldType(tc: var TypeChecker, e: Expr): Type =
+  ## A Lease has its buffer's address, and `release`, which ends it.
+  if e.fieldName == "address": return tc.namedType("u32", e.span)
+  if e.fieldName == "release": return Type(span: e.span, kind: tkNamed, name: "unit")
+  fail("Type Error: a Lease has `.address` (for the DMA register) and " &
+       "`.release` (the transfer is done); no field '" & e.fieldName & "'", e.span)
 
 proc asSpecialFieldAccess(tc: var TypeChecker, e: Expr): Type =
   ## Check for special field access cases: register, actor, registry.raise, Error namespace.
@@ -1935,6 +1945,8 @@ proc synthFieldAccess(tc: var TypeChecker, e: Expr): Type =
   result = tc.syntacticFieldForm(e)
   if result != nil: return
   let rawT = tc.synthesize(e.receiver)
+  if rawT != nil and rawT.kind == tkNamed and rawT.name == "Lease":
+    return tc.leaseFieldType(e)
   if e.dotArg == nil and rawT != nil and rawT.kind == tkNamed:
     let slab = slabOfRefType(rawT.name)     # a field THROUGH a reference
     if slab != nil: return tc.asSlabDeref(e, slab)
@@ -6361,6 +6373,7 @@ proc synthesizeKind(tc: var TypeChecker, e: Expr): Type =
   of exkRaise: tc.synthRaise(e)
   of exkDiscard: tc.synthDiscard(e)
   of exkTripleDot: pendingType(e.span)
+  of exkEnter: Type(span: e.span, kind: tkNamed, name: "unit")
   of exkChain: tc.synthChain(e)
   of exkSend: tc.synthSend(e)
   of exkSelect: tc.synthSelect(e)
@@ -7018,13 +7031,14 @@ proc checkActorAttrs(d: Decl) =
   for attr in d.attrs:
     case attr.name
     of "queue": discard    # checkActorQueue
+    of "fulfils": discard  # the system instance it implements (system_check)
     of "on_full":
       if attr.value notin ["drop", "wait", "assert"]:
         fail(dcAcOnFull, "actor '" & d.name & "': on_full must be drop, " &
              "wait or assert, got '" & attr.value & "'", attr.span)
     else:
       fail(dcAcUnknownAttr, "actor '" & d.name & "' has no attribute '" &
-           attr.name & "' — an actor takes queue and on_full", attr.span)
+           attr.name & "' — an actor takes queue, on_full and fulfils", attr.span)
 
 proc failIfGenericActor(m: Module, d: Decl) =
   ## A generic actor that reaches the checker is one NOBODY INSTANTIATED.
@@ -7149,6 +7163,7 @@ proc checkDecl(tc: var TypeChecker, d: Decl) =
   of dkRegister: checkRegisterDecl(d)
   of dkBuffer: checkBufferDecl(d)
   of dkBind: discard    # whole-program: checkBinds, once every module is checked
+  of dkDevice, dkSystem, dkFulfils: discard   # whole-program: system_check, after typecheck
   of dkPool: tc.checkPoolDecl(d)
   of dkSlab: tc.checkSlabDecl(d)
   of dkArena: checkArenaDecl(tc.module, d)

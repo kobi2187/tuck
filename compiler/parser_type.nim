@@ -253,6 +253,7 @@ type
     badIo*: string   # `[io: <name>]` naming no kind; the parser reports it
     depth*: int   # [recursion: N] — recursion allowed to N nested calls; 0 = unset
     urgent*: bool # `on reset() [urgent]:` — a message that jumps the queue
+    fulfils*: string # `[fulfils: radio]`: the system instance a fn belongs to
 
 proc takeAttr*(tail: var SignatureTail, name, value: string): bool =
   ## Folds one signature attribute that is not an effect marker into
@@ -264,6 +265,7 @@ proc takeAttr*(tail: var SignatureTail, name, value: string): bool =
   of "resource": tail.resources.add(value)  # [resource: udp] §7.4
   of "keeps": tail.keeps.add(value)
   of "view": tail.view = value
+  of "fulfils": tail.fulfils = value
   of "writes": tail.writes.add(value)
   of "recursion":
     try: tail.depth = parseInt(value)

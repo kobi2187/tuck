@@ -169,7 +169,7 @@ proc memberSeq*(d: Decl): seq[Decl] =
   of dkActor: d.handlers
   of dkInterface: d.ifaceMembers
   of dkGroup: d.groupMembers
-  of dkTask, dkFn, dkRegistry, dkPool, dkSlab, dkArena, dkExpr, dkConst, dkRegister, dkBuffer, dkBind,
+  of dkTask, dkFn, dkRegistry, dkPool, dkSlab, dkArena, dkExpr, dkConst, dkRegister, dkBuffer, dkBind, dkDevice, dkSystem, dkFulfils,
      dkStaticAssert, dkErrors, dkImport, dkSelect, dkFnSig, dkSatisfies,
      dkWhen, dkPublic, dkResources: @[]
 
@@ -589,7 +589,7 @@ proc implicitTailValue*(body: Expr): Expr =
     if lastS.subject != nil and not matchArmsReturn(lastS): lastS else: nil
   of exkReturn, exkRaise, exkIf, exkFor, exkWhile, exkBreak, exkContinue,
      exkAssign, exkAppend, exkDrop, exkReset, exkBlock, exkSelect, exkSend, exkDiscard,
-     exkTripleDot:
+     exkTripleDot, exkEnter:
     nil
   of exkLit, exkVar, exkField, exkQualified, exkStruct, exkList, exkFill, exkCall,
      exkChain, exkBinary, exkUnary, exkCast, exkBracket, exkBracketAssign, exkImport,

@@ -1817,5 +1817,16 @@ fn main() -> int:
 - **Failures:** a failed check prints `PANIC: ...` and traps, `tuck sim`
   decodes the fault to the Tuck line and exits 1; otherwise the exit status
   is `main`'s return value, and 124 means still running, never a pass.
+- **DMA buffers are lent, affinely.** `let lease = B.lend` gives the buffer to
+  the DMA engine; `lease.address` is the u32 the stream register takes;
+  `lease.release` gives it back. Touching `B` while it is lent, lending it
+  twice, or reaching any exit with the lease unreleased (and not handed on)
+  is an error, TK-SY16, in every program.
+- **System declarations.** `device`, `system NAME [strict]:` and `fulfils`
+  declare the parts, their wiring, register and pin ownership, operation
+  order (`protocol:`) and latency budgets beside the code; `tuck check`
+  compares them like effects (TK-SY01..18, warnings unless `[strict]`) and
+  `tuck system FILE [--mermaid]` shows the result. The three programs in
+  `tests/metal/devices/` are written this way (`docs/design/SYSTEM-DECLARATIONS.md`).
 - **Not yet:** real interrupts, a timed `sleep` that parks a task, w1c
   register fields, `--frames:static` for spawned tasks, Odin and D on metal.

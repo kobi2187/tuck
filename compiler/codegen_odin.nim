@@ -1009,7 +1009,7 @@ proc fieldByReceiverKind(ctx: var OdinCodegenCtx, e: Expr): string =
             e.receiver.refName, e.fieldName)) & prefix & "_get()"
   of exkBufferRef:
     # A hosted build: the address is only for show (no DMA to give it to).
-    if e.fieldName == "address": "u32(uintptr(&" & e.receiver.refName & "))"
+    if e.fieldName in ["address", "lend"]: "u32(uintptr(&" & e.receiver.refName & "))"
     else: "len(" & e.receiver.refName & ")"
   else: ""
 
@@ -1032,6 +1032,13 @@ proc assertedVariantField(ctx: var OdinCodegenCtx, e: Expr): string =
   if owner == "": return ""
   ctx.genOdinExpr(e.receiver) & ".(" & ctx.importPrefix(sumName) & sumName & "_" & owner &
     ")." & e.fieldName
+
+proc leaseField(ctx: var OdinCodegenCtx, e: Expr): string =
+  ## A Lease IS its buffer's address; `.release` is a fence.
+  let t = ctx.res.typeFor(e.receiver)
+  if e.receiver == nil or t == nil or t.kind != tkNamed or t.name != "Lease": return ""
+  if e.fieldName == "release": return "rt.tuckLeaseRelease(" & ctx.genOdinExpr(e.receiver) & ")"
+  ctx.genOdinExpr(e.receiver)
 
 proc genFieldAccess(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =
   ## A `.name` access: interface dispatch, an actor singleton's field, a
@@ -1057,6 +1064,8 @@ proc genFieldAccess(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =
     return "(" & ctx.genOdinExpr(e.receiver) & ".status == .Ok)"
   if isInputField(e, ctx.currentParams): return e.fieldName
   if isLenOnSized(ctx.res, e): return "len(" & ctx.genOdinExpr(e.receiver) & ")"
+  let lease = ctx.leaseField(e)
+  if lease != "": return lease
   let byRef = ctx.fieldByReceiverKind(e)
   if byRef != "": return byRef
   let bound = ctx.boundVariantField(e)
@@ -1920,6 +1929,7 @@ proc genOdinExpr*(ctx: var OdinCodegenCtx, e: Expr): string =
     # emits nothing — genStmt already skips an empty statement cleanly.
     ctx.genOdinDiscard(e)
   of exkTripleDot: ""   # `...` outside a fn body: a no-op statement
+  of exkEnter: ""       # a protocol state move: checked, nothing to run
   of exkChain:
     raiseAssert "codegen_odin: a `..` chain reached the emitter; " &
       "lowering_chains rewrites every one into statements"

@@ -366,7 +366,7 @@ proc mangleExpr(res: Resolution, e: Expr, names: MangleNames, locals: var HashSe
   # `var tuck_x`, because the declaration was renamed and the reference
   # inside the combinator was not. Every kind is listed now, so the next one
   # stops the build here instead.
-  of exkLit, exkBreak, exkContinue, exkImport, exkTripleDot:
+  of exkLit, exkBreak, exkContinue, exkImport, exkTripleDot, exkEnter:
     discard
 
 proc mangleFnBody(res: Resolution, d: Decl, names: MangleNames,
@@ -440,7 +440,7 @@ proc mangleMember(res: Resolution, mem: Decl, names: MangleNames,
   # of these holds code a member walk reaches: a top-level one is walked by
   # mangleDeclRefs, and `ownExprs` reaches its expressions.
   of dkActor, dkTask, dkConst, dkStaticAssert, dkRegistry, dkPool, dkSlab, dkArena,
-     dkRegister, dkBuffer, dkBind, dkErrors, dkResources, dkImport, dkFnSig, dkSatisfies,
+     dkRegister, dkBuffer, dkBind, dkDevice, dkSystem, dkFulfils, dkErrors, dkResources, dkImport, dkFnSig, dkSatisfies,
      dkInterface, dkGroup, dkPublic, dkWhen:
     discard
 

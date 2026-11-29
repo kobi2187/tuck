@@ -72,6 +72,7 @@ window closed**, which is never a pass.
 | `pool_dma`, `pool_stale` | `Pool.address`: each cell a word-aligned RAM address, one block apart; a stale handle panics `TUCK POOL:` | QEMU |
 | `uart_rx` | a UART receive interrupt: bytes typed on QEMU's serial port (`TUCK_SIM_INPUT="hello\n" tuck sim ...`) reach an actor through `bind UART0` | QEMU |
 | `crit_ceiling` | `critical:` with a priority ceiling: BASEPRI lets an unrelated priority-1 handler run inside a block shared with a priority-3 one; a block calling an extern masks everything | QEMU |
+| on `bluepill` (Renode) | `exit_code`, `bind_systick`, `actor_ring`, `pool_dma` on Renode's STM32F103: `TUCK_BOARD=bluepill tuck sim ...` runs `tools/metal/renode-run.sh` (Renode 1.15.3 on PATH or in /opt/renode); console on USART1, exit a `TUCK_EXIT` line | Renode |
 | `devices/irrigation`, `devices/recorder`, `devices/drone` | three programs on real parts (`PROGRAMS-2026-11-22.md`); the first two boot and exit 1 with no device on the bus | QEMU (build) and host (simulations) |
 | `two_tasks`, `task_await`, `task_fire_forget` | stackless tasks on metal: interleave, await, fire-and-forget | QEMU |
 | `irq_marker`, `critical_shared`, `isr_handoff` | `[irq]`, `critical:`, the one-word ISR hand-off (these call their handler directly; `bind_irq` takes a real one) | QEMU |

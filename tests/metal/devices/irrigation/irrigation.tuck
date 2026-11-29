@@ -14,11 +14,12 @@ import scheduler
 import schedule
 import bluepill
 import ds3231
+import irrigation_system   # how the controller works, declared (the system layer)
 
 registry ClockEvents:
   | Minute()  [signal]          # the RTC's minute alarm; repeats merge
 
-fn onRtcAlarm() [irq, irq_safe, no_alloc]:
+fn onRtcAlarm() [irq, irq_safe, no_alloc, fulfils: rtc]:
   ## EXTI0: the DS3231 pulled INT/SQW low. Acknowledge the line (write 1 to
   ## clear) and hand the rest to the minute handler. The RTC's own A2F flag
   ## is cleared there: an I2C transfer is far too slow for an interrupt.
@@ -44,7 +45,7 @@ fn dueSlot({slots: Seq[Slot], c: Clock}) -> int:
       return i
   return -1
 
-actor Garden [queue: 4]:
+actor Garden [queue: 4, fulfils: garden]:
   valve: Valve = {open: false, faulted: false, slot: -1, slotStart: 0, lastCount: 0} Valve
   alarms: int = 0
 
@@ -55,10 +56,13 @@ actor Garden [queue: 4]:
     alarms = alarms + 1
 
   on ClockEvents.Minute() [io]:
-    let ack = acknowledgeAlarm
-    if not ack.ok:
+    # Until the status is written the DS3231 holds INT low and never alarms
+    # again: shut the valve and keep trying, then the clock is armed again.
+    var ack = acknowledgeAlarm
+    for not ack.ok:
       failSafe
-      return
+      ack = acknowledgeAlarm
+    enter rtc: Armed
     let c = readClock
     if not c.ok:
       failSafe
@@ -72,14 +76,16 @@ actor Garden [queue: 4]:
     if s.action == Action.Alarm:
       alarms = alarms + 1
 
-fn main() -> int [io]:
+fn main() -> int [io, fulfils: board]:
   setupClocksAndPins
   setupFlowCounter
   setupServoPwm {us: servoClosedUs}       # power up with the valve shut
   setupI2c
+  enter rtc: Unarmed
   let armed = armMinuteAlarm
   if not armed.ok:
     return 1
+  enter rtc: Armed
   setupAlarmLine
   # From here the controller is interrupt-driven: sleep until the RTC's
   # minute alarm, let Garden handle it, sleep again. Forever.
