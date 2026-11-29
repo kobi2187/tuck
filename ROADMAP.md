@@ -1247,7 +1247,8 @@ program fills, and Tuck has no address-of. Ruled spelling:
 Tuck; with `at` the application owns the placement and the build keeps the
 heap and stack out of it. BUILT the same day (bare-metal ROADMAP 2.0a;
 TK-BF01..04; `buffer_dma` under QEMU). Using a buffer while a transfer reads
-it stays unchecked until 6.3.
+it is checked since 2026-11-29: `B.lend` gives an affine `Lease` (TK-SY16,
+bare-metal 6.3).
 
 ## User ruling (2026-11-24) — a pool cell's address, as a number
 

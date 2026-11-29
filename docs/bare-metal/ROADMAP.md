@@ -157,9 +157,9 @@ Depends on Phase 3.2 (timestamps) and 0.2 (per-board console).
 
 | ID | Work | Exit | Rung |
 |---|---|---|---|
-| 6.1 | Peripheral singletons + sealed `transitions:` for sequencing | writing a pin before configuring it is a compile error; two drivers on one pin is a compile error | ch |
+| 6.1 | Peripheral singletons + sealed `transitions:` for sequencing. **PARTIAL 2026-11-29** (the system layer): a pin is owned by one instance (`pins:`, TK-SY17) and a device's operations follow its `protocol:` (TK-SY15); both are warnings unless the system is `[strict]`. Still open: a pin's own configure-before-use order | writing a pin before configuring it is a compile error; two drivers on one pin is a compile error | ch |
 | 6.2 | Clock tree declaration (old T9) | a wrong PLL divider is a compile error; generated writes match today's hand-written setup | ch + renode |
-| 6.3 | DMA transfers as owned values | using a buffer during its transfer is a compile error | ch |
+| 6.3 | ~~DMA transfers as owned values~~ **DONE 2026-11-29**: `B.lend` gives an affine `Lease` (`lease.address`, `lease.release`); touching a lent buffer, a double lend and a lease live at any exit are errors (TK-SY16, `compiler/system_lease.nim`, `system_layer` suite); the drone's DShot bursts use it | using a buffer during its transfer is a compile error | ch |
 | 6.4 | Board self-checks in simulation (old T10), JUnit output | registered in a suite; Renode runs them | renode |
 | 6.5 | `extern [c]` against a vendor SDK (STM32Cube HAL or pico-sdk) | one stage calls a vendor C HAL function and links | qemu |
 

@@ -2721,9 +2721,40 @@ at that address; the build hands the span to the linker, which ends the heap
 below it and fails the link if it overlaps `.data`/`.bss` or the stack
 reserve. `.address` issues a data memory barrier first, so the stores that
 filled the buffer are complete before a stream is started. A hosted build
-makes every buffer an ordinary global. Nothing stops code from writing a
-buffer while a transfer reads it: that is roadmap 6.3 (transfers as owned
-values).
+makes every buffer an ordinary global. While a transfer reads or writes a
+buffer, the buffer is LENT, and that is checked (TK-SY16, in every program):
+
+```text
+let lease = DshotBurst.lend                   # DshotBurst is the DMA engine's now
+DMA1_S6M0AR.M0A = lease.address               # the u32 the stream takes
+DMA1_S6CR.EN = true
+for DMA1_S6CR.EN:                             # the stream clears EN when done
+  discard
+lease.release                                 # the CPU's again (a barrier)
+```
+
+A `Lease` is affine: used once (released, or handed on as an argument or a
+message, whose receiver then owns it) and used on every path. Touching the
+buffer while it is lent, lending it twice, an unnamed `B.lend`, using a
+lease after its release, and a lease still live at any exit are errors. The
+analysis follows branches, loops, `break`/`continue`, `return` and `defer:`.
+
+**System declarations** (`docs/design/SYSTEM-DECLARATIONS.md`). A program
+can declare how it works, beside the code: each part's contract (`device`:
+the operations it `serves`, its `setup` operations, the events it `raises`,
+upper `bounds:` and a `protocol:` over its operations), and the parts wired
+together (`system NAME [strict]:` with instances that claim registers `hw:`,
+`pins:` and an interrupt `line:`, edges `a -> b: op, Reg.Event`, `never a ->
+b` and `never a ~> b`, and `chain a -> b -> c within N us`). Code names the
+part it implements with `fulfils X` (a module), `fulfils: x` (an actor
+attribute) or `[fulfils: x]` (a fn), the most specific winning. `tuck check`
+holds the two to each other like effects, declaration against tags: the code
+doing more is reported at the code (TK-SY01..07, 09, 11, 12, 14, 15, 17), the
+declaration claiming more at its line (TK-SY08, 10, 13). A device's protocol
+is checked as typestate at every caller (TK-SY15), a GPIO pin belongs to one
+instance (TK-SY17). Warnings, unless the system is `[strict]`. `tuck system
+FILE` prints the comparison and each chain's sum of upper bounds;
+`--mermaid` draws it.
 
 At runtime the registry is a small static array of slots, one per variant, holding
 the last payload. `raise` writes the slot and calls all registered handlers in

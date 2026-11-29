@@ -1,9 +1,9 @@
 # System declarations: how the system works, checked against the code
 
-Status: **design brainstorm, 2026-11-29. Nothing here is built.** Owner
-rulings so far are in §10. The rest of the constructs still need one. The worked examples (§6) use the three
-device programs in `tests/metal/devices/`, and every code fact quoted from
-them is real.
+Status: **built 2026-11-29**, stages A to E of §11 (§12 says exactly what
+exists, what was chosen where §10 left a question open, and what is not
+built). Owner rulings are in §10. The worked examples (§6) use the three
+device programs in `tests/metal/devices/`, which are now written this way.
 
 ## 1. The point
 
@@ -455,3 +455,38 @@ Still open:
    roadmap 6.3.
 5. **Budgets.** The sum, assumed vs measured, then Renode evidence for
    measured bounds.
+
+## 12. As built (2026-11-29)
+
+Every check below runs in `tuck check` and is pinned in
+`tests/suites/system_layer.nim`; the three device programs match.
+
+| Construct | Where | Diagnostics |
+|---|---|---|
+| `device NAME[: + Part]:` with `raises`, `serves`, `setup`, `bounds:`, `protocol:` | `compiler/system_syntax.nim` (its own line grammar, inside a Tuck module) | parse errors at the line |
+| `system NAME [strict]:` with instances (`hw:`, `pins:`, `line:`, `phase:`), edges, `never ->` / `~>`, `chain ... within N us`, `shared:` | the same | |
+| `fulfils X` (module), `fulfils: x` (actor attribute), `[fulfils: x]` (fn); the most specific wins; X is an instance, `System.instance`, or a device with one instance | `compiler/system_check.nim` | TK-SY11, TK-SY18 |
+| connections, declaration against tags (§4): calls, raises, registers, binds | `compiler/system_check.nim` | TK-SY01..10, 12, 14 |
+| budgets: the sum of upper bounds along a chain, assumed vs measured | the same | TK-SY13 |
+| protocol order: typestate over each device's `protocol:` at every caller | `compiler/system_protocol.nim` | TK-SY15 |
+| leases: `B.lend` an affine `Lease`, `lease.address`, `lease.release` | `compiler/system_lease.nim`, every program, errors | TK-SY16 |
+| pins: GPIO accesses decoded to pins, held to `pins:` | `compiler/system_pins.nim` | TK-SY17 |
+| `tuck system FILE [--mermaid]` | `tuck.nim` | |
+
+Chosen where §10 left a question open (the owner's to confirm or change):
+
+1. The names are `device`, `system` and `fulfils`.
+2. Membership lives in the code (`fulfils`), interface style; the system
+   block lists instances, not members.
+3. Phases are only `phase: boot` (boot code may call setup operations and
+   touch any register or pin); no `loop:` typestate.
+4. No state in signatures yet: the protocol is checked by following calls
+   into helpers instead, and a lease's state is tracked per variable.
+
+Not built: projection of one global protocol onto several parts (§5; today
+each device's own protocol is checked at its callers); `pending` and
+`[allow: "reason"]`; the connection manifest; measured evidence from Renode
+for bounds; an operation whose result decides the next protocol state (a
+fallible operation's transition applies on its error path too); a pin's own
+configure-before-use order.
+
