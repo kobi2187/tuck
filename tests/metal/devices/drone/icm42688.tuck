@@ -6,6 +6,16 @@
 
 import f405
 
+# The part's contract (the system layer): what it raises, what may be asked
+# of it, what runs at setup, and how long its steps take at most.
+device Icm42688:
+  raises FcEvents.GyroReady
+  serves readGyro
+  setup start
+  bounds: onImuReady <= 2 us [assumed], readGyro <= 40 us [assumed]
+
+fulfils Icm42688
+
 type ImuError:
   | WrongChip
 

@@ -82,7 +82,7 @@ import compiler/frames   # `tuck frames`: the stackless colouring (#216)
 import compiler/isr_access  # `tuck audit --isr`: shared-state inventory
 import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
 import compiler/kernel_rules   # what a kernel module may not contain
-import compiler/system_decl    # `tuck system`: PROTOTYPE of the system layer
+import compiler/system_check   # the system layer: device / system / fulfils
 import compiler/event_audit # `tuck audit --events`: the event surface
 import compiler/timing_report  # `tuck timing`: stack + critical-section reports
 import compiler/report_format  # JSON + SARIF emitters for reports
@@ -1112,6 +1112,32 @@ proc narrowingEntries(): seq[string] =
                (if s.checked: "  [checked: " & s.value & " fits]"
                 else: "  [unproven]"))
 
+proc systemModel(prog: seq[LoadedModule]): SysModel =
+  ## The program against its `system` declaration (compiler/system_check).
+  var mods: seq[ModuleRow]
+  for lm in prog: mods.add (lm.name, lm.path, lm.m)
+  result = buildModel(semLayer, mods)
+  result.checkConnections(mods)
+
+var systemReport = false   ## `tuck system`: it prints the findings itself
+
+proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
+  ## When the program declares a `system`, each disagreement between it and
+  ## the code is printed at its own file and line: a warning, or an error
+  ## under `system NAME [strict]:` (ruled 2026-11-29, opt-in strictness).
+  var mods: seq[ModuleRow]
+  for lm in prog: mods.add (lm.name, lm.path, lm.m)
+  if not hasSystem(mods) or systemReport: return
+  let md = systemModel(prog)
+  let severity = if md.sys.strict: "Error" else: "Warning"
+  var errors = 0
+  for f in md.found:
+    if f.side == "budget": continue
+    stderr.writeLine(f.file & ":" & $f.line & ":1: " & withSeverity(f.code, severity, f.msg))
+    inc errors
+  if md.sys.strict and errors > 0:
+    die("tuck: " & $errors & " disagreement(s) with system " & md.sys.name & " [strict]")
+
 proc checkProgram(path: string, needBodies = false,
                   verifyStages = false): seq[LoadedModule] =
   ## The whole front end for one entry file: load the import closure, inject
@@ -1162,6 +1188,7 @@ proc checkProgram(path: string, needBodies = false,
   # After the last check, which resets the side table: each `critical:`
   # block's priority ceiling, for the Nim emitter (bare-metal roadmap 2.4).
   semLayer.criticalCeilings = criticalCeilings(semLayer, result[result.high].m)
+  checkSystemLayer(path, result)
   try:
     gateIsrShared(result)
     if kernelBuildTarget != ktNone:
@@ -1620,25 +1647,17 @@ when isMainModule:
         if d == nil or d.kind notin {dkFn, dkTask}: continue
         echo ssa_query.render(ssaOf(semLayer, d, ssChecked).fn)
   of "system":
-    # PROTOTYPE (docs/design/SYSTEM-DECLARATIONS.md): the program against a
-    # `.system` declaration. Findings are warnings unless `--strict`.
-    var declPath = ""
-    for o in opts:
-      if o.startsWith("--decl:"): declPath = o["--decl:".len .. ^1]
-    if declPath == "": die("tuck system: name the declaration: --decl:FILE.system")
-    var sysDecl: SystemDecl
-    try: sysDecl = parseSystem(declPath)
-    except ValueError, IOError: die("tuck system: " & getCurrentExceptionMsg())
-    if "--mermaid" in opts:
-      stdout.write mermaid(sysDecl)
-      quit(0)
+    # The program's `system` declaration as a report (every disagreement, by
+    # side, and each chain's budget) or a picture (`--mermaid`).
+    systemReport = true
     let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
     var mods: seq[ModuleRow]
     for lm in prog: mods.add (lm.name, lm.path, lm.m)
-    let found = check(sysDecl, semLayer, mods)
-    stdout.write render(sysDecl, found)
-    if "--strict" in opts and found.anyIt(it.side in ["code", "declaration"]): quit(1)
-    quit(0)
+    if not hasSystem(mods): die("tuck system: " & path & " declares no `system`")
+    let md = systemModel(prog)
+    if "--mermaid" in opts: stdout.write mermaid(md)
+    else: stdout.write render(md)
+    quit(if md.sys.strict and md.found.anyIt(it.side != "budget"): 1 else: 0)
   of "audit":
     if not opts.anyIt(it in ["--isr", "--events"]):
       die("tuck audit: name a report (--isr or --events). Try `tuck help audit`.")

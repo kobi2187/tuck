@@ -1260,6 +1260,7 @@ proc genDecl*(ctx: var CodegenCtx, d: Decl): string =
   of dkRegister: genRegister(d)
   of dkBuffer: genBuffer(d)
   of dkBind: genBind(d)
+  of dkDevice, dkSystem, dkFulfils: ""   # the system layer is checked, never emitted
   of dkRegistry: ctx.genRegistry(d)
   of dkPool: genPoolDecl(d)
   of dkSlab: genSlabDecl(d)

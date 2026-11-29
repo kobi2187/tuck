@@ -1,0 +1,170 @@
+# compiler/system_syntax.nim — the system layer's own small syntax
+# (docs/design/SYSTEM-DECLARATIONS.md), read from a block's source lines.
+#
+# The Tuck parser finds a `device NAME:` or `system NAME:` block, as it does a
+# `register` or a `registry`, and hands its lines here, so the layer keeps a
+# grammar of its own (line-oriented, like a decision table) while living in a
+# Tuck module. A malformed line raises ValueError with its absolute line
+# number; the parser reports it as a parse error at that line.
+import std/[strutils, sequtils]
+import system_types
+
+proc indentOf(s: string): int =
+  while result < s.len and s[result] == ' ': inc result
+
+proc splitList(s: string): seq[string] =
+  for p in s.split(','):
+    let t = p.strip
+    if t != "": result.add t
+
+proc after(t, prefix: string): string = t[prefix.len .. ^1]
+
+proc stripComment(s: string): string =
+  let i = s.find('#')
+  (if i >= 0: s[0 ..< i] else: s).strip(leading = false)
+
+proc bad(ln: int, what: string) {.noreturn.} =
+  raise newException(ValueError, $ln & ": " & what)
+
+proc attrInt(attrs, key: string): int =
+  ## `priority: 2` in `[priority: 2, queue: 64]`; -1 when absent.
+  result = -1
+  for part in attrs.strip(chars = {'[', ']', ' '}).split(','):
+    let kv = part.split(':')
+    if kv.len == 2 and kv[0].strip == key:
+      try: result = parseInt(kv[1].strip)
+      except ValueError: discard
+
+proc parseBounds(text: string, ln: int): seq[SysBound] =
+  ## `readGyro <= 40 us [measured], start <= 9 us`
+  for b in splitList(text):
+    let sides = b.split("<=")
+    if sides.len != 2: bad(ln, "a bound is `op <= N us`: " & b)
+    try:
+      result.add SysBound(op: sides[0].strip, us: parseInt(sides[1].strip.split(' ')[0]),
+                          measured: "measured" in b)
+    except ValueError: bad(ln, "a bound's limit is a whole number of us: " & b)
+
+proc parsePins(text: string, ln: int): seq[SysPin] =
+  ## `PA4 [out], PB1 [in]`: the port letter and pin number are what count.
+  for raw in splitList(text):
+    let name = raw.split('[')[0].strip
+    if name.len < 3 or name[0] != 'P' or name[1] notin {'A'..'K'}:
+      bad(ln, "a pin is written PA4, PB12...: " & raw)
+    try: result.add SysPin(name: name, port: name[1], num: parseInt(name[2 .. ^1]), line: ln)
+    except ValueError: bad(ln, "a pin is written PA4, PB12...: " & raw)
+
+proc addIncludes(dev: var DeviceDef, text: string) =
+  for x in text.split('+'):
+    if x.strip != "": dev.includes.add x.strip
+
+proc protocolLine(dev: var DeviceDef, t: string, ln: int) =
+  ## `start: Unarmed` or `Armed -> Alarmed: Minute`.
+  if t.startsWith("start:"):
+    dev.protoStart = t.after("start:").strip
+    return
+  let colon = t.find(':')
+  let ends = (if colon >= 0: t[0 ..< colon] else: "").split("->")
+  if colon < 0 or ends.len != 2: bad(ln, "a protocol line is `From -> To: operation`")
+  dev.protocol.add SysTransition(frm: ends[0].strip, to: ends[1].strip,
+                                 label: t[colon + 1 .. ^1].strip, line: ln)
+
+proc deviceLine(dev: var DeviceDef, t: string, ln: int) =
+  if t.startsWith("raises "): dev.raises.add splitList(t.after("raises "))
+  elif t.startsWith("serves "): dev.serves.add splitList(t.after("serves "))
+  elif t.startsWith("setup "): dev.setup.add splitList(t.after("setup "))
+  elif t.startsWith("+"): dev.addIncludes(t)
+  elif t.startsWith("bounds:"): dev.bounds.add parseBounds(t.after("bounds:"), ln)
+  elif t.startsWith("needs ") or t.startsWith("facts"): discard   # documentation
+  else: bad(ln, "a device line is raises, serves, setup, + Part, bounds:, protocol:, needs or facts: " & t)
+
+proc parseDeviceBlock*(lines: seq[string], first: int): DeviceDef =
+  ## `lines[0]` is the `device NAME[: + A + B]:` line, at source line `first`.
+  let head = lines[0].strip.after("device ").strip(chars = {':', ' '}).split(':')
+  result = DeviceDef(name: head[0].strip, line: first)
+  if head.len > 1: result.addIncludes(head[1])
+  var inProtocol = false
+  var protoIndent = 0
+  for i in 1 ..< lines.len:
+    let line = stripComment(lines[i])
+    if line.strip == "": continue
+    let ln = first + i
+    let t = line.strip
+    if inProtocol and indentOf(line) > protoIndent:
+      result.protocolLine(t, ln)
+      continue
+    inProtocol = false
+    if t == "protocol:":
+      inProtocol = true
+      protoIndent = indentOf(line)
+    else: result.deviceLine(t, ln)
+
+proc instanceLine(inst: var SysInstance, t: string, ln: int) =
+  if t.startsWith("hw:"): inst.hw.add splitList(t.after("hw:"))
+  elif t.startsWith("pins:"): inst.pins.add parsePins(t.after("pins:"), ln)
+  elif t.startsWith("phase:"): inst.phase = t.after("phase:").strip
+  elif t.startsWith("line:"):
+    let rest = t.after("line:").strip
+    let b = rest.find('[')
+    inst.bindLines = splitList(if b >= 0: rest[0 ..< b] else: rest)
+    let attrs = if b >= 0: rest[b .. ^1] else: ""
+    inst.bindPriority = attrInt(attrs, "priority")
+    inst.bindQueue = attrInt(attrs, "queue")
+  else: bad(ln, "an instance line is hw:, pins:, line: or phase: " & t)
+
+proc neverLine(t: string, ln: int): SysEdge =
+  ## `never a -> b`: no direct edge. `never a ~> b`: not reachable at all.
+  let body = t.after("never ")
+  let reach = "~>" in body
+  let p = body.split(if reach: "~>" else: "->")
+  if p.len != 2: bad(ln, "`never a -> b` or `never a ~> b`")
+  SysEdge(frm: p[0].strip, to: p[1].strip, line: ln,
+          items: (if reach: @["reach"] else: @[]))
+
+proc chainLine(t: string, ln: int): SysChain =
+  ## `chain a -> b -> c within 1000 us`
+  let w = t.after("chain ").split(" within ")
+  if w.len != 2: bad(ln, "`chain a -> b within N us`")
+  try:
+    SysChain(path: w[0].split("->").mapIt(it.strip),
+             budgetUs: parseInt(w[1].strip.split(' ')[0]), line: ln)
+  except ValueError: bad(ln, "a chain's budget is a whole number of us")
+
+proc edgeLine(t: string, ln: int): SysEdge =
+  ## `a -> b: x, y`
+  let colon = t.find(':')
+  let ends = (if colon >= 0: t[0 ..< colon] else: t).split("->")
+  if ends.len != 2: bad(ln, "an edge is `a -> b: operation, Registry.Event`")
+  SysEdge(frm: ends[0].strip, to: ends[1].strip, line: ln,
+          items: (if colon >= 0: splitList(t[colon + 1 .. ^1]) else: @[]))
+
+proc systemLine(r: var SystemDef, t: string, ln: int): bool =
+  ## One line of the system body. True when it opened an instance.
+  if t.startsWith("never "): r.nevers.add neverLine(t, ln)
+  elif t.startsWith("chain "): r.chains.add chainLine(t, ln)
+  elif t.startsWith("shared:"): r.shared.add splitList(t.after("shared:"))
+  elif "->" in t: r.edges.add edgeLine(t, ln)
+  elif ':' in t:
+    let kv = t.split(':', 1)
+    r.instances.add SysInstance(name: kv[0].strip, device: kv[1].strip, line: ln,
+                                bindPriority: -1, bindQueue: -1)
+    return true
+  else: bad(ln, "a system line is an instance (`x: Device`), an edge, never, chain or shared: " & t)
+
+proc parseSystemBlock*(lines: seq[string], first: int): SystemDef =
+  ## `lines[0]` is the `system NAME [strict]:` line, at source line `first`.
+  let head = lines[0].strip.after("system ").strip(chars = {':', ' '})
+  result = SystemDef(name: head.split('[')[0].strip, line: first,
+                     strict: "strict" in head)
+  var inst = -1
+  var instIndent = 0
+  for i in 1 ..< lines.len:
+    let line = stripComment(lines[i])
+    if line.strip == "": continue
+    let ln = first + i
+    let t = line.strip
+    if inst >= 0 and indentOf(line) > instIndent:
+      result.instances[inst].instanceLine(t, ln)
+      continue
+    instIndent = indentOf(line)
+    inst = if result.systemLine(t, ln): result.instances.high else: -1

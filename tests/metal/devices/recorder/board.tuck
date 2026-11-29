@@ -15,6 +15,23 @@
 # types (D12) are not built yet: SPI1 and SPI2 are the same layout written
 # out twice.
 
+# The parts this board file sets up and reads, as contracts (the system
+# layer); each fn says which part it is with `[fulfils: ...]`.
+device ButtonPad:
+  raises RecorderEvents.Pressed
+  setup setupButtons
+
+device Ticker:
+  raises RecorderEvents.Tick
+  setup setupTicker
+
+device Encoder:
+  serves encoderClicks
+  setup setupEncoder
+
+device Board:
+  setup setupPins, setupSpi
+
 register RCC_APB2ENR at 0x40021018:
   AFIOEN: bit 0 [read, write]
   IOPAEN: bit 2 [read, write]
@@ -148,7 +165,7 @@ const inputFloating: u32 = 4      # CNF 01, MODE 00
 const outPushPull: u32 = 2        # CNF 00, MODE 10 (2 MHz)
 const altPushPull: u32 = 11       # CNF 10, MODE 11 (50 MHz)
 
-fn setupPins():
+fn setupPins() [fulfils: Board]:
   RCC_APB2ENR.AFIOEN = true
   RCC_APB2ENR.IOPAEN = true
   RCC_APB2ENR.IOPBEN = true
@@ -176,7 +193,7 @@ fn setupPins():
   GPIOA_BSRR.BSRR = 16               # XCS high (bit 4 set)
   GPIOB_BSRR.BSRR = 1 + 4096         # XDCS and card CS high
 
-fn setupSpi():
+fn setupSpi() [fulfils: Board]:
   ## Both buses mode 0, software chip select. SPI1 starts at 8 MHz / 32 =
   ## 250 kHz: under CLKI/7 for the VS1063a's SCI reads at its 12.288 MHz
   ## reset clock (§8.4). SPI2 also starts slow, as SD initialisation
@@ -192,7 +209,7 @@ fn setupSpi():
   SPI2_CR1.MSTR = true
   SPI2_CR1.SPE = true
 
-fn setupEncoder():
+fn setupEncoder() [fulfils: Encoder]:
   ## TIM4 encoder mode 3: counts every edge of A and B, 4 per detent on a
   ## PEC11R-xxxxx-S0024 (24 pulses, 24 detents per turn).
   TIM4_CCMR1.CC1S = 1
@@ -203,7 +220,7 @@ fn setupEncoder():
   TIM4_ARR.ARR = 65535
   TIM4_CR1.CEN = true
 
-fn setupButtons():
+fn setupButtons() [fulfils: ButtonPad]:
   ## PA0..PA2 falling edge -> EXTI0..2. Enabling the lines in the NVIC and
   ## their priorities are the application's `bind`s.
   AFIO_EXTICR1.EXTI0 = 0
@@ -212,12 +229,12 @@ fn setupButtons():
   EXTI_FTSR.TR = 7
   EXTI_IMR.MR = 7
 
-fn setupTicker():
+fn setupTicker() [fulfils: Ticker]:
   ## TIM2 at 1 kHz: 8 MHz / 8 = 1 MHz, 1000 counts per update.
   TIM2_PSC.PSC = 7
   TIM2_ARR.ARR = 999
   TIM2_DIER.UIE = true
   TIM2_CR1.CEN = true
 
-fn encoderClicks() -> int:
+fn encoderClicks() -> int [fulfils: Encoder]:
   return (TIM4_CNT.CNT ^int) /i 4

@@ -241,6 +241,24 @@ type
     dcKnFloat = "TK-KN01"               ## floating point in a kernel module
     dcKnAddress = "TK-KN02"             ## a physical address (`buffer`, `register at`) in a kernel module
     dcKnBind = "TK-KN03"                ## `bind` in a kernel module
+    dcSyUndeclaredCall = "TK-SY01"      ## a call into another instance with no declared edge
+    dcSyUnlistedOp = "TK-SY02"          ## a call the edge between two instances does not list
+    dcSyNotServed = "TK-SY03"           ## a call to an operation the device does not serve
+    dcSyUndeclaredRaise = "TK-SY04"     ## a raise the instance's device does not declare
+    dcSyEventEdge = "TK-SY05"           ## an event handled in another instance with no edge
+    dcSyForeignRegister = "TK-SY06"     ## a register another instance claims
+    dcSyUnclaimedRegister = "TK-SY07"   ## a register no instance claims
+    dcSyUnbackedEdge = "TK-SY08"        ## a declared edge no code makes
+    dcSyBindMismatch = "TK-SY09"        ## a bind that disagrees with its instance's line
+    dcSyUnboundLine = "TK-SY10"         ## a declared line nothing binds
+    dcSyUnassigned = "TK-SY11"          ## an actor, [irq] fn or bound fn in no instance
+    dcSyNever = "TK-SY12"               ## a `never` the code breaks
+    dcSyBudget = "TK-SY13"              ## a chain whose upper bounds exceed its budget
+    dcSySetupOutsideBoot = "TK-SY14"    ## a setup operation called by the running system
+    dcSyProtocol = "TK-SY15"            ## an operation out of the device's protocol order
+    dcSyLease = "TK-SY16"               ## a lent buffer touched, or a lease not returned
+    dcSyPin = "TK-SY17"                 ## a pin another instance owns, or no instance owns
+    dcSyUnknownName = "TK-SY18"         ## a system, instance or device that is not declared
     dcReReadOnly = "TK-RE01"            ## writing a field declared [read]
     dcReWriteOnly = "TK-RE02"           ## reading a field declared [write]
     dcReBitRange = "TK-RE03"            ## a bit index outside the register's width
@@ -299,6 +317,7 @@ proc categoryName*(d: DiagCode): string =
   of "BD": "Bind"
   of "BF": "Buffer"
   of "KN": "Kernel"
+  of "SY": "System"
   of "RE": "Register"
   of "TM": "Timing"
   of "CR": "Crash"
@@ -1292,6 +1311,42 @@ proc ruleExplanation(d: DiagCode): string =
     "has no table a module can write: the driver asks the kernel for its " &
     "interrupt (request_irq on Linux, IoConnectInterruptEx on Windows) and " &
     "the kernel calls the handler. Fix: request it behind an `extern [c]`."
+  of dcSyUndeclaredCall:
+    "A function belonging to one system instance calls an operation of another, and the `system` declares no edge between the two. The system declaration says who talks to whom; this call is a connection it does not show. Fix: declare it (`a -> b: op`) if it is intended, or route the call through an instance that is allowed to make it."
+  of dcSyUnlistedOp:
+    "The edge between the two instances exists, but it lists the operations it allows and this one is not among them. Fix: add the operation to the edge, or call one that is listed."
+  of dcSyNotServed:
+    "The called operation is not one the instance's device offers (`serves`, or `setup` for boot code). A device is a part's contract: its other functions are internal. Fix: add it to the device's `serves` line, or call an operation the device serves."
+  of dcSyUndeclaredRaise:
+    "An instance raises an event its device does not declare in `raises`. Fix: declare the event on the device, or raise it from the instance whose device does."
+  of dcSyEventEdge:
+    "An event raised by one instance is handled in another, and the system declares no edge carrying that event between them. Fix: declare `from -> to: Registry.Event`."
+  of dcSyForeignRegister:
+    "A register is claimed by another instance (its `hw:` prefix), so touching it here is an undeclared connection to that part of the hardware. Fix: ask the owning instance through an operation it serves, or move the access into that instance."
+  of dcSyUnclaimedRegister:
+    "No instance claims this register with `hw:`, and it is not listed as `shared:`. Every register the running system touches belongs to some part. Fix: claim it in the owning instance's `hw:`, or list it as `shared:` if every part may touch it (a write-1-to-clear or set/reset register)."
+  of dcSyUnbackedEdge:
+    "The system declares an edge no code makes: it is stale, or the code is not written yet. Fix: write the code, or remove the edge."
+  of dcSyBindMismatch:
+    "A `bind` names a line, priority or queue that disagrees with the line its instance declares. `bind` stays hand-written and the system checks it (ruled 2026-11-29). Fix: make the two agree."
+  of dcSyUnboundLine:
+    "An instance declares an interrupt line that no `bind` connects. Fix: bind it, or remove it from the instance."
+  of dcSyUnassigned:
+    "Every actor, `[irq]` fn and bound fn belongs to some instance, so the system accounts for all the code that can run on its own. Fix: `fulfils` it: a `fulfils System.instance` line in its module, `[fulfils: instance]` on the fn, or in the actor's attributes."
+  of dcSySetupOutsideBoot:
+    "A setup operation (a device's `setup` line) is called by the running system. Setup configures shared hardware and is allowed only at boot. Fix: call it from boot code (an instance with `phase: boot`), or make it an ordinary served operation."
+  of dcSyNever:
+    "A `never` prohibition is broken by the code. `never a -> b` forbids a direct connection; `never a ~> b` forbids any path. Fix: remove the connection, or change the prohibition if the design changed."
+  of dcSyBudget:
+    "The upper bounds declared by the devices on a chain add up to more than its budget. The budget is a sum of upper bounds (assumed or measured), so the chain cannot be shown to fit. Fix: tighten a bound (measure it), restructure the chain, or raise the budget."
+  of dcSyProtocol:
+    "A device's `protocol:` says in which order its operations may be used. This call is not allowed from any state the device can be in at this point of the code. Boot starts at the protocol's `start`; a handler of the device's own event starts where that event leads. Fix: make the calls in the order the protocol allows, or correct the protocol."
+  of dcSyLease:
+    "A buffer lent to hardware (`B.lend` gives an affine `Lease`) may not be read or written until the lease is returned (`lease.release`), and every lease must be released or handed on (to an actor field or a message) on every path. Fix: finish with the buffer before lending it, and release the lease once the transfer is done."
+  of dcSyPin:
+    "A GPIO pin belongs to one instance (`pins:`). This access drives or reads a pin another instance owns, or one no instance owns. Fix: claim the pin in the instance that uses it, or ask the owner through an operation."
+  of dcSyUnknownName:
+    "A `fulfils`, an instance or an edge names a system, instance or device that is not declared. Fix: correct the name, or declare it."
   of dcRgNameClash:
     "Registry names are unique across the program, because a handler names " &
     "its registry (`on UartEvents.Rx`) and must reach exactly one. Fix: " &

@@ -1,0 +1,60 @@
+# compiler/system_types.nim — the system layer's data, as the parser builds it
+# (docs/design/SYSTEM-DECLARATIONS.md). A `device` is a part's contract; a
+# `system` is the parts wired together. Plain objects and seqs only: these sit
+# inside the AST, which the module cache serialises.
+
+type
+  SysBound* = object
+    ## `readGyro <= 40 us [measured]`: an upper bound, and its evidence.
+    op*: string
+    us*: int
+    measured*: bool
+
+  SysTransition* = object
+    ## One edge of a device's protocol: `Armed -> Alarmed: Minute`. The label
+    ## is one of the device's operations (`serves`, `setup`) or one of the
+    ## events it raises.
+    frm*, to*, label*: string
+    line*: int
+
+  SysPin* = object
+    ## `PA4 [out]`: a pin a part owns. Port letter and number, parsed.
+    name*: string
+    port*: char           ## 'A'
+    num*: int             ## 4
+    line*: int
+
+  DeviceDef* = object
+    name*: string
+    raises*, serves*, setup*, includes*: seq[string]
+    bounds*: seq[SysBound]
+    protoStart*: string           ## the protocol's state at power-up; "" = no protocol
+    protocol*: seq[SysTransition]
+    line*: int
+
+  SysInstance* = object
+    name*, device*, phase*: string
+    hw*: seq[string]              ## register-name prefixes it claims (`TIM2_`)
+    pins*: seq[SysPin]
+    bindLines*: seq[string]
+    bindPriority*, bindQueue*: int
+    line*: int
+
+  SysEdge* = object
+    frm*, to*: string
+    items*: seq[string]           ## for a `never`, "reach" marks `~>`
+    line*: int
+
+  SysChain* = object
+    path*: seq[string]
+    budgetUs*: int
+    line*: int
+
+  SystemDef* = object
+    name*: string
+    strict*: bool                 ## `system Quad [strict]:` — disagreements are errors
+    instances*: seq[SysInstance]
+    edges*, nevers*: seq[SysEdge]
+    chains*: seq[SysChain]
+    shared*: seq[string]
+    line*: int

@@ -169,7 +169,7 @@ proc memberSeq*(d: Decl): seq[Decl] =
   of dkActor: d.handlers
   of dkInterface: d.ifaceMembers
   of dkGroup: d.groupMembers
-  of dkTask, dkFn, dkRegistry, dkPool, dkSlab, dkArena, dkExpr, dkConst, dkRegister, dkBuffer, dkBind,
+  of dkTask, dkFn, dkRegistry, dkPool, dkSlab, dkArena, dkExpr, dkConst, dkRegister, dkBuffer, dkBind, dkDevice, dkSystem, dkFulfils,
      dkStaticAssert, dkErrors, dkImport, dkSelect, dkFnSig, dkSatisfies,
      dkWhen, dkPublic, dkResources: @[]
 

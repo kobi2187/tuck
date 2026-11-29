@@ -1,50 +1,33 @@
-# The quad, declared (docs/design/SYSTEM-DECLARATIONS.md; PROTOTYPE format).
-# How the system is meant to work, written from intent: `tuck system
-# drone.tuck --decl:quad.system` says where the code and this disagree.
+# How the quad works, declared (docs/design/SYSTEM-DECLARATIONS.md): its parts,
+# who talks to whom, what each owns, what must never happen, how fast the
+# control path must be. The code says which part it implements (`fulfils`);
+# `tuck check` holds the two to each other, and `tuck system drone.tuck`
+# prints the comparison (`--mermaid` draws it).
+#
+# The parts' contracts live beside their drivers (`device Icm42688` in
+# icm42688.tuck; the clock, the DShot output and the board in f405.tuck).
+# The two below belong to this application.
 
 device CrsfReceiver:
   raises FcEvents.Byte
   bounds: onUsart2 <= 3 us [assumed]
 
-device Icm42688:
-  raises FcEvents.GyroReady
-  serves readGyro
-  setup start
-  bounds: onImuReady <= 2 us [assumed], readGyro <= 40 us [assumed]
-
-device MicrosClock:
-  serves micros
-
-device DshotOut:
-  serves dshotWrite
-  setup setupDshot
-  bounds: dshotWrite <= 30 us [assumed]
-
 device FlightController:
   bounds: GyroReady <= 120 us [assumed]
 
-device Board:
-  setup setupPeripherals
-
 system Quad:
   radio: CrsfReceiver
-    members: drone.onUsart2
     hw: USART2_
     line: USART2 [priority: 2, queue: 64]
   imu: Icm42688
-    members: icm42688, drone.onImuReady
     hw: SPI1_
     line: EXTI4 [priority: 1]
   clock: MicrosClock
-    members: f405.micros
     hw: TIM2_
   motors: DshotOut
-    members: f405.dshotWrite, f405.setupDshot
     hw: TIM3_, TIM4_, DMA1_
   flight: FlightController
-    members: actor Flight
   board: Board
-    members: f405.setupPeripherals, drone.main
     phase: boot
 
   shared: EXTI_PR, GPIOA_BSRR

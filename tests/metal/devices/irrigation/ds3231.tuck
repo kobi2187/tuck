@@ -12,6 +12,16 @@
 import bluepill
 import schedule
 
+# The part's contract (the system layer). The bus and alarm-line setup are
+# board-file fns (bluepill.tuck), which say `[fulfils: Ds3231]` themselves.
+device Ds3231:
+  raises ClockEvents.Minute
+  serves acknowledgeAlarm, readClock
+  setup setupI2c, armMinuteAlarm, setupAlarmLine
+  bounds: onRtcAlarm <= 2 us [assumed], acknowledgeAlarm <= 400 us [assumed], readClock <= 900 us [assumed]
+
+fulfils Ds3231
+
 type RtcError:
   | BusTimeout
 

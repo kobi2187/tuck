@@ -6870,13 +6870,14 @@ proc checkActorAttrs(d: Decl) =
   for attr in d.attrs:
     case attr.name
     of "queue": discard    # checkActorQueue
+    of "fulfils": discard  # the system instance it implements (system_check)
     of "on_full":
       if attr.value notin ["drop", "wait", "assert"]:
         fail(dcAcOnFull, "actor '" & d.name & "': on_full must be drop, " &
              "wait or assert, got '" & attr.value & "'", attr.span)
     else:
       fail(dcAcUnknownAttr, "actor '" & d.name & "' has no attribute '" &
-           attr.name & "' — an actor takes queue and on_full", attr.span)
+           attr.name & "' — an actor takes queue, on_full and fulfils", attr.span)
 
 proc failIfGenericActor(m: Module, d: Decl) =
   ## A generic actor that reaches the checker is one NOBODY INSTANTIATED.
@@ -7001,6 +7002,7 @@ proc checkDecl(tc: var TypeChecker, d: Decl) =
   of dkRegister: checkRegisterDecl(d)
   of dkBuffer: checkBufferDecl(d)
   of dkBind: discard    # whole-program: checkBinds, once every module is checked
+  of dkDevice, dkSystem, dkFulfils: discard   # whole-program: system_check, after typecheck
   of dkPool: tc.checkPoolDecl(d)
   of dkSlab: tc.checkSlabDecl(d)
   of dkArena: checkArenaDecl(tc.module, d)

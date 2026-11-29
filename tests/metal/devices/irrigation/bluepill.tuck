@@ -14,6 +14,24 @@
 # Each register is declared on its own: one block per peripheral INSTANCE,
 # since register layouts as types (D12) are not built yet.
 
+# The parts this board file drives, as contracts (the system layer); each fn
+# says which part it is with `[fulfils: ...]`.
+device PulseCounter:
+  serves flowCount
+  setup setupFlowCounter
+  bounds: flowCount <= 1 us [assumed]
+
+device FlowMeter: + PulseCounter
+  facts: 450 pulses per litre                # YF-S201: F = 7.5 x Q
+
+device ServoValve:
+  serves servoUs
+  setup setupServoPwm
+  bounds: servoUs <= 1 us [assumed]
+
+device Board:
+  setup setupClocksAndPins
+
 register RCC_APB2ENR at 0x40021018:
   AFIOEN: bit 0 [read, write]
   IOPAEN: bit 2 [read, write]
@@ -120,7 +138,7 @@ register I2C1_CCR at 0x4000541C:
 register I2C1_TRISE at 0x40005420:
   TRISE: bits 0..5 [read, write]
 
-fn setupClocksAndPins():
+fn setupClocksAndPins() [fulfils: Board]:
   RCC_APB2ENR.AFIOEN = true
   RCC_APB2ENR.IOPAEN = true
   RCC_APB2ENR.IOPBEN = true
@@ -139,13 +157,13 @@ fn setupClocksAndPins():
   GPIOB_CRL.CNF7 = 3
   GPIOB_CRL.MODE7 = 2
 
-fn setupFlowCounter():
+fn setupFlowCounter() [fulfils: FlowMeter]:
   ## TIM2 clocked by the meter on ETR (PA0): CNT is litres x 450.
   TIM2_SMCR.ETF = 3           # 8-sample filter against contact noise
   TIM2_SMCR.ECE = true           # external clock mode 2
   TIM2_CR1.CEN = true
 
-fn setupServoPwm({us: int}):
+fn setupServoPwm({us: int}) [fulfils: ServoValve]:
   ## TIM3 at 1 MHz (8 MHz / 8), period 20 000 ticks = 50 Hz, CCR1 = pulse us.
   TIM3_PSC.PSC = 7
   TIM3_ARR.ARR = 19999
@@ -157,7 +175,7 @@ fn setupServoPwm({us: int}):
   TIM3_EGR.UG = true
   TIM3_CR1.CEN = true
 
-fn setupI2c():
+fn setupI2c() [fulfils: Ds3231]:
   ## 100 kHz standard mode at APB1 = 8 MHz: CCR = 8 MHz / (2 x 100 kHz) = 40,
   ## TRISE = 1000 ns x 8 MHz + 1 = 9.
   I2C1_CR2.FREQ = 8
@@ -165,15 +183,15 @@ fn setupI2c():
   I2C1_TRISE.TRISE = 9
   I2C1_CR1.PE = true
 
-fn setupAlarmLine():
+fn setupAlarmLine() [fulfils: Ds3231]:
   ## PB0 falling edge -> EXTI0. The NVIC side (enable, priority) is the
   ## application's `bind`, not this driver's.
   AFIO_EXTICR1.EXTI0 = 1      # port B
   EXTI_FTSR.TR0 = true
   EXTI_IMR.MR0 = true
 
-fn flowCount() -> int:
+fn flowCount() -> int [fulfils: FlowMeter]:
   return TIM2_CNT.CNT ^int
 
-fn servoUs({us: int}):
+fn servoUs({us: int}) [fulfils: ServoValve]:
   TIM3_CCR1.CCR1 = us ~u32

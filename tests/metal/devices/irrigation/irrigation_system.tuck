@@ -1,0 +1,29 @@
+# How the irrigation controller works, declared (docs/design/SYSTEM-DECLARATIONS.md).
+# The parts' contracts live beside their drivers (ds3231.tuck, bluepill.tuck);
+# the controller's own is below. `tuck check` holds the code to this, and
+# `tuck system irrigation.tuck` prints the comparison.
+
+device Controller:
+  bounds: Minute <= 200 us [assumed]
+
+system Irrigation:
+  rtc: Ds3231
+    hw: I2C1_
+    line: EXTI0 [priority: 3]
+  flow: FlowMeter
+    hw: TIM2_
+  valve: ServoValve
+    hw: TIM3_
+  garden: Controller
+  board: Board
+    phase: boot
+
+  shared: EXTI_PR
+
+  rtc -> garden: ClockEvents.Minute
+  garden -> rtc: acknowledgeAlarm, readClock
+  garden -> flow: flowCount
+  garden -> valve: servoUs
+
+  never garden -> board
+  chain rtc -> garden -> valve within 5000 us

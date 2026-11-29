@@ -78,7 +78,7 @@ import stdlib_project
 import stdlib_surface
 import svd_import
 import syntax_ceilings
-import system_decl
+import system_layer
 import task_select
 import timing_report
 import typecheck
@@ -167,7 +167,7 @@ let registry: seq[Entry] = @[
   ("stdlib_surface",      SuiteProc(stdlib_surface.run),      false),
   ("svd_import",          SuiteProc(svd_import.run),          false),
   ("syntax_ceilings",     SuiteProc(syntax_ceilings.run),     true),
-  ("system_decl",         SuiteProc(system_decl.run),         false),
+  ("system_layer",        SuiteProc(system_layer.run),        false),
   ("task_select",         SuiteProc(task_select.run),         false),
   ("timing_report",       SuiteProc(timing_report.run),       true),
   ("typecheck",           SuiteProc(typecheck.run),           true),

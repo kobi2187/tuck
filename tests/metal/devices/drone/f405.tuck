@@ -18,6 +18,20 @@
 # CCR registers. TIM4_UP is DMA1 stream 6 channel 2, TIM3_UP is DMA1 stream
 # 2 channel 5 (RM0090 table 42).
 
+# The parts this file drives, as contracts (the system layer). The clock and
+# the DShot output are fns of this board file, so each says which part it is
+# with `[fulfils: ...]`.
+device MicrosClock:
+  serves micros
+
+device DshotOut:
+  serves dshotWrite
+  setup setupDshot
+  bounds: dshotWrite <= 30 us [assumed]
+
+device Board:
+  setup setupPeripherals
+
 register RCC_AHB1ENR at 0x40023830:
   GPIOAEN: bit 0 [read, write]
   GPIOBEN: bit 1 [read, write]
@@ -195,7 +209,7 @@ const burstWords: u32 = 34
 const tim4Dmar: u32 = 0x4000084C     # each timer's DMA burst window
 const tim3Dmar: u32 = 0x4000044C
 
-fn setupDshot():
+fn setupDshot() [fulfils: DshotOut]:
   ## Both timers: PWM mode 1 on two channels, preloaded, 140 ticks a bit,
   ## a DMA request on every update; a 2-register burst from CCR1 (TIM4,
   ## DBA 13) and from CCR3 (TIM3, DBA 15). Then the streams: memory to
@@ -241,7 +255,7 @@ fn setupDshot():
   TIM4_CR1.CEN = true
   TIM3_CR1.CEN = true
 
-fn dshotWrite({m1: Seq[int], m2: Seq[int], m3: Seq[int], m4: Seq[int]}):
+fn dshotWrite({m1: Seq[int], m2: Seq[int], m3: Seq[int], m4: Seq[int]}) [fulfils: DshotOut]:
   ## Lay the four motors' compare values out as the bursts write them, then
   ## start both streams. A stream turns itself off when its 34 words are
   ## out (57 us), long before the next 1 kHz loop rearms it.
@@ -257,7 +271,7 @@ fn dshotWrite({m1: Seq[int], m2: Seq[int], m3: Seq[int], m4: Seq[int]}):
   DMA1_S6CR.EN = true
   DMA1_S2CR.EN = true
 
-fn setupPeripherals():
+fn setupPeripherals() [fulfils: Board]:
   RCC_AHB1ENR.GPIOAEN = true
   RCC_AHB1ENR.GPIOBEN = true
   RCC_AHB1ENR.GPIOCEN = true
@@ -290,5 +304,5 @@ fn setupPeripherals():
   EXTI_IMR.MR4 = true
   setupDshot
 
-fn micros() -> int [irq_safe, no_alloc]:
+fn micros() -> int [irq_safe, no_alloc, fulfils: MicrosClock]:
   return TIM2_CNT.CNT ^int

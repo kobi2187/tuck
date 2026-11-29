@@ -440,7 +440,7 @@ proc mangleMember(res: Resolution, mem: Decl, names: MangleNames,
   # of these holds code a member walk reaches: a top-level one is walked by
   # mangleDeclRefs, and `ownExprs` reaches its expressions.
   of dkActor, dkTask, dkConst, dkStaticAssert, dkRegistry, dkPool, dkSlab, dkArena,
-     dkRegister, dkBuffer, dkBind, dkErrors, dkResources, dkImport, dkFnSig, dkSatisfies,
+     dkRegister, dkBuffer, dkBind, dkDevice, dkSystem, dkFulfils, dkErrors, dkResources, dkImport, dkFnSig, dkSatisfies,
      dkInterface, dkGroup, dkPublic, dkWhen:
     discard
 

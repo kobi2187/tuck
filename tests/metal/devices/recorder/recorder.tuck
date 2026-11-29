@@ -17,24 +17,25 @@ import session
 import board
 import vs1063
 import sdcard
+import recorder_system   # how the recorder works, declared (the system layer)
 
 registry RecorderEvents:
   | Pressed({button: Button})  [stream, overflow: drop_newest]   # a press is never merged
   | Tick()                     [signal]                           # a late tick runs once
 
-fn onRecordButton() [irq, irq_safe, no_alloc]:
+fn onRecordButton() [irq, irq_safe, no_alloc, fulfils: buttons]:
   EXTI_PR.PR = 1
   RecorderEvents.raise Pressed {button: Button.Record}
 
-fn onPlayButton() [irq, irq_safe, no_alloc]:
+fn onPlayButton() [irq, irq_safe, no_alloc, fulfils: buttons]:
   EXTI_PR.PR = 2
   RecorderEvents.raise Pressed {button: Button.Play}
 
-fn onStopButton() [irq, irq_safe, no_alloc]:
+fn onStopButton() [irq, irq_safe, no_alloc, fulfils: buttons]:
   EXTI_PR.PR = 4
   RecorderEvents.raise Pressed {button: Button.Stop}
 
-fn onTimer() [irq, irq_safe, no_alloc]:
+fn onTimer() [irq, irq_safe, no_alloc, fulfils: tick]:
   TIM2_SR.UIF = false            # rc_w0: writing 0 clears it
   RecorderEvents.raise Tick
 
@@ -48,7 +49,7 @@ bind TIM2 -> onTimer [priority: 2]
 fn forever() -> bool:
   return false
 
-actor Recorder [queue: 8]:
+actor Recorder [queue: 8, fulfils: app]:
   mode: Mode = Mode.Idle
   filling: Seq[u8] = []         # the block being filled while recording
   nextBlock: int = 1            # block 0 holds the length
@@ -207,7 +208,7 @@ actor Recorder [queue: 8]:
     if s.ok:
       sent = sent + count
 
-fn main() -> int [io]:
+fn main() -> int [io, fulfils: board]:
   setupPins
   setupSpi
   setupEncoder

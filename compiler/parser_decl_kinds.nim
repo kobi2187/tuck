@@ -15,6 +15,7 @@ import parser_expr
 import parser_stringify
 import parser_type
 import diagnostics
+import system_syntax
 
 type
   ExternBinding* = object
@@ -553,7 +554,7 @@ const TopLevelKeywords = "fn, type, object, actor, task, interface, group, " &
 
 const ContextualOpeners = ["extern", "errors", "resources", "register",
                            "pool", "slab", "arena", "satisfies", "bind",
-                           "buffer"]
+                           "buffer", "device", "system", "fulfils"]
   ## Declaration openers the lexer does not tokenize — recognised by NAME in
   ## parser.nim's contextualDecl. Kept beside opensDeclaration below (which
   ## contextualDecl calls first): a new one added to contextualDecl must be
@@ -641,6 +642,15 @@ proc parseBindingAttr(p: var Parser, tail: var SignatureTail, name: string): boo
     discard p.expect(tkColon)
     tail.writes.add(p.expectName(
       "Expected the parameter an extern changes in place after 'writes:'").value)
+  of "fulfils":
+    # `[fulfils: radio]` or `[fulfils: Quad.radio]`: the system instance this
+    # fn belongs to (docs/design/SYSTEM-DECLARATIONS.md).
+    discard p.expect(tkColon)
+    var target = p.expectName("Expected the system instance after 'fulfils:'").value
+    if p.current().kind == tkDot:
+      discard p.advance()
+      target.add "." & p.expectName("Expected the instance after the system's name").value
+    tail.fulfils = target
   else: return false
   true
 
@@ -1403,7 +1413,7 @@ proc parseFnDecl*(p: var Parser, sp: Span): Decl =
        fnBody: body, fnErrorTypes: sig.errTypes, isInline: isInline,
        fnDepth: sig.depth, isMemo: isMemo, memoSize: memoSize,
        fnResourceKinds: sig.resources, isOnHandler: fromOn,
-       isUrgent: sig.urgent)
+       isUrgent: sig.urgent, fnFulfils: sig.fulfils)
   # `fn f(...) -> T:` whose whole body is `...` IS a pending signature that
   # happens to be written inline, so it becomes one rather than growing a
   # second, quieter way to mean the same thing.
@@ -1546,3 +1556,62 @@ proc parsePublicDecl*(p: var Parser, sp: Span): Decl =
     if p.current().kind == tkNewline: discard p.advance()
   Decl(span: sp, kind: dkPublic, name: "", publicNames: names,
        publicInsts: insts)
+
+
+# --- the system layer (docs/design/SYSTEM-DECLARATIONS.md) ---------------------
+
+proc layerBlockLines(p: var Parser): (seq[string], int) =
+  ## The source lines of a `device` or `system` block, from its header to its
+  ## last indented line, with the cursor moved past it. The layer keeps a
+  ## small line-oriented grammar of its own (system_syntax), so its lines are
+  ## handed over as written, as a decision table's rows are read by row.
+  let first = p.current().line
+  var last = first
+  while p.current().kind notin {tkNewline, tkEOF}:
+    last = max(last, p.current().line)
+    discard p.advance()
+  while p.current().kind == tkNewline: discard p.advance()
+  if p.current().kind == tkIndent:
+    var depth = 0
+    while p.current().kind != tkEOF:
+      let t = p.advance()
+      if t.kind == tkIndent: inc depth
+      elif t.kind == tkDedent:
+        dec depth
+        if depth == 0: break
+      elif t.kind != tkNewline: last = max(last, t.line)
+  let src = p.source.splitLines
+  (src[first - 1 .. min(last, src.len) - 1], first)
+
+proc layerError(p: Parser, e: ref ValueError) =
+  ## system_syntax reports `LINE: what`.
+  let parts = e.msg.split(": ", 1)
+  let ln = try: parseInt(parts[0]) except ValueError: -1
+  p.reportError(if parts.len == 2: parts[1] else: e.msg, ln, 1)
+
+proc parseDeviceDecl*(p: var Parser, sp: Span): Decl =
+  ## `device NAME:` — a part's contract.
+  let (lines, first) = p.layerBlockLines
+  try:
+    let dev = parseDeviceBlock(lines, first)
+    result = Decl(span: sp, kind: dkDevice, name: dev.name, device: dev)
+  except ValueError as e: p.layerError(e)
+
+proc parseSystemDecl*(p: var Parser, sp: Span): Decl =
+  ## `system NAME [strict]:` — the parts wired together.
+  let (lines, first) = p.layerBlockLines
+  try:
+    let sys = parseSystemBlock(lines, first)
+    result = Decl(span: sp, kind: dkSystem, name: sys.name, system: sys)
+  except ValueError as e: p.layerError(e)
+
+proc parseFulfilsDecl*(p: var Parser, sp: Span): Decl =
+  ## `fulfils System.instance` (or `fulfils instance`): this module implements it.
+  discard p.advance()                  # `fulfils`
+  var target = p.expect(tkIdent, "Expected the system instance this module fulfils").value
+  if p.current().kind == tkDot:
+    discard p.advance()
+    target.add "." & p.expect(tkIdent, "Expected the instance after the system's name").value
+  result = Decl(span: sp, kind: dkFulfils, name: "fulfils " & target, fulfilsTarget: target)
+  if p.current().kind == tkNewline: discard p.advance()
+

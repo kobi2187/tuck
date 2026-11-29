@@ -226,6 +226,20 @@ proc hardwareDecl(p: var Parser, sp: Span, handled: var bool): Decl =
       return p.parseBindDecl(sp)
   handled = false
 
+proc layerDecl(p: var Parser, sp: Span, handled: var bool): Decl =
+  ## `device NAME:`, `system NAME [strict]:` and `fulfils System.instance`
+  ## (the system layer), each gated on a name following, so a variable named
+  ## `device` or `system` still parses as an expression.
+  if p.peek().kind == tkIdent:
+    case p.current().value
+    of "device":
+      if p.peek(2).kind == tkColon: return p.parseDeviceDecl(sp)
+    of "system":
+      if p.peek(2).kind in {tkColon, tkLBracket}: return p.parseSystemDecl(sp)
+    else:
+      if p.peek(2).kind in {tkDot, tkNewline, tkEOF}: return p.parseFulfilsDecl(sp)
+  handled = false
+
 proc contextualDecl(p: var Parser, sp: Span, handled: var bool): Decl =
   ## Declarations introduced by a CONTEXTUAL keyword — a plain ident the lexer
   ## does not tokenize, so the grammar recognises it here by name. Each is
@@ -251,6 +265,7 @@ proc contextualDecl(p: var Parser, sp: Span, handled: var bool): Decl =
     if p.peek().kind in {tkColon, tkLBracket}: return p.parseResourcesDecl(sp)
   of "register": return p.parseRegisterDecl(sp)
   of "buffer", "bind": return p.hardwareDecl(sp, handled)
+  of "device", "system", "fulfils": return p.layerDecl(sp, handled)
   of "pool": return p.parsePoolDecl(sp)
   of "slab": return p.parseSlabDecl(sp)
   of "arena": return p.parseArenaDecl(sp)
