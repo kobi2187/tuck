@@ -80,15 +80,35 @@ proc kernelNimFlags*(t: KernelTarget): string =
                " --gcc.linkerexe:x86_64-w64-mingw32-gcc"
   for f in cflags: result.add " --passC:" & f
 
+proc versionKey(v: string): seq[int] =
+  ## `6.8.0-151-generic` -> [6, 8, 0, 151]: compared as numbers, so 6.10
+  ## is newer than 6.8 (as strings it sorts first).
+  for part in v.split({'.', '-'}):
+    try: result.add parseInt(part)
+    except ValueError: break
+
+proc cmpVersion(a, b: string): int =
+  let x = versionKey(a)
+  let y = versionKey(b)
+  for i in 0 ..< min(x.len, y.len):
+    if x[i] != y[i]: return cmp(x[i], y[i])
+  cmp(x.len, y.len)
+
 proc linuxKdir*(): string =
-  ## The kernel build tree: $TUCK_KDIR, else the newest /lib/modules/*/build.
+  ## The kernel build tree: $TUCK_KDIR; else the running kernel's (the one a
+  ## module built here is for); else the newest /lib/modules/*/build.
   result = getEnv("TUCK_KDIR")
   if result != "": return
+  try:
+    let running = execProcess("uname", args = ["-r"], options = {poUsePath}).strip
+    if running != "" and fileExists("/lib/modules" / running / "build" / "Makefile"):
+      return "/lib/modules" / running / "build"
+  except OSError: discard
   var vers: seq[string]
   for kind, p in walkDir("/lib/modules"):
-    if fileExists(p / "build" / "Makefile"): vers.add p
-  vers.sort
-  if vers.len > 0: result = vers[^1] / "build"
+    if fileExists(p / "build" / "Makefile"): vers.add p.extractFilename
+  vers.sort(cmpVersion)
+  if vers.len > 0: result = "/lib/modules" / vers[^1] / "build"
 
 proc kernelToolsMissing*(t: KernelTarget): string =
   ## What the target needs that this machine lacks, or "".

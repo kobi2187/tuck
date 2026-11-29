@@ -25,18 +25,30 @@ proc kernelSays(t: var T, name, target, pattern: string) =
   if rc != 0 and text.contains(pattern): t.ok name
   else: t.no name, "wanted " & pattern & ", got rc=" & $rc & ": " & text
 
-proc linuxReady(): bool =
-  var headers = false
+proc loadableKernel(): string =
+  ## The kernel to build for and boot: one with both a build tree and a
+  ## readable image. A CI runner carries its own (`7.0.0-1020-azure`, made
+  ## for its VM) beside the distribution kernel the workflow installs; the
+  ## `-generic` one is the kernel QEMU can boot with its drivers, so it is
+  ## preferred, then the newest. "" when there is none.
+  var found: seq[string]
   for kind, p in walkDir("/lib/modules"):
-    if fileExists(p / "build" / "Makefile"): headers = true
-  var image = false
-  for kind, p in walkDir("/boot"):
-    if p.extractFilename.startsWith("vmlinuz-"):
-      try:
-        var f: File
-        if open(f, p): image = true; f.close()
-      except IOError: discard
-  headers and image and findExe("qemu-system-x86_64") != "" and
+    let v = p.extractFilename
+    if not fileExists(p / "build" / "Makefile"): continue
+    try:
+      var f: File
+      if open(f, "/boot/vmlinuz-" & v):
+        f.close()
+        found.add v
+    except IOError: discard
+  for v in found:
+    if v.endsWith("-generic") and (result == "" or v > result): result = v
+  if result == "":
+    for v in found:
+      if v > result: result = v
+
+proc linuxReady(): bool =
+  loadableKernel() != "" and findExe("qemu-system-x86_64") != "" and
     findExe("busybox") != "" and findExe("cpio") != ""
 
 proc loads(t: var T, name, src, slot, exercise: string, wants: seq[string]) =
@@ -44,7 +56,10 @@ proc loads(t: var T, name, src, slot, exercise: string, wants: seq[string]) =
   ## must appear (`KLOG:` kernel log, `OUT:` the exercise's output).
   let outDir = getTempDir() / ("tuck-kmod-" & slot)
   let ko = outDir / (src.extractFilename.changeFileExt("") & ".ko")
-  let cmd = "./tuck b " & quoteShell(src) & " --target:linux-kmod -o:" &
+  # Built against the kernel it is booted into (the loader reads vermagic).
+  let kdir = "/lib/modules" / loadableKernel() / "build"
+  let cmd = "TUCK_KDIR=" & quoteShell(kdir) & " ./tuck b " & quoteShell(src) &
+            " --target:linux-kmod -o:" &
             quoteShell(outDir) & " >" & quoteShell(outDir & ".log") & " 2>&1 || " &
             "{ echo BUILD_FAILED; tail -40 " & quoteShell(outDir & ".log") & "; exit 3; }; " &
             "TUCK_KMOD_EXERCISE=" & quoteShell(exercise) &
