@@ -831,6 +831,19 @@ proc dBufferOrLeaseField(ctx: var DCodegenCtx, e: Expr): string =
     return ctx.genDExpr(e.receiver)
   ""
 
+proc dShareType(t: string): string =
+  ## A share's plain type in D (Tuck's `int` is 64-bit: `long`).
+  case t
+  of "int", "i64": "long"
+  of "i8": "byte"
+  of "i16": "short"
+  of "i32": "int"
+  of "u8": "ubyte"
+  of "u16": "ushort"
+  of "u32": "uint"
+  of "u64": "ulong"
+  else: "bool"
+
 proc genDFieldRead(ctx: var DCodegenCtx, e: Expr): string =
   ## A `.name` that is a READ, not a call — the tail of genDField once every
   ## call-shaped interpretation has declined.
@@ -1713,6 +1726,7 @@ proc genDExpr*(ctx: var DCodegenCtx, e: Expr): string =
   of exkEnter:          # a protocol state move: the run-time shadow follows it
     if e.partSlot == 0: ""
     else: "rt.tuckPartEnter(" & $(e.partSlot - 1) & ", " & $e.stateCode & ")"
+  of exkShareRef: "(*cast(" & dShareType(e.shareType) & "*)&rt.tuckShares[" & $e.shareSlot & "])"
   of exkHandover: "rt.tuckHandover()"   # a barrier: the other side sees every write
   of exkStateIs: "rt.tuckPartIs(" & $max(e.partSlot - 1, 0) & ", " & $e.stateCode & ")"
   of exkImport: ""   # imports are assembled by dImports from realModules

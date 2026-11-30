@@ -149,6 +149,7 @@ proc toString*(e: Expr): string =
   of exkEnter: return "enter " & e.enterTarget & ": " & e.enterState
   of exkStateIs: return e.enterTarget & " is " & e.enterState
   of exkHandover: return handoverString(e)
+  of exkShareRef: return e.shareName
   of exkImport:
     return "import"
   of exkSend:

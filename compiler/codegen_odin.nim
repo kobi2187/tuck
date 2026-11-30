@@ -1932,6 +1932,7 @@ proc genOdinExpr*(ctx: var OdinCodegenCtx, e: Expr): string =
   of exkEnter:          # a protocol state move: the run-time shadow follows it
     if e.partSlot == 0: ""
     else: "rt.tuckPartEnter(" & $(e.partSlot - 1) & ", " & $e.stateCode & ")"
+  of exkShareRef: "(^" & e.shareType & ")(&rt.tuckShares[" & $e.shareSlot & "])^"   # plain types keep their names
   of exkHandover: "rt.tuckHandover()"   # a barrier: the other side sees every write
   of exkStateIs: "rt.tuckPartIs(" & $max(e.partSlot - 1, 0) & ", " & $e.stateCode & ")"
   of exkChain:

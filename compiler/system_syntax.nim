@@ -166,9 +166,32 @@ proc edgeLine(text: string, ln: int): SysEdge =
                    lends: @[items[0].after("lends ").strip] & items[1 .. ^1])
   SysEdge(frm: ends[0].strip, to: ends[1].strip, line: ln, pending: pending, items: items)
 
+proc shareLine(t: string, ln: int): SysShare =
+  ## `share target: int = 0 between speed, current [writer: speed]`
+  var rest = t.after("share ").strip
+  var writer = ""
+  let b = rest.find('[')
+  if b >= 0:
+    let attrs = rest[b .. ^1].strip(chars = {'[', ']', ' '})
+    if not attrs.startsWith("writer:"): bad(ln, "a share's attribute is `[writer: part]`")
+    writer = attrs.after("writer:").strip
+    rest = rest[0 ..< b].strip
+  let parts = rest.split(" between ")
+  let head = parts[0].split('=')
+  let nt = head[0].split(':')
+  if parts.len != 2 or head.len != 2 or nt.len != 2:
+    bad(ln, "a share is `share name: type = value between part, part`")
+  result = SysShare(name: nt[0].strip, typ: nt[1].strip, init: head[1].strip,
+                    sharers: splitList(parts[1]), writer: writer, line: ln)
+  const plain = ["int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "bool"]
+  if result.typ notin plain:
+    bad(ln, "a share holds a plain value (an integer type or bool), copied in and " &
+            "out of its lock, never a reference: " & result.typ)
+
 proc systemLine(r: var SystemDef, t: string, ln: int): bool =
   ## One line of the system body. True when it opened an instance.
-  if t.startsWith("never "): r.nevers.add neverLine(t, ln)
+  if t.startsWith("share "): r.shares.add shareLine(t, ln)
+  elif t.startsWith("never "): r.nevers.add neverLine(t, ln)
   elif t.startsWith("chain "): r.chains.add chainLine(t, ln)
   elif t.startsWith("shared:"): r.shared.add splitList(t.after("shared:"))
   elif "->" in t: r.edges.add edgeLine(t, ln)

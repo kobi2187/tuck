@@ -263,6 +263,8 @@ type
     dcSyBareEdge = "TK-SY20"            ## an edge that names nothing it carries
     dcSyUnimplemented = "TK-SY21"       ## a served or setup operation no fn of the part implements
     dcSyOwnership = "TK-SY22"           ## a buffer's owner, lends or borrows disagree with the code
+    dcSyShare = "TK-SY23"               ## a share touched outside its lock, by a part it is not shared with, ...
+    dcSyShareUnused = "TK-SY24"         ## a share's sharer that never touches it
     dcReReadOnly = "TK-RE01"            ## writing a field declared [read]
     dcReWriteOnly = "TK-RE02"           ## reading a field declared [write]
     dcReBitRange = "TK-RE03"            ## a bit index outside the register's width
@@ -1357,6 +1359,10 @@ proc ruleExplanation(d: DiagCode): string =
     "A device serves (or sets up) an operation that no fn of any instance of it implements: the contract promises something the code does not have. Fix: implement it (a fn of that name with `fulfils` the device or an instance), or remove it from the device."
   of dcSyOwnership:
     "A buffer is owned by one part (`owns:`), lent along a declared edge (`synth -> stream: lends Ping`) to a part whose device `borrows` it, and taken back by its owner. The code and these declarations disagree: a lend with no such edge, a part that does not borrow the buffer, a buffer owned twice, or a declared lend no code makes. Fix: correct the declaration, or the code."
+  of dcSyShare:
+    "A share (`share target: int = 0 between speed, current`) is the one way two parts hold the same value, so it is hard to misuse: only the listed parts touch it, only inside `lock target:` (unless one entry point is its only user), a lock holds no send, raise, I/O or other part's operation, and `[writer: p]` lets only p write it. Fix: touch it inside its lock, from a part it is shared with, and keep the lock short."
+  of dcSyShareUnused:
+    "A share lists a part whose code never touches it: the declaration says more is shared than is. Fix: remove the part from `between`, or use the share there."
   of dcSyPendingBuilt:
     "An edge marked `[pending]` is planned: the code does not make it yet, so no TK-SY08 is reported for it. This one the code now makes, so it is built. Fix: drop `[pending]` from the edge."
   of dcRgNameClash:

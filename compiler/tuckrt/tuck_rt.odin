@@ -2742,3 +2742,6 @@ tuckPartIs :: proc "contextless" (slot: int, code: int) -> bool {
 tuckHandover :: proc "contextless" () {
 	intrinsics.atomic_thread_fence(.Seq_Cst)
 }
+
+// The system layer's shares: a slot each, typed at use, inside its `lock`.
+tuckShares: [64]i64

@@ -83,7 +83,7 @@ import compiler/isr_access  # `tuck audit --isr`: shared-state inventory
 import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
 import compiler/kernel_rules   # what a kernel module may not contain
 import compiler/system_check   # the system layer: device / system / fulfils
-import compiler/system_protocol, compiler/system_lease, compiler/system_pins, compiler/system_manifest, compiler/system_session, compiler/system_owner  # ...and its protocol order (TK-SY15)
+import compiler/system_protocol, compiler/system_lease, compiler/system_pins, compiler/system_manifest, compiler/system_session, compiler/system_owner, compiler/system_share  # ...and its protocol order (TK-SY15)
 import compiler/event_audit # `tuck audit --events`: the event surface
 import compiler/timing_report  # `tuck timing`: stack + critical-section reports
 import compiler/report_format  # JSON + SARIF emitters for reports
@@ -1148,8 +1148,10 @@ proc systemModel(prog: seq[LoadedModule]): SysModel =
   checkPins(semLayer, result)
   checkSessions(semLayer, result)
   checkOwnership(semLayer, result)
+  checkShares(semLayer, result, mods)
 
 var systemReport = false   ## `tuck system`: it prints the findings itself
+var systemSlotFlags = ""   ## the system layer's run-time table sizes, for Nim (RAM on a board)
 
 proc refuseStrayEnter(prog: seq[LoadedModule]) =
   ## `enter x: S` and `x is S` name a part of a declared system; with none
@@ -1174,6 +1176,15 @@ proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
     return
   let md = systemModel(prog)
   numberParts(md, mods)                      # the shadow's slots, for the backends
+  # Size the run-time tables to the program: nothing to pay on an 8 KB board
+  # for a feature it does not use.
+  var parts = 0
+  for inst in md.sys.instances:
+    if md.devOf(inst.name).protocol.len > 0: inc parts
+  systemSlotFlags = " -d:tuckPartSlots=" & $max(parts, 1) &
+                    " -d:tuckShareSlots=" & $max(md.sys.shares.len, 1)
+  for id, c in lockCeilings(md, mods):       # each lock's BASEPRI, as critical:'s
+    semLayer.criticalCeilings[id] = c
   var errors, hardware = 0
   for f in md.found:
     if f.side == "budget": continue
@@ -1241,6 +1252,11 @@ proc checkProgram(path: string, needBodies = false,
       dieSemanticError(path, err)
     vSubNote($result.len & " module(s)")
     vEnd(psResolveDeclRefs, t0)
+  block:
+    # A system's shares: every use of a share's name becomes the share, before
+    # the checker types it (system_share).
+    let err = rewriteShares(result.mapIt(it.m))
+    if err != "": die(path & ":" & err)
   if verifyStages:
     var loadedMods: seq[Module]
     for lm in result: loadedMods.add lm.m
@@ -2505,6 +2521,7 @@ when isMainModule:
               let cSrc = binNim.parentDir() / mem.externLib
               if cSrc notin kernelCSources: kernelCSources.add cSrc
         let nimCmd = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & nimFlags & asyncFlags &
+                     systemSlotFlags &
                      nimDefinesFor(actorPolicy) & invFlag &
                      speedFlags & " --nimcache:" & quoteShell(nimCache) &
                      " -o:" & quoteShell(binPath) & " " &

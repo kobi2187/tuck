@@ -1007,6 +1007,17 @@ proc parseDeferExpr(p: var Parser, sp: Span): Expr =
                   "a line of its own.", line = sp.line, col = sp.col)
   Expr(span: sp, kind: exkDefer, deferBody: p.parseBlock())
 
+proc parseLockExpr(p: var Parser, sp: Span): Expr =
+  ## `lock target:` then a block: a critical section at the ceiling of the
+  ## parts sharing `target` (a system `share`), the only place it is touched.
+  discard p.advance()          # eat `lock`
+  let name = p.advance().value
+  discard p.expect(tkColon)
+  if p.current().kind notin {tkNewline, tkEOF}:
+    p.reportError("`lock` takes an indented block, not a single line: what it " &
+                  "guards is a boundary worth seeing at a glance.", line = sp.line, col = sp.col)
+  Expr(span: sp, kind: exkCritical, criticalBody: p.parseBlock(), criticalLock: name)
+
 proc parseCriticalExpr(p: var Parser, sp: Span): Expr =
   ## `critical:` then an indented block: a section where interrupts are
   ## disabled, so shared ISR state can be touched without a torn access.
@@ -1076,6 +1087,8 @@ proc contextualStmt(p: var Parser, sp: Span): Expr =
     if p.peek().kind in {tkIdent, tkLBrace}:
       return p.parseResourceOp(sp, exkAcquire)
   of "lend", "take": return p.handoverStmt(sp)
+  of "lock":
+    if p.peek().kind == tkIdent and p.peek(2).kind == tkColon: return p.parseLockExpr(sp)
   of "enter": return p.enterStmt(sp)
   else: discard
   nil

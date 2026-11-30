@@ -77,7 +77,7 @@ handle type outside its `end:` states at a time, checked by the same
 per-value flow; `spibus_bug.tuck` is now reported. Still open: across
 actors, a transaction must not span an await (none of these do).
 
-### 4. No state an interrupt can own (`motor.tuck`)
+### 4. No state an interrupt can own (`motor.tuck`) (FIXED)
 
 Tuck has no module-level variable, so the two control loops share their
 target through a "register" placed in SRAM (as `tests/metal/crit_ceiling.tuck`
@@ -86,11 +86,29 @@ word, `onSysTick` (priority 3) read-modify-writes it, and `onAdc` (priority 1)
 can preempt it halfway and lose its `SUM` update. `shared: LOOPS` silences
 the system layer while the bug stands.
 
-**Opportunity: state owned by an instance**, declared with who writes it
-(`state target: int [writer: speed, readers: current]`). A single writer
-with word-sized fields is a lock-free handoff the checker can accept; two
-writers, or a shared word, need `critical:`. The system layer then says
-which part owns each piece of shared state, as it does for registers and pins.
+Fixed (owner ruling 2026-11-30: no global state; a light lock that does
+not invite shared-state code). A system declares a **share** and the parts
+sharing it; code touches it only inside **`lock name:`**, a critical section
+at the sharers' priority ceiling that never blocks:
+
+```text
+system Drive:
+  share target: int = 0 between speed, current [writer: speed]
+  share sum: int = 0 between current       # one entry point: private, no lock
+
+lock target:
+  want = target
+```
+
+So that a share is not an easy way around the system layer, these are
+errors whatever `[strict]` says (TK-SY23): a part not listed touching it
+(boot included), a touch outside its lock (unless one entry point is its
+only user), a send, raise or other part's operation inside a lock, a write
+by a part not its `[writer:]`, a `lock` naming no share, and a local that
+would hide it; only integer types and `bool`, copied in and out. Sharing is a
+connection, so a `never` between two sharers is broken (TK-SY12); a listed
+part that never touches it is TK-SY24. `motor.tuck` shares `target` and
+keeps `sum` private, and the ISR audit's race is gone.
 
 ### 5. `x ^int + 1` parses as a cast to the type `int + 1` (FIXED)
 

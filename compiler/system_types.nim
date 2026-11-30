@@ -66,6 +66,13 @@ type
     budgetUs*: int
     line*: int
 
+  SysShare* = object
+    ## `share target: int = 0 between speed, current [writer: speed]`: a value
+    ## the listed parts share, touched only inside `lock target:`.
+    name*, typ*, init*, writer*: string
+    sharers*: seq[string]
+    line*: int
+
   SystemDef* = object
     name*: string
     strict*: bool                 ## `system Quad [strict]:` — disagreements are errors
@@ -73,4 +80,5 @@ type
     edges*, nevers*: seq[SysEdge]
     chains*: seq[SysChain]
     shared*: seq[string]
+    shares*: seq[SysShare]
     line*: int

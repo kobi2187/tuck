@@ -346,6 +346,36 @@ fn main() -> int [fulfils: board]:
   return n
 """
 
+const Shared = """
+device Counter:
+  serves bump
+
+device Board:
+
+device Panel:
+
+system S:
+  share hits: int = 5 between counter, board
+  counter: Counter
+  board: Board
+    phase: boot
+  panel: Panel
+
+  board -> counter: bump
+
+fn bump() [fulfils: counter]:
+  lock hits:
+    hits = hits + 1
+
+fn main() -> int [fulfils: board]:
+  bump
+  bump
+  var n = 0
+  lock hits:
+    n = hits
+  return n
+"""
+
 proc run*(t: var T) =
   # --- the three device programs match their declarations -----------------
   for (dir, prog) in [("drone", "drone.tuck"), ("irrigation", "irrigation.tuck"),
@@ -658,6 +688,45 @@ proc run*(t: var T) =
       "    phase = {phase: phase} fillPing\n    lend Ping to stream\n", "    phase = {phase: phase} fillPing\n")
   t.says "the subject is the current part: the borrower's code may not be touched by the owner", "system",
          @["[TK-SY16] synth touches Ping while it is lent to stream"]
+
+  # --- share / lock: shared state that is hard to misuse --------------
+  t.src Shared
+  t.says "a share touched only inside its lock, by the parts it is shared with", "system",
+         @["The code matches the declaration."]
+  t.hostRuns "...starts at its declared value and holds what the locks wrote, on every backend", 7
+  t.src Shared.replace("  lock hits:\n    hits = hits + 1\n", "  hits = hits + 1\n")
+  t.says "a share touched outside its lock", "check",
+         @["System Error [TK-SY23]: counter touches the share hits outside `lock hits:`"], wantRc = 1
+  t.src Shared.replace("device Panel:\n", "device Panel:\n  serves peek\n").replace(
+      "  board -> counter: bump\n", "  board -> counter: bump\n  board -> panel: peek\n").replace(
+      "fn main() -> int [fulfils: board]:\n  bump\n", "fn peek() [fulfils: panel]:\n  lock hits:\n    hits = 0\n\nfn main() -> int [fulfils: board]:\n  peek\n  bump\n")
+  t.says "a part the share is not shared with", "system",
+         @["[TK-SY23] panel touches the share hits, which only counter, board share"], wantRc = 1
+  t.src Shared.replace("between counter, board\n", "between counter, board [writer: counter]\n").replace(
+      "  lock hits:\n    n = hits\n", "  lock hits:\n    hits = 0\n    n = hits\n")
+  t.says "only the writer writes", "system",
+         @["[TK-SY23] board writes the share hits, which only counter writes ([writer: counter])"], wantRc = 1
+  t.src Shared.replace("  lock hits:\n    n = hits\n", "  lock hits:\n    bump\n    n = hits\n")
+  t.says "a lock holds no other part's operation", "system",
+         @["[TK-SY23] inside `lock hits:` board calls counter.bump: a lock holds no other part's operation"], wantRc = 1
+  t.src Shared.replace("between counter, board\n", "between counter, board, panel\n")
+  t.says "a sharer that never touches it", "system",
+         @["[TK-SY24] share hits lists panel, but no code of panel touches it"]
+  t.src Shared.replace("  board -> counter: bump\n", "  board -> counter: bump\n  never counter -> board\n")
+  t.says "sharing is a connection a `never` forbids", "system",
+         @["[TK-SY12] never counter -> board, but they share hits"]
+  t.src Shared.replace("  var n = 0\n", "  let hits = 3\n  var n = 0\n")
+  t.badCheck "a local may not hide a share", "'hits' would hide the share hits"
+  t.src Shared.replace("share hits: int = 5", "share hits: str = 5")
+  t.badCheck "a share holds a plain value, never a reference", "a share holds a plain value"
+  t.src Shared.replace("  lock hits:\n    n = hits\n", "  lock hitz:\n    n = 1\n")
+  t.says "a lock names a declared share", "system",
+         @["[TK-SY23] lock hitz, but the system declares no share hitz"], wantRc = 1
+  t.src Shared.replace("between counter, board\n", "between counter\n").replace(
+      "  lock hits:\n    hits = hits + 1\n", "  hits = hits + 1\n").replace(
+      "  lock hits:\n    n = hits\n", "  n = 7\n")
+  t.says "one part's one entry point: private memory, no lock needed", "system",
+         @["The code matches the declaration."]
 
   # --- pending edges (TK-SY19) and the connection manifest ---------------
   t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n  work -> tick: onTick [pending]\n")

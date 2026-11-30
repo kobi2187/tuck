@@ -2678,3 +2678,6 @@ bool tuckPartIs(long slot, long code) @nogc nothrow {
 
 /// `lend B to X` / `take B from X`: a buffer changes hands; a full fence.
 void tuckHandover() @nogc nothrow { atomicFence(); }
+
+/// The system layer's shares: a slot each, typed at use, inside its `lock`.
+__gshared long[64] tuckShares;

@@ -52,7 +52,8 @@ device Supervisor:
 device Board:
 
 system Drive:
-  shared: LOOPS                         # the two loops' handoff (see below)
+  share target: int = 0 between speed, current [writer: speed]   # the current to follow
+  share sum: int = 0 between current                             # the integrator: private
   inverter: Inverter
     hw: TIM1_
     line: TIM1_BRK [priority: 0]
@@ -74,11 +75,6 @@ system Drive:
   never speed -> inverter
   chain current -> inverter within 25 us
 
-# State the two loops share. Tuck has no static variable an interrupt can
-# own, so (as tests/metal/crit_ceiling.tuck does) it is a "register" in SRAM.
-register LOOPS at 0x20001000:
-  TARGET: bits 0..15 [read, write]
-  SUM: bits 16..31 [read, write]
 
 fn setDuty({a: int, b: int, c: int}) [irq_safe, no_alloc, fulfils: inverter]:
   TIM1_CCR1.CCR = a ~u32
@@ -100,17 +96,20 @@ fn onAdc() [irq, irq_safe, no_alloc, fulfils: current]:
   ADC1_SR.JEOC = false
   let ia = ADC1_JDR1.JDATA ^int - 2048
   let ib = ADC1_JDR2.JDATA ^int - 2048
-  let err = LOOPS.TARGET ^int - (ia + ib)
-  let acc = LOOPS.SUM ^int + err
-  LOOPS.SUM = acc ~u32
-  let u = err * 4 + LOOPS.SUM ^int /i 64
+  var want = 0
+  lock target:                       # BASEPRI to the speed loop's priority: never blocks
+    want = target
+  let err = want - (ia + ib)
+  sum = sum + err                    # private to this interrupt: no lock
+  let u = err * 4 + sum /i 64
   # The break input can fault the inverter at any instant (priority 0): the
   # loop writes the compares only while it is armed (the run-time shadow).
   if inverter is Armed:
     {a: 2000 + u, b: 2000 - u, c: 2000} setDuty
 
 fn onSysTick() [irq, irq_safe, no_alloc, fulfils: speed]:
-  LOOPS.TARGET = LOOPS.TARGET + 1   # a ramp, standing in for the PI speed loop
+  lock target:
+    target = target + 1              # a ramp, standing in for the PI speed loop
   MotorEvents.raise Speed
 
 bind TIM1_BRK -> onBreak [priority: 0]

@@ -426,6 +426,7 @@ type
                  # (ast_query.markUnimplemented); elsewhere — an actor
                  # body, an errors handler — it stays a no-op.
     exkStateIs   # `inverter is Armed` — a run-time test of a part's protocol state
+    exkShareRef  # a system `share` named in code, read or written inside its `lock`
     exkHandover  # `lend Ping to stream` / `take Ping from stream` — a buffer's owner passes it
     exkEnter     # `enter rtc: Armed` — the code moves a device to a protocol state
                  # (system layer); checked by system_protocol, emits nothing
@@ -717,6 +718,10 @@ type
       discardVal*: Expr   # nil = bare `discard`, a pure no-op statement
     of exkTripleDot:
       discard             # `...` carries nothing; the node IS the statement
+    of exkShareRef:
+      shareName*: string    # the share (`target`)
+      shareType*: string    # its plain type (`int`)
+      shareSlot*: int       # its slot in the run-time share table
     of exkHandover:
       hoBuffer*: string     # the buffer
       hoPart*: string       # the part it is lent to, or taken back from
@@ -743,6 +748,7 @@ type
       selArms*: seq[SelectArm]  # read/timeout branches (spec §9.3)
     of exkCritical:
       criticalBody*: Expr  # the block that runs with interrupts disabled
+      criticalLock*: string  # `lock target:`: the share it guards ("" for `critical:`)
     of exkDefer:
       deferBody*: Expr  # the block to run at scope exit
       deferReleases*: bool  # made by the ownership rules: it only releases
