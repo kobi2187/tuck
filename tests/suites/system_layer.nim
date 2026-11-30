@@ -521,6 +521,25 @@ proc run*(t: var T) =
            "and here pinger can only be Idle"]
 
   # --- leases (TK-SY16): a DMA buffer lent to hardware is affine -----------
+  # `defer:` runs when its BLOCK ends (as Nim's defer, Odin's defer and D's
+  # scope(exit) do), not at the fn's exit: the buffer is the CPU's again after
+  # the `if`. The old lease walk held it to the end of main.
+  t.src """
+buffer Burst: Array[8, u32]
+
+fn main() -> int:
+  var n = 0
+  if n == 0:
+    let lease = Burst.lend
+    defer:
+      lease.release
+    n += 1
+  Burst[0] = 3 ~u32
+  return n
+"""
+  t.okCheck "a `defer:` releases the lease when its block ends"
+  t.runs "...and the program runs", 1
+
   t.src Lending
   t.okCheck "a lease released or handed on, on every path, checks"
   t.emits "Nim: release is the runtime's barrier", "tuckLeaseRelease\\("

@@ -17,6 +17,7 @@
 #   narrowIf(w, cond, s): (E, E)  optional: the states on `then` and `else`
 #   atExit(w, s, line)            optional: the end of a path of the ROOT body
 #   onReturn(w, e, s): E          optional: what returning `e` does
+#   afterBlock(w, e, s): E        optional: what the end of block `e` does
 #
 # `defer:` (LANGUAGE-OVERVIEW §15) runs when its BLOCK ends, LIFO, as Nim's
 # `defer:`, Odin's `defer` and D's `scope(exit)` all do: at the end of the
@@ -62,12 +63,14 @@ proc runDefers[W, E](w: var W, s: E, downTo: int): E =
     dec i
 
 proc blockFlow[W, E](w: var W, e: Expr, s: E): E =
-  mixin isDead, join, sameAs, deadOf
+  mixin isDead, join, sameAs, deadOf, afterBlock
   w.fs.defers.add @[]
   result = s
   for st in e.stmts: result = w.flow(st, result)
   if not result.isDead: result = w.runDefers(result, w.fs.defers.high)
   w.fs.defers.setLen w.fs.defers.len - 1
+  when compiles(w.afterBlock(e, result)):
+    if not result.isDead: result = w.afterBlock(e, result)
 
 proc ifFlow[W, E](w: var W, e: Expr, s: E): E =
   mixin isDead, join, sameAs, deadOf

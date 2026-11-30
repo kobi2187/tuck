@@ -22,7 +22,7 @@ open bugs and the measured async/concurrency gaps.
 
 ---
 
-## A. Open bugs (14)
+## A. Open bugs (11)
 
 A bug here has a regression test written as the CORRECT behaviour, marked
 `bug_open`. Fixing one means flipping the marker to `bug_fixed`, which locks
@@ -31,7 +31,9 @@ it in.
 **A195–A202 — values with a protocol (2026-11-30).** Found probing whether
 the system layer's per-value flow is sounder than the resource checks. Each is
 pinned in `known_bugs` as the correct behaviour ("A195: …" to "A202: …").
-- **A195–A197 — `defer:` is checked where it is written.** The part-protocol,
+- **A195–A197 — `defer:` was checked where it is written.** **Fixed:** the
+  four system-layer walks run on one flow walk (`compiler/flow_walk.nim`),
+  which runs a `defer:` when its block ends. The part-protocol,
   session and buffer-ownership walks treat a `defer:` block as code at its
   position, not at every exit: a lamp switched off in `defer:` reads as off
   before it was lit (TK-SY15), a session closed there as closed at once, a

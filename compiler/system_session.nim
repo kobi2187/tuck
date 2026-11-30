@@ -26,7 +26,7 @@
 # A parameter of the handle type is borrowed: it starts in every state and is
 # not the callee's to end. Sessions inside a collection are not followed.
 import std/[strutils, tables, sets, sequtils, algorithm]
-import ast, ast_ops, resolution, diagnostics, system_check, typecheck_util
+import ast, ast_ops, resolution, diagnostics, system_check, typecheck_util, flow_walk
 
 type
   States = HashSet[string]
@@ -44,10 +44,12 @@ type
     m: Module
     file, fnName: string
     allStates: States
-    loops: seq[(Env, Env)]   ## breaks, continues
+    fs: FlowState[Env]
     reported: HashSet[string]
 
 proc deadEnv(): Env = Env(dead: true)
+proc deadOf(t: typedesc[Env]): Env = deadEnv()
+proc isDead(env: Env): bool = env.dead
 
 proc join(a, b: Env): Env =
   if a.dead: return b
@@ -59,7 +61,7 @@ proc join(a, b: Env): Env =
       result.vals[k].e = result.vals[k].e * v.e
     else: result.vals[k] = v
 
-proc same(a, b: Env): bool =
+proc sameAs(a, b: Env): bool =
   if a.dead or b.dead: return a.dead == b.dead
   if a.vals.len != b.vals.len: return false
   for k, v in a.vals:
@@ -106,7 +108,10 @@ proc sourcesOf(w: Walk, label: string): seq[string] =
     if t.label == label and t.frm notin result: result.add t.frm
   result.sort
 
-proc flow(w: var Walk, e: Expr, env: Env): Env
+# the walk's hooks (flow_walk.nim), declared before any `w.flow` instantiates it
+proc step(w: var Walk, e: Expr, env: Env, handled: var bool): Env
+proc atExit(w: var Walk, env: Env, line: int)
+proc onReturn(w: var Walk, val: Expr, env: Env): Env
 
 proc opCall(w: var Walk, e: Expr, op: Decl, env: Env): Env =
   ## A call to the device's operation: each session among its arguments
@@ -126,7 +131,8 @@ proc opCall(w: var Walk, e: Expr, op: Decl, env: Env): Env =
     x.e = x.e + w.targetsFrom(x.s, label)
     result.vals[v] = x
 
-proc exitCheck(w: var Walk, env: Env, line: int) =
+proc atExit(w: var Walk, env: Env, line: int) =
+  ## The end of a path, its `defer:` blocks run: each session in an end state.
   if env.dead or w.dev.perEnds.len == 0: return
   let ends = w.dev.perEnds.toHashSet
   for v in toSeq(env.vals.keys).sorted:
@@ -191,31 +197,11 @@ proc enterFlow(w: var Walk, e: Expr, env: Env): Env =
   x.e.clear
   result.vals[e.enterTarget] = x
 
-proc loopFlow(w: var Walk, env: Env, cond, body: Expr, exitsAtCond: bool): Env =
-  w.loops.add (deadEnv(), deadEnv())
-  var head = env
-  var atCond = env
-  for _ in 0 ..< 16:
-    atCond = if cond != nil: w.flow(cond, head) else: head
-    let next = head.join(w.flow(body, atCond)).join(w.loops[^1][1])
-    if next.same(head): break
-    head = next
-  let lp = w.loops.pop
-  result = lp[0]
-  if exitsAtCond: result = result.join(atCond)
-
-proc jumpFlow(w: var Walk, e: Expr, env: Env): Env =
-  result = deadEnv()
-  case e.kind
-  of exkBreak:
-    if w.loops.len > 0: w.loops[^1][0] = w.loops[^1][0].join(env)
-  of exkContinue:
-    if w.loops.len > 0: w.loops[^1][1] = w.loops[^1][1].join(env)
-  else:                                              # return
-    var at = w.flow(e.returnVal, env)
-    let gone = sessionNamed(e.returnVal, at)        # returned: the caller's now
-    if gone != "": at.vals.del gone
-    w.exitCheck(at, e.span.line)
+proc onReturn(w: var Walk, val: Expr, env: Env): Env =
+  ## A returned session is the caller's now.
+  result = env
+  let gone = sessionNamed(val, env)
+  if gone != "": result.vals.del gone
 
 proc callFlow(w: var Walk, e: Expr, env: Env): Env =
   let op = w.deviceOp(e)
@@ -233,45 +219,23 @@ proc fieldFlow(w: var Walk, e: Expr, env: Env): Env =
     return env
   w.flow(e.receiver, env)
 
-proc flow(w: var Walk, e: Expr, env: Env): Env =
-  if e == nil or env.dead: return env
+proc step(w: var Walk, e: Expr, env: Env, handled: var bool): Env =
+  handled = true
   case e.kind
-  of exkBlock:
-    result = env
-    for st in e.stmts: result = w.flow(st, result)
-  of exkIf:
-    let c = w.flow(e.cond, env)
-    result = w.flow(e.thenBranch, c).join(
-      if e.elseBranch != nil: w.flow(e.elseBranch, c) else: c)
-  of exkMatch:
-    let c = w.flow(e.subject, env)
-    result = deadEnv()
-    for arm in e.arms: result = result.join(w.flow(arm.body, c))
-  of exkFor:
-    result = w.loopFlow(w.flow(e.iterable, env), nil, e.body, true)
-  of exkWhile:
-    result = w.loopFlow(env, e.whileCond, e.whileBody, e.whileCond != nil)
-  of exkBreak, exkContinue, exkReturn:
-    result = w.jumpFlow(e, env)
-  of exkEnter:
-    result = w.enterFlow(e, env)
-  of exkAssign:
-    result = w.assignFlow(e, env)
-  of exkField:
-    result = w.fieldFlow(e, env)
-  of exkCall, exkVar:
-    result = w.callFlow(e, env)
+  of exkEnter: result = w.enterFlow(e, env)
+  of exkAssign: result = w.assignFlow(e, env)
+  of exkField: result = w.fieldFlow(e, env)
+  of exkCall, exkVar: result = w.callFlow(e, env)
   else:
+    handled = false
     result = env
-    for ch in e.children: result = w.flow(ch, result)
 
 proc checkBody(w: var Walk, d: Decl) =
   var env = Env()
   for p in d.fnParams:
     if w.isHandleType(p.typ):
       env.vals[p.name] = Sess(s: w.allStates, line: 0)
-  let fin = w.flow(d.fnBody, env)
-  w.exitCheck(fin, d.span.line)
+  discard w.walkBody(d.fnBody, env, d.span.line)
 
 proc checkSessions*(res: Resolution, md: var SysModel) =
   ## Every fn, against every device that declares a protocol per handle.

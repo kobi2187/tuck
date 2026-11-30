@@ -8960,7 +8960,7 @@ fn main() -> int [fulfils: board]:
   return 0
 """
   t.quietly: t.checkSilent "A195: a part's move in `defer:` happens at exit", "TK-SY15"
-  t.bugOpen "A195: a part's move in `defer:` happens at exit"
+  t.bugFixed "A195: a part's move in `defer:` happens at exit"
 
   # A196: the same for one value of a handle type.
   t.src Broker & """
@@ -8976,7 +8976,7 @@ fn run() -> int [io, fulfils: app]:
   return 0
 """
   t.quietly: t.checkSilent "A196: a session closed in `defer:` is open until exit", "TK-SY15"
-  t.bugOpen "A196: a session closed in `defer:` is open until exit"
+  t.bugFixed "A196: a session closed in `defer:` is open until exit"
 
   # A197: the same for a buffer lent back in `defer:`.
   t.src OwnedPingPong.replace("""    take Ping from stream
@@ -8986,7 +8986,7 @@ fn run() -> int [io, fulfils: app]:
       lend Ping to stream
     phase = {phase: phase} fillPing""")
   t.quietly: t.checkSilent "A197: a buffer lent back in `defer:` is the CPU's until exit", "TK-SY16"
-  t.bugOpen "A197: a buffer lent back in `defer:` is the CPU's until exit"
+  t.bugFixed "A197: a buffer lent back in `defer:` is the CPU's until exit"
 
   # A198: a session put in a collection is no longer followed, so one taken
   # out is used in any state: here it was never opened.

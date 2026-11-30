@@ -22,7 +22,7 @@
 # register), nobody else may while it is lent, and an address is only of a
 # lent buffer (stress findings 1 and 2).
 import std/[strutils, tables, sets, sequtils, algorithm]
-import ast, ast_ops, resolution, diagnostics, system_check, system_super
+import ast, ast_ops, resolution, diagnostics, system_check, system_super, flow_walk
 
 type
   States = HashSet[string]              ## "cpu" or "lent:PART"
@@ -39,13 +39,14 @@ type
     rootPart: string
     rootEvent: string
     lentHere: HashSet[string]           ## buffers this root lent itself (sync take)
-    loops: seq[(Env, Env)]
-    exits: Env
-    calleeExits: seq[Env]               ## the returns of each helper being followed
+    fs: FlowState[Env]
+    part, file: string                  ## whose code is walked, and where
     depth: int
     reported: HashSet[string]
 
 proc deadEnv(): Env = Env(dead: true)
+proc deadOf(t: typedesc[Env]): Env = deadEnv()
+proc isDead(env: Env): bool = env.dead
 
 proc join(a, b: Env): Env =
   if a.dead: return b
@@ -53,7 +54,7 @@ proc join(a, b: Env): Env =
   result = a
   for k, v in b.buf: result.buf[k] = result.buf.getOrDefault(k) + v
 
-proc same(a, b: Env): bool =
+proc sameAs(a, b: Env): bool =
   if a.dead or b.dead: return a.dead == b.dead
   for k, v in a.buf:
     if b.buf.getOrDefault(k) != v: return false
@@ -87,7 +88,9 @@ proc borrowOf(w: Walk, part, buf: string): (bool, SysBorrow) =
 proc describe(s: States): string =
   toSeq(s).sorted.mapIt(if it == "cpu": "its owner's" else: "lent to " & it[5 .. ^1]).join(" or ")
 
-proc flow(w: var Walk, e: Expr, env: Env, part, file: string): Env
+# the walk's hooks (flow_walk.nim), declared before any `w.flow` instantiates it
+proc step(w: var Walk, e: Expr, env: Env, handled: var bool): Env
+proc afterBlock(w: var Walk, e: Expr, env: Env): Env
 
 proc touch(w: var Walk, e: Expr, env: Env, part, file: string, field: string) =
   ## A read or write of a buffer by `part`'s code.
@@ -157,10 +160,10 @@ proc takeFlow(w: var Walk, e: Expr, env: Env, part, file: string): Env =
       ": take it in that event's handler" else: "until the code that lent it takes it back"))
   result.buf[b] = ["cpu"].toHashSet
 
-proc callFlow(w: var Walk, e: Expr, env: Env, part, file: string): Env =
+proc callFlow(w: var Walk, e: Expr, env: Env): Env =
   ## A helper acts for its caller; another part's fn is judged as that part.
-  result = env
-  for ch in e.children: result = w.flow(ch, result, part, file)
+  let (part, file) = (w.part, w.file)
+  result = w.flowChildren(e, env)
   if file notin w.md.modOf.values.toSeq.mapIt(it[0]) or w.depth > 24: return
   var m: Module
   for id, (path, mm) in w.md.modOf:
@@ -175,76 +178,36 @@ proc callFlow(w: var Walk, e: Expr, env: Env, part, file: string): Env =
     w.rewind(result, callPart)                 # the reset: its buffers come back
     return
   inc w.depth
-  w.calleeExits.add deadEnv()
-  result = w.flow(callee.fnBody, result, (if callPart == "": part else: callPart),
-                  w.md.modOf[key(callee)][0])
-  result = result.join(w.calleeExits.pop)     # a helper's returns come back here
+  w.part = if callPart == "": part else: callPart
+  w.file = w.md.modOf[key(callee)][0]
+  result = w.walkBody(callee.fnBody, result)  # a helper's returns come back here
+  (w.part, w.file) = (part, file)
   dec w.depth
 
-proc loopFlow(w: var Walk, env: Env, cond, body: Expr, part, file: string,
-              exitsAtHead: bool): Env =
-  ## Zero or more iterations; a `loop:` (no condition) leaves only by `break`.
-  w.loops.add (deadEnv(), deadEnv())
-  var head = env
-  var atCond = env
-  for _ in 0 ..< 16:
-    atCond = if cond != nil: w.flow(cond, head, part, file) else: head
-    let next = head.join(w.flow(body, atCond, part, file)).join(w.loops[^1][1])
-    if next.same(head): break
-    head = next
-  let lp = w.loops.pop
-  result = lp[0]
-  if exitsAtHead: result = result.join(atCond)
+proc afterBlock(w: var Walk, e: Expr, env: Env): Env =
+  ## A lowered `restart x` block: x's buffers are back with their owners.
+  result = env
+  if e.id in restartSites: w.rewind(result, restartSites[e.id])
 
-proc controlFlow(w: var Walk, e: Expr, env: Env, part, file: string): Env =
+proc step(w: var Walk, e: Expr, env: Env, handled: var bool): Env =
+  handled = true
   case e.kind
-  of exkIf:
-    let c = w.flow(e.cond, env, part, file)
-    result = w.flow(e.thenBranch, c, part, file).join(
-      if e.elseBranch != nil: w.flow(e.elseBranch, c, part, file) else: c)
-  of exkMatch:
-    let c = w.flow(e.subject, env, part, file)
-    result = deadEnv()
-    for arm in e.arms: result = result.join(w.flow(arm.body, c, part, file))
-  of exkFor: result = w.loopFlow(w.flow(e.iterable, env, part, file), nil, e.body, part, file, true)
-  of exkWhile:
-    result = w.loopFlow(env, e.whileCond, e.whileBody, part, file, e.whileCond != nil)
-  of exkBreak:
-    if w.loops.len > 0: w.loops[^1][0] = w.loops[^1][0].join(env)
-    result = deadEnv()
-  of exkContinue:
-    if w.loops.len > 0: w.loops[^1][1] = w.loops[^1][1].join(env)
-    result = deadEnv()
-  else:                                   # return
-    let at = w.flow(e.returnVal, env, part, file)
-    if w.depth == 0: w.exits = w.exits.join(at)
-    else: w.calleeExits[^1] = w.calleeExits[^1].join(at)
-    result = deadEnv()
-
-proc flow(w: var Walk, e: Expr, env: Env, part, file: string): Env =
-  if e == nil or env.dead: return env
-  case e.kind
-  of exkBlock:
-    result = env
-    for st in e.stmts: result = w.flow(st, result, part, file)
-    if e.id in restartSites: w.rewind(result, restartSites[e.id])   # `restart x`
-  of exkIf, exkMatch, exkFor, exkWhile, exkBreak, exkContinue, exkReturn:
-    result = w.controlFlow(e, env, part, file)
   of exkHandover:
-    result = if e.hoTake: w.takeFlow(e, env, part, file) else: w.lendFlow(e, env, part, file)
+    result = if e.hoTake: w.takeFlow(e, env, w.part, w.file)
+             else: w.lendFlow(e, env, w.part, w.file)
   of exkField:
     if e.receiver != nil and e.receiver.kind == exkBufferRef:
-      if e.fieldName != "len": w.touch(e.receiver, env, part, file, e.fieldName)
+      if e.fieldName != "len": w.touch(e.receiver, env, w.part, w.file, e.fieldName)
       return env
-    result = w.flow(e.receiver, env, part, file)
+    result = w.flow(e.receiver, env)
   of exkBufferRef:
-    w.touch(e, env, part, file, "")
+    w.touch(e, env, w.part, w.file, "")
     result = env
   of exkCall, exkVar:
-    result = w.callFlow(e, env, part, file)
+    result = w.callFlow(e, env)
   else:
+    handled = false
     result = env
-    for ch in e.children: result = w.flow(ch, result, part, file)
 
 proc eventOf(n: string): string =
   ## `Reg.Ev`, written or lowered (`event_Reg_Ev`).
@@ -303,14 +266,14 @@ proc walkRoot(w: var Walk, id: int, part: string) =
   w.rootPart = part
   w.rootEvent = eventOf(name)
   w.lentHere.clear
-  w.exits = deadEnv()
   var entry = w.entryEnv(part, name)
   if w.rootEvent != "":              # the handler of a returning event: still lent
     for b in w.ownerOf.keys:
       for p in w.lentTo.getOrDefault(b):
         let (borrows, br) = w.borrowOf(p, b)
         if borrows and br.until == w.rootEvent: entry.buf[b] = ["lent:" & p].toHashSet
-  let fin = w.flow(d.fnBody, entry, part, w.md.modOf[id][0]).join(w.exits)
+  (w.part, w.file) = (part, w.md.modOf[id][0])
+  let fin = w.walkBody(d.fnBody, entry)
   w.checkHandlerEnd(d, entry, fin)
 
 proc checkOwnership*(res: Resolution, md: var SysModel) =
