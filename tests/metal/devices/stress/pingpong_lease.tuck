@@ -1,0 +1,109 @@
+# Stress 1: ping-pong audio. DMA plays one half while the CPU fills the other;
+# each transfer-complete interrupt swaps them (STM32F4 double-buffer mode).
+import scheduler
+
+register DMA1_S4CR at 0x40026070:
+  EN: bit 0 [read, write]
+  TCIE: bit 4 [read, write]
+  DBM: bit 18 [read, write]
+  CT: bit 19 [read]
+
+register DMA1_S4NDTR at 0x40026074:
+  NDT: bits 0..15 [read, write]
+
+register DMA1_S4M0AR at 0x4002607C:
+  M0A: bits 0..31 [read, write]
+
+register DMA1_S4M1AR at 0x40026080:
+  M1A: bits 0..31 [read, write]
+
+register DMA1_HIFCR at 0x4002600C:
+  CLR: bits 0..31 [write]
+
+buffer Ping: Array[256, u16]
+buffer Pong: Array[256, u16]
+
+registry AudioEvents:
+  | Played({which: int})  [stream, overflow: drop_newest]   # a lost swap is a glitch
+
+device DmaStream:
+  raises AudioEvents.Played
+  setup startStream
+  bounds: onDma <= 2 us [assumed]
+
+device Synth:
+  bounds: Played <= 900 us [assumed]   # one half: 256 samples at 48 kHz = 5.3 ms
+
+device Board:
+
+system Player:
+  stream: DmaStream
+    hw: DMA1_
+    line: DMA1_STREAM4 [priority: 1, queue: 2]
+  synth: Synth
+  board: Board
+    phase: boot
+
+  stream -> synth: AudioEvents.Played
+  chain stream -> synth within 5000 us
+
+fn onDma() [irq, irq_safe, no_alloc, fulfils: stream]:
+  DMA1_HIFCR.CLR = 32                  # TCIF4
+  # CT names the buffer the DMA is on NOW: the other one just finished.
+  let which = if DMA1_S4CR.CT: 0 else: 1
+  AudioEvents.raise Played {which: which}
+
+bind DMA1_STREAM4 -> onDma [priority: 1, queue: 2]
+
+fn fill({b: int, phase: int}) -> int:
+  ## A saw wave into Ping (b = 0) or Pong (b = 1); the next phase.
+  var p = phase
+  for i in 0 .. 255:
+    if b == 0:
+      Ping[i] = (p % 4096) ~u16
+    else:
+      Pong[i] = (p % 4096) ~u16
+    p = p + 37
+  return p
+
+fn startStream() [fulfils: stream]:
+  let a = Ping.lend
+  let b = Pong.lend
+  DMA1_S4NDTR.NDT = 256
+  DMA1_S4M0AR.M0A = a.address
+  DMA1_S4M1AR.M1A = b.address
+  DMA1_S4CR.DBM = true
+  DMA1_S4CR.TCIE = true
+  DMA1_S4CR.EN = true
+  Synth send adopt {a: a, b: b}
+
+actor Synth [queue: 4, fulfils: synth]:
+  phase: int = 0
+  ping: Lease? = none
+  pong: Lease? = none
+  on adopt({a: Lease, b: Lease}):
+    ping = a
+    pong = b
+  on AudioEvents.Played({which: int}):
+    if which == 0:
+      if ping.ok:
+        ping.value.release
+      phase = {b: 0, phase: phase} fill
+      let l = Ping.lend
+      ping = l
+    else:
+      if pong.ok:
+        pong.value.release
+      phase = {b: 1, phase: phase} fill
+      let l = Pong.lend
+      pong = l
+
+fn forever() -> bool:
+  return false
+
+fn main() -> int [io, fulfils: board]:
+  var p = {b: 0, phase: 0} fill
+  p = {b: 1, phase: p} fill
+  startStream
+  {pred: :forever} runTasksUntil
+  return 0
