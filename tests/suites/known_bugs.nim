@@ -9118,4 +9118,51 @@ fn main() -> int:
   t.quietly: t.badCheck "A204: a transition in `defer:` happens at exit", "Open -> Locked"
   t.bugOpen "A204: a transition in `defer:` happens at exit"
 
+  # A205: the system layer's statements leak into a program with no system:
+  # `lend B to x` compiles to a run-time handover, and `lock x:` to a
+  # critical section, though no buffer, part or share has those names.
+  t.src """
+fn main() -> int:
+  lend B to x
+  lock x:
+    return 1
+  return 0
+"""
+  t.quietly: t.badCheck "A205: `lend`/`take`/`lock` need a declared system", "declares no system"
+  t.bugOpen "A205: `lend`/`take`/`lock` need a declared system"
+
+  # A206: inside a system, `x is S` on a value that is not a part is only a
+  # warning, and compiles to a test of slot 0 (here the lamp's state).
+  t.src """
+type Door:
+  | Closed
+  | Open
+
+device Lamp:
+  serves lightOn
+  protocol:
+    start: Dark
+    Dark -> Lit: lightOn
+
+device Board:
+
+system S:
+  lamp: Lamp
+  board: Board
+    phase: boot
+
+  board -> lamp: lightOn
+
+fn lightOn() [fulfils: lamp]:
+  return
+
+fn main() -> int [fulfils: board]:
+  let d = Door.Closed
+  if d is Open:
+    return 1
+  return 0
+"""
+  t.quietly: t.badCheck "A206: `is` on a value that is not a part is refused", "TK-SY18.*use `match`"
+  t.bugOpen "A206: `is` on a value that is not a part is refused"
+
   t.finish()

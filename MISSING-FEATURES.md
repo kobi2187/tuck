@@ -22,7 +22,7 @@ open bugs and the measured async/concurrency gaps.
 
 ---
 
-## A. Open bugs (14)
+## A. Open bugs (16)
 
 A bug here has a regression test written as the CORRECT behaviour, marked
 `bug_open`. Fixing one means flipping the marker to `bug_fixed`, which locks
@@ -51,6 +51,12 @@ pinned in `known_bugs` as the correct behaviour ("A195: …" to "A202: …").
   `for` and `loop:` alike.
 - **A204 — a reassignment in `defer:` is checked where it is written,** as
   A195–A197 are: the wrong edge is reported, on the wrong line.
+- **A205 — `lend`, `take` and `lock` leak into a program with no system.**
+  `lend B to x` compiles to a run-time handover and `lock x:` to a critical
+  section, naming nothing; `enter` and `is` are refused there, these are not.
+- **A206 — inside a system, `d is Open` on a sum value is a warning and
+  miscompiles** to a test of a part's state slot. It must be refused (use
+  `match`), as it is in a program with no system.
 
 - **A119 — a bare record literal in a returned list passes the checker.**
   `return [{a: 1}] ` from `-> Seq[P]` checks clean and the Nim build fails (an
