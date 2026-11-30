@@ -98,16 +98,24 @@ operation called) and what those entry points call on other parts. The
 motor's loop is 13 us without the fault interrupt; the irrigation chain now
 also counts the handler's `flowCount` call, which the old sum missed.
 
-### 8. A device's own events move it asynchronously, and the check ignores that
+### 8. A device's own events move it asynchronously, and the check ignores that (FIXED)
 
 A fault at priority 0 can move the inverter to `Faulted` at any instant of
 lower-priority code. After `enter inverter: Armed`, later code is checked as
 if it were still `Armed`; a `setDuty` there may be on a faulted inverter.
 The current-loop interrupt starts in "any state" and so finds nothing.
 
-**Opportunity: a run-time shadow of the protocol state.** Every move is now
-written (`enter`), so the compiler can keep each part's state in a variable
-for free. Then `if inverter is Armed:` is a real run-time test that also
-narrows the typestate inside its branch, and the checker can require one
-wherever an asynchronous event could have moved the part since its last
-known state.
+Fixed, with a run-time shadow of the protocol state. Every move is written
+(`enter`), so the compiler keeps each part's state in a byte (zero is the
+protocol's `start`): `enter` stores it and `inverter is Armed` tests it, on
+all three backends. A state the part's own events lead to can be there at
+any time, so a call such a state does not allow is reported unless the code
+tested the state first (`if inverter is Armed:`), which also narrows the
+check inside the branch. `motor.tuck` now tests before writing the PWM, and
+its break interrupt writes `enter inverter: Faulted`.
+
+The rule found a real hang in the irrigation program as well: it armed the
+DS3231 before configuring the alarm line, so a minute passing in between
+pulled INT low with no edge seen and no alarm ever came. The line is now
+configured first (arming clears the flags last, so INT rises); the old
+protocol comment had this backwards.

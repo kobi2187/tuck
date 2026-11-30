@@ -1294,3 +1294,16 @@ when not defined(freestanding):
 else:
   include "tuck_actors_metal"   # actors on metal: a ring per actor (roadmap 2.0)
   include "tuck_rt_freestanding_io"   # std/console through the platform's log
+
+# The system layer's run-time shadow of each part's protocol state
+# (docs/design/SYSTEM-DECLARATIONS.md): every `enter x: S` stores S's code,
+# `x is S` reads it. A byte per part, zero at power-up (the protocol's
+# `start` is code 0); a byte store is atomic on every target, so an
+# interrupt may move a part while lower-priority code tests it.
+var tuckPartStates*: array[64, uint8]
+
+proc tuckPartEnter*(slot, code: int) {.inline.} =
+  tuckPartStates[slot] = uint8(code)
+
+proc tuckPartIs*(slot, code: int): bool {.inline.} =
+  int(tuckPartStates[slot]) == code

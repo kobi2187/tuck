@@ -591,6 +591,16 @@ proc isEffectAnnotation(p: Parser): bool =
   p.current().kind == tkLBracket and p.peek(1).kind == tkAttr and
     p.peek(2).kind == tkRBracket
 
+proc chainStateIs(p: var Parser, expr: Expr, sp: Span): Expr =
+  ## `inverter is Armed`: a part of the system tested for a state of its
+  ## protocol, at run time (the system layer keeps a shadow of each part's
+  ## state, moved by every `enter`).
+  discard p.advance()
+  if p.current().kind != tkIdent:
+    p.reportError("`" & expr.name & " is` needs a protocol state, as in `inverter is Armed`")
+  let state = p.advance().value
+  Expr(span: sp, kind: exkStateIs, enterTarget: expr.name, enterState: state)
+
 proc chainLatestIs(p: var Parser, expr: Expr, sp: Span): Expr =
   ## `Registry.latest is Event` (spec Part 10's query). `is` is accepted only
   ## there: a sum value is tested with `match`, and a bare `is` would
@@ -606,6 +616,12 @@ proc chainLatestIs(p: var Parser, expr: Expr, sp: Span): Expr =
                   "`AppEvents.latest is LowMemory`")
   let ev = p.advance().value
   Expr(span: sp, kind: exkLatestIs, latestReg: expr.receiver, latestEvent: ev)
+
+proc chainIs(p: var Parser, expr: Expr, sp: Span): Expr =
+  ## `x is S`: a part's protocol state (a bare name) or a registry's latest
+  ## event (`Registry.latest is Event`).
+  if expr.kind == exkVar: p.chainStateIs(expr, sp)
+  else: p.chainLatestIs(expr, sp)
 
 proc chainStep(p: var Parser, expr: Expr, sp: Span, done: var bool): Expr =
   ## One postfix continuation. `done` is set when nothing continues the chain,
@@ -636,7 +652,7 @@ proc chainStep(p: var Parser, expr: Expr, sp: Span, done: var bool): Expr =
     p.reportError("Function calls are postfix in Tuck: write {payload} " &
                   "fnName, not fnName(args)")
   of tkIdent:
-    if p.current().value == "is": return p.chainLatestIs(expr, sp)
+    if p.current().value == "is": return p.chainIs(expr, sp)
     if p.isSendStep(expr): return p.chainSend(expr, sp)
     if p.isAliasStep(): return p.parseAliasStep(expr)
     if p.isWithStep(): return p.chainCombinator(expr, sp, ckWith)

@@ -93,6 +93,7 @@ fn disarm() [fulfils: inverter]:
 
 fn onBreak() [irq, irq_safe, no_alloc, fulfils: inverter]:
   TIM1_SR.BIF = false
+  enter inverter: Faulted            # the shadow follows the hardware
   MotorEvents.raise Fault
 
 fn onAdc() [irq, irq_safe, no_alloc, fulfils: current]:
@@ -103,7 +104,10 @@ fn onAdc() [irq, irq_safe, no_alloc, fulfils: current]:
   let acc = LOOPS.SUM ^int + err
   LOOPS.SUM = acc ~u32
   let u = err * 4 + LOOPS.SUM ^int /i 64
-  {a: 2000 + u, b: 2000 - u, c: 2000} setDuty
+  # The break input can fault the inverter at any instant (priority 0): the
+  # loop writes the compares only while it is armed (the run-time shadow).
+  if inverter is Armed:
+    {a: 2000 + u, b: 2000 - u, c: 2000} setDuty
 
 fn onSysTick() [irq, irq_safe, no_alloc, fulfils: speed]:
   LOOPS.TARGET = LOOPS.TARGET + 1   # a ramp, standing in for the PI speed loop

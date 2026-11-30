@@ -425,6 +425,7 @@ type
                  # fn whose WHOLE body is `...` becomes a pending stub
                  # (ast_query.markUnimplemented); elsewhere — an actor
                  # body, an errors handler — it stays a no-op.
+    exkStateIs   # `inverter is Armed` — a run-time test of a part's protocol state
     exkEnter     # `enter rtc: Armed` — the code moves a device to a protocol state
                  # (system layer); checked by system_protocol, emits nothing
     exkImport
@@ -715,9 +716,12 @@ type
       discardVal*: Expr   # nil = bare `discard`, a pure no-op statement
     of exkTripleDot:
       discard             # `...` carries nothing; the node IS the statement
-    of exkEnter:
+    of exkEnter, exkStateIs:
       enterTarget*: string  # the instance (`rtc`) or a session variable (`s`)
-      enterState*: string   # the protocol state it enters
+      enterState*: string   # the protocol state it enters, or is tested for
+      partSlot*: int        # the part's slot in the run-time state table, +1
+                            # (0: not numbered, e.g. a session: nothing to run)
+      stateCode*: int       # the state's code in its protocol (`start` is 0)
     of exkImport:
       path*: seq[string]
     of exkSend:

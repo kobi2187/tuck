@@ -143,6 +143,7 @@ proc toString*(e: Expr): string =
   of exkDiscard: return "discard " & optToString(e.discardVal)
   of exkTripleDot: return "..."
   of exkEnter: return "enter " & e.enterTarget & ": " & e.enterState
+  of exkStateIs: return e.enterTarget & " is " & e.enterState
   of exkImport:
     return "import"
   of exkSend:

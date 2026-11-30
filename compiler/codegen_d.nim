@@ -1710,7 +1710,10 @@ proc genDExpr*(ctx: var DCodegenCtx, e: Expr): string =
     elif e.discardVal.kind == exkVar: "cast(void) " & ctx.genDExpr(e.discardVal)
     else: ctx.genDExpr(e.discardVal)
   of exkTripleDot: ""   # `...` outside a fn body: a no-op statement
-  of exkEnter: ""       # a protocol state move: checked, nothing to run
+  of exkEnter:          # a protocol state move: the run-time shadow follows it
+    if e.partSlot == 0: ""
+    else: "rt.tuckPartEnter(" & $(e.partSlot - 1) & ", " & $e.stateCode & ")"
+  of exkStateIs: "rt.tuckPartIs(" & $max(e.partSlot - 1, 0) & ", " & $e.stateCode & ")"
   of exkImport: ""   # imports are assembled by dImports from realModules
   of exkIfaceCall: ctx.genDIfaceCall(e)
   of exkIfaceIs:

@@ -6374,6 +6374,7 @@ proc synthesizeKind(tc: var TypeChecker, e: Expr): Type =
   of exkDiscard: tc.synthDiscard(e)
   of exkTripleDot: pendingType(e.span)
   of exkEnter: Type(span: e.span, kind: tkNamed, name: "unit")
+  of exkStateIs: Type(span: e.span, kind: tkNamed, name: "bool")
   of exkChain: tc.synthChain(e)
   of exkSend: tc.synthSend(e)
   of exkSelect: tc.synthSelect(e)

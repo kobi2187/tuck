@@ -22,8 +22,11 @@ device Ds3231:
   protocol:
     start: Off
     Off -> Unarmed: setupI2c
-    Unarmed -> Armed: armMinuteAlarm
-    Armed -> Armed: setupAlarmLine, readClock   # the line only once armed: else the first alarm is lost
+    Unarmed -> Unarmed: setupAlarmLine          # the line BEFORE arming: once armed, a
+                                                # minute can pass first, INT goes low with
+                                                # no edge seen, and no alarm comes again
+    Unarmed -> Armed: armMinuteAlarm            # (arming clears the flags last: INT rises)
+    Armed -> Armed: readClock
     Armed -> Alarmed: ClockEvents.Minute
     Alarmed -> Armed: acknowledgeAlarm          # writing the status releases INT
     Alarmed -> Alarmed: readClock

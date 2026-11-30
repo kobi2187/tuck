@@ -1151,13 +1151,15 @@ proc systemModel(prog: seq[LoadedModule]): SysModel =
 var systemReport = false   ## `tuck system`: it prints the findings itself
 
 proc refuseStrayEnter(prog: seq[LoadedModule]) =
-  ## `enter x: S` moves a part of a declared system; with none it names nothing.
+  ## `enter x: S` and `x is S` name a part of a declared system; with none
+  ## they name nothing.
   for lm in prog:
     for body in lm.m.bodies:
       for n in body.nodes:
-        if n.kind == exkEnter:
+        if n.kind in {exkEnter, exkStateIs}:
           die(lm.path & ":" & $n.span.line & ":1: " & withSeverity(dcSyUnknownName, "Error",
-              "enter " & n.enterTarget & ": " & n.enterState & ", but the program declares no system"))
+              n.toString & ", but the program declares no system" &
+              (if n.kind == exkStateIs: IsUses else: "")))
 
 proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
   ## When the program declares a `system`, each disagreement between it and
@@ -1170,6 +1172,7 @@ proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
     refuseStrayEnter(prog)
     return
   let md = systemModel(prog)
+  numberParts(md, mods)                      # the shadow's slots, for the backends
   var errors, hardware = 0
   for f in md.found:
     if f.side == "budget": continue

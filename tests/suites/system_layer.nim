@@ -305,6 +305,46 @@ fn main() -> int [io, fulfils: board]:
   return run
 """
 
+const Lamp = """
+device Lamp:
+  serves lightOn, lightOff
+  protocol:
+    start: Dark
+    Dark -> Lit: lightOn
+    Lit -> Dark: lightOff
+
+device Board:
+
+system S:
+  lamp: Lamp
+  board: Board
+    phase: boot
+
+  board -> lamp: lightOff, lightOn
+
+fn lightOn() [fulfils: lamp]:
+  return
+
+fn lightOff() [fulfils: lamp]:
+  return
+
+fn main() -> int [fulfils: board]:
+  var n = 0
+  if lamp is Dark:
+    n += 1
+  lightOn
+  enter lamp: Lit
+  if lamp is Lit:
+    n += 2
+  if lamp is Dark:
+    n += 4
+  lightOff
+  enter lamp: Dark
+  if lamp is Dark:
+    n += 8
+  return n
+"""
+
 proc run*(t: var T) =
   # --- the three device programs match their declarations -----------------
   for (dir, prog) in [("drone", "drone.tuck"), ("irrigation", "irrigation.tuck"),
@@ -563,6 +603,29 @@ proc run*(t: var T) =
   t.src Prog.replace("  serves readSensor\n", "  serves readSensor, calibrate\n")
   t.says "a served operation nothing implements", "system",
          @["[TK-SY21] Sensor serves 'calibrate', but no fn of sensor implements it"]
+
+  # --- the run-time shadow of a part's state: `x is S` (stress finding 8) --
+  t.src Lamp
+  t.says "`is` tests and `enter` moves a part's state", "system", @["The code matches the declaration."]
+  t.hostRuns "the shadow starts at `start` and follows every enter, on every backend", 11
+  t.src Lamp.replace("  if lamp is Lit:\n", "  if lamp is Lt:\n")
+  t.says "`is` names a state of the protocol", "system",
+         @["[TK-SY18] lamp is Lt, but Lamp's protocol has no state Lt"]
+  t.src "fn main() -> int:\n  if rtc is Armed:\n    return 1\n  return 0\n"
+  t.badCheck "`is` with no system names nothing", "TK-SY18.*rtc is Armed, but the program declares no system"
+  let async = Handshake.replace("  serves ack\n", "  serves ack, reset\n").replace(
+      "    Fired -> Idle: ack\n", "    Fired -> Idle: ack\n    Idle -> Idle: reset\n").replace(
+      "  work -> pinger: ack\n", "  work -> pinger: ack\n  board -> pinger: reset\n").replace(
+      "fn ack() [fulfils: Pinger]:", "fn reset() [fulfils: Pinger]:\n  return\n\nfn ack() [fulfils: Pinger]:").replace(
+      "fn main() -> int [fulfils: board]:\n  return 0", "fn main() -> int [fulfils: board]:\n  reset\n  return 0")
+  t.src async
+  t.says "a part's own event can move it at any time: a call it may then refuse is reported", "system",
+         @["t.tuck:" & $lineOf(async, "  reset") &
+           ": [TK-SY15] pinger.reset can find pinger already Fired: Ev.Ping can move it there " &
+           "at any time, and Pinger's protocol allows reset only from Idle. Test it first: " &
+           "`if pinger is Idle:`"]
+  t.src async.replace("  reset\n  return 0", "  if pinger is Idle:\n    reset\n  return 0")
+  t.says "...and a run-time test of the state answers it", "system", @["The code matches the declaration."]
 
   # --- pending edges (TK-SY19) and the connection manifest ---------------
   t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n  work -> tick: onTick [pending]\n")
