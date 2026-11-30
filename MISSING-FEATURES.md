@@ -22,7 +22,7 @@ open bugs and the measured async/concurrency gaps.
 
 ---
 
-## A. Open bugs (12)
+## A. Open bugs (14)
 
 A bug here has a regression test written as the CORRECT behaviour, marked
 `bug_open`. Fixing one means flipping the marker to `bug_fixed`, which locks
@@ -46,6 +46,11 @@ pinned in `known_bugs` as the correct behaviour ("A195: …" to "A202: …").
   `TUCK RESOURCE [slot]: finish of slot 0, which nobody holds`.
 - **A202 — a handle used after `finish` passes,** and nothing at run time
   notices.
+- **A203 — a sum type's transitions skip a loop's back edge.** A body that
+  ends `Locked` and starts `d = Door.Open` passes (§6's flow analysis), in
+  `for` and `loop:` alike.
+- **A204 — a reassignment in `defer:` is checked where it is written,** as
+  A195–A197 are: the wrong edge is reported, on the wrong line.
 
 - **A119 — a bare record literal in a returned list passes the checker.**
   `return [{a: 1}] ` from `-> Seq[P]` checks clean and the Nim build fails (an

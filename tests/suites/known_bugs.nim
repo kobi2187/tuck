@@ -9070,4 +9070,52 @@ fn main() -> int:
   t.quietly: t.badCheck "A202: a handle used after it is finished is refused", "TK-RS"
   t.bugOpen "A202: a handle used after it is finished is refused"
 
+  # A203: a sum type's transitions are not followed around a loop's back
+  # edge: the second pass goes Locked -> Open, which no edge allows.
+  t.src """
+type Door:
+  | Closed
+  | Open
+  | Locked
+  transitions:
+    Closed -> Open
+    Open -> Closed
+    Closed -> Locked
+
+fn main() -> int:
+  var d = Door.Closed
+  var n = 0
+  for n < 3:
+    n += 1
+    d = Door.Open
+    d = Door.Closed
+    d = Door.Locked
+  return 0
+"""
+  t.quietly: t.badCheck "A203: a transition is checked around a loop's back edge", "Locked -> Open"
+  t.bugOpen "A203: a transition is checked around a loop's back edge"
+
+  # A204: ...and a reassignment in `defer:` is checked where it is written:
+  # the wrong edge is Open -> Locked at exit, reported as Locked -> Open on
+  # the line after the defer.
+  t.src """
+type Door:
+  | Closed
+  | Open
+  | Locked
+  transitions:
+    Closed -> Open
+    Open -> Closed
+    Closed -> Locked
+
+fn main() -> int:
+  var d = Door.Closed
+  defer:
+    d = Door.Locked
+  d = Door.Open
+  return 0
+"""
+  t.quietly: t.badCheck "A204: a transition in `defer:` happens at exit", "Open -> Locked"
+  t.bugOpen "A204: a transition in `defer:` happens at exit"
+
   t.finish()
