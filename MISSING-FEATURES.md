@@ -22,11 +22,30 @@ open bugs and the measured async/concurrency gaps.
 
 ---
 
-## A. Open bugs (4)
+## A. Open bugs (12)
 
 A bug here has a regression test written as the CORRECT behaviour, marked
 `bug_open`. Fixing one means flipping the marker to `bug_fixed`, which locks
 it in.
+
+**A195–A202 — values with a protocol (2026-11-30).** Found probing whether
+the system layer's per-value flow is sounder than the resource checks. Each is
+pinned in `known_bugs` as the correct behaviour ("A195: …" to "A202: …").
+- **A195–A197 — `defer:` is checked where it is written.** The part-protocol,
+  session and buffer-ownership walks treat a `defer:` block as code at its
+  position, not at every exit: a lamp switched off in `defer:` reads as off
+  before it was lit (TK-SY15), a session closed there as closed at once, a
+  buffer lent back there as lent while the handler still fills it (TK-SY16).
+  Only the lease walk runs `defer:` at exits.
+- **A198 — a session in a collection is not followed.** One taken out of a
+  `Seq` is used in any state; the pinned case publishes on a session that was
+  never opened.
+- **A199/A200 — TK-RS12 is not path-sensitive** (as LANGUAGE-OVERVIEW says):
+  a handle finished on one branch only, or left open by an early return, passes.
+- **A201 — a handle finished twice passes the check;** the run stops with
+  `TUCK RESOURCE [slot]: finish of slot 0, which nobody holds`.
+- **A202 — a handle used after `finish` passes,** and nothing at run time
+  notices.
 
 - **A119 — a bare record literal in a returned list passes the checker.**
   `return [{a: 1}] ` from `-> Seq[P]` checks clean and the Nim build fails (an
