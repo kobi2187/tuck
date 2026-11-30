@@ -101,31 +101,38 @@ proc named(e: Expr, s: Env): string =
 
 proc takesParam(w: var Walk, d: Decl, p: string): bool
 
+proc isParam(e: Expr, p: string): bool =
+  ## `p` or `p.value`.
+  e != nil and ((e.kind == exkVar and e.name == p) or (e.kind == exkField and
+    e.fieldName == "value" and e.receiver != nil and e.receiver.kind == exkVar and
+    e.receiver.name == p))
+
+proc storesParam(n: Expr, p: string): bool =
+  ## A record or list literal holding `p`.
+  if n.kind == exkStruct:
+    for f in n.fields:
+      if f.value.isParam(p): return true
+  elif n.kind == exkList:
+    for x in n.items:
+      if x.isParam(p): return true
+
+proc passesOn(w: var Walk, n: Expr, p: string): bool =
+  ## A call handing `p` to a fn that takes it over.
+  let payload = payloadOf(n)
+  if payload == nil: return false
+  let callee = w.res.calleeDecl(w.m, n)
+  if callee == nil: return false
+  for f in payload.fields:
+    if f.value.isParam(p) and w.takesParam(callee, f.name): return true
+
 proc handsOn(w: var Walk, n: Expr, p: string): bool =
   ## Does node `n` finish, return, store or pass on the handle `p`?
-  let mine = proc (e: Expr): bool =
-    e != nil and ((e.kind == exkVar and e.name == p) or (e.kind == exkField and
-      e.fieldName == "value" and e.receiver != nil and e.receiver.kind == exkVar and
-      e.receiver.name == p))
   case n.kind
-  of exkFinish: mine(n.finishHandle)
-  of exkReturn: mine(n.returnVal)
-  of exkStruct:
-    for f in n.fields:
-      if mine(f.value): return true
-    false
-  of exkList:
-    for x in n.items:
-      if mine(x): return true
-    false
-  of exkAssign: not n.isDecl and mine(n.assignVal)
-  of exkCall:
-    let payload = payloadOf(n)
-    if payload == nil: return false
-    let callee = w.res.calleeDecl(w.m, n)
-    for f in payload.fields:
-      if mine(f.value) and callee != nil and w.takesParam(callee, f.name): return true
-    false
+  of exkFinish: n.finishHandle.isParam(p)
+  of exkReturn: n.returnVal.isParam(p)
+  of exkStruct, exkList: storesParam(n, p)
+  of exkAssign: not n.isDecl and n.assignVal.isParam(p)
+  of exkCall: w.passesOn(n, p)
   else: false
 
 proc takesParam(w: var Walk, d: Decl, p: string): bool =
