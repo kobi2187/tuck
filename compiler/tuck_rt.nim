@@ -1294,3 +1294,28 @@ when not defined(freestanding):
 else:
   include "tuck_actors_metal"   # actors on metal: a ring per actor (roadmap 2.0)
   include "tuck_rt_freestanding_io"   # std/console through the platform's log
+
+# The system layer's run-time shadow of each part's protocol state
+# (docs/design/SYSTEM-DECLARATIONS.md): every `enter x: S` stores S's code,
+# `x is S` reads it. A byte per part, zero at power-up (the protocol's
+# `start` is code 0); a byte store is atomic on every target, so an
+# interrupt may move a part while lower-priority code tests it.
+const tuckPartSlots {.intdefine.} = 1    ## the program's parts with a protocol
+var tuckPartStates*: array[tuckPartSlots, uint8]
+
+proc tuckPartEnter*(slot, code: int) {.inline.} =
+  tuckPartStates[slot] = uint8(code)
+
+proc tuckPartIs*(slot, code: int): bool {.inline.} =
+  int(tuckPartStates[slot]) == code
+
+proc tuckHandover*() {.inline.} =
+  ## `lend B to X` / `take B from X`: a buffer changes hands between the CPU
+  ## and a part's hardware; a barrier, so each side sees the other's writes.
+  when defined(freestanding): tuckBarrierNow()
+
+# The system layer's shares (`share target: int = 0 between speed, current`):
+# a slot each, read and written as its own plain type, only inside its
+# `lock` (a critical section at the sharers' priority ceiling).
+const tuckShareSlots {.intdefine.} = 1   ## the program's shares
+var tuckShares*: array[tuckShareSlots, int64]

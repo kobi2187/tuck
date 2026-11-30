@@ -425,6 +425,10 @@ type
                  # fn whose WHOLE body is `...` becomes a pending stub
                  # (ast_query.markUnimplemented); elsewhere — an actor
                  # body, an errors handler — it stays a no-op.
+    exkStateIs   # `inverter is Armed` — a run-time test of a part's protocol state
+    exkShareRef  # a system `share` named in code, read or written inside its `lock`
+    exkRestart   # `restart synth` — lowered before checking to the actor part's field resets
+    exkHandover  # `lend Ping to stream` / `take Ping from stream` — a buffer's owner passes it
     exkEnter     # `enter rtc: Armed` — the code moves a device to a protocol state
                  # (system layer); checked by system_protocol, emits nothing
     exkImport
@@ -715,9 +719,22 @@ type
       discardVal*: Expr   # nil = bare `discard`, a pure no-op statement
     of exkTripleDot:
       discard             # `...` carries nothing; the node IS the statement
-    of exkEnter:
+    of exkRestart:
+      restartPart*: string  # the part whose actor is reset
+    of exkShareRef:
+      shareName*: string    # the share (`target`)
+      shareType*: string    # its plain type (`int`)
+      shareSlot*: int       # its slot in the run-time share table
+    of exkHandover:
+      hoBuffer*: string     # the buffer
+      hoPart*: string       # the part it is lent to, or taken back from
+      hoTake*: bool         # `take ... from` (else `lend ... to`)
+    of exkEnter, exkStateIs:
       enterTarget*: string  # the instance (`rtc`) or a session variable (`s`)
-      enterState*: string   # the protocol state it enters
+      enterState*: string   # the protocol state it enters, or is tested for
+      partSlot*: int        # the part's slot in the run-time state table, +1
+                            # (0: not numbered, e.g. a session: nothing to run)
+      stateCode*: int       # the state's code in its protocol (`start` is 0)
     of exkImport:
       path*: seq[string]
     of exkSend:
@@ -734,6 +751,7 @@ type
       selArms*: seq[SelectArm]  # read/timeout branches (spec §9.3)
     of exkCritical:
       criticalBody*: Expr  # the block that runs with interrupts disabled
+      criticalLock*: string  # `lock target:`: the share it guards ("" for `critical:`)
     of exkDefer:
       deferBody*: Expr  # the block to run at scope exit
       deferReleases*: bool  # made by the ownership rules: it only releases

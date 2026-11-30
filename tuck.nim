@@ -83,7 +83,7 @@ import compiler/isr_access  # `tuck audit --isr`: shared-state inventory
 import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
 import compiler/kernel_rules   # what a kernel module may not contain
 import compiler/system_check   # the system layer: device / system / fulfils
-import compiler/system_protocol, compiler/system_lease, compiler/system_pins, compiler/system_manifest, compiler/system_session  # ...and its protocol order (TK-SY15)
+import compiler/system_protocol, compiler/system_lease, compiler/system_pins, compiler/system_manifest, compiler/system_session, compiler/system_owner, compiler/system_share, compiler/system_super  # ...and its protocol order (TK-SY15)
 import compiler/event_audit # `tuck audit --events`: the event surface
 import compiler/timing_report  # `tuck timing`: stack + critical-section reports
 import compiler/report_format  # JSON + SARIF emitters for reports
@@ -1147,17 +1147,39 @@ proc systemModel(prog: seq[LoadedModule]): SysModel =
   checkProtocols(semLayer, result)
   checkPins(semLayer, result)
   checkSessions(semLayer, result)
+  checkOwnership(semLayer, result)
+  checkShares(semLayer, result, mods)
+  checkSupervisors(semLayer, result)
 
 var systemReport = false   ## `tuck system`: it prints the findings itself
+var systemSlotFlags = ""   ## the system layer's run-time table sizes, for Nim (RAM on a board)
+
+proc slotFlags(md: SysModel): string =
+  ## Size the run-time tables to the program: nothing to pay on an 8 KB board
+  ## for a feature it does not use.
+  var parts = 0
+  for inst in md.sys.instances:
+    if md.devOf(inst.name).protocol.len > 0: inc parts
+  " -d:tuckPartSlots=" & $max(parts, 1) & " -d:tuckShareSlots=" & $max(md.sys.shares.len, 1)
+
+proc lowerSystemForms(path: string, prog: seq[LoadedModule]) =
+  ## A system's shares and `restart x`, before the checker types them:
+  ## every use of a share's name becomes the share (system_share), every
+  ## restart the block of its actor's field resets (system_super).
+  var err = rewriteShares(prog.mapIt(it.m))
+  if err == "": err = lowerRestarts(prog.mapIt(it.m))
+  if err != "": die(path & ":" & err)
 
 proc refuseStrayEnter(prog: seq[LoadedModule]) =
-  ## `enter x: S` moves a part of a declared system; with none it names nothing.
+  ## `enter x: S` and `x is S` name a part of a declared system; with none
+  ## they name nothing.
   for lm in prog:
     for body in lm.m.bodies:
       for n in body.nodes:
-        if n.kind == exkEnter:
+        if n.kind in {exkEnter, exkStateIs}:
           die(lm.path & ":" & $n.span.line & ":1: " & withSeverity(dcSyUnknownName, "Error",
-              "enter " & n.enterTarget & ": " & n.enterState & ", but the program declares no system"))
+              n.toString & ", but the program declares no system" &
+              (if n.kind == exkStateIs: IsUses else: "")))
 
 proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
   ## When the program declares a `system`, each disagreement between it and
@@ -1170,20 +1192,24 @@ proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
     refuseStrayEnter(prog)
     return
   let md = systemModel(prog)
+  numberParts(md, mods)                      # the shadow's slots, for the backends
+  systemSlotFlags = slotFlags(md)
+  for id, c in lockCeilings(md, mods):       # each lock's BASEPRI, as critical:'s
+    semLayer.criticalCeilings[id] = c
   var errors, hardware = 0
   for f in md.found:
     if f.side == "budget": continue
     # Hardware is strict whatever the system says: a register, a pin or an
     # interrupt line that two parts both drive, or that the wiring does not
     # match, is a fault on the board, not a drift in a picture.
-    let hw = f.code in HardwareRules
+    let hw = f.code in AlwaysErrors
     let severity = if md.sys.strict or hw: "Error" else: "Warning"
     stderr.writeLine(f.file & ":" & $f.line & ":1: " & withSeverity(f.code, severity, f.msg))
     if hw: inc hardware
     elif md.sys.strict: inc errors
   if hardware > 0:
-    die("tuck: " & $hardware & " hardware disagreement(s) with system " & md.sys.name &
-        " (registers, pins and interrupt lines are always checked strictly)")
+    die("tuck: " & $hardware & " disagreement(s) with system " & md.sys.name &
+        " that are always errors (registers, pins, interrupt lines, bare edges)")
   if errors > 0:
     die("tuck: " & $errors & " disagreement(s) with system " & md.sys.name & " [strict]")
 
@@ -1237,6 +1263,7 @@ proc checkProgram(path: string, needBodies = false,
       dieSemanticError(path, err)
     vSubNote($result.len & " module(s)")
     vEnd(psResolveDeclRefs, t0)
+  lowerSystemForms(path, result)
   if verifyStages:
     var loadedMods: seq[Module]
     for lm in result: loadedMods.add lm.m
@@ -1714,9 +1741,12 @@ when isMainModule:
     if not hasSystem(mods): die("tuck system: " & path & " declares no `system`")
     let md = systemModel(prog)
     if systemManifestVerb(md, mods, opts): quit(0)
+    if "--suggest" in opts:
+      stdout.write suggestEdges(md)
+      quit(0)
     if "--mermaid" in opts: stdout.write mermaid(md)
     else: stdout.write render(md)
-    let failing = md.found.anyIt(it.code in HardwareRules or
+    let failing = md.found.anyIt(it.code in AlwaysErrors or
                                  (md.sys.strict and it.side != "budget"))
     quit(if failing: 1 else: 0)
   of "audit":
@@ -2498,6 +2528,7 @@ when isMainModule:
               let cSrc = binNim.parentDir() / mem.externLib
               if cSrc notin kernelCSources: kernelCSources.add cSrc
         let nimCmd = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & nimFlags & asyncFlags &
+                     systemSlotFlags &
                      nimDefinesFor(actorPolicy) & invFlag &
                      speedFlags & " --nimcache:" & quoteShell(nimCache) &
                      " -o:" & quoteShell(binPath) & " " &

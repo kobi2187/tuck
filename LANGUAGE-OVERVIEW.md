@@ -1825,8 +1825,20 @@ fn main() -> int:
 - **System declarations.** `device`, `system NAME [strict]:` and `fulfils`
   declare the parts, their wiring, register and pin ownership, operation
   order (`protocol:`) and latency budgets beside the code; `tuck check`
-  compares them like effects (TK-SY01..18, warnings unless `[strict]`) and
-  `tuck system FILE [--mermaid]` shows the result. The three programs in
+  compares them like effects (TK-SY01..25, warnings unless `[strict]`) and
+  `tuck system FILE [--mermaid | --suggest | --manifest]` shows the result. The three programs in
   `tests/metal/devices/` are written this way (`docs/design/SYSTEM-DECLARATIONS.md`).
+  Beyond the wiring, all checked:
+  - every edge lists what it carries, and the compiler suggests the list;
+  - every protocol move is written, `enter rtc: Armed`, and `rtc is Armed` tests a run-time
+    shadow of the state;
+  - `handle T` with `protocol per T:` gives each value its own state (sessions, `[exclusive]`);
+  - buffers pass between parts explicitly, `lend Ping to stream` and `take Ping from stream`
+    (`owns:`, `lends`, `borrows … until`);
+  - parts share a value only through `share x … between a, b` and `lock x:`;
+  - a supervisor actor `owns:` parts and restarts them (`fails on`, `reset`, `restart x`).
+
+  Registers, pins, interrupt lines, bare edges, shares and supervision are errors even
+  without `[strict]`.
 - **Not yet:** real interrupts, a timed `sleep` that parks a task, w1c
   register fields, `--frames:static` for spawned tasks, Odin and D on metal.

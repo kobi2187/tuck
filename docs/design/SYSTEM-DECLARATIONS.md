@@ -423,9 +423,8 @@ Ruled 2026-11-29:
   opts in, as the errors policy works.
 - **No `--accept`.** The declaration is never rewritten from the code. A
   change to the architecture is an edit to the declaration, made by a person.
-  `pending` (planned, not drift) and `[allow: "reason"]` (kept on purpose,
-  listed forever) stay. The connection manifest (§4) makes every change a
-  reviewed diff.
+  `pending` (planned, not drift) stays. The connection manifest (§4) makes
+  every change a reviewed diff.
 - **Connections are checked like effects:** declaration against tags, not by
   analysing the code (§4).
 
@@ -438,6 +437,37 @@ Ruled later on 2026-11-29:
   move possible. Staying in a state needs nothing, and a device's own event
   moves it on arrival (the hardware moved, not the code). This replaced the
   provisional `op ok` / `op err` edges.
+- **No bare edges (2026-11-30).** An edge lists what it carries (`garden ->
+  rtc: acknowledgeAlarm, readClock`): the operation names are written on
+  both sides on purpose, so a call the edge does not list and a listed
+  operation no code uses are each found. The compiler helps by inferring:
+  a bare edge (TK-SY20, always an error), a missing edge (TK-SY01) and an
+  unlisted operation (TK-SY02) each say the line the code needs, and
+  `tuck system FILE --suggest` prints every edge the code needs against the
+  declaration. It never writes the declaration (no `--accept`).
+- **Ownership is passed explicitly (2026-11-30).** A buffer is owned by a
+  part (`owns:`), lent along a declared edge (`synth -> stream: lends
+  Ping`) to a part whose device `borrows Ping until AudioEvents.PingDone`,
+  and the code says each handover: `lend Ping to stream`, `take Ping from
+  stream`. The subject is implicit, the part whose code it is, and the
+  check proves it is the owner.
+- **No global state; shares and locks instead (2026-11-30).** A system
+  declares `share x: T = v between a, b [writer: a]`; code touches it only
+  inside `lock x:` (a critical section at the sharers' priority ceiling,
+  never blocking). The rules that keep it from being a way around the
+  system layer are errors whatever `[strict]` says (TK-SY23).
+- **Supervisors (2026-11-30).** Recovery is a restart, not a repair: a
+  supervisor is an actor singleton whose instance `owns:` the parts it
+  restarts (`restarts: one_for_one` or `one_for_all`); a device declares
+  `fails on Event` and its `reset` operation; `restart x` puts an actor
+  part's fields back to their initial values. Checked, not generated:
+  every failure handled, the strategy's parts reset and entered at
+  `start`, coupled parts restarted together, only the owner resets or
+  restarts, ownership of buffers rewinds at the reset. No restart counting
+  (ruled out as not needed yet).
+- **No `[allow]`.** A disagreement kept on purpose is declared instead: an
+  edge, a `shared:` register, a `pending` edge. Hardware rules are strict
+  anyway, so there is nothing left for an exception marker to cover.
 - **Hardware is strict:** a disagreement about registers (TK-SY06, 07), an
   interrupt line (TK-SY09, 10) or a pin (TK-SY17) is an error whether or not
   the system is `[strict]`; the rest stays opt-in. Leases (TK-SY16) were
@@ -487,6 +517,11 @@ Every check below runs in `tuck check` and is pinned in
 | pins: GPIO accesses decoded to pins, held to `pins:` | `compiler/system_pins.nim` | TK-SY17 |
 | explicit moves: `enter rtc: Armed`, allowed where a call on every path made the move possible (its own node, `exkEnter`; emits nothing) | `compiler/parser_expr.nim`, `compiler/system_protocol.nim` | TK-SY15, TK-SY18 |
 | many connections: `handle Session` and `protocol per Session:` (with `end:` states) in a device; each value of the handle type has its own state, opened by an operation returning it, moved by `enter s: Open`, required to be in an `end:` state at every exit; a rename (`let t = s.value`) follows it, any other use hands it on | `compiler/system_session.nim` | TK-SY15, TK-SY18 |
+| no bare edges (TK-SY20, always an error); every missing or incomplete edge names the line the code needs; `tuck system FILE --suggest`; a served operation no fn implements (TK-SY21) | `compiler/system_check.nim` | TK-SY01, 02, 05, 20, 21 |
+| supervisors: `owns:` parts and `restarts:` on the supervisor's instance, `fails on` and `reset` on a device, `restart x` (lowered to the actor's field resets); checks in TK-SY25 (always an error) | `compiler/system_super.nim` | TK-SY25 |
+| shares and locks: `share x: T = v between a, b [writer: a]`, `lock x:` (a critical section at the sharers' ceiling); a slot each in the runtime, typed at use; a share with one entry point is private memory | `compiler/system_share.nim` | TK-SY12, TK-SY23, TK-SY24 |
+| buffer ownership between parts: `owns:`, `-> X: lends B`, `borrows B until Event`, `lend B to X` / `take B from X` (a barrier at each), followed program-wide; an address only of a lent buffer | `compiler/system_owner.nim` | TK-SY16, TK-SY22 |
+| a run-time shadow of each part's protocol state: `enter` stores it, `x is S` tests it (a byte per part, `start` is 0); a state the part's own events lead to can be there at any time, so a call it does not allow needs `if x is S:` first; `end:` states in a device protocol; `handle T [exclusive]`; chains sum what they run | `compiler/system_protocol.nim`, `compiler/system_session.nim`, `compiler/system_check.nim`, the three runtimes | TK-SY15, TK-SY18 |
 | hardware rules (registers, lines, pins) always errors | `compiler/system_check.nim` (`HardwareRules`), `tuck.nim` | TK-SY06, 07, 09, 10, 17 |
 | `a -> b: op [pending]`: planned, not stale; reported once the code makes it | `compiler/system_check.nim` | TK-SY19 |
 | the connection manifest: `tuck system FILE --manifest / --write:PATH / --check:PATH` (the wiring as built, a reviewed diff); the three programs carry theirs | `compiler/system_manifest.nim` | exit 1 on a change |
@@ -504,9 +539,7 @@ Chosen where §10 left a question open (the owner's to confirm or change):
 
 
 Not built: projection of one global protocol onto several parts (§5; today
-each device's own protocol is checked at its callers); `[allow: "reason"]`
-(where it attaches is not settled: an undeclared connection kept on purpose
-is, today, simply declared); measured evidence from Renode for bounds;
+each device's own protocol is checked at its callers); measured evidence from Renode for bounds;
 sessions kept in a collection (a `Seq[Session]` is not followed, element by
 element); a pin's own configure-before-use order.
 

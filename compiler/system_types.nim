@@ -24,22 +24,36 @@ type
     num*: int             ## 4
     line*: int
 
+  SysBorrow* = object
+    ## `borrows Ping until AudioEvents.PingDone`: the part holds a buffer lent
+    ## to it until that event gives it back ("" : until the lender takes it).
+    buffer*, until*: string
+    line*: int
+
   DeviceDef* = object
     name*: string
     raises*, serves*, setup*, includes*: seq[string]
     bounds*: seq[SysBound]
     protoStart*: string           ## the protocol's state at power-up; "" = no protocol
     protocol*: seq[SysTransition]
+    protoEnds*: seq[string]       ## `end:` in `protocol:`: where a part may be left on purpose
     handle*: string               ## `handle Session`: a type whose every value is a session
+    exclusive*: bool              ## `handle Transaction [exclusive]`: one open at a time
     perStart*: string             ## `protocol per Session:`'s start
     perEnds*: seq[string]         ## its `end:` states: where a session may be dropped
     perProtocol*: seq[SysTransition]
+    borrows*: seq[SysBorrow]
+    failsOn*: seq[string]         ## `fails on AudioEvents.DmaError`: what counts as failing
+    resetOp*: string              ## `reset stopStream`: back to `start` from any state
     line*: int
 
   SysInstance* = object
     name*, device*, phase*: string
     hw*: seq[string]              ## register-name prefixes it claims (`TIM2_`)
     pins*: seq[SysPin]
+    owns*: seq[string]            ## `owns: Ping, Pong`: buffers this part holds at rest,
+                                  ## or, on a supervisor, the parts it owns and restarts
+    restarts*: string             ## a supervisor's strategy: one_for_one (default), one_for_all
     bindLines*: seq[string]
     bindPriority*, bindQueue*: int
     line*: int
@@ -48,11 +62,19 @@ type
     frm*, to*: string
     items*: seq[string]           ## for a `never`, "reach" marks `~>`
     pending*: bool                ## `a -> b: op [pending]`: planned, not built yet
+    lends*: seq[string]           ## `a -> b: lends Ping, Pong`: buffers a may lend b
     line*: int
 
   SysChain* = object
     path*: seq[string]
     budgetUs*: int
+    line*: int
+
+  SysShare* = object
+    ## `share target: int = 0 between speed, current [writer: speed]`: a value
+    ## the listed parts share, touched only inside `lock target:`.
+    name*, typ*, init*, writer*: string
+    sharers*: seq[string]
     line*: int
 
   SystemDef* = object
@@ -62,4 +84,5 @@ type
     edges*, nevers*: seq[SysEdge]
     chains*: seq[SysChain]
     shared*: seq[string]
+    shares*: seq[SysShare]
     line*: int

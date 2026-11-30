@@ -1,0 +1,128 @@
+# Stress 2: one SPI bus, two chips (W25Q flash, ST7789 display), two actors.
+# A transaction selects one chip, moves bytes, deselects; two must never
+# interleave on the wire.
+import scheduler
+
+register SPI1_DR at 0x4001300C:
+  DR: bits 0..15 [read, write]
+
+register SPI1_SR at 0x40013008:
+  RXNE: bit 0 [read]
+  TXE: bit 1 [read]
+  BSY: bit 7 [read]
+
+register GPIOA_BSRR at 0x40020018:
+  BSRR: bits 0..31 [write]
+
+register GPIOB_BSRR at 0x40020418:
+  BSRR: bits 0..31 [write]
+
+registry UiEvents:
+  | Tick()  [signal]
+
+const flashCs: u32 = 16          # PA4
+const displayCs: u32 = 1         # PB0
+const displayDc: u32 = 2         # PB1: 0 command, 1 data
+
+device SpiBus:
+  serves choose, transfer, unselect
+  handle Transaction [exclusive]
+  protocol per Transaction:
+    start: Idle
+    end: Idle
+    Idle -> Selected: choose
+    Selected -> Selected: transfer
+    Selected -> Idle: unselect
+
+device Ticker:
+  raises UiEvents.Tick
+
+device Logger:
+device Screen:
+device Board:
+
+system Gadget:
+  bus: SpiBus
+    hw: SPI1_
+    pins: PA4 [out], PB0 [out]
+  tick: Ticker
+    line: TIM2 [priority: 2]
+  log: Logger
+  ui: Screen
+    pins: PB1 [out]
+  board: Board
+    phase: boot
+
+  tick -> ui: UiEvents.Tick
+  tick -> log: UiEvents.Tick
+  ui -> bus: choose, transfer, unselect
+  log -> bus: choose, transfer, unselect
+
+type Transaction = {chip: int}
+
+fn choose({chip: int}) -> Transaction [fulfils: bus]:
+  if chip == 0:
+    GPIOA_BSRR.BSRR = 1048576     # PA4 low (bit 20)
+  else:
+    GPIOB_BSRR.BSRR = 65536       # PB0 low (bit 16)
+  return {chip: chip} Transaction
+
+fn transfer({t: Transaction, b: int}) -> int [fulfils: bus]:
+  for not SPI1_SR.TXE:
+    discard
+  SPI1_DR.DR = b ~u32
+  for not SPI1_SR.RXNE:
+    discard
+  return SPI1_DR.DR ^int
+
+fn unselect({t: Transaction}) [fulfils: bus]:
+  for SPI1_SR.BSY:
+    discard
+  if t.chip == 0:
+    GPIOA_BSRR.BSRR = flashCs
+  else:
+    GPIOB_BSRR.BSRR = displayCs
+
+fn onTick() [irq, irq_safe, no_alloc, fulfils: tick]:
+  UiEvents.raise Tick
+
+bind TIM2 -> onTick [priority: 2]
+
+actor Ui [queue: 4, fulfils: ui]:
+  frames: int = 0
+  on UiEvents.Tick():
+    let t = {chip: 1} choose
+    enter t: Selected
+    GPIOB_BSRR.BSRR = 131072        # DC low: a command
+    let r = {t: t, b: 44} transfer  # RAMWR
+    GPIOB_BSRR.BSRR = displayDc     # DC high: pixels follow
+    for i in 0 .. 63:
+      let w = {t: t, b: frames % 256} transfer
+    {t: t} unselect
+    enter t: Idle
+    frames = frames + 1
+
+actor Log [queue: 4, fulfils: log]:
+  pages: int = 0
+  on UiEvents.Tick():
+    let t = {chip: 0} choose
+    enter t: Selected
+    let d = {chip: 1} choose        # BUG: the display selected while the flash is
+    enter d: Selected               # still selected: two chips drive MISO
+    {t: d} unselect
+    enter d: Idle
+    let r = {t: t, b: 2} transfer   # PAGE PROGRAM
+    for i in 0 .. 255:
+      let w = {t: t, b: i} transfer
+    {t: t} unselect
+    enter t: Idle
+    pages = pages + 1
+
+fn forever() -> bool:
+  return false
+
+fn main() -> int [io, fulfils: board]:
+  GPIOA_BSRR.BSRR = flashCs
+  GPIOB_BSRR.BSRR = displayCs
+  {pred: :forever} runTasksUntil
+  return 0

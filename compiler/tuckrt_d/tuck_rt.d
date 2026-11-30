@@ -2663,3 +2663,21 @@ R openSource(R)(long ms)
 /// the buffer is the CPU's again. A full fence, so what the hardware wrote is
 /// what the CPU reads next (hosted: there is no DMA, the fence is harmless).
 void tuckLeaseRelease(uint lease) @nogc nothrow { atomicFence(); }
+
+/// The system layer's run-time shadow of each part's protocol state: `enter`
+/// stores a state's code, `x is S` reads it; zero is the protocol's `start`.
+__gshared ubyte[64] tuckPartStates;
+
+void tuckPartEnter(long slot, long code) @nogc nothrow {
+    atomicStore(*cast(shared ubyte*)&tuckPartStates[cast(size_t)slot], cast(ubyte)code);
+}
+
+bool tuckPartIs(long slot, long code) @nogc nothrow {
+    return atomicLoad(*cast(shared ubyte*)&tuckPartStates[cast(size_t)slot]) == code;
+}
+
+/// `lend B to X` / `take B from X`: a buffer changes hands; a full fence.
+void tuckHandover() @nogc nothrow { atomicFence(); }
+
+/// The system layer's shares: a slot each, typed at use, inside its `lock`.
+__gshared long[64] tuckShares;

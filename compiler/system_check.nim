@@ -44,6 +44,7 @@ type
     site*: Site
     inSetup*: bool        ## reached from one of the device's `setup` operations
     callee*: Decl         ## fkCall: the fn called
+    via*: int             ## the owned fn (an entry point) whose body this came from
 
   SysModel* = object
     ## The program, seen from the system layer.
@@ -63,6 +64,7 @@ type
     facts*: seq[Fact]
     found*: seq[SysFinding]
     pinUses*: HashSet[string]         ## `imu drives PA4`: what the code does, for the manifest
+    inferred*: Table[string, seq[string]]  ## "garden -> rtc" -> what the code carries along it
 
 proc key*(d: Decl): int = int(uint32(d.id))
 
@@ -70,6 +72,14 @@ const HardwareRules* = {dcSyForeignRegister, dcSyUnclaimedRegister, dcSyBindMism
                         dcSyUnboundLine, dcSyPin}
   ## Always errors, `[strict]` or not (owner, 2026-11-29: "hw should be
   ## strict"): registers, pins and interrupt lines are the board itself.
+
+const IsUses* = ". `x is S` tests a part's protocol state; a registry's most " &
+  "recent event is `Registry.latest is Event`; to test which variant a sum value " &
+  "holds, use `match`"
+
+const AlwaysErrors* = HardwareRules + {dcSyBareEdge, dcSyShare, dcSySupervise}
+  ## Errors whatever `[strict]` says: the hardware, and an edge that names
+  ## nothing (owner, 2026-11-30: no bare edges).
 
 proc siteOf*(path: string, sp: Span): Site = Site(file: path, line: sp.line)
 
@@ -162,7 +172,7 @@ proc instanceName(md: var SysModel, target: string, site: Site): string =
             "instance of " & md.sys.name & " nor a device")
   ""
 
-proc actorFulfils(d: Decl): string =
+proc actorFulfils*(d: Decl): string =
   for a in d.attrs:
     if a.name == "fulfils": return a.value.strip
   ""
@@ -222,6 +232,8 @@ proc resolvedCallee*(res: Resolution, m: Module, n: Expr): Decl =
   result = if asCall != nil: res.calleeDecl(m, asCall) else: res.declFor(n)
   if result != nil and result.kind != dkFn: result = nil
 
+var walkRoot {.threadvar.}: int   ## the owned fn whose body `walk` is in (Fact.via)
+
 proc walk(res: Resolution, md: var SysModel, d: Decl, comp: string, setup: bool,
           seen: var HashSet[int])
 
@@ -232,7 +244,7 @@ proc noteCall(res: Resolution, md: var SysModel, comp: string, setup: bool,
   let o = md.owner.getOrDefault(key(callee))
   if o == "": res.walk(md, callee, comp, setup, seen)
   elif o != comp:
-    md.facts.add Fact(kind: fkCall, frm: comp, to: o, item: writtenName(callee),
+    md.facts.add Fact(kind: fkCall, via: walkRoot, frm: comp, to: o, item: writtenName(callee),
                       site: site, inSetup: setup, callee: callee)
   elif writtenName(callee) in md.setupOps.getOrDefault(comp):
     res.walk(md, callee, comp, true, seen)
@@ -252,16 +264,17 @@ proc walk(res: Resolution, md: var SysModel, d: Decl, comp: string, setup: bool,
         if callee != nil:
           res.noteCall(md, comp, setup, callee, siteOf(path, n.span), seen)
       elif n.kind == exkRegisterRef:
-        md.facts.add Fact(kind: fkHw, frm: comp, item: n.refName,
+        md.facts.add Fact(kind: fkHw, via: walkRoot, frm: comp, item: n.refName,
                           site: siteOf(path, n.span), inSetup: setup)
   for r in raises:
-    md.facts.add Fact(kind: fkRaise, frm: comp, item: r.reg & "." & r.ev,
+    md.facts.add Fact(kind: fkRaise, via: walkRoot, frm: comp, item: r.reg & "." & r.ev,
                       site: siteOf(path, r.sp), inSetup: setup)
 
 proc collect(res: Resolution, md: var SysModel) =
   let owners = toSeq(md.owner.pairs)
   for (id, comp) in owners:
     if id notin md.declOf: continue
+    walkRoot = id
     var seen: HashSet[int]
     let isSetup = md.declName.getOrDefault(id) in md.setupOps.getOrDefault(comp)
     res.walk(md, md.declOf[id], comp, isSetup, seen)
@@ -274,7 +287,7 @@ proc edgeDeclared(sys: SystemDef, frm, to, item: string): (bool, bool) =
   ## (an edge frm -> to exists, and it lists item)
   for e in sys.edges:
     if e.frm == frm and e.to == to:
-      if item in e.items or e.items.len == 0: return (true, true)
+      if item in e.items or (e.items.len == 0 and e.lends.len == 0): return (true, true)
       result[0] = true
 
 proc claimant*(sys: SystemDef, reg: string): string =
@@ -285,10 +298,51 @@ proc claimant*(sys: SystemDef, reg: string): string =
         best = p.len
         result = inst.name
 
+proc inferEdges(md: var SysModel) =
+  ## What the code carries between two parts, from its calls and from the
+  ## events it raises to another part's handlers: the edge list the compiler
+  ## suggests (it never writes the declaration itself).
+  var acc: Table[string, HashSet[string]]
+  for f in md.facts:
+    case f.kind
+    of fkCall:
+      if f.item notin md.setupOps.getOrDefault(f.to):   # boot's setup calls need no edge
+        acc.mgetOrPut(f.frm & " -> " & f.to, initHashSet[string]()).incl f.item
+    of fkRaise:
+      for h in md.handlersOf.getOrDefault(f.item):
+        let to = md.owner.getOrDefault(h)
+        if to != "" and to != f.frm:
+          acc.mgetOrPut(f.frm & " -> " & to, initHashSet[string]()).incl f.item
+    of fkHw: discard
+  for k, v in acc:
+    var items = toSeq(v)
+    items.sort
+    md.inferred[k] = items
+
+proc needs(md: SysModel, frm, to: string): string =
+  let k = frm & " -> " & to
+  if k notin md.inferred: return ""
+  "; the code needs `" & k & ": " & md.inferred[k].join(", ") & "`"
+
+proc supervisorOf*(md: SysModel): Table[string, string] =
+  ## part -> the supervisor that owns it (`owns:` naming instances).
+  for inst in md.sys.instances:
+    for o in inst.owns:
+      if o in md.instOf: result[o] = inst.name
+
 proc checkCall(md: var SysModel, f: Fact, used: var Backed) =
-  # Boot may call any instance's setup operations; the running system may not.
+  # A part's reset is its supervisor's alone (boot may reset at power-up).
+  if f.to in md.instOf and f.item == md.devOf(f.to).resetOp:
+    if md.phaseOf(f.frm) != "boot" and md.supervisorOf.getOrDefault(f.to) != f.frm:
+      md.atCode(dcSySupervise, f.site, f.frm & " calls " & f.to & "." & f.item &
+                ", its reset, but only " & f.to & "'s supervisor may")
+    used.incl (f.frm, f.to, f.item)
+    return
+  # Boot may call any instance's setup operations, and a supervisor its parts'
+  # when it restarts them; the rest of the running system may not.
   if f.item in md.setupOps.getOrDefault(f.to):
-    if md.phaseOf(f.frm) != "boot" and not f.inSetup:
+    if md.phaseOf(f.frm) != "boot" and not f.inSetup and
+       md.supervisorOf.getOrDefault(f.to) != f.frm:
       md.atCode(dcSySetupOutsideBoot, f.site, f.frm & " calls " & f.to & "." & f.item &
                 ", a setup operation, outside boot")
     used.incl (f.frm, f.to, f.item)
@@ -296,10 +350,12 @@ proc checkCall(md: var SysModel, f: Fact, used: var Backed) =
   let (edge, item) = md.sys.edgeDeclared(f.frm, f.to, f.item)
   if not edge:
     md.atCode(dcSyUndeclaredCall, f.site, f.frm & " calls " & f.to & "." & f.item &
-              ", but the system declares no edge " & f.frm & " -> " & f.to)
+              ", but the system declares no edge " & f.frm & " -> " & f.to &
+              md.needs(f.frm, f.to))
   elif not item:
     md.atCode(dcSyUnlistedOp, f.site, f.frm & " calls " & f.to & "." & f.item &
-              ", which the edge " & f.frm & " -> " & f.to & " does not list")
+              ", which the edge " & f.frm & " -> " & f.to & " does not list" &
+              md.needs(f.frm, f.to))
   let dev = md.devOf(f.to)
   if f.item notin dev.serves:
     md.atCode(dcSyNotServed, f.site, f.to & " (" & dev.name & ") does not serve '" &
@@ -318,7 +374,7 @@ proc checkRaise(md: var SysModel, f: Fact, used: var Backed) =
     if not (edge and item):
       md.atCode(dcSyEventEdge, f.site, f.frm & " raises " & f.item & ", handled in " &
                 to & " (" & $md.declSite[h] & "), but no edge " & f.frm & " -> " &
-                to & ": " & f.item)
+                to & ": " & f.item & md.needs(f.frm, to))
     used.incl (f.frm, to, f.item)
 
 proc checkHw(md: var SysModel, f: Fact) =
@@ -346,10 +402,39 @@ proc checkFacts(md: var SysModel, used: var Backed) =
     of fkRaise: md.checkRaise(f, used)
     of fkHw: md.checkHw(f)
 
+proc checkBareEdges(md: var SysModel) =
+  ## Every edge names what it carries (owner, 2026-11-30): no bare edges.
+  for e in md.sys.edges:
+    if e.items.len > 0 or e.lends.len > 0: continue
+    let k = e.frm & " -> " & e.to
+    md.atDecl(dcSyBareEdge, e.line, "the edge " & k & " names nothing it carries" &
+      (if k in md.inferred: "; the code needs `" & k & ": " & md.inferred[k].join(", ") & "`"
+       else: "; the code makes no call or event along it"))
+
+proc checkImplemented(md: var SysModel) =
+  ## Each operation a device serves or sets up has a fn in some instance of it.
+  var have: HashSet[(string, string)]           # (instance, fn name)
+  for id, inst in md.owner:
+    if inst != "" and id in md.declOf and md.declOf[id].kind == dkFn:
+      have.incl (inst, md.declName.getOrDefault(id))
+  var done: HashSet[string]
+  for inst in md.sys.instances:
+    if inst.device in done: continue
+    done.incl inst.device
+    let dev = md.deviceOf(inst.device)
+    let insts = md.sys.instances.filterIt(it.device == inst.device).mapIt(it.name)
+    for op in dev.serves & dev.setup & (if dev.resetOp != "": @[dev.resetOp] else: @[]):
+      if not insts.anyIt((it, op) in have):
+        md.found.add SysFinding(code: dcSyUnimplemented, side: "declaration",
+          file: md.deviceFile.getOrDefault(inst.device), line: dev.line,
+          msg: dev.name & " serves '" & op & "', but no fn of " & insts.join(", ") &
+               " implements it")
+
 proc checkUnbacked(md: var SysModel, used: Backed) =
   ## A declared edge the code does not make is stale; a `[pending]` one is
   ## planned, until the code makes it, when it is built and says so.
   for e in md.sys.edges:
+    if e.lends.len > 0: continue                # the ownership check's (system_owner)
     for it in (if e.items.len == 0: @[""] else: e.items):
       let what = e.frm & " -> " & e.to & (if it == "": "" else: ": " & it)
       let made = (e.frm, e.to, it) in used
@@ -444,16 +529,78 @@ proc checkNevers(md: var SysModel, used: Backed) =
         msg: "never " & n.frm & (if reach: " ~> " else: " -> ") & n.to &
              ", but the code has " & path.join(" -> "))
 
+proc boundOf(md: SysModel, part, op: string): (bool, SysBound) =
+  for b in md.devOf(part).bounds:
+    if b.op == op: return (true, b)
+
+proc shortEvent(item: string): string =
+  ## `ClockEvents.Minute` -> `Minute`: a handler's bound is named by its event.
+  let i = item.rfind('.')
+  if i >= 0: item[i + 1 .. ^1] else: item
+
+proc forwardedTo*(md: SysModel, h: int): seq[int] =
+  ## A lifted registry handler is one `send` to its actor: the actor's
+  ## handler it sends to, where the work (and its calls) is.
+  if h notin md.actorOfHandler or h notin md.declOf: return
+  let b = md.declOf[h].fnBody
+  let target = b.stmts[0].sendHandler
+  let inst = md.owner.getOrDefault(h)
+  for id, name in md.declName:
+    if id != h and name == target and md.owner.getOrDefault(id) == inst: result.add id
+
+proc hopEntries(md: SysModel, frm, to: string): seq[int] =
+  ## The fns of `to` a hop from `frm` enters: the handlers of the events it
+  ## raises to `to`, and the operations of `to` it calls.
+  for f in md.facts:
+    if f.frm != frm: continue
+    case f.kind
+    of fkRaise:
+      for h in md.handlersOf.getOrDefault(f.item):
+        if md.owner.getOrDefault(h) == to and h notin result:
+          result.add h
+          for real in md.forwardedTo(h):          # the actor's own handler
+            if real notin result: result.add real
+    of fkCall:
+      if f.to == to and f.callee != nil and key(f.callee) notin result:
+        result.add key(f.callee)
+    of fkHw: discard
+
+proc chainTerms(md: SysModel, ch: SysChain): seq[(string, SysBound)] =
+  ## What a chain runs (stress finding 7): the fn of the first part that
+  ## starts it, then for each later part what the hop into it enters, and
+  ## what those entry points call on other parts. Not every bound a part
+  ## declares: a fault interrupt is no part of the current loop.
+  var seen: HashSet[string]
+  proc add(r: var seq[(string, SysBound)], part, op: string) =
+    let (ok, b) = md.boundOf(part, op)
+    if ok and (part & "." & op) notin seen:
+      seen.incl part & "." & op
+      r.add (part, b)
+  if ch.path.len < 2: return
+  # the first part: its fns that raise or call along the first hop
+  for f in md.facts:
+    if f.frm == ch.path[0] and f.via in md.declName and
+       (f.kind == fkRaise or (f.kind == fkCall and f.to == ch.path[1])):
+      result.add(ch.path[0], md.declName[f.via])
+  for i in 1 ..< ch.path.len:
+    let part = ch.path[i]
+    let entries = md.hopEntries(ch.path[i - 1], part)
+    for e in entries:
+      let name = md.declName.getOrDefault(e)
+      result.add(part, shortEvent(name))
+      result.add(part, name)
+      for f in md.facts:
+        if f.via == e and f.kind == fkCall: result.add(f.to, f.item)
+
 proc checkChains(md: var SysModel) =
-  ## A chain's budget against the sum of its devices' declared upper bounds.
+  ## A chain's budget against the sum of the upper bounds of what it runs.
   for ch in md.sys.chains:
     var total, assumed, measured = 0
     var terms: seq[string]
-    for name in ch.path:
-      for b in md.devOf(name).bounds:
-        total += b.us
-        terms.add name & "." & b.op & " " & $b.us
-        if b.measured: inc measured else: inc assumed
+    for (part, b) in md.chainTerms(ch):
+      total += b.us
+      terms.add part & "." & b.op & " " & $b.us
+      if b.measured: inc measured else: inc assumed
     let fits = total <= ch.budgetUs
     md.found.add SysFinding(code: dcSyBudget, file: md.sysFile, line: ch.line,
       side: (if fits: "budget" else: "declaration"),
@@ -490,6 +637,9 @@ proc buildModel*(res: Resolution, mods: seq[ModuleRow]): SysModel =
 proc checkConnections*(md: var SysModel, mods: seq[ModuleRow]) =
   var used: Backed
   md.checkNames
+  md.inferEdges
+  md.checkBareEdges
+  md.checkImplemented
   md.checkFacts(used)
   md.checkUnbacked(used)
   md.checkBinds(mods)
@@ -520,6 +670,31 @@ proc render*(md: SysModel): string =
                  " -> " & e.to & (if e.items.len > 0: ": " & e.items.join(", ") else: "") & "\n"
   if code.len == 0 and decl.len == 0: result.add "\nThe code matches the declaration.\n"
 
+proc suggestEdges*(md: SysModel): string =
+  ## `tuck system FILE --suggest`: every edge the code needs, as it would be
+  ## written, against what the system declares. A suggestion only: the
+  ## declaration is a person's edit (no --accept).
+  result = "# edges the code needs (system " & md.sys.name & ")\n"
+  var keys = toSeq(md.inferred.keys)
+  keys.sort
+  for k in keys:
+    let items = md.inferred[k]
+    let parts = k.split(" -> ")
+    var declared: seq[string]
+    var found = false
+    for e in md.sys.edges:
+      if e.frm == parts[0] and e.to == parts[1]:
+        found = true
+        declared.add e.items
+    let line = "  " & k & ": " & items.join(", ")
+    let lacks = items.filterIt(it notin declared)
+    let extra = declared.filterIt(it notin items)
+    var note = if not found: "not declared"
+               elif lacks.len > 0: "declared without " & lacks.join(", ")
+               else: "declared"
+    if extra.len > 0: note.add "; declared but unused: " & extra.join(", ")
+    result.add alignLeft(line, 56) & "  # " & note & "\n"
+
 proc mermaid*(md: SysModel): string =
   ## The declared system, for a picture (`tuck system FILE --mermaid`).
   result = "graph LR\n"
@@ -529,6 +704,7 @@ proc mermaid*(md: SysModel): string =
          $inst.bindPriority else: "") & "\"]\n"
   for e in md.sys.edges:
     let arrow = if e.pending: " -.->|pending: " else: " -->|"
-    result.add "  " & e.frm & arrow & e.items.join(", ") & "| " & e.to & "\n"
+    let what = if e.lends.len > 0: "lends " & e.lends.join(", ") else: e.items.join(", ")
+    result.add "  " & e.frm & arrow & what & "| " & e.to & "\n"
   for n in md.sys.nevers:
     result.add "  " & n.frm & " -. never .-x " & n.to & "\n"

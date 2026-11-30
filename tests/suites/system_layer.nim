@@ -11,6 +11,8 @@ import std/[os, strutils, algorithm]
 import ../harness
 
 const Dev = currentSourcePath().parentDir / ".." / "metal" / "devices"
+const Supervised = staticRead(currentSourcePath().parentDir / ".." / "metal" / "devices" / "stress" / "pingpong_supervised.tuck")
+const Owned = staticRead(currentSourcePath().parentDir / ".." / "metal" / "devices" / "stress" / "pingpong_owned.tuck")
 
 proc says(t: var T, name: string, cmd: string, wanted: seq[string], wantRc = 0,
           file = "", dir = "", extra: seq[string] = @[], absent: seq[string] = @[]) =
@@ -305,6 +307,107 @@ fn main() -> int [io, fulfils: board]:
   return run
 """
 
+const Lamp = """
+device Lamp:
+  serves lightOn, lightOff
+  protocol:
+    start: Dark
+    Dark -> Lit: lightOn
+    Lit -> Dark: lightOff
+
+device Board:
+
+system S:
+  lamp: Lamp
+  board: Board
+    phase: boot
+
+  board -> lamp: lightOff, lightOn
+
+fn lightOn() [fulfils: lamp]:
+  return
+
+fn lightOff() [fulfils: lamp]:
+  return
+
+fn main() -> int [fulfils: board]:
+  var n = 0
+  if lamp is Dark:
+    n += 1
+  lightOn
+  enter lamp: Lit
+  if lamp is Lit:
+    n += 2
+  if lamp is Dark:
+    n += 4
+  lightOff
+  enter lamp: Dark
+  if lamp is Dark:
+    n += 8
+  return n
+"""
+
+const Shared = """
+device Counter:
+  serves bump
+
+device Board:
+
+device Panel:
+
+system S:
+  share hits: int = 5 between counter, board
+  counter: Counter
+  board: Board
+    phase: boot
+  panel: Panel
+
+  board -> counter: bump
+
+fn bump() [fulfils: counter]:
+  lock hits:
+    hits = hits + 1
+
+fn main() -> int [fulfils: board]:
+  bump
+  bump
+  var n = 0
+  lock hits:
+    n = hits
+  return n
+"""
+
+const Restart = """
+device Work:
+
+device Boss:
+  serves reboot
+
+device Board:
+
+system S:
+  work: Work
+  boss: Boss
+    owns: work
+  board: Board
+    phase: boot
+
+  board -> boss: reboot
+
+actor Worker [queue: 4, fulfils: work]:
+  n: int = 3
+  on bump():
+    n = n + 10
+
+fn reboot() [fulfils: boss]:
+  restart work
+
+fn main() -> int [fulfils: board]:
+  Worker.n = 50
+  reboot
+  return Worker.n
+"""
+
 proc run*(t: var T) =
   # --- the three device programs match their declarations -----------------
   for (dir, prog) in [("drone", "drone.tuck"), ("irrigation", "irrigation.tuck"),
@@ -355,6 +458,10 @@ proc run*(t: var T) =
            "t.tuck:" & $lineOf(Prog, "work -> sensor: readSensor") &
            ": [TK-SY08] declared work -> sensor: readSensor, but no code does it"]
 
+  t.src Prog.replace("  bounds: onTick <= 2 us [assumed]", "  bounds: onTick <= 2 us [assumed], onIdle <= 50 us [assumed]")
+  t.says "a chain sums what it runs, not every bound its parts declare", "system",
+         @["chain tick -> work -> sensor fits 100 us: 17 us"], absent = @["onIdle"]
+
   t.src Prog.replace("within 100 us", "within 10 us")
   t.says "a chain whose bounds add up past its budget", "system",
          @["[TK-SY13] chain tick -> work -> sensor EXCEEDS 10 us: 17 us"]
@@ -395,8 +502,19 @@ proc run*(t: var T) =
       return""")
   t.says "a path that skips the answer leaves the device stuck", "system",
          @["[TK-SY15] the Ev.Ping handler can leave pinger in Fired, from which Ev.Ping never " &
-           "comes again (Pinger's protocol raises it from Idle)"]
+           "comes again (Pinger's protocol raises it from Idle; if stopping there is meant, " &
+           "declare it `end: Fired`)"]
 
+  t.src Handshake.replace("""    if n > 3:
+      ack
+      enter pinger: Idle
+      return""", """    if n > 3:
+      return""").replace("    start: Idle\n", "    start: Idle\n    end: Fired\n")
+  t.says "a handler may leave the part in a declared `end:` state on purpose", "system",
+         @["The code matches the declaration."]
+  t.src Handshake.replace("    start: Idle\n", "    start: Idle\n    end: Stopped\n")
+  t.says "an `end:` names a state of the protocol", "system",
+         @["[TK-SY18] Pinger's protocol ends at 'Stopped', which no edge names"]
   t.src Handshake.replace("    n += 1\n", "    n += 1\n    ack\n    enter pinger: Idle\n")
   t.says "an answer given twice is out of order from every state", "system",
          @["[TK-SY15] pinger.ack is out of order: Pinger's protocol allows it from Fired, " &
@@ -513,8 +631,166 @@ proc run*(t: var T) =
   t.says "a misspelled state is said once, not cascaded", "system",
          @["[TK-SY18] enter a: Opne, but Broker's protocol per Session has no state Opne (it has Closed, Open)"],
          absent = @["a.close is out of order", "a.publish is out of order"]
+  let excl = Sessions.replace("  handle Session\n", "  handle Session [exclusive]\n")
+  t.src excl
+  t.says "an exclusive handle refuses a second one while the first is open", "system",
+         @["t.tuck:" & $lineOf(excl, "  let b = {id: 2} connect") &
+           ": [TK-SY15] a second Session opened while `a` can still be Open: Broker's " &
+           "Session is exclusive (one open at a time)"]
+  t.src excl.replace("  let b = {id: 2} connect\n  if not b.ok:\n    {s: a.value} close\n    enter a: Closed\n    return 1\n  enter b: Open\n",
+                     "  {s: a.value} close\n  enter a: Closed\n  let b = {id: 2} connect\n  if not b.ok:\n    return 1\n  enter b: Open\n").replace(
+                     "  {s: a.value, v: 5} publish\n", "").replace("  {s: a.value} close\n  enter a: Closed\n  {s: b", "  {s: b")
+  t.says "...and accepts one after another", "system", @["The code matches the declaration."]
   t.src Sessions.replace("  protocol per Session:", "  protocol per Sesion:")
   t.badCheck "a per-value protocol names the device's handle type", "`protocol per X:` names the device's `handle` type"
+
+  # --- no bare edges; the compiler infers what to write (owner, 2026-11-30) --
+  t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor\n")
+  t.says "a bare edge is an error, with the list the code needs", "check",
+         @["System Error [TK-SY20]: the edge work -> sensor names nothing it carries; " &
+           "the code needs `work -> sensor: readSensor`"], wantRc = 1
+  t.src Prog.replace("  work -> sensor: readSensor\n", "")
+  t.says "a missing edge says the line to write", "system",
+         @["[TK-SY01] work calls sensor.readSensor, but the system declares no edge " &
+           "work -> sensor; the code needs `work -> sensor: readSensor`"]
+  t.src Prog.replace("  serves readSensor\n", "  serves readSensor, calibrate\n").replace(
+      "  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n").replace(
+      "    n += readSensor\n", "    n += readSensor\n    calibrate\n").replace(
+      "fn setupSensor() [fulfils: Sensor]:", "fn calibrate() [fulfils: Sensor]:\n  return\n\nfn setupSensor() [fulfils: Sensor]:")
+  t.says "an operation the edge does not list: the whole line to write", "system",
+         @["[TK-SY02] work calls sensor.calibrate, which the edge work -> sensor does not list; " &
+           "the code needs `work -> sensor: calibrate, readSensor`"]
+  t.says "--suggest prints every edge the code needs against the declaration", "system",
+         @["work -> sensor: calibrate, readSensor", "# declared without calibrate",
+           "tick -> work: Ev.Ping", "# declared"], extra = @["--suggest"]
+  t.src Prog.replace("  serves readSensor\n", "  serves readSensor, calibrate\n")
+  t.says "a served operation nothing implements", "system",
+         @["[TK-SY21] Sensor serves 'calibrate', but no fn of sensor implements it"]
+
+  # --- the run-time shadow of a part's state: `x is S` (stress finding 8) --
+  t.src Lamp
+  t.says "`is` tests and `enter` moves a part's state", "system", @["The code matches the declaration."]
+  t.hostRuns "the shadow starts at `start` and follows every enter, on every backend", 11
+  t.src Lamp.replace("  if lamp is Lit:\n", "  if lamp is Lt:\n")
+  t.says "`is` names a state of the protocol", "system",
+         @["[TK-SY18] lamp is Lt, but Lamp's protocol has no state Lt"]
+  t.src "fn main() -> int:\n  if rtc is Armed:\n    return 1\n  return 0\n"
+  t.badCheck "`is` with no system names nothing", "TK-SY18.*rtc is Armed, but the program declares no system"
+  let async = Handshake.replace("  serves ack\n", "  serves ack, reset\n").replace(
+      "    Fired -> Idle: ack\n", "    Fired -> Idle: ack\n    Idle -> Idle: reset\n").replace(
+      "  work -> pinger: ack\n", "  work -> pinger: ack\n  board -> pinger: reset\n").replace(
+      "fn ack() [fulfils: Pinger]:", "fn reset() [fulfils: Pinger]:\n  return\n\nfn ack() [fulfils: Pinger]:").replace(
+      "fn main() -> int [fulfils: board]:\n  return 0", "fn main() -> int [fulfils: board]:\n  reset\n  return 0")
+  t.src async
+  t.says "a part's own event can move it at any time: a call it may then refuse is reported", "system",
+         @["t.tuck:" & $lineOf(async, "  reset") &
+           ": [TK-SY15] pinger.reset can find pinger already Fired: Ev.Ping can move it there " &
+           "at any time, and Pinger's protocol allows reset only from Idle. Test it first: " &
+           "`if pinger is Idle:`"]
+  t.src async.replace("  reset\n  return 0", "  if pinger is Idle:\n    reset\n  return 0")
+  t.says "...and a run-time test of the state answers it", "system", @["The code matches the declaration."]
+
+  # --- buffers change hands explicitly: lend B to X / take B from X ------
+  t.src Owned
+  t.says "a DMA ping-pong passing its buffers explicitly matches", "system",
+         @["The code matches the declaration."]
+  t.okCheck "...and checks"
+  let forgot = Owned.replace("    take Ping from stream\n", "")
+  t.src forgot
+  t.says "the owner touching a buffer it lent, without taking it back", "system",
+         @["[TK-SY16] synth touches Ping while it is lent to stream: `take Ping from stream` first"]
+  t.src Owned.replace("    phase = {phase: phase} fillPing\n    lend Ping to stream\n", "    phase = {phase: phase} fillPing\n")
+  t.says "a handler that takes a buffer back must lend it again", "system",
+         @["[TK-SY16] the AudioEvents.PingDone handler can end with Ping still synth's: lend it back to stream"]
+  t.src Owned.replace("    take Pong from stream\n", "    take Ping from stream\n    take Pong from stream\n")
+  t.says "a buffer is taken back only in the handler of the event that returns it", "system",
+         @["[TK-SY16] take Ping from stream here, but stream holds it until AudioEvents.PingDone: take it in that event's handler"]
+  t.src Owned.replace("  synth -> stream: lends Ping, Pong\n", "  synth -> stream: lends Pong\n")
+  t.says "a lend the system does not declare says the edge to write", "system",
+         @["[TK-SY22] lend Ping to stream, but the system declares no such lend; the code needs `synth -> stream: lends Ping`"]
+  t.src Owned.replace("  lend Ping to stream             # boot", "  DMA1_S4M0AR.M0A = Ping.address\n  lend Ping to stream             # boot")
+  t.says "an address is only of a lent buffer", "system",
+         @["[TK-SY16] Ping.address in board's code while Ping is synth's: an address is for the part it is lent to"]
+  t.src Owned.replace("  borrows Pong until AudioEvents.PongDone\n", "")
+  t.says "a buffer is lent only to a part whose device borrows it", "system",
+         @["[TK-SY22] lend Pong to stream, but stream's device does not borrow it"]
+  t.src Owned.replace("  board: Board\n    phase: boot", "  board: Board\n    owns: Ping\n    phase: boot")
+  t.says "a buffer has one owner", "system", @["[TK-SY22] Ping is owned by both synth and board"]
+  t.src Owned.replace("    take Ping from stream\n    phase", "    take Ping from stream\n    lend Ping to stream\n    phase").replace(
+      "    phase = {phase: phase} fillPing\n    lend Ping to stream\n", "    phase = {phase: phase} fillPing\n")
+  t.says "the subject is the current part: the borrower's code may not be touched by the owner", "system",
+         @["[TK-SY16] synth touches Ping while it is lent to stream"]
+
+  # --- share / lock: shared state that is hard to misuse --------------
+  t.src Shared
+  t.says "a share touched only inside its lock, by the parts it is shared with", "system",
+         @["The code matches the declaration."]
+  t.hostRuns "...starts at its declared value and holds what the locks wrote, on every backend", 7
+  t.src Shared.replace("  lock hits:\n    hits = hits + 1\n", "  hits = hits + 1\n")
+  t.says "a share touched outside its lock", "check",
+         @["System Error [TK-SY23]: counter touches the share hits outside `lock hits:`"], wantRc = 1
+  t.src Shared.replace("device Panel:\n", "device Panel:\n  serves peek\n").replace(
+      "  board -> counter: bump\n", "  board -> counter: bump\n  board -> panel: peek\n").replace(
+      "fn main() -> int [fulfils: board]:\n  bump\n", "fn peek() [fulfils: panel]:\n  lock hits:\n    hits = 0\n\nfn main() -> int [fulfils: board]:\n  peek\n  bump\n")
+  t.says "a part the share is not shared with", "system",
+         @["[TK-SY23] panel touches the share hits, which only counter, board share"], wantRc = 1
+  t.src Shared.replace("between counter, board\n", "between counter, board [writer: counter]\n").replace(
+      "  lock hits:\n    n = hits\n", "  lock hits:\n    hits = 0\n    n = hits\n")
+  t.says "only the writer writes", "system",
+         @["[TK-SY23] board writes the share hits, which only counter writes ([writer: counter])"], wantRc = 1
+  t.src Shared.replace("  lock hits:\n    n = hits\n", "  lock hits:\n    bump\n    n = hits\n")
+  t.says "a lock holds no other part's operation", "system",
+         @["[TK-SY23] inside `lock hits:` board calls counter.bump: a lock holds no other part's operation"], wantRc = 1
+  t.src Shared.replace("between counter, board\n", "between counter, board, panel\n")
+  t.says "a sharer that never touches it", "system",
+         @["[TK-SY24] share hits lists panel, but no code of panel touches it"]
+  t.src Shared.replace("  board -> counter: bump\n", "  board -> counter: bump\n  never counter -> board\n")
+  t.says "sharing is a connection a `never` forbids", "system",
+         @["[TK-SY12] never counter -> board, but they share hits"]
+  t.src Shared.replace("  var n = 0\n", "  let hits = 3\n  var n = 0\n")
+  t.badCheck "a local may not hide a share", "'hits' would hide the share hits"
+  t.src Shared.replace("share hits: int = 5", "share hits: str = 5")
+  t.badCheck "a share holds a plain value, never a reference", "a share holds a plain value"
+  t.src Shared.replace("  lock hits:\n    n = hits\n", "  lock hitz:\n    n = 1\n")
+  t.says "a lock names a declared share", "system",
+         @["[TK-SY23] lock hitz, but the system declares no share hitz"], wantRc = 1
+  t.src Shared.replace("between counter, board\n", "between counter\n").replace(
+      "  lock hits:\n    hits = hits + 1\n", "  hits = hits + 1\n").replace(
+      "  lock hits:\n    n = hits\n", "  n = 7\n")
+  t.says "one part's one entry point: private memory, no lock needed", "system",
+         @["The code matches the declaration."]
+
+  # --- supervisors: an actor singleton owning the parts it restarts -----
+  t.src Restart
+  t.says "a supervisor owning an actor part may restart it", "system", @["The code matches the declaration."]
+  t.hostRuns "`restart` puts the actor's fields back to their initial values, on every backend", 3
+  t.src Supervised
+  t.says "a supervisor restarting a coupled stream and synth after a DMA error matches", "system",
+         @["The code matches the declaration."]
+  t.src Supervised.replace("    restart synth                     # its phase back to 0\n", "")
+  t.says "one_for_all: the handler restarts every part it owns", "check",
+         @["System Error [TK-SY25]: the AudioEvents.DmaError handler does not restart synth (sup restarts one_for_all)"], wantRc = 1
+  t.src Supervised.replace("    restarts: one_for_all               # coupled by Ping and Pong\n", "")
+  t.says "coupled parts restart together", "system",
+         @["[TK-SY25] stream and synth are coupled (lends Ping, Pong): they restart together: `restarts: one_for_all`"], wantRc = 1
+  t.src Supervised.replace("    owns: stream, synth                 # parts: only sup restarts them\n    restarts: one_for_all               # coupled by Ping and Pong\n", "")
+  t.says "a part that can fail has a supervisor", "system",
+         @["[TK-SY25] stream fails on AudioEvents.DmaError, but no supervisor owns it"], wantRc = 1
+  t.src Supervised.replace("    take Ping from stream\n", "    stopStream\n    take Ping from stream\n")
+  t.says "only a part's supervisor resets it", "system",
+         @["[TK-SY25] synth calls stream.stopStream, its reset, but only stream's supervisor may"], wantRc = 1
+  t.src Supervised.replace("    Idle -> Idle: stopStream\n", "")
+  t.says "a reset leads every state back to start", "system",
+         @["[TK-SY25] DmaStream's reset stopStream must lead every state back to Idle, and Idle has no `Idle -> Idle: stopStream`"], wantRc = 1
+  t.src Supervised.replace("    enter stream: Idle\n    restart synth", "    restart synth")
+  t.says "a reset part's state is entered explicitly", "system",
+         @["[TK-SY25] the AudioEvents.DmaError handler resets stream but does not `enter stream: Idle`"], wantRc = 1
+  t.src Supervised.replace("    stopStream                        # the stream's reset", "    lend Ping to stream\n    stopStream                        # the stream's reset")
+  t.says "the buffers come back only with the reset", "system",
+         @["[TK-SY16] lend Ping to stream while Ping can be lent to stream: take it back first"]
+  t.src Supervised.replace("    take Pong from stream\n", "    restart synth\n    take Pong from stream\n")
+  t.says "only a part's supervisor restarts it", "system",
+         @["[TK-SY25] synth restarts synth, but only synth's supervisor may (sup)"], wantRc = 1
 
   # --- pending edges (TK-SY19) and the connection manifest ---------------
   t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n  work -> tick: onTick [pending]\n")
@@ -537,7 +813,7 @@ proc run*(t: var T) =
   # --- hardware is strict whatever the system says (owner, 2026-11-29) ----
   t.src Prog.replace("bind EXTI0 -> onTick [priority: 2]", "bind EXTI0 -> onTick [priority: 1]")
   t.says "a bind that disagrees with its line fails tuck check, [strict] or not", "check",
-         @["System Error [TK-SY09]", "1 hardware disagreement(s) with system S"], wantRc = 1
+         @["System Error [TK-SY09]", "1 disagreement(s) with system S that are always errors"], wantRc = 1
 
   # --- strictness is opt-in (ruled 2026-11-29) -----------------------------
   t.src Prog.replace("    n += readSensor", "    n += 1")

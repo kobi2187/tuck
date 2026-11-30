@@ -2725,3 +2725,23 @@ sleepMs :: proc(ms: u32) {
 tuckLeaseRelease :: proc "contextless" (lease: u32) {
 	intrinsics.atomic_thread_fence(.Seq_Cst)
 }
+
+// The system layer's run-time shadow of each part's protocol state: `enter`
+// stores a state's code, `x is S` reads it; zero is the protocol's `start`.
+tuckPartStates: [64]u8
+
+tuckPartEnter :: proc "contextless" (slot: int, code: int) {
+	intrinsics.volatile_store(&tuckPartStates[slot], u8(code))
+}
+
+tuckPartIs :: proc "contextless" (slot: int, code: int) -> bool {
+	return int(intrinsics.volatile_load(&tuckPartStates[slot])) == code
+}
+
+// `lend B to X` / `take B from X`: a buffer changes hands; a full fence.
+tuckHandover :: proc "contextless" () {
+	intrinsics.atomic_thread_fence(.Seq_Cst)
+}
+
+// The system layer's shares: a slot each, typed at use, inside its `lock`.
+tuckShares: [64]i64

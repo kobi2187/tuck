@@ -139,12 +139,25 @@ proc exitCheck(w: var Walk, env: Env, line: int) =
         " may only be dropped in " & w.dev.perEnds.join(", ") &
         " (" & w.dev.name & "'s protocol per " & w.dev.handle & ")")
 
+proc checkExclusive(w: var Walk, e: Expr, env: Env) =
+  ## `handle T [exclusive]`: no other T may be open when one is opened (two
+  ## chip selects low on one bus).
+  let ends = w.dev.perEnds.toHashSet
+  for v in toSeq(env.vals.keys).sorted:
+    let open = env.vals[v].s - ends
+    if open.len > 0:
+      w.report(e.span.line, "a second " & w.dev.handle & " opened while `" & v &
+        "` can still be " & toSeq(open).sorted.join(", ") & ": " & w.dev.name & "'s " &
+        w.dev.handle & " is exclusive (one open at a time)")
+      return
+
 proc assignFlow(w: var Walk, e: Expr, env: Env): Env =
   let v = e.assignVal
   if e.isDecl and e.target != nil and e.target.kind == exkVar:
     let op = w.deviceOp(v)
     if op != nil and w.isHandleType(op.fnReturnType):
       result = w.opCall(v, op, env)                 # a session among ITS args steps too
+      if w.dev.exclusive: w.checkExclusive(e, result)
       result.vals[e.target.name] = Sess(s: [w.dev.perStart].toHashSet,
         e: w.targetsFrom([w.dev.perStart].toHashSet, writtenName(op)), line: e.span.line)
       return

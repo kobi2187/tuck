@@ -589,13 +589,13 @@ proc implicitTailValue*(body: Expr): Expr =
     if lastS.subject != nil and not matchArmsReturn(lastS): lastS else: nil
   of exkReturn, exkRaise, exkIf, exkFor, exkWhile, exkBreak, exkContinue,
      exkAssign, exkAppend, exkDrop, exkReset, exkBlock, exkSelect, exkSend, exkDiscard,
-     exkTripleDot, exkEnter:
+     exkTripleDot, exkEnter, exkHandover, exkRestart:
     nil
   of exkLit, exkVar, exkField, exkQualified, exkStruct, exkList, exkFill, exkCall,
      exkChain, exkBinary, exkUnary, exkCast, exkBracket, exkBracketAssign, exkImport,
      exkCombinator, exkActorRef, exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef, exkSlabRef, exkArenaRef,
      exkMixinRef, exkCritical, exkDefer, exkFinish, exkAcquire, exkOrdinal, exkValidate,
-     exkIfaceCall, exkIfaceIs, exkLatestIs, exkIfacePayload, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset, exkWrapOk,
+     exkIfaceCall, exkIfaceIs, exkLatestIs, exkStateIs, exkShareRef, exkIfacePayload, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset, exkWrapOk,
      exkAbsent, exkCopy:
     lastS
 

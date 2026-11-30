@@ -82,11 +82,11 @@ fn main() -> int [io, fulfils: board]:
   setupServoPwm {us: servoClosedUs}       # power up with the valve shut
   setupI2c
   enter rtc: Unarmed
+  setupAlarmLine
   let armed = armMinuteAlarm
   if not armed.ok:
     return 1
   enter rtc: Armed
-  setupAlarmLine
   # From here the controller is interrupt-driven: sleep until the RTC's
   # minute alarm, let Garden handle it, sleep again. Forever.
   {pred: :forever} runTasksUntil

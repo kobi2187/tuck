@@ -591,6 +591,16 @@ proc isEffectAnnotation(p: Parser): bool =
   p.current().kind == tkLBracket and p.peek(1).kind == tkAttr and
     p.peek(2).kind == tkRBracket
 
+proc chainStateIs(p: var Parser, expr: Expr, sp: Span): Expr =
+  ## `inverter is Armed`: a part of the system tested for a state of its
+  ## protocol, at run time (the system layer keeps a shadow of each part's
+  ## state, moved by every `enter`).
+  discard p.advance()
+  if p.current().kind != tkIdent:
+    p.reportError("`" & expr.name & " is` needs a protocol state, as in `inverter is Armed`")
+  let state = p.advance().value
+  Expr(span: sp, kind: exkStateIs, enterTarget: expr.name, enterState: state)
+
 proc chainLatestIs(p: var Parser, expr: Expr, sp: Span): Expr =
   ## `Registry.latest is Event` (spec Part 10's query). `is` is accepted only
   ## there: a sum value is tested with `match`, and a bare `is` would
@@ -606,6 +616,12 @@ proc chainLatestIs(p: var Parser, expr: Expr, sp: Span): Expr =
                   "`AppEvents.latest is LowMemory`")
   let ev = p.advance().value
   Expr(span: sp, kind: exkLatestIs, latestReg: expr.receiver, latestEvent: ev)
+
+proc chainIs(p: var Parser, expr: Expr, sp: Span): Expr =
+  ## `x is S`: a part's protocol state (a bare name) or a registry's latest
+  ## event (`Registry.latest is Event`).
+  if expr.kind == exkVar: p.chainStateIs(expr, sp)
+  else: p.chainLatestIs(expr, sp)
 
 proc chainStep(p: var Parser, expr: Expr, sp: Span, done: var bool): Expr =
   ## One postfix continuation. `done` is set when nothing continues the chain,
@@ -623,7 +639,7 @@ proc chainStep(p: var Parser, expr: Expr, sp: Span, done: var bool): Expr =
     let widen = p.current().kind == tkCaret
     discard p.advance()
     return Expr(span: sp, kind: exkCast, castOperand: expr,
-                castType: parseTypeHook(p), castWiden: widen)
+                castType: parseCastTypeHook(p), castWiden: widen)
   of tkLBrace: return Expr(span: sp, kind: exkCall, callee: expr,
                            args: @[p.parsePrimaryExpr()])
   of tkLBracket:
@@ -636,7 +652,7 @@ proc chainStep(p: var Parser, expr: Expr, sp: Span, done: var bool): Expr =
     p.reportError("Function calls are postfix in Tuck: write {payload} " &
                   "fnName, not fnName(args)")
   of tkIdent:
-    if p.current().value == "is": return p.chainLatestIs(expr, sp)
+    if p.current().value == "is": return p.chainIs(expr, sp)
     if p.isSendStep(expr): return p.chainSend(expr, sp)
     if p.isAliasStep(): return p.parseAliasStep(expr)
     if p.isWithStep(): return p.chainCombinator(expr, sp, ckWith)
@@ -991,6 +1007,17 @@ proc parseDeferExpr(p: var Parser, sp: Span): Expr =
                   "a line of its own.", line = sp.line, col = sp.col)
   Expr(span: sp, kind: exkDefer, deferBody: p.parseBlock())
 
+proc parseLockExpr(p: var Parser, sp: Span): Expr =
+  ## `lock target:` then a block: a critical section at the ceiling of the
+  ## parts sharing `target` (a system `share`), the only place it is touched.
+  discard p.advance()          # eat `lock`
+  let name = p.advance().value
+  discard p.expect(tkColon)
+  if p.current().kind notin {tkNewline, tkEOF}:
+    p.reportError("`lock` takes an indented block, not a single line: what it " &
+                  "guards is a boundary worth seeing at a glance.", line = sp.line, col = sp.col)
+  Expr(span: sp, kind: exkCritical, criticalBody: p.parseBlock(), criticalLock: name)
+
 proc parseCriticalExpr(p: var Parser, sp: Span): Expr =
   ## `critical:` then an indented block: a section where interrupts are
   ## disabled, so shared ISR state can be touched without a torn access.
@@ -1005,6 +1032,37 @@ proc parseCriticalExpr(p: var Parser, sp: Span): Expr =
                   "Interrupt masking is a boundary worth seeing at a glance.",
                   line = sp.line, col = sp.col)
   Expr(span: sp, kind: exkCritical, criticalBody: p.parseBlock())
+
+proc restartStmt(p: var Parser, sp: Span): Expr =
+  ## `restart synth`: a supervisor resets the actor part it owns. nil when it
+  ## is not that shape (then `restart` is an ordinary name).
+  if p.peek().kind != tkIdent or p.peek(2).kind notin {tkNewline, tkEOF, tkDedent}: return nil
+  discard p.advance()
+  Expr(span: sp, kind: exkRestart, restartPart: p.advance().value)
+
+proc handoverStmt(p: var Parser, sp: Span): Expr =
+  ## `lend Ping to stream` / `take Ping from stream`: the current part passes
+  ## a buffer it owns, or takes it back (the system layer checks who). nil
+  ## when the words do not line up (then `lend` is an ordinary name).
+  let take = p.current().value == "take"
+  if p.peek().kind != tkIdent or p.peek(2).value != (if take: "from" else: "to") or
+     p.peek(3).kind != tkIdent: return nil
+  discard p.advance()
+  let buf = p.advance().value
+  discard p.advance()
+  let part = p.advance().value
+  Expr(span: sp, kind: exkHandover, hoBuffer: buf, hoPart: part, hoTake: take)
+
+proc enterStmt(p: var Parser, sp: Span): Expr =
+  ## `enter rtc: Armed`: the code moves a device (or a session) to a state
+  ## of its protocol, explicitly (owner, 2026-11-29: every move is written).
+  if p.peek().kind != tkIdent or p.peek(2).kind != tkColon or p.peek(3).kind != tkIdent:
+    return nil
+  discard p.advance()
+  let target = p.advance().value
+  discard p.advance()
+  let state = p.advance().value
+  Expr(span: sp, kind: exkEnter, enterTarget: target, enterState: state)
 
 proc contextualStmt(p: var Parser, sp: Span): Expr =
   ## The statement forms whose opening word the LEXER does not tokenize —
@@ -1035,15 +1093,11 @@ proc contextualStmt(p: var Parser, sp: Span): Expr =
   of "acquire":
     if p.peek().kind in {tkIdent, tkLBrace}:
       return p.parseResourceOp(sp, exkAcquire)
-  of "enter":
-    # `enter rtc: Armed`: the code moves a device (or a session) to a state
-    # of its protocol, explicitly (owner, 2026-11-29: every move is written).
-    if p.peek().kind == tkIdent and p.peek(2).kind == tkColon and p.peek(3).kind == tkIdent:
-      discard p.advance()
-      let target = p.advance().value
-      discard p.advance()
-      let state = p.advance().value
-      return Expr(span: sp, kind: exkEnter, enterTarget: target, enterState: state)
+  of "lend", "take": return p.handoverStmt(sp)
+  of "restart": return p.restartStmt(sp)
+  of "lock":
+    if p.peek().kind == tkIdent and p.peek(2).kind == tkColon: return p.parseLockExpr(sp)
+  of "enter": return p.enterStmt(sp)
   else: discard
   nil
 

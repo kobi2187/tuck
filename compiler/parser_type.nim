@@ -342,3 +342,4 @@ proc parseType*(p: var Parser): Type =
 # module in the parser DAG and cannot import it. `let x: T = v` is the only
 # crossing; see parser_base.parseTypeHook.
 parseTypeHook = parseType
+parseCastTypeHook = parsePrimaryType

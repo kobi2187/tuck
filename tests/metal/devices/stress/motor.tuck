@@ -1,0 +1,135 @@
+# Stress 3: a motor's current loop. TIM1's update triggers the ADC; the ADC's
+# end-of-conversion interrupt runs the current loop and writes the three PWM
+# compares, 20 kHz, inside 25 us. TIM1's break input (an overcurrent
+# comparator) cuts the PWM in hardware and interrupts. A 1 kHz speed loop
+# sets the current the inner loop follows.
+import scheduler
+
+register TIM1_CCR1 at 0x40010034:
+  CCR: bits 0..15 [read, write]
+register TIM1_CCR2 at 0x40010038:
+  CCR: bits 0..15 [read, write]
+register TIM1_CCR3 at 0x4001003C:
+  CCR: bits 0..15 [read, write]
+register TIM1_BDTR at 0x40010044:
+  MOE: bit 15 [read, write]
+register TIM1_SR at 0x40010010:
+  BIF: bit 7 [read, write]
+register ADC1_JDR1 at 0x4001203C:
+  JDATA: bits 0..15 [read]
+register ADC1_JDR2 at 0x40012040:
+  JDATA: bits 0..15 [read]
+register ADC1_SR at 0x40012000:
+  JEOC: bit 2 [read, write]
+
+registry MotorEvents:
+  | Fault()  [signal]
+  | Speed()  [signal]
+
+device Inverter:
+  raises MotorEvents.Fault
+  serves setDuty, arm, disarm
+  bounds: onBreak <= 1 us [assumed], setDuty <= 1 us [assumed]
+  protocol:
+    start: Disarmed
+    end: Disarmed                       # a fault stops the drive until it is reset
+    Disarmed -> Armed: arm
+    Armed -> Armed: setDuty
+    Armed -> Faulted: MotorEvents.Fault
+    Faulted -> Disarmed: disarm
+    Armed -> Disarmed: disarm
+
+device CurrentLoop:
+  bounds: onAdc <= 12 us [assumed]
+
+device SpeedLoop:
+  raises MotorEvents.Speed
+  bounds: onSysTick <= 1 us [assumed]
+
+device Supervisor:
+  bounds: Fault <= 50 us [assumed], Speed <= 20 us [assumed]
+
+device Board:
+
+system Drive:
+  share target: int = 0 between speed, current [writer: speed]   # the current to follow
+  share sum: int = 0 between current                             # the integrator: private
+  inverter: Inverter
+    hw: TIM1_
+    line: TIM1_BRK [priority: 0]
+  current: CurrentLoop
+    hw: ADC1_
+    line: ADC [priority: 1]
+  speed: SpeedLoop
+    line: SysTick [priority: 3]
+  sup: Supervisor
+  board: Board
+    phase: boot
+
+  current -> inverter: setDuty
+  inverter -> sup: MotorEvents.Fault
+  speed -> sup: MotorEvents.Speed
+  sup -> inverter: disarm
+  board -> inverter: arm
+
+  never speed -> inverter
+  chain current -> inverter within 25 us
+
+
+fn setDuty({a: int, b: int, c: int}) [irq_safe, no_alloc, fulfils: inverter]:
+  TIM1_CCR1.CCR = a ~u32
+  TIM1_CCR2.CCR = b ~u32
+  TIM1_CCR3.CCR = c ~u32
+
+fn arm() [fulfils: inverter]:
+  TIM1_BDTR.MOE = true
+
+fn disarm() [fulfils: inverter]:
+  TIM1_BDTR.MOE = false
+
+fn onBreak() [irq, irq_safe, no_alloc, fulfils: inverter]:
+  TIM1_SR.BIF = false
+  enter inverter: Faulted            # the shadow follows the hardware
+  MotorEvents.raise Fault
+
+fn onAdc() [irq, irq_safe, no_alloc, fulfils: current]:
+  ADC1_SR.JEOC = false
+  let ia = ADC1_JDR1.JDATA ^int - 2048
+  let ib = ADC1_JDR2.JDATA ^int - 2048
+  var want = 0
+  lock target:                       # BASEPRI to the speed loop's priority: never blocks
+    want = target
+  let err = want - (ia + ib)
+  sum = sum + err                    # private to this interrupt: no lock
+  let u = err * 4 + sum /i 64
+  # The break input can fault the inverter at any instant (priority 0): the
+  # loop writes the compares only while it is armed (the run-time shadow).
+  if inverter is Armed:
+    {a: 2000 + u, b: 2000 - u, c: 2000} setDuty
+
+fn onSysTick() [irq, irq_safe, no_alloc, fulfils: speed]:
+  lock target:
+    target = target + 1              # a ramp, standing in for the PI speed loop
+  MotorEvents.raise Speed
+
+bind TIM1_BRK -> onBreak [priority: 0]
+bind ADC -> onAdc [priority: 1]
+bind SysTick -> onSysTick [priority: 3]
+
+actor Sup [queue: 4, fulfils: sup]:
+  faults: int = 0
+  on MotorEvents.Fault():
+    faults = faults + 1
+    disarm
+    enter inverter: Disarmed
+  on MotorEvents.Speed():
+    faults = faults
+
+fn forever() -> bool:
+  return false
+
+fn main() -> int [io, fulfils: board]:
+  arm
+  enter inverter: Armed
+  {pred: :forever} runTasksUntil
+  return 0

@@ -260,6 +260,12 @@ type
     dcSyPin = "TK-SY17"                 ## a pin another instance owns, or no instance owns
     dcSyUnknownName = "TK-SY18"         ## a system, instance or device that is not declared
     dcSyPendingBuilt = "TK-SY19"        ## an edge marked [pending] that the code already makes
+    dcSyBareEdge = "TK-SY20"            ## an edge that names nothing it carries
+    dcSyUnimplemented = "TK-SY21"       ## a served or setup operation no fn of the part implements
+    dcSyOwnership = "TK-SY22"           ## a buffer's owner, lends or borrows disagree with the code
+    dcSyShare = "TK-SY23"               ## a share touched outside its lock, by a part it is not shared with, ...
+    dcSyShareUnused = "TK-SY24"         ## a share's sharer that never touches it
+    dcSySupervise = "TK-SY25"           ## a supervisor that does not restart what it owns as declared
     dcReReadOnly = "TK-RE01"            ## writing a field declared [read]
     dcReWriteOnly = "TK-RE02"           ## reading a field declared [write]
     dcReBitRange = "TK-RE03"            ## a bit index outside the register's width
@@ -1343,11 +1349,23 @@ proc ruleExplanation(d: DiagCode): string =
   of dcSyProtocol:
     "A device's `protocol:` says in which order its operations may be used. This call is not allowed from any state the device can be in at this point of the code. Boot starts at the protocol's `start`; a handler of the device's own event starts where that event leads. Fix: make the calls in the order the protocol allows, or correct the protocol."
   of dcSyLease:
-    "A buffer lent to hardware (`B.lend` gives an affine `Lease`) may not be read or written until the lease is returned (`lease.release`), and every lease must be released or handed on (to an actor field or a message) on every path. Fix: finish with the buffer before lending it, and release the lease once the transfer is done."
+    "A buffer lent to hardware may not be read or written until it is back. Within one part, `B.lend` gives an affine `Lease`, returned with `lease.release` on every path. Between parts, `lend B to X` passes the buffer to X and only its owner's `take B from X` gets it back, in the handler of the event X's device `borrows B until`; meanwhile no code but X's may touch it, and an address is only of a lent buffer. Fix: finish with the buffer before lending it, and take it back (or release the lease) once the transfer is done."
   of dcSyPin:
     "A GPIO pin belongs to one instance (`pins:`). This access drives or reads a pin another instance owns, or one no instance owns. Fix: claim the pin in the instance that uses it, or ask the owner through an operation."
   of dcSyUnknownName:
     "A `fulfils`, an instance or an edge names a system, instance or device that is not declared. Fix: correct the name, or declare it."
+  of dcSyBareEdge:
+    "An edge names what it carries: `garden -> rtc: acknowledgeAlarm, readClock`. A bare `garden -> rtc` would hide which operations the code uses, and with them the check that each one listed is used and each one used is listed (owner, 2026-11-30). The message gives the list inferred from the code. Fix: write the edge with that list (or the subset you mean to allow, and fix the code)."
+  of dcSyUnimplemented:
+    "A device serves (or sets up) an operation that no fn of any instance of it implements: the contract promises something the code does not have. Fix: implement it (a fn of that name with `fulfils` the device or an instance), or remove it from the device."
+  of dcSyOwnership:
+    "A buffer is owned by one part (`owns:`), lent along a declared edge (`synth -> stream: lends Ping`) to a part whose device `borrows` it, and taken back by its owner. The code and these declarations disagree: a lend with no such edge, a part that does not borrow the buffer, a buffer owned twice, or a declared lend no code makes. Fix: correct the declaration, or the code."
+  of dcSyShare:
+    "A share (`share target: int = 0 between speed, current`) is the one way two parts hold the same value, so it is hard to misuse: only the listed parts touch it, only inside `lock target:` (unless one entry point is its only user), a lock holds no send, raise, I/O or other part's operation, and `[writer: p]` lets only p write it. Fix: touch it inside its lock, from a part it is shared with, and keep the lock short."
+  of dcSyShareUnused:
+    "A share lists a part whose code never touches it: the declaration says more is shared than is. Fix: remove the part from `between`, or use the share there."
+  of dcSySupervise:
+    "A supervisor (an actor part whose `owns:` names parts) restarts them when they fail: it handles every `fails on` event of every part it owns, resets what its strategy restarts (the failed part, or all with `restarts: one_for_all`) by the part's `reset` operation or `restart`, and enters each reset part's `start`. Parts that lend each other buffers or hold a share restart together. Only a part's supervisor resets it or sets it up after boot, and a reset must lead every protocol state back to `start`. Fix: handle the failure, restart what is coupled, or correct the declaration."
   of dcSyPendingBuilt:
     "An edge marked `[pending]` is planned: the code does not make it yet, so no TK-SY08 is reported for it. This one the code now makes, so it is built. Fix: drop `[pending]` from the edge."
   of dcRgNameClash:
