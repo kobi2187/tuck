@@ -249,4 +249,21 @@ fn main() -> int:
     if qrc == 0 and "NARROWING" notin qout: t.ok "...and nothing is printed without the flag"
     else: t.no "...and nothing is printed without the flag", qout
 
+  # A cast's target is one type: `x ^int + 1` is `(x ^int) + 1`. It used to
+  # read `+ 1` as a union type and refuse the cast (found by the stress
+  # programs, tests/metal/devices/stress/README.md, finding 5).
+  t.src """
+register R at 0x20000000:
+  B: bits 16..31 [read, write]
+
+fn widen({b: u16}) -> int:
+  return b ^int + 1
+
+fn main() -> int:
+  let a = {b: 4 ~u16} widen
+  let n = 6 ~u8
+  return a + n ^int * 2 - 0
+"""
+  t.okCheck "a cast binds to one type: `x ^int + 1` adds after the cast"
+  t.hostRuns "...and computes (x ^int) + 1 on every backend", 17
   t.finish()

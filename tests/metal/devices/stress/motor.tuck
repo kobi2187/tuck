@@ -32,6 +32,7 @@ device Inverter:
   bounds: onBreak <= 1 us [assumed], setDuty <= 1 us [assumed]
   protocol:
     start: Disarmed
+    end: Disarmed                       # a fault stops the drive until it is reset
     Disarmed -> Armed: arm
     Armed -> Armed: setDuty
     Armed -> Faulted: MotorEvents.Fault
@@ -96,12 +97,12 @@ fn onBreak() [irq, irq_safe, no_alloc, fulfils: inverter]:
 
 fn onAdc() [irq, irq_safe, no_alloc, fulfils: current]:
   ADC1_SR.JEOC = false
-  let ia = (ADC1_JDR1.JDATA ^int) - 2048
-  let ib = (ADC1_JDR2.JDATA ^int) - 2048
-  let err = (LOOPS.TARGET ^int) - (ia + ib)
-  let acc = (LOOPS.SUM ^int) + err
+  let ia = ADC1_JDR1.JDATA ^int - 2048
+  let ib = ADC1_JDR2.JDATA ^int - 2048
+  let err = LOOPS.TARGET ^int - (ia + ib)
+  let acc = LOOPS.SUM ^int + err
   LOOPS.SUM = acc ~u32
-  let u = err * 4 + (LOOPS.SUM ^int) /i 64
+  let u = err * 4 + LOOPS.SUM ^int /i 64
   {a: 2000 + u, b: 2000 - u, c: 2000} setDuty
 
 fn onSysTick() [irq, irq_safe, no_alloc, fulfils: speed]:

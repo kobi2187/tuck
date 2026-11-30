@@ -355,6 +355,10 @@ proc run*(t: var T) =
            "t.tuck:" & $lineOf(Prog, "work -> sensor: readSensor") &
            ": [TK-SY08] declared work -> sensor: readSensor, but no code does it"]
 
+  t.src Prog.replace("  bounds: onTick <= 2 us [assumed]", "  bounds: onTick <= 2 us [assumed], onIdle <= 50 us [assumed]")
+  t.says "a chain sums what it runs, not every bound its parts declare", "system",
+         @["chain tick -> work -> sensor fits 100 us: 17 us"], absent = @["onIdle"]
+
   t.src Prog.replace("within 100 us", "within 10 us")
   t.says "a chain whose bounds add up past its budget", "system",
          @["[TK-SY13] chain tick -> work -> sensor EXCEEDS 10 us: 17 us"]
@@ -395,8 +399,19 @@ proc run*(t: var T) =
       return""")
   t.says "a path that skips the answer leaves the device stuck", "system",
          @["[TK-SY15] the Ev.Ping handler can leave pinger in Fired, from which Ev.Ping never " &
-           "comes again (Pinger's protocol raises it from Idle)"]
+           "comes again (Pinger's protocol raises it from Idle; if stopping there is meant, " &
+           "declare it `end: Fired`)"]
 
+  t.src Handshake.replace("""    if n > 3:
+      ack
+      enter pinger: Idle
+      return""", """    if n > 3:
+      return""").replace("    start: Idle\n", "    start: Idle\n    end: Fired\n")
+  t.says "a handler may leave the part in a declared `end:` state on purpose", "system",
+         @["The code matches the declaration."]
+  t.src Handshake.replace("    start: Idle\n", "    start: Idle\n    end: Stopped\n")
+  t.says "an `end:` names a state of the protocol", "system",
+         @["[TK-SY18] Pinger's protocol ends at 'Stopped', which no edge names"]
   t.src Handshake.replace("    n += 1\n", "    n += 1\n    ack\n    enter pinger: Idle\n")
   t.says "an answer given twice is out of order from every state", "system",
          @["[TK-SY15] pinger.ack is out of order: Pinger's protocol allows it from Fired, " &

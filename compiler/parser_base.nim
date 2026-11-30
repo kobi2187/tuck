@@ -202,6 +202,9 @@ template indentedBlock*(p: var Parser, body: untyped) =
   discard p.expect(tkDedent)
 
 var parseTypeHook*: proc(p: var Parser): Type {.nimcall.} = nil
+var parseCastTypeHook*: proc(p: var Parser): Type {.nimcall.} = nil
+  ## A cast's target (`x ^int`): a primary type only, so `x ^int + 1` is
+  ## `(x ^int) + 1`, not a cast to a union `int + 1`.
   ## parser_type's `parseType`, reachable from the EXPRESSION layer.
   ##
   ## The parser is a DAG on purpose — parser_expr sits at the bottom and calls

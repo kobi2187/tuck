@@ -65,8 +65,8 @@ proc protocolLine(dev: var DeviceDef, t: string, ln: int, perHandle = false) =
     else: dev.protoStart = t.after("start:").strip
     return
   if t.startsWith("end:"):
-    if not perHandle: bad(ln, "`end:` belongs to a `protocol per Handle:`")
-    dev.perEnds.add splitList(t.after("end:"))
+    if perHandle: dev.perEnds.add splitList(t.after("end:"))
+    else: dev.protoEnds.add splitList(t.after("end:"))
     return
   let colon = t.find(':')
   let ends = (if colon >= 0: t[0 ..< colon] else: "").split("->")

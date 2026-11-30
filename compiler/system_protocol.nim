@@ -218,15 +218,17 @@ proc bodyFlow(f: var Flow, d: Decl, start: States): States =
 
 proc checkHandlerEnd(f: var Flow, d: Decl, ev: string, ends: States) =
   ## A handler of the device's own event must leave the device where that
-  ## event can come again, or it is the last one.
+  ## event can come again, or in one of the protocol's `end:` states (where
+  ## stopping is meant: a fault disarms the drive until it is reset).
   let again = f.p.sourcesOf(ev).toHashSet
-  let stuck = ends - again
+  let stuck = ends - again - f.p.dev.protoEnds.toHashSet
   if stuck.len == 0 or key(d) notin f.md.declSite: return
   let site = f.md.declSite[key(d)]
   f.md[].atCode(dcSyProtocol, site, "the " & ev & " handler can leave " & f.p.inst &
     " in " & toSeq(stuck).sorted.join(", ") & ", from which " & ev &
     " never comes again (" & f.p.dev.name & "'s protocol raises it from " &
-    toSeq(again).sorted.join(", ") & ")")
+    f.p.sourcesOf(ev).join(", ") & "; if stopping there is meant, declare it `end: " &
+    toSeq(stuck).sorted.join(", ") & "`)")
 
 proc eventOf(d: Decl): string =
   ## The `Registry.Event` an actor's handler handles: written `Reg.Ev`, or
@@ -269,6 +271,10 @@ proc checkProtocolNames(md: var SysModel) =
       if start != "" and start notin states:
         md.atCode(dcSyUnknownName, Site(file: file, line: dev.line), name &
           "'s protocol starts at '" & start & "', which no edge names")
+    for e in dev.protoEnds & dev.perEnds:
+      if e notin states:
+        md.atCode(dcSyUnknownName, Site(file: file, line: dev.line), name &
+          "'s protocol ends at '" & e & "', which no edge names")
 
 proc checkEnterNames(md: var SysModel) =
   ## An `enter` names an instance with a protocol and one of its states (a

@@ -30,6 +30,7 @@ type
     bounds*: seq[SysBound]
     protoStart*: string           ## the protocol's state at power-up; "" = no protocol
     protocol*: seq[SysTransition]
+    protoEnds*: seq[string]       ## `end:` in `protocol:`: where a part may be left on purpose
     handle*: string               ## `handle Session`: a type whose every value is a session
     perStart*: string             ## `protocol per Session:`'s start
     perEnds*: seq[string]         ## its `end:` states: where a session may be dropped

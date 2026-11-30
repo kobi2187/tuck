@@ -623,7 +623,7 @@ proc chainStep(p: var Parser, expr: Expr, sp: Span, done: var bool): Expr =
     let widen = p.current().kind == tkCaret
     discard p.advance()
     return Expr(span: sp, kind: exkCast, castOperand: expr,
-                castType: parseTypeHook(p), castWiden: widen)
+                castType: parseCastTypeHook(p), castWiden: widen)
   of tkLBrace: return Expr(span: sp, kind: exkCall, callee: expr,
                            args: @[p.parsePrimaryExpr()])
   of tkLBracket:

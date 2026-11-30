@@ -44,6 +44,7 @@ type
     site*: Site
     inSetup*: bool        ## reached from one of the device's `setup` operations
     callee*: Decl         ## fkCall: the fn called
+    via*: int             ## the owned fn (an entry point) whose body this came from
 
   SysModel* = object
     ## The program, seen from the system layer.
@@ -227,6 +228,8 @@ proc resolvedCallee*(res: Resolution, m: Module, n: Expr): Decl =
   result = if asCall != nil: res.calleeDecl(m, asCall) else: res.declFor(n)
   if result != nil and result.kind != dkFn: result = nil
 
+var walkRoot {.threadvar.}: int   ## the owned fn whose body `walk` is in (Fact.via)
+
 proc walk(res: Resolution, md: var SysModel, d: Decl, comp: string, setup: bool,
           seen: var HashSet[int])
 
@@ -237,7 +240,7 @@ proc noteCall(res: Resolution, md: var SysModel, comp: string, setup: bool,
   let o = md.owner.getOrDefault(key(callee))
   if o == "": res.walk(md, callee, comp, setup, seen)
   elif o != comp:
-    md.facts.add Fact(kind: fkCall, frm: comp, to: o, item: writtenName(callee),
+    md.facts.add Fact(kind: fkCall, via: walkRoot, frm: comp, to: o, item: writtenName(callee),
                       site: site, inSetup: setup, callee: callee)
   elif writtenName(callee) in md.setupOps.getOrDefault(comp):
     res.walk(md, callee, comp, true, seen)
@@ -257,16 +260,17 @@ proc walk(res: Resolution, md: var SysModel, d: Decl, comp: string, setup: bool,
         if callee != nil:
           res.noteCall(md, comp, setup, callee, siteOf(path, n.span), seen)
       elif n.kind == exkRegisterRef:
-        md.facts.add Fact(kind: fkHw, frm: comp, item: n.refName,
+        md.facts.add Fact(kind: fkHw, via: walkRoot, frm: comp, item: n.refName,
                           site: siteOf(path, n.span), inSetup: setup)
   for r in raises:
-    md.facts.add Fact(kind: fkRaise, frm: comp, item: r.reg & "." & r.ev,
+    md.facts.add Fact(kind: fkRaise, via: walkRoot, frm: comp, item: r.reg & "." & r.ev,
                       site: siteOf(path, r.sp), inSetup: setup)
 
 proc collect(res: Resolution, md: var SysModel) =
   let owners = toSeq(md.owner.pairs)
   for (id, comp) in owners:
     if id notin md.declOf: continue
+    walkRoot = id
     var seen: HashSet[int]
     let isSetup = md.declName.getOrDefault(id) in md.setupOps.getOrDefault(comp)
     res.walk(md, md.declOf[id], comp, isSetup, seen)
@@ -505,16 +509,78 @@ proc checkNevers(md: var SysModel, used: Backed) =
         msg: "never " & n.frm & (if reach: " ~> " else: " -> ") & n.to &
              ", but the code has " & path.join(" -> "))
 
+proc boundOf(md: SysModel, part, op: string): (bool, SysBound) =
+  for b in md.devOf(part).bounds:
+    if b.op == op: return (true, b)
+
+proc shortEvent(item: string): string =
+  ## `ClockEvents.Minute` -> `Minute`: a handler's bound is named by its event.
+  let i = item.rfind('.')
+  if i >= 0: item[i + 1 .. ^1] else: item
+
+proc forwardedTo(md: SysModel, h: int): seq[int] =
+  ## A lifted registry handler is one `send` to its actor: the actor's
+  ## handler it sends to, where the work (and its calls) is.
+  if h notin md.actorOfHandler or h notin md.declOf: return
+  let b = md.declOf[h].fnBody
+  let target = b.stmts[0].sendHandler
+  let inst = md.owner.getOrDefault(h)
+  for id, name in md.declName:
+    if id != h and name == target and md.owner.getOrDefault(id) == inst: result.add id
+
+proc hopEntries(md: SysModel, frm, to: string): seq[int] =
+  ## The fns of `to` a hop from `frm` enters: the handlers of the events it
+  ## raises to `to`, and the operations of `to` it calls.
+  for f in md.facts:
+    if f.frm != frm: continue
+    case f.kind
+    of fkRaise:
+      for h in md.handlersOf.getOrDefault(f.item):
+        if md.owner.getOrDefault(h) == to and h notin result:
+          result.add h
+          for real in md.forwardedTo(h):          # the actor's own handler
+            if real notin result: result.add real
+    of fkCall:
+      if f.to == to and f.callee != nil and key(f.callee) notin result:
+        result.add key(f.callee)
+    of fkHw: discard
+
+proc chainTerms(md: SysModel, ch: SysChain): seq[(string, SysBound)] =
+  ## What a chain runs (stress finding 7): the fn of the first part that
+  ## starts it, then for each later part what the hop into it enters, and
+  ## what those entry points call on other parts. Not every bound a part
+  ## declares: a fault interrupt is no part of the current loop.
+  var seen: HashSet[string]
+  proc add(r: var seq[(string, SysBound)], part, op: string) =
+    let (ok, b) = md.boundOf(part, op)
+    if ok and (part & "." & op) notin seen:
+      seen.incl part & "." & op
+      r.add (part, b)
+  if ch.path.len < 2: return
+  # the first part: its fns that raise or call along the first hop
+  for f in md.facts:
+    if f.frm == ch.path[0] and f.via in md.declName and
+       (f.kind == fkRaise or (f.kind == fkCall and f.to == ch.path[1])):
+      result.add(ch.path[0], md.declName[f.via])
+  for i in 1 ..< ch.path.len:
+    let part = ch.path[i]
+    let entries = md.hopEntries(ch.path[i - 1], part)
+    for e in entries:
+      let name = md.declName.getOrDefault(e)
+      result.add(part, shortEvent(name))
+      result.add(part, name)
+      for f in md.facts:
+        if f.via == e and f.kind == fkCall: result.add(f.to, f.item)
+
 proc checkChains(md: var SysModel) =
-  ## A chain's budget against the sum of its devices' declared upper bounds.
+  ## A chain's budget against the sum of the upper bounds of what it runs.
   for ch in md.sys.chains:
     var total, assumed, measured = 0
     var terms: seq[string]
-    for name in ch.path:
-      for b in md.devOf(name).bounds:
-        total += b.us
-        terms.add name & "." & b.op & " " & $b.us
-        if b.measured: inc measured else: inc assumed
+    for (part, b) in md.chainTerms(ch):
+      total += b.us
+      terms.add part & "." & b.op & " " & $b.us
+      if b.measured: inc measured else: inc assumed
     let fits = total <= ch.budgetUs
     md.found.add SysFinding(code: dcSyBudget, file: md.sysFile, line: ch.line,
       side: (if fits: "budget" else: "declaration"),

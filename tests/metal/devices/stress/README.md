@@ -67,28 +67,36 @@ with word-sized fields is a lock-free handoff the checker can accept; two
 writers, or a shared word, need `critical:`. The system layer then says
 which part owns each piece of shared state, as it does for registers and pins.
 
-### 5. `x ^int + 1` parses as a cast to the type `int + 1`
+### 5. `x ^int + 1` parses as a cast to the type `int + 1` (FIXED)
 
 The cast's type reads `+ T` as a union, so `R.B ^int + 1` is refused with
-"'union type' is not a numeric type". Parentheses are the workaround. A
-language bug, not the system layer's; also `select` is reserved and every
+"'union type' is not a numeric type". Fixed: a cast's target is one type
+(`numeric_cast` pins it). Still open: `select` is reserved, and every
 register field reads as `u32` whatever its width.
 
-### 6. The handler-end rule is too strict for a fault (`motor.tuck`)
+### 6. The handler-end rule is too strict for a fault (`motor.tuck`) (FIXED)
 
 After `Fault` the handler disarms, and the rule reports that `Fault` "never
 comes again" from `Disarmed`. It can, after the next `arm`.
 
-**Fix:** the event must still be REACHABLE from where the handler ends,
-through the protocol's graph, not raisable from there directly.
+Reachability through the protocol would be the wrong fix: it would also
+accept a handler that never answers (from `Fired`, `ack` reaches `Idle`).
+The report was true, too: nothing here re-arms. What was missing is a way to
+say that stopping is meant. Fixed: a device's `protocol:` takes `end:`
+states, as a per-handle one does, and a handler may leave the part in one
+(`motor.tuck` declares `end: Disarmed`).
 
-### 7. A chain sums every bound of a part, not the ones on its path
+### 7. A chain sums every bound of a part, not the ones on its path (FIXED)
 
 `chain current -> inverter within 25 us` adds `inverter.onBreak`, the fault
 interrupt, which is no part of the current loop.
 
-**Fix:** sum the bounds of what the chain carries: each hop's operations
-and events (the edge's list), plus the first part's own entry.
+Fixed: a chain sums what it runs: the fn of the first part that raises or
+calls along the first hop, then for each later part what the hop enters (an
+event's handler, through an actor's forwarder to its own handler, or the
+operation called) and what those entry points call on other parts. The
+motor's loop is 13 us without the fault interrupt; the irrigation chain now
+also counts the handler's `flowCount` call, which the old sum missed.
 
 ### 8. A device's own events move it asynchronously, and the check ignores that
 
