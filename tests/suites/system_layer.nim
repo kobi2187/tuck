@@ -273,38 +273,36 @@ system S:
   board -> app: run
   app -> broker: connect, publish, close
 
-type Session = {id: int}
+type Session:
+  | Closed({id: int})
+  | Open({id: int})
+  transitions:
+    Closed -> Open
+    Open -> Closed
 
-fn connect({id: int}) -> !Session [io, fulfils: broker]:
-  return {id: id} Session
+fn connect({id: int}) -> Session [fulfils: broker]:
+  return {id: id} Session.Open
 
 fn publish({s: Session, v: int}) [fulfils: broker]:
   return
 
-fn close({s: Session}) [fulfils: broker]:
-  return
+fn close({s: Session}) -> Session [fulfils: broker]:
+  return {id: 0} Session.Closed
 
-fn run() -> int [io, fulfils: app]:
-  let a = {id: 1} connect
-  if not a.ok:
+fn run({n: int}) -> int [fulfils: app]:
+  var a = {id: 1} connect
+  if n > 5:
+    a = {s: a} close
     return 1
-  enter a: Open
-  let b = {id: 2} connect
-  if not b.ok:
-    {s: a.value} close
-    enter a: Closed
-    return 1
-  enter b: Open
-  {s: a.value, v: 5} publish
-  {s: b.value, v: 6} publish
-  {s: a.value} close
-  enter a: Closed
-  {s: b.value} close
-  enter b: Closed
+  var b = {id: 2} connect
+  {s: a, v: 5} publish
+  {s: b, v: 6} publish
+  a = {s: a} close
+  b = {s: b} close
   return 0
 
-fn main() -> int [io, fulfils: board]:
-  return run
+fn main() -> int [fulfils: board]:
+  return {n: 1} run
 """
 
 const Lamp = """
@@ -619,49 +617,73 @@ fn main() -> int:
              "a protocol label is one operation or event; the code enters the state it leads to"
 
   # --- many connections: a protocol per value of a handle type -----------
+  # A session's state is its variant (owner, 2026-11-30): the type checker
+  # follows it, the session check reads it at each operation and exit.
   t.src Sessions
   t.says "two sessions, each opened, used and closed in its own order", "system",
          @["The code matches the declaration."]
   t.hostRuns "a program holding two sessions runs the same on every backend", 0
-  let early = Sessions.replace("  enter b: Open\n  {s: a.value, v: 5} publish\n",
-                               "  {s: b.value, v: 7} publish\n  enter b: Open\n  {s: a.value, v: 5} publish\n")
-  t.src early
-  t.says "one session used before it is open, while the other is open", "system",
-         @["t.tuck:" & $lineOf(early, "{s: b.value, v: 7} publish") &
-           ": [TK-SY15] b.publish is out of order: Broker's Session protocol allows it from " &
-           "Open, and here b can only be Closed"]
-  let leak = Sessions.replace("  {s: b.value} close\n  enter b: Closed\n", "")
+  let again = Sessions.replace("  b = {s: b} close\n  return 0", "  b = {s: b} close\n  {s: a, v: 9} publish\n  return 0")
+  t.src again
+  t.says "a closed session used again", "system",
+         @["t.tuck:" & $lineOf(again, "{s: a, v: 9} publish") &
+           ": [TK-SY15] a.publish is out of order: Broker's Session protocol allows it from Open, " &
+           "and here a can only be Closed"]
+  let leak = Sessions.replace("  b = {s: b} close\n", "")
   t.src leak
   t.says "a session left open at the end", "system",
-         @["t.tuck:" & $lineOf(leak, "  let b = {id: 2} connect") &
+         @["t.tuck:" & $lineOf(leak, "  var b = {id: 2} connect") &
            ": [TK-SY15] `b` can reach the end of run (line " & $lineOf(leak, "  return 0") &
-           ") in Open: a Session may only be dropped in Closed"]
-  t.src Sessions.replace("    {s: a.value} close\n    enter a: Closed\n    return 1", "    return 1")
-  t.says "the failure path of the second connect leaves the first open", "system",
+           ") as Open: a Session may only be dropped as Closed"]
+  t.src Sessions.replace("    a = {s: a} close\n    return 1", "    return 1")
+  t.says "an early return leaves the first open", "system",
          @["[TK-SY15] `a` can reach the end of run (line"]
-  t.src Sessions.replace("  enter b: Closed\n  return 0", "  enter b: Closed\n  {s: a.value, v: 9} publish\n  return 0")
-  t.says "a closed session used again", "system",
+  let loop = Sessions.replace("  {s: a, v: 5} publish\n", "  for i in 0 ..< 3:\n    {s: a, v: i} publish\n    a = {s: a} close\n")
+  t.src loop
+  t.says "a session closed inside a loop is closed the second time round", "system",
          @["[TK-SY15] a.publish is out of order: Broker's Session protocol allows it from Open, " &
-           "and here a can only be Closed"]
-  t.src Sessions.replace("  {s: a.value} close\n  enter a: Closed\n  {s: b", "  enter a: Closed\n  {s: b")
-  t.says "a session entering a state with no call that makes the move", "system",
-         @["[TK-SY15] enter a: Closed, but nothing on every path here makes that move, and here a can be Open"]
-  t.src Sessions.replace("  enter a: Open\n  let b", "  enter a: Opne\n  let b")
-  t.says "a misspelled state is said once, not cascaded", "system",
-         @["[TK-SY18] enter a: Opne, but Broker's protocol per Session has no state Opne (it has Closed, Open)"],
-         absent = @["a.close is out of order", "a.publish is out of order"]
+           "and here a can be Closed: `match` it first"]
+  let deferred = Sessions.replace("  var b = {id: 2} connect\n", "  defer:\n    a = {s: a} close\n  var b = {id: 2} connect\n").replace("  a = {s: a} close\n  b = {s: b}", "  b = {s: b}")
+  t.src deferred
+  t.says "a session closed in `defer:` is open until its block ends", "system",
+         @["The code matches the declaration."]
+  t.src Sessions.replace("  a = {s: a} close\n  b = {s: b}", "  a = {s: a} close\n  enter a: Closed\n  b = {s: b}")
+  t.badCheck "`enter` moves a part, not a session", "TK-SY26.*enter a: Closed, but a is not an instance of S.*reassignment"
   let excl = Sessions.replace("  handle Session\n", "  handle Session [exclusive]\n")
   t.src excl
   t.says "an exclusive handle refuses a second one while the first is open", "system",
-         @["t.tuck:" & $lineOf(excl, "  let b = {id: 2} connect") &
+         @["t.tuck:" & $lineOf(excl, "  var b = {id: 2} connect") &
            ": [TK-SY15] a second Session opened while `a` can still be Open: Broker's " &
            "Session is exclusive (one open at a time)"]
-  t.src excl.replace("  let b = {id: 2} connect\n  if not b.ok:\n    {s: a.value} close\n    enter a: Closed\n    return 1\n  enter b: Open\n",
-                     "  {s: a.value} close\n  enter a: Closed\n  let b = {id: 2} connect\n  if not b.ok:\n    return 1\n  enter b: Open\n").replace(
-                     "  {s: a.value, v: 5} publish\n", "").replace("  {s: a.value} close\n  enter a: Closed\n  {s: b", "  {s: b")
+  t.src excl.replace("  var b = {id: 2} connect\n  {s: a, v: 5} publish\n", "  {s: a, v: 5} publish\n  a = {s: a} close\n  var b = {id: 2} connect\n").replace(
+                     "  a = {s: a} close\n  b = {s: b}", "  b = {s: b}")
   t.says "...and accepts one after another", "system", @["The code matches the declaration."]
+  # A collection mixes states (owner, 2026-11-30): an item taken out can hold
+  # any variant, as a parameter can, and `match` narrows it.
+  let coll = "import seq\n\n" & Sessions.replace("fn main() -> int [fulfils: board]:", """fn each() -> int [fulfils: app]:
+  var xs: Seq[Session] = []
+  var a = {id: 1} connect
+  xs = {items: xs, value: a} push
+  a = {s: a} close
+  for x in xs:
+    {s: x, v: 1} publish
+  return 0
+
+fn main() -> int [fulfils: board]:""").replace("  board -> app: run", "  board -> app: run, each").replace("  serves run\n", "  serves run, each\n").replace("  return {n: 1} run\n", "  return {n: 1} run + each\n")
+  t.src coll
+  t.says "an item taken out of a collection can hold any state", "system",
+         @["[TK-SY15] x.publish is out of order: Broker's Session protocol allows it from Open, " &
+           "and here x can be Closed: `match` it first"]
+  t.src coll.replace("    {s: x, v: 1} publish\n", "    match x:\n      Open:\n        {s: x, v: 1} publish\n      Closed:\n        discard\n")
+  t.says "...and `match` narrows it", "system", @["The code matches the declaration."]
   t.src Sessions.replace("  protocol per Session:", "  protocol per Sesion:")
   t.badCheck "a per-value protocol names the device's handle type", "`protocol per X:` names the device's `handle` type"
+  t.src Sessions.replace("    Open -> Closed: close", "    Open -> Shut: close")
+  t.says "the protocol's states are the handle's variants", "system",
+         @["[TK-SY18] Broker's protocol per Session names Shut, which is no variant of Session (it has Closed, Open)"]
+  t.src Sessions.replace("  transitions:\n    Closed -> Open\n    Open -> Closed\n", "")
+  t.says "the handle is a sum type with transitions", "system",
+         @["[TK-SY18] Broker's handle Session must be a sum type with `transitions:`"]
 
   # --- no bare edges; the compiler infers what to write (owner, 2026-11-30) --
   t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor\n")

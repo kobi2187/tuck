@@ -1846,7 +1846,11 @@ fn main() -> int:
   - every edge lists what it carries, and the compiler suggests the list;
   - every protocol move is written, `enter rtc: Armed`, and `rtc is Armed` tests a run-time
     shadow of the state;
-  - `handle T` with `protocol per T:` gives each value its own state (sessions, `[exclusive]`);
+  - `handle T` with `protocol per T:` gives each value its own state (sessions, `[exclusive]`).
+    T is a sum type with `transitions:` and a value's state is its variant: it moves by
+    reassignment (`s = {s: s} close`) and is narrowed by `match`, as any sum value is. `enter`
+    and `is` are for parts only: hardware can change behind the code, a value cannot. A
+    value taken out of a collection can be in any variant, so it is `match`ed first;
   - buffers pass between parts explicitly, `lend Ping to stream` and `take Ping from stream`
     (`owns:`, `lends`, `borrows … until`);
   - parts share a value only through `share x … between a, b` and `lock x:`;

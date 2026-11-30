@@ -296,12 +296,13 @@ proc checkProtocolNames(md: var SysModel) =
 
 proc checkEnterNode(md: var SysModel, n: Expr, path: string) =
   ## One `enter x: S` / `x is S`: x a part with a protocol, S one of its
-  ## states (a session variable is the session check's).
+  ## states.
   if n.enterTarget notin md.instOf:
-    if n.kind == exkStateIs or not toSeq(md.devices.values).anyIt(it.handle != ""):
-      md.atCode(dcSySystemForm, Site(file: path, line: n.span.line),
-        $n.toString & ", but " & n.enterTarget & " is not an instance of " & md.sys.name &
-        (if n.kind == exkStateIs: IsUses else: ""))
+    md.atCode(dcSySystemForm, Site(file: path, line: n.span.line),
+      $n.toString & ", but " & n.enterTarget & " is not an instance of " & md.sys.name &
+      (if n.kind == exkStateIs: IsUses
+       else: ". `enter` moves a part; a value (a session included) moves by " &
+             "reassignment: `s = {s: s} close`"))
     return
   let dev = md.devOf(n.enterTarget)
   var states: HashSet[string]

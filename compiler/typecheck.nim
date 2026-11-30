@@ -2263,8 +2263,14 @@ proc synthBranches(tc: var TypeChecker, e: Expr, guard: string,
   if elseGuard != "": tc.setNarrowed(elseGuard, true)
   let elseT = tc.synthesize(e.elseBranch)
   if elseGuard != "": tc.setNarrowed(elseGuard, false)
-  tc.varVariants = mergeVariants(thenVariants, tc.varVariants)
-  if not (e.elseBranch != nil and alwaysExits(e.elseBranch)):
+  # A branch that always leaves gives no variants to what follows either: a
+  # session closed before an early `return` is not Closed after the `if`.
+  let thenLeaves = alwaysExits(e.thenBranch)
+  let elseLeaves = e.elseBranch != nil and alwaysExits(e.elseBranch)
+  if thenLeaves and not elseLeaves: discard            # the else path's sets
+  elif elseLeaves and not thenLeaves: tc.varVariants = thenVariants
+  else: tc.varVariants = mergeVariants(thenVariants, tc.varVariants)
+  if not elseLeaves:
     tc.joinHoles([thenHoles])
   (thenT, elseT)
 
@@ -2440,10 +2446,11 @@ proc synthArms(tc: var TypeChecker, e: Expr, subjT: Type, trackedVar,
        hasVariant(subjBody, arm.pattern.name):
       tc.armVariants[subjName] = @[arm.pattern.name]
     let t = tc.synthArm(arm, subjT, trackedVar, trackedType)
-    mergedExit = if firstArm: tc.varVariants
-                 else: mergeVariants(mergedExit, tc.varVariants)
-    firstArm = false
-    if not alwaysExits(arm.body): armHoles.add tc.holeState()
+    if not alwaysExits(arm.body):            # an arm that leaves gives nothing on
+      mergedExit = if firstArm: tc.varVariants
+                   else: mergeVariants(mergedExit, tc.varVariants)
+      firstArm = false
+      armHoles.add tc.holeState()
     tc.unifyArmType(result, t, arm.span)
   if not firstArm: tc.varVariants = mergedExit
   tc.armVariants = outerArm
@@ -4940,6 +4947,9 @@ proc synthVar(tc: var TypeChecker, e: Expr): Type =
   let (found, b) = tc.lookup(e.name)
   if found:
     tc.markUsed(e.name)
+    if tc.varVariants.hasKey(e.name):               # spec 4.4b, read by the session check
+      ensureId(e)
+      semLayer.variantsAt[e.id] = tc.varVariants[e.name]
     if tc.resolvesToOwnerField(e.name): semLayer.markOwnerField(e)
     # A BARE read hands the whole value somewhere — returned, passed on,
     # discarded — so both questions travel with it. Reading it as the
@@ -5398,14 +5408,20 @@ proc elementType(tc: var TypeChecker, iterT: Type, sp: Span): Type =
 proc bindLoopVars(tc: var TypeChecker, iter: Pattern, elemT: Type) =
   ## Bind the loop variable(s). `for idx, item in xs:` binds idx as int.
   if iter == nil: return
+  # spec 4.4b: an item taken out of a collection can hold any variant (the
+  # collection mixes them), so it starts at the full set, as a param does,
+  # and `match` narrows it (A198).
+  let tn = tc.transType(elemT)
   if iter.kind == pkVar:
     tc.bindName(iter.name, elemT, false)
+    if tn != "": tc.varVariants[iter.name] = tc.allVariants(tn)
   elif iter.kind == pkTuple:
     if iter.elems.len >= 1 and iter.elems[0].kind == pkVar:
       tc.bindName(iter.elems[0].name,
                   Type(span: iter.span, kind: tkNamed, name: "int"), false)
     if iter.elems.len >= 2 and iter.elems[1].kind == pkVar:
       tc.bindName(iter.elems[1].name, elemT, false)
+      if tn != "": tc.varVariants[iter.elems[1].name] = tc.allVariants(tn)
 
 proc narrowedNames(tc: TypeChecker): HashSet[string] =
   ## Every binding in scope that a guard has narrowed.
@@ -5480,6 +5496,13 @@ proc synthWhile(tc: var TypeChecker, e: Expr): Type =
   tc.synthLoopBody(e.whileBody, guard)
   if guard != "": tc.setNarrowed(guard, false)
   unitType(e.span)
+
+proc noteExit(tc: var TypeChecker, line: int) =
+  ## The variant sets at an exit of the body being checked.
+  let body = tc.bodyBlock
+  if body == nil or tc.varVariants.len == 0: return
+  ensureId(body)
+  semLayer.exitVariants.mgetOrPut(body.id, @[]).add (line, tc.varVariants)
 
 proc replayAtExit(tc: var TypeChecker, downTo: int) =
   ## A path leaves blocks here: their `defer:` bodies run against the sets
@@ -5599,6 +5622,8 @@ proc synthDeclAssign(tc: var TypeChecker, e: Expr) =
   tc.bindName(e.target.name, valT, e.isMutable, span = e.span, site = e)
   let tn = tc.transType(valT)
   if tn != "":
+    ensureId(e)
+    semLayer.bindVariants[e.id] = tc.varVariants     # the others, read by `[exclusive]`
     tc.varVariants[e.target.name] = tc.exprVariants(tn, e.assignVal)
   if isWrapper(valT):
     tc.rememberErrTypes(e.target.name, e.assignVal)
@@ -5977,7 +6002,10 @@ proc synthReturn(tc: var TypeChecker, e: Expr): Type =
     tc.failValueWithoutReturnType(e)
   else:
     tc.failIfReturnNeedsValue(e)
-  tc.replayAtExit(0)
+  let here = tc.varVariants
+  tc.replayDefers(0)
+  tc.noteExit(e.span.line)
+  tc.varVariants = here
   unitType(e.span)
 
 proc synthDiscard(tc: var TypeChecker, e: Expr): Type =
@@ -6777,6 +6805,9 @@ proc checkFnBody(tc: var TypeChecker, name: string, params: seq[Param],
   if tailV != nil and tailV.kind == exkStruct:
     body.stmts[^1] = tc.constructedAs(tailV, ret)
   let bodyT = tc.synthesize(body)
+  if body != nil and not alwaysExits(body):       # off the end (its defers ran)
+    let last = if body.kind == exkBlock and body.stmts.len > 0: body.stmts[^1] else: nil
+    tc.noteExit(if last != nil: last.span.line else: body.span.line)
   # A value body's tail `match` is its return value (implicitTailValue).
   if ret != nil and not (ret.kind == tkNamed and ret.name == "void"):
     failIfBlockAsValue(implicitTailValue(body))

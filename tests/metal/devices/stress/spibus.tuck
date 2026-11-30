@@ -65,14 +65,19 @@ system Gadget:
   ui -> bus: choose, transfer, unselect
   log -> bus: choose, transfer, unselect
 
-type Transaction = {chip: int}
+type Transaction:                 # a transaction's state is its variant
+  | Idle
+  | Selected({chip: int})
+  transitions:
+    Idle -> Selected
+    Selected -> Idle
 
 fn choose({chip: int}) -> Transaction [fulfils: bus]:
   if chip == 0:
     GPIOA_BSRR.BSRR = 1048576     # PA4 low (bit 20)
   else:
     GPIOB_BSRR.BSRR = 65536       # PB0 low (bit 16)
-  return {chip: chip} Transaction
+  return {chip: chip} Transaction.Selected
 
 fn transfer({t: Transaction, b: int}) -> int [fulfils: bus]:
   for not SPI1_SR.TXE:
@@ -82,13 +87,18 @@ fn transfer({t: Transaction, b: int}) -> int [fulfils: bus]:
     discard
   return SPI1_DR.DR ^int
 
-fn unselect({t: Transaction}) [fulfils: bus]:
+fn unselect({t: Transaction}) -> Transaction [fulfils: bus]:
   for SPI1_SR.BSY:
     discard
-  if t.chip == 0:
-    GPIOA_BSRR.BSRR = flashCs
-  else:
-    GPIOB_BSRR.BSRR = displayCs
+  match t:
+    Selected:
+      if t.chip == 0:
+        GPIOA_BSRR.BSRR = flashCs
+      else:
+        GPIOB_BSRR.BSRR = displayCs
+    Idle:
+      discard
+  return Transaction.Idle
 
 fn onTick() [irq, irq_safe, no_alloc, fulfils: tick]:
   UiEvents.raise Tick
@@ -98,27 +108,23 @@ bind TIM2 -> onTick [priority: 2]
 actor Ui [queue: 4, fulfils: ui]:
   frames: int = 0
   on UiEvents.Tick():
-    let t = {chip: 1} choose
-    enter t: Selected
+    var t = {chip: 1} choose
     GPIOB_BSRR.BSRR = 131072        # DC low: a command
     let r = {t: t, b: 44} transfer  # RAMWR
     GPIOB_BSRR.BSRR = displayDc     # DC high: pixels follow
     for i in 0 .. 63:
       let w = {t: t, b: frames % 256} transfer
-    {t: t} unselect
-    enter t: Idle
+    t = {t: t} unselect
     frames = frames + 1
 
 actor Log [queue: 4, fulfils: log]:
   pages: int = 0
   on UiEvents.Tick():
-    let t = {chip: 0} choose
-    enter t: Selected
+    var t = {chip: 0} choose
     let r = {t: t, b: 2} transfer   # PAGE PROGRAM
     for i in 0 .. 255:
       let w = {t: t, b: i} transfer
-    {t: t} unselect
-    enter t: Idle
+    t = {t: t} unselect
     pages = pages + 1
 
 fn forever() -> bool:

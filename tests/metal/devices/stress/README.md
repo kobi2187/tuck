@@ -77,6 +77,11 @@ handle type outside its `end:` states at a time, checked by the same
 per-value flow; `spibus_bug.tuck` is now reported. Still open: across
 actors, a transaction must not span an await (none of these do).
 
+Since 2026-11-30 a `Transaction` is a sum type (`| Idle`, `| Selected`)
+and its state is its variant: `choose` returns `Transaction.Selected`,
+`t = {t: t} unselect` moves it back, with no `enter` (that names parts
+only, whose state the hardware can change behind the code).
+
 ### 4. No state an interrupt can own (`motor.tuck`) (FIXED)
 
 Tuck has no module-level variable, so the two control loops share their

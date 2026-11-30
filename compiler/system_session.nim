@@ -1,72 +1,50 @@
 # compiler/system_session.nim — per-value protocols (TK-SY15): many
 # connections, each in its own state (docs/design/SYSTEM-DECLARATIONS.md).
 #
+#   type Session:                    # the handle IS a sum type: its variant
+#     | Closed({id: int})            # is the session's state
+#     | Open({id: int})
+#     transitions:
+#       Closed -> Open
+#       Open -> Closed
+#
 #   device Broker:
 #     serves connect, publish, close
 #     handle Session                 # every Session value is a session
-#     protocol per Session:
+#     protocol per Session:          # which operation needs which state
 #       start: Closed
 #       end: Closed                  # where a Session may be dropped
 #       Closed -> Open: connect
 #       Open -> Open: publish
 #       Open -> Closed: close
 #
-# A device's own `protocol:` is about the one part; this one is about each
-# VALUE of the handle type, so a program may hold any number of sessions:
-#   * an operation of the device that returns the handle type (or `!T`)
-#     opens one: the variable it is bound to starts at `start`;
-#   * an operation that takes a tracked session must be allowed from the
-#     states it can be in, and makes its edges enterable for THAT value;
-#   * `enter s: Open` moves that value, as `enter` moves a part
-#     (owner, 2026-11-29: every move is written);
-#   * `let t = s.value` (or `= s`) renames it; any other use hands it on (an
-#     argument to other code, a field, a message, a return), and the check
-#     stops following it;
-#   * a session still held at an exit must be in an `end:` state.
-# A parameter of the handle type is borrowed: it starts in every state and is
-# not the callee's to end. Sessions inside a collection are not followed.
+#   var s = {id: 1} connect          # returns Session.Open: s is Session@Open
+#   {s: s, v: 5} publish             # Open allows publish
+#   s = {s: s} close                 # the move is the reassignment
+#
+# Owner, 2026-11-30: a value's state lives in the value. A part is hardware
+# whose state can change behind the code, so its moves are written (`enter`)
+# and tested at run time (`is`); a value changes only when the code assigns
+# it, so the type checker follows it (spec 4.4b: branches, loops to a
+# fixpoint, `defer:` where it runs, `match` narrowing) and this check reads
+# what it recorded (resolution.variantsAt / bindVariants / exitVariants):
+#   * an operation of the device given a session needs EVERY variant the
+#     session can hold there to allow it (one taken out of a collection can
+#     hold any: `match` it first);
+#   * a session a fn binds is in an `end:` state at every exit of the fn;
+#   * `handle T [exclusive]`: no other T may be open where one is bound.
+# A parameter is the caller's: it is not held to the end states.
 import std/[strutils, tables, sets, sequtils, algorithm]
-import ast, ast_ops, resolution, diagnostics, system_check, typecheck_util, flow_walk
+import ast, ast_ops, resolution, diagnostics, system_check, typecheck_util
 
 type
-  States = HashSet[string]
-  Sess = object
-    s, e: States             ## states it can be in; states a call made enterable
-    line: int                ## where it was opened (0: a parameter)
-  Env = object
-    dead: bool
-    vals: Table[string, Sess]
-
   Walk = object
     res: Resolution
     md: ptr SysModel
     dev: DeviceDef
     m: Module
     file, fnName: string
-    allStates: States
-    fs: FlowState[Env]
     reported: HashSet[string]
-
-proc deadEnv(): Env = Env(dead: true)
-proc deadOf(t: typedesc[Env]): Env = deadEnv()
-proc isDead(env: Env): bool = env.dead
-
-proc join(a, b: Env): Env =
-  if a.dead: return b
-  if b.dead: return a
-  result = a
-  for k, v in b.vals:
-    if k in result.vals:
-      result.vals[k].s = result.vals[k].s + v.s
-      result.vals[k].e = result.vals[k].e * v.e
-    else: result.vals[k] = v
-
-proc sameAs(a, b: Env): bool =
-  if a.dead or b.dead: return a.dead == b.dead
-  if a.vals.len != b.vals.len: return false
-  for k, v in a.vals:
-    if k notin b.vals or b.vals[k].s != v.s or b.vals[k].e != v.e: return false
-  true
 
 proc report(w: var Walk, line: int, msg: string, code = dcSyProtocol) =
   let k = w.file & $line & msg
@@ -75,7 +53,7 @@ proc report(w: var Walk, line: int, msg: string, code = dcSyProtocol) =
   w.md[].atCode(code, Site(file: w.file, line: line), msg)
 
 proc isHandleType(w: Walk, t: Type): bool =
-  t != nil and typeName(t) in [w.dev.handle, "!" & w.dev.handle, "?" & w.dev.handle]
+  t != nil and typeName(t) == w.dev.handle
 
 proc deviceOp(w: Walk, n: Expr): Decl =
   ## The device's operation `n` calls, or nil.
@@ -87,170 +65,115 @@ proc deviceOp(w: Walk, n: Expr): Decl =
   if writtenName(callee) notin w.dev.serves & w.dev.setup: return nil
   callee
 
-proc sessionNamed(e: Expr, env: Env): string =
-  ## `s` or `s.value` for a tracked session, else "".
-  if e == nil: return ""
-  if e.kind == exkVar and e.name in env.vals: return e.name
-  if e.kind == exkField and e.fieldName == "value" and e.receiver != nil and
-     e.receiver.kind == exkVar and e.receiver.name in env.vals:
-    return e.receiver.name
-  ""
-
-proc targetsFrom(w: Walk, s: States, label: string): States =
-  for t in w.dev.perProtocol:
-    if t.label == label and t.frm in s and t.to != t.frm: result.incl t.to
-
-proc allows(w: Walk, s: States, label: string): bool =
-  w.dev.perProtocol.anyIt(it.label == label and it.frm in s)
-
 proc sourcesOf(w: Walk, label: string): seq[string] =
   for t in w.dev.perProtocol:
     if t.label == label and t.frm notin result: result.add t.frm
   result.sort
 
-# the walk's hooks (flow_walk.nim), declared before any `w.flow` instantiates it
-proc step(w: var Walk, e: Expr, env: Env, handled: var bool): Env
-proc atExit(w: var Walk, env: Env, line: int)
-proc onReturn(w: var Walk, val: Expr, env: Env): Env
-
-proc opCall(w: var Walk, e: Expr, op: Decl, env: Env): Env =
-  ## A call to the device's operation: each session among its arguments
-  ## must allow it, and the call makes its edges enterable for that one.
-  result = env
+proc checkCall(w: var Walk, call: Expr, op: Decl) =
+  ## Each session given to the operation, in every variant it can hold.
   let label = writtenName(op)
-  var seen: HashSet[string]
-  for n in e.nodes:
-    let v = sessionNamed(n, result)
-    if v == "" or v in seen: continue
-    seen.incl v
-    var x = result.vals[v]
-    if not w.allows(x.s, label):
-      w.report(e.span.line, v & "." & label & " is out of order: " & w.dev.name &
-        "'s " & w.dev.handle & " protocol allows it from " & w.sourcesOf(label).join(", ") &
-        ", and here " & v & " can only be " & toSeq(x.s).sorted.join(", "))
-    x.e = x.e + w.targetsFrom(x.s, label)
-    result.vals[v] = x
+  let allowed = w.sourcesOf(label)
+  if allowed.len == 0: return                  # the protocol does not constrain it
+  for n in call.nodes:
+    if n.kind != exkVar or not n.id.isSet or n.id notin w.res.variantsAt: continue
+    if not w.isHandleType(w.res.typeFor(n)): continue
+    let can = w.res.variantsAt[n.id].sorted
+    let bad = can.filterIt(it notin allowed)
+    if bad.len == 0: continue
+    w.report(call.span.line, n.name & "." & label & " is out of order: " & w.dev.name &
+      "'s " & w.dev.handle & " protocol allows it from " & allowed.join(", ") &
+      ", and here " & n.name & (if bad.len == can.len: " can only be " else: " can be ") &
+      bad.join(", ") & (if bad.len < can.len: ": `match` it first" else: ""))
 
-proc atExit(w: var Walk, env: Env, line: int) =
-  ## The end of a path, its `defer:` blocks run: each session in an end state.
-  if env.dead or w.dev.perEnds.len == 0: return
-  let ends = w.dev.perEnds.toHashSet
-  for v in toSeq(env.vals.keys).sorted:
-    let x = env.vals[v]
-    if x.line == 0: continue                     # a borrowed parameter
-    let open = x.s - ends
-    if open.len > 0:
-      w.report(x.line, "`" & v & "` can reach the end of " & w.fnName & " (line " & $line &
-        ") in " & toSeq(open).sorted.join(", ") & ": a " & w.dev.handle &
-        " may only be dropped in " & w.dev.perEnds.join(", ") &
-        " (" & w.dev.name & "'s protocol per " & w.dev.handle & ")")
+proc isBinding(w: Walk, n: Expr): bool =
+  ## A `let`/`var` of the handle type the checker tracked.
+  n.kind == exkAssign and n.isDecl and n.target != nil and n.target.kind == exkVar and
+    n.id.isSet and n.id in w.res.bindVariants and w.isHandleType(w.res.typeFor(n.assignVal))
 
-proc checkExclusive(w: var Walk, e: Expr, env: Env) =
-  ## `handle T [exclusive]`: no other T may be open when one is opened (two
-  ## chip selects low on one bus).
-  let ends = w.dev.perEnds.toHashSet
-  for v in toSeq(env.vals.keys).sorted:
-    let open = env.vals[v].s - ends
-    if open.len > 0:
-      w.report(e.span.line, "a second " & w.dev.handle & " opened while `" & v &
-        "` can still be " & toSeq(open).sorted.join(", ") & ": " & w.dev.name & "'s " &
-        w.dev.handle & " is exclusive (one open at a time)")
-      return
+proc boundSessions(w: Walk, body: Expr): Table[string, int] =
+  ## The sessions this body binds: a local of the handle type -> its line.
+  for n in body.nodes:
+    if w.isBinding(n): result[n.target.name] = n.span.line
 
-proc assignFlow(w: var Walk, e: Expr, env: Env): Env =
-  let v = e.assignVal
-  if e.isDecl and e.target != nil and e.target.kind == exkVar:
-    let op = w.deviceOp(v)
-    if op != nil and w.isHandleType(op.fnReturnType):
-      result = w.opCall(v, op, env)                 # a session among ITS args steps too
-      if w.dev.exclusive: w.checkExclusive(e, result)
-      result.vals[e.target.name] = Sess(s: [w.dev.perStart].toHashSet,
-        e: w.targetsFrom([w.dev.perStart].toHashSet, writtenName(op)), line: e.span.line)
-      return
-    let src = sessionNamed(v, env)
-    if src != "":                                   # `let t = s.value`: a rename
-      result = env
-      result.vals[e.target.name] = result.vals[src]
-      result.vals.del src
-      return
-  result = w.flow(v, env)
-  if e.target != nil and e.target.kind != exkVar: result = w.flow(e.target, result)
+proc checkExits(w: var Walk, body: Expr, bound: Table[string, int]) =
+  ## A session the fn bound is in an end state at every exit.
+  if w.dev.perEnds.len == 0 or not body.id.isSet: return
+  for (line, sets) in w.res.exitVariants.getOrDefault(body.id):
+    for v in toSeq(bound.keys).sorted:
+      if v notin sets: continue
+      let open = sets[v].filterIt(it notin w.dev.perEnds).sorted
+      if open.len > 0:
+        w.report(bound[v], "`" & v & "` can reach the end of " & w.fnName & " (line " &
+          $line & ") as " & open.join(", ") & ": a " & w.dev.handle &
+          " may only be dropped as " & w.dev.perEnds.join(", ") & " (" & w.dev.name &
+          "'s protocol per " & w.dev.handle & ")")
 
-proc enterFlow(w: var Walk, e: Expr, env: Env): Env =
-  result = env
-  if e.enterTarget notin env.vals: return
-  var x = env.vals[e.enterTarget]
-  let want = e.enterState
-  if want notin w.allStates:                     # a typo: said once, no cascade
-    w.report(e.span.line, "enter " & e.enterTarget & ": " & want & ", but " & w.dev.name &
-      "'s protocol per " & w.dev.handle & " has no state " & want & " (it has " &
-      toSeq(w.allStates).sorted.join(", ") & ")", dcSyUnknownName)
-    x.s = w.allStates                            # unknown from here: nothing to guess
-    x.e.clear
-    result.vals[e.enterTarget] = x
-    return
-  if (want notin x.s or x.s.len > 1) and want notin x.e:
-    w.report(e.span.line, "enter " & e.enterTarget & ": " & want & ", but nothing on every " &
-      "path here makes that move, and here " & e.enterTarget & " can be " &
-      toSeq(x.s).sorted.join(", "))
-  x.s = [want].toHashSet
-  x.e.clear
-  result.vals[e.enterTarget] = x
+proc checkExclusive(w: var Walk, body: Expr, bound: Table[string, int]) =
+  ## `handle T [exclusive]`: no other T open where one is bound.
+  for n in body.nodes:
+    if not w.isBinding(n): continue
+    let before = w.res.bindVariants[n.id]
+    for v in toSeq(before.keys).sorted:
+      if v == n.target.name or v notin bound: continue
+      let open = before[v].filterIt(it notin w.dev.perEnds)
+      if open.len > 0:
+        w.report(n.span.line, "a second " & w.dev.handle & " opened while `" & v &
+          "` can still be " & open.sorted.join(", ") & ": " & w.dev.name & "'s " &
+          w.dev.handle & " is exclusive (one open at a time)")
+        break
 
-proc onReturn(w: var Walk, val: Expr, env: Env): Env =
-  ## A returned session is the caller's now.
-  result = env
-  let gone = sessionNamed(val, env)
-  if gone != "": result.vals.del gone
+proc handleSum(md: SysModel, name: string): Type =
+  ## The handle type's sum body, or nil.
+  for id, (path, m) in md.modOf:
+    for d in m.allDecls:
+      if d != nil and d.kind == dkType and d.name == name and d.typeBody != nil and
+         d.typeBody.kind == tkSum: return d.typeBody
 
-proc callFlow(w: var Walk, e: Expr, env: Env): Env =
-  let op = w.deviceOp(e)
-  if op != nil: return w.opCall(e, op, env)
-  result = env
-  if e.kind == exkVar:
-    if e.name in result.vals: result.vals.del e.name   # any other read hands it on
-    return
-  for ch in e.children: result = w.flow(ch, result)
+proc protocolNames(dev: DeviceDef): seq[string] =
+  ## Every state the protocol per handle names.
+  for tr in dev.perProtocol:
+    for s in [tr.frm, tr.to]:
+      if s notin result: result.add s
+  for s in dev.perEnds & @[dev.perStart]:
+    if s != "" and s notin result: result.add s
 
-proc fieldFlow(w: var Walk, e: Expr, env: Env): Env =
-  ## `s.ok` and `s.value` only read the session: no hand-on.
-  if sessionNamed(e, env) != "" or (e.fieldName == "ok" and e.receiver != nil and
-     e.receiver.kind == exkVar and e.receiver.name in env.vals):
-    return env
-  w.flow(e.receiver, env)
+proc checkHandleType(md: var SysModel, dev: DeviceDef): bool =
+  ## The handle type is a sum type with transitions whose variants are the
+  ## protocol's states.
+  let t = md.handleSum(dev.handle)
+  let site = Site(file: md.deviceFile.getOrDefault(dev.name), line: dev.line)
+  if t == nil or t.transitions.len == 0:
+    md.atCode(dcSyUnknownName, site, dev.name & "'s handle " & dev.handle &
+      " must be a sum type with `transitions:`: a session's state is its variant " &
+      "(`| Closed({...})`, `| Open({...})`), moved by reassignment and narrowed by `match`")
+    return false
+  let variants = t.variants.mapIt(it.name)
+  let missing = dev.protocolNames.filterIt(it notin variants).sorted
+  for s in missing:
+    md.atCode(dcSyUnknownName, site, dev.name & "'s protocol per " & dev.handle &
+      " names " & s & ", which is no variant of " & dev.handle & " (it has " &
+      variants.sorted.join(", ") & ")")
+  missing.len == 0
 
-proc step(w: var Walk, e: Expr, env: Env, handled: var bool): Env =
-  handled = true
-  case e.kind
-  of exkEnter: result = w.enterFlow(e, env)
-  of exkAssign: result = w.assignFlow(e, env)
-  of exkField: result = w.fieldFlow(e, env)
-  of exkCall, exkVar: result = w.callFlow(e, env)
-  else:
-    handled = false
-    result = env
-
-proc checkBody(w: var Walk, d: Decl) =
-  var env = Env()
-  for p in d.fnParams:
-    if w.isHandleType(p.typ):
-      env.vals[p.name] = Sess(s: w.allStates, line: 0)
-  discard w.walkBody(d.fnBody, env, d.span.line)
+proc checkFn(w: var Walk, d: Decl) =
+  let bound = w.boundSessions(d.fnBody)
+  for n in d.fnBody.nodes:
+    let op = w.deviceOp(n)
+    if op != nil and n.kind == exkCall: w.checkCall(n, op)
+  w.checkExits(d.fnBody, bound)
+  if w.dev.exclusive: w.checkExclusive(d.fnBody, bound)
 
 proc checkSessions*(res: Resolution, md: var SysModel) =
   ## Every fn, against every device that declares a protocol per handle.
   for name, dev in md.devices:
     if dev.handle == "" or dev.perProtocol.len == 0: continue
+    if not md.checkHandleType(dev): continue
     var w = Walk(res: res, md: addr md, dev: dev)
-    for t in dev.perProtocol:
-      w.allStates.incl t.frm
-      w.allStates.incl t.to
     for id, d in md.declOf:
       if d.kind != dkFn or d.fnBody == nil or id notin md.modOf: continue
       if md.owner.getOrDefault(id) != "" and md.devOf(md.owner[id]).name == name:
         continue                         # the device's own code implements it
-      let (path, m) = md.modOf[id]
-      w.file = path
-      w.m = m
+      (w.file, w.m) = md.modOf[id]
       w.fnName = writtenName(d)
-      w.checkBody(d)
+      w.checkFn(d)

@@ -2766,7 +2766,10 @@ The layer also checks:
   own events reach can be there at any time and needs that test (TK-SY15). `end:` names
   states where a part may be left.
 - **Sessions.** `handle T [exclusive]` with `protocol per T:` checks each value of T on its
-  own.
+  own. T is a sum type with `transitions:` whose variants are the protocol's states (owner,
+  2026-11-30): a value's state is its variant, moved by reassignment and narrowed by `match`
+  (§4.4b), and the check reads the variants the type checker tracked at each operation and
+  exit. `enter` and `is` name parts only (TK-SY26).
 - **Buffer ownership.** `owns:`, an edge `a -> b: lends B` and a device's
   `borrows B until Event` declare who holds a buffer. `lend B to X` and `take B from X` pass
   it, followed program-wide (TK-SY16, TK-SY22); within one part, `B.lend` gives an affine

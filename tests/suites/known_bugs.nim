@@ -48,18 +48,23 @@ system S:
   board -> app: run
   app -> broker: connect, publish, close
 
-type Session = {id: int}
+type Session:
+  | Closed({id: int})
+  | Open({id: int})
+  transitions:
+    Closed -> Open
+    Open -> Closed
 
-fn connect({id: int}) -> !Session [io, fulfils: broker]:
-  return {id: id} Session
+fn connect({id: int}) -> Session [fulfils: broker]:
+  return {id: id} Session.Open
 
 fn publish({s: Session, v: int}) [fulfils: broker]:
   return
 
-fn close({s: Session}) [fulfils: broker]:
-  return
+fn close({s: Session}) -> Session [fulfils: broker]:
+  return {id: 0} Session.Closed
 
-fn main() -> int [io, fulfils: board]:
+fn main() -> int [fulfils: board]:
   return run
 """
 
@@ -8962,17 +8967,14 @@ fn main() -> int [fulfils: board]:
   t.quietly: t.checkSilent "A195: a part's move in `defer:` happens at exit", "TK-SY15"
   t.bugFixed "A195: a part's move in `defer:` happens at exit"
 
-  # A196: the same for one value of a handle type.
+  # A196: the same for one value of a handle type. (Since 2026-11-30 a
+  # session is a sum value moved by reassignment; `defer:` runs it at exit.)
   t.src Broker & """
-fn run() -> int [io, fulfils: app]:
-  let a = {id: 1} connect
-  if not a.ok:
-    return 1
-  enter a: Open
+fn run() -> int [fulfils: app]:
+  var a = {id: 1} connect
   defer:
-    {s: a.value} close
-    enter a: Closed
-  {s: a.value, v: 5} publish
+    a = {s: a} close
+  {s: a, v: 5} publish
   return 0
 """
   t.quietly: t.checkSilent "A196: a session closed in `defer:` is open until exit", "TK-SY15"
@@ -8988,22 +8990,21 @@ fn run() -> int [io, fulfils: app]:
   t.quietly: t.checkSilent "A197: a buffer lent back in `defer:` is the CPU's until exit", "TK-SY16"
   t.bugFixed "A197: a buffer lent back in `defer:` is the CPU's until exit"
 
-  # A198: a session put in a collection is no longer followed, so one taken
-  # out is used in any state: here it was never opened.
+  # A198: a session put in a collection was no longer followed, so one taken
+  # out was used in any state: here it is closed.
   t.src "import seq\n\n" & Broker & """
-fn run() -> int [io, fulfils: app]:
+fn run() -> int [fulfils: app]:
   var xs: Seq[Session] = []
-  let a = {id: 1} connect
-  if not a.ok:
-    return 1
-  xs = {items: xs, value: a.value} push
+  var a = {id: 1} connect
+  a = {s: a} close
+  xs = {items: xs, value: a} push
   for x in xs:
     {s: x, v: 1} publish
   return 0
 """
   t.quietly: t.checkSays "A198: an item taken out of a collection is checked against its protocol",
     "TK-SY15.*publish"
-  t.bugOpen "A198: an item taken out of a collection is checked against its protocol"
+  t.bugFixed "A198: an item taken out of a collection is checked against its protocol"
 
   # A199: a resource handle finished on one branch only (TK-RS12 looks for a
   # handle whose only use is `.ok`, on no path).

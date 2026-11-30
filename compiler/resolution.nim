@@ -132,6 +132,16 @@ type
       ## A field read or written THROUGH a slab reference (`r.data`), keyed by
       ## the field access, holding the slab. lowering_slab routes each one
       ## through the checked cell.
+    variantsAt*: Table[NodeId, seq[string]]
+      ## spec 4.4b: the variants a tracked var can hold at each READ of it,
+      ## as the checker's flow knew them. The session check (system layer)
+      ## reads a handle's state here at each device operation.
+    bindVariants*: Table[NodeId, Table[string, seq[string]]]
+      ## ...and just before each binding of a tracked var (keyed by the
+      ## binding): what every other tracked var can hold there.
+    exitVariants*: Table[NodeId, seq[(int, Table[string, seq[string]])]]
+      ## ...and at each exit of a body (keyed by the body), its `defer:`
+      ## blocks run: the line, and every tracked var's set.
     optWraps*: Table[NodeId, Type]
       ## A plain `T` the checker accepted into a `T?` place it has no other
       ## way to reach — a payload field, a construction field, a positional
@@ -509,6 +519,9 @@ proc newResolution*(): Resolution =
              argFields: initTable[NodeId, seq[string]](),
              callParams: initTable[NodeId, seq[string]](),
              optWraps: initTable[NodeId, Type](),
+             variantsAt: initTable[NodeId, seq[string]](),
+             bindVariants: initTable[NodeId, Table[string, seq[string]]](),
+             exitVariants: initTable[NodeId, seq[(int, Table[string, seq[string]])]](),
              satStores: initTable[NodeId, string](),
              slabDerefs: initTable[NodeId, Decl](),
              callTypeArgs: initTable[NodeId, seq[Type]](),

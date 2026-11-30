@@ -22,7 +22,7 @@ open bugs and the measured async/concurrency gaps.
 
 ---
 
-## A. Open bugs (5)
+## A. Open bugs (4)
 
 A bug here has a regression test written as the CORRECT behaviour, marked
 `bug_open`. Fixing one means flipping the marker to `bug_fixed`, which locks
@@ -39,7 +39,9 @@ pinned in `known_bugs` as the correct behaviour ("A195: …" to "A202: …").
   before it was lit (TK-SY15), a session closed there as closed at once, a
   buffer lent back there as lent while the handler still fills it (TK-SY16).
   Only the lease walk runs `defer:` at exits.
-- **A198 — a session in a collection is not followed.** One taken out of a
+- **A198 — a session in a collection was not followed.** **Fixed:** a session
+  is a sum value; an item taken out of a collection starts at every variant
+  and is `match`ed first. One taken out of a
   `Seq` is used in any state; the pinned case publishes on a session that was
   never opened.
 - **A199/A200 — TK-RS12 was not path-sensitive.** **Fixed:** resource handles
