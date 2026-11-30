@@ -1176,14 +1176,14 @@ proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
     # Hardware is strict whatever the system says: a register, a pin or an
     # interrupt line that two parts both drive, or that the wiring does not
     # match, is a fault on the board, not a drift in a picture.
-    let hw = f.code in HardwareRules
+    let hw = f.code in AlwaysErrors
     let severity = if md.sys.strict or hw: "Error" else: "Warning"
     stderr.writeLine(f.file & ":" & $f.line & ":1: " & withSeverity(f.code, severity, f.msg))
     if hw: inc hardware
     elif md.sys.strict: inc errors
   if hardware > 0:
-    die("tuck: " & $hardware & " hardware disagreement(s) with system " & md.sys.name &
-        " (registers, pins and interrupt lines are always checked strictly)")
+    die("tuck: " & $hardware & " disagreement(s) with system " & md.sys.name &
+        " that are always errors (registers, pins, interrupt lines, bare edges)")
   if errors > 0:
     die("tuck: " & $errors & " disagreement(s) with system " & md.sys.name & " [strict]")
 
@@ -1714,9 +1714,12 @@ when isMainModule:
     if not hasSystem(mods): die("tuck system: " & path & " declares no `system`")
     let md = systemModel(prog)
     if systemManifestVerb(md, mods, opts): quit(0)
+    if "--suggest" in opts:
+      stdout.write suggestEdges(md)
+      quit(0)
     if "--mermaid" in opts: stdout.write mermaid(md)
     else: stdout.write render(md)
-    let failing = md.found.anyIt(it.code in HardwareRules or
+    let failing = md.found.anyIt(it.code in AlwaysErrors or
                                  (md.sys.strict and it.side != "budget"))
     quit(if failing: 1 else: 0)
   of "audit":

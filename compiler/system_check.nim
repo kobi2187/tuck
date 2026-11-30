@@ -63,6 +63,7 @@ type
     facts*: seq[Fact]
     found*: seq[SysFinding]
     pinUses*: HashSet[string]         ## `imu drives PA4`: what the code does, for the manifest
+    inferred*: Table[string, seq[string]]  ## "garden -> rtc" -> what the code carries along it
 
 proc key*(d: Decl): int = int(uint32(d.id))
 
@@ -70,6 +71,10 @@ const HardwareRules* = {dcSyForeignRegister, dcSyUnclaimedRegister, dcSyBindMism
                         dcSyUnboundLine, dcSyPin}
   ## Always errors, `[strict]` or not (owner, 2026-11-29: "hw should be
   ## strict"): registers, pins and interrupt lines are the board itself.
+
+const AlwaysErrors* = HardwareRules + {dcSyBareEdge}
+  ## Errors whatever `[strict]` says: the hardware, and an edge that names
+  ## nothing (owner, 2026-11-30: no bare edges).
 
 proc siteOf*(path: string, sp: Span): Site = Site(file: path, line: sp.line)
 
@@ -285,6 +290,32 @@ proc claimant*(sys: SystemDef, reg: string): string =
         best = p.len
         result = inst.name
 
+proc inferEdges(md: var SysModel) =
+  ## What the code carries between two parts, from its calls and from the
+  ## events it raises to another part's handlers: the edge list the compiler
+  ## suggests (it never writes the declaration itself).
+  var acc: Table[string, HashSet[string]]
+  for f in md.facts:
+    case f.kind
+    of fkCall:
+      if f.item notin md.setupOps.getOrDefault(f.to):   # boot's setup calls need no edge
+        acc.mgetOrPut(f.frm & " -> " & f.to, initHashSet[string]()).incl f.item
+    of fkRaise:
+      for h in md.handlersOf.getOrDefault(f.item):
+        let to = md.owner.getOrDefault(h)
+        if to != "" and to != f.frm:
+          acc.mgetOrPut(f.frm & " -> " & to, initHashSet[string]()).incl f.item
+    of fkHw: discard
+  for k, v in acc:
+    var items = toSeq(v)
+    items.sort
+    md.inferred[k] = items
+
+proc needs(md: SysModel, frm, to: string): string =
+  let k = frm & " -> " & to
+  if k notin md.inferred: return ""
+  "; the code needs `" & k & ": " & md.inferred[k].join(", ") & "`"
+
 proc checkCall(md: var SysModel, f: Fact, used: var Backed) =
   # Boot may call any instance's setup operations; the running system may not.
   if f.item in md.setupOps.getOrDefault(f.to):
@@ -296,10 +327,12 @@ proc checkCall(md: var SysModel, f: Fact, used: var Backed) =
   let (edge, item) = md.sys.edgeDeclared(f.frm, f.to, f.item)
   if not edge:
     md.atCode(dcSyUndeclaredCall, f.site, f.frm & " calls " & f.to & "." & f.item &
-              ", but the system declares no edge " & f.frm & " -> " & f.to)
+              ", but the system declares no edge " & f.frm & " -> " & f.to &
+              md.needs(f.frm, f.to))
   elif not item:
     md.atCode(dcSyUnlistedOp, f.site, f.frm & " calls " & f.to & "." & f.item &
-              ", which the edge " & f.frm & " -> " & f.to & " does not list")
+              ", which the edge " & f.frm & " -> " & f.to & " does not list" &
+              md.needs(f.frm, f.to))
   let dev = md.devOf(f.to)
   if f.item notin dev.serves:
     md.atCode(dcSyNotServed, f.site, f.to & " (" & dev.name & ") does not serve '" &
@@ -318,7 +351,7 @@ proc checkRaise(md: var SysModel, f: Fact, used: var Backed) =
     if not (edge and item):
       md.atCode(dcSyEventEdge, f.site, f.frm & " raises " & f.item & ", handled in " &
                 to & " (" & $md.declSite[h] & "), but no edge " & f.frm & " -> " &
-                to & ": " & f.item)
+                to & ": " & f.item & md.needs(f.frm, to))
     used.incl (f.frm, to, f.item)
 
 proc checkHw(md: var SysModel, f: Fact) =
@@ -345,6 +378,34 @@ proc checkFacts(md: var SysModel, used: var Backed) =
     of fkCall: md.checkCall(f, used)
     of fkRaise: md.checkRaise(f, used)
     of fkHw: md.checkHw(f)
+
+proc checkBareEdges(md: var SysModel) =
+  ## Every edge names what it carries (owner, 2026-11-30): no bare edges.
+  for e in md.sys.edges:
+    if e.items.len > 0: continue
+    let k = e.frm & " -> " & e.to
+    md.atDecl(dcSyBareEdge, e.line, "the edge " & k & " names nothing it carries" &
+      (if k in md.inferred: "; the code needs `" & k & ": " & md.inferred[k].join(", ") & "`"
+       else: "; the code makes no call or event along it"))
+
+proc checkImplemented(md: var SysModel) =
+  ## Each operation a device serves or sets up has a fn in some instance of it.
+  var have: HashSet[(string, string)]           # (instance, fn name)
+  for id, inst in md.owner:
+    if inst != "" and id in md.declOf and md.declOf[id].kind == dkFn:
+      have.incl (inst, md.declName.getOrDefault(id))
+  var done: HashSet[string]
+  for inst in md.sys.instances:
+    if inst.device in done: continue
+    done.incl inst.device
+    let dev = md.deviceOf(inst.device)
+    let insts = md.sys.instances.filterIt(it.device == inst.device).mapIt(it.name)
+    for op in dev.serves & dev.setup:
+      if not insts.anyIt((it, op) in have):
+        md.found.add SysFinding(code: dcSyUnimplemented, side: "declaration",
+          file: md.deviceFile.getOrDefault(inst.device), line: dev.line,
+          msg: dev.name & " serves '" & op & "', but no fn of " & insts.join(", ") &
+               " implements it")
 
 proc checkUnbacked(md: var SysModel, used: Backed) =
   ## A declared edge the code does not make is stale; a `[pending]` one is
@@ -490,6 +551,9 @@ proc buildModel*(res: Resolution, mods: seq[ModuleRow]): SysModel =
 proc checkConnections*(md: var SysModel, mods: seq[ModuleRow]) =
   var used: Backed
   md.checkNames
+  md.inferEdges
+  md.checkBareEdges
+  md.checkImplemented
   md.checkFacts(used)
   md.checkUnbacked(used)
   md.checkBinds(mods)
@@ -519,6 +583,31 @@ proc render*(md: SysModel): string =
       result.add "  " & extractFilename(md.sysFile) & ":" & $e.line & ": " & e.frm &
                  " -> " & e.to & (if e.items.len > 0: ": " & e.items.join(", ") else: "") & "\n"
   if code.len == 0 and decl.len == 0: result.add "\nThe code matches the declaration.\n"
+
+proc suggestEdges*(md: SysModel): string =
+  ## `tuck system FILE --suggest`: every edge the code needs, as it would be
+  ## written, against what the system declares. A suggestion only: the
+  ## declaration is a person's edit (no --accept).
+  result = "# edges the code needs (system " & md.sys.name & ")\n"
+  var keys = toSeq(md.inferred.keys)
+  keys.sort
+  for k in keys:
+    let items = md.inferred[k]
+    let parts = k.split(" -> ")
+    var declared: seq[string]
+    var found = false
+    for e in md.sys.edges:
+      if e.frm == parts[0] and e.to == parts[1]:
+        found = true
+        declared.add e.items
+    let line = "  " & k & ": " & items.join(", ")
+    let lacks = items.filterIt(it notin declared)
+    let extra = declared.filterIt(it notin items)
+    var note = if not found: "not declared"
+               elif lacks.len > 0: "declared without " & lacks.join(", ")
+               else: "declared"
+    if extra.len > 0: note.add "; declared but unused: " & extra.join(", ")
+    result.add alignLeft(line, 56) & "  # " & note & "\n"
 
 proc mermaid*(md: SysModel): string =
   ## The declared system, for a picture (`tuck system FILE --mermaid`).

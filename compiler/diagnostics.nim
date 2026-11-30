@@ -260,6 +260,8 @@ type
     dcSyPin = "TK-SY17"                 ## a pin another instance owns, or no instance owns
     dcSyUnknownName = "TK-SY18"         ## a system, instance or device that is not declared
     dcSyPendingBuilt = "TK-SY19"        ## an edge marked [pending] that the code already makes
+    dcSyBareEdge = "TK-SY20"            ## an edge that names nothing it carries
+    dcSyUnimplemented = "TK-SY21"       ## a served or setup operation no fn of the part implements
     dcReReadOnly = "TK-RE01"            ## writing a field declared [read]
     dcReWriteOnly = "TK-RE02"           ## reading a field declared [write]
     dcReBitRange = "TK-RE03"            ## a bit index outside the register's width
@@ -1348,6 +1350,10 @@ proc ruleExplanation(d: DiagCode): string =
     "A GPIO pin belongs to one instance (`pins:`). This access drives or reads a pin another instance owns, or one no instance owns. Fix: claim the pin in the instance that uses it, or ask the owner through an operation."
   of dcSyUnknownName:
     "A `fulfils`, an instance or an edge names a system, instance or device that is not declared. Fix: correct the name, or declare it."
+  of dcSyBareEdge:
+    "An edge names what it carries: `garden -> rtc: acknowledgeAlarm, readClock`. A bare `garden -> rtc` would hide which operations the code uses, and with them the check that each one listed is used and each one used is listed (owner, 2026-11-30). The message gives the list inferred from the code. Fix: write the edge with that list (or the subset you mean to allow, and fix the code)."
+  of dcSyUnimplemented:
+    "A device serves (or sets up) an operation that no fn of any instance of it implements: the contract promises something the code does not have. Fix: implement it (a fn of that name with `fulfils` the device or an instance), or remove it from the device."
   of dcSyPendingBuilt:
     "An edge marked `[pending]` is planned: the code does not make it yet, so no TK-SY08 is reported for it. This one the code now makes, so it is built. Fix: drop `[pending]` from the edge."
   of dcRgNameClash:

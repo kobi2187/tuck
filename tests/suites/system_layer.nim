@@ -516,6 +516,29 @@ proc run*(t: var T) =
   t.src Sessions.replace("  protocol per Session:", "  protocol per Sesion:")
   t.badCheck "a per-value protocol names the device's handle type", "`protocol per X:` names the device's `handle` type"
 
+  # --- no bare edges; the compiler infers what to write (owner, 2026-11-30) --
+  t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor\n")
+  t.says "a bare edge is an error, with the list the code needs", "check",
+         @["System Error [TK-SY20]: the edge work -> sensor names nothing it carries; " &
+           "the code needs `work -> sensor: readSensor`"], wantRc = 1
+  t.src Prog.replace("  work -> sensor: readSensor\n", "")
+  t.says "a missing edge says the line to write", "system",
+         @["[TK-SY01] work calls sensor.readSensor, but the system declares no edge " &
+           "work -> sensor; the code needs `work -> sensor: readSensor`"]
+  t.src Prog.replace("  serves readSensor\n", "  serves readSensor, calibrate\n").replace(
+      "  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n").replace(
+      "    n += readSensor\n", "    n += readSensor\n    calibrate\n").replace(
+      "fn setupSensor() [fulfils: Sensor]:", "fn calibrate() [fulfils: Sensor]:\n  return\n\nfn setupSensor() [fulfils: Sensor]:")
+  t.says "an operation the edge does not list: the whole line to write", "system",
+         @["[TK-SY02] work calls sensor.calibrate, which the edge work -> sensor does not list; " &
+           "the code needs `work -> sensor: calibrate, readSensor`"]
+  t.says "--suggest prints every edge the code needs against the declaration", "system",
+         @["work -> sensor: calibrate, readSensor", "# declared without calibrate",
+           "tick -> work: Ev.Ping", "# declared"], extra = @["--suggest"]
+  t.src Prog.replace("  serves readSensor\n", "  serves readSensor, calibrate\n")
+  t.says "a served operation nothing implements", "system",
+         @["[TK-SY21] Sensor serves 'calibrate', but no fn of sensor implements it"]
+
   # --- pending edges (TK-SY19) and the connection manifest ---------------
   t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n  work -> tick: onTick [pending]\n")
   t.says "a [pending] edge is planned: listed, not reported as stale", "system",
@@ -537,7 +560,7 @@ proc run*(t: var T) =
   # --- hardware is strict whatever the system says (owner, 2026-11-29) ----
   t.src Prog.replace("bind EXTI0 -> onTick [priority: 2]", "bind EXTI0 -> onTick [priority: 1]")
   t.says "a bind that disagrees with its line fails tuck check, [strict] or not", "check",
-         @["System Error [TK-SY09]", "1 hardware disagreement(s) with system S"], wantRc = 1
+         @["System Error [TK-SY09]", "1 disagreement(s) with system S that are always errors"], wantRc = 1
 
   # --- strictness is opt-in (ruled 2026-11-29) -----------------------------
   t.src Prog.replace("    n += readSensor", "    n += 1")
