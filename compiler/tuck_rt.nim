@@ -1307,3 +1307,8 @@ proc tuckPartEnter*(slot, code: int) {.inline.} =
 
 proc tuckPartIs*(slot, code: int): bool {.inline.} =
   int(tuckPartStates[slot]) == code
+
+proc tuckHandover*() {.inline.} =
+  ## `lend B to X` / `take B from X`: a buffer changes hands between the CPU
+  ## and a part's hardware; a barrier, so each side sees the other's writes.
+  when defined(freestanding): tuckBarrierNow()

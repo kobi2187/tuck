@@ -1022,6 +1022,30 @@ proc parseCriticalExpr(p: var Parser, sp: Span): Expr =
                   line = sp.line, col = sp.col)
   Expr(span: sp, kind: exkCritical, criticalBody: p.parseBlock())
 
+proc handoverStmt(p: var Parser, sp: Span): Expr =
+  ## `lend Ping to stream` / `take Ping from stream`: the current part passes
+  ## a buffer it owns, or takes it back (the system layer checks who). nil
+  ## when the words do not line up (then `lend` is an ordinary name).
+  let take = p.current().value == "take"
+  if p.peek().kind != tkIdent or p.peek(2).value != (if take: "from" else: "to") or
+     p.peek(3).kind != tkIdent: return nil
+  discard p.advance()
+  let buf = p.advance().value
+  discard p.advance()
+  let part = p.advance().value
+  Expr(span: sp, kind: exkHandover, hoBuffer: buf, hoPart: part, hoTake: take)
+
+proc enterStmt(p: var Parser, sp: Span): Expr =
+  ## `enter rtc: Armed`: the code moves a device (or a session) to a state
+  ## of its protocol, explicitly (owner, 2026-11-29: every move is written).
+  if p.peek().kind != tkIdent or p.peek(2).kind != tkColon or p.peek(3).kind != tkIdent:
+    return nil
+  discard p.advance()
+  let target = p.advance().value
+  discard p.advance()
+  let state = p.advance().value
+  Expr(span: sp, kind: exkEnter, enterTarget: target, enterState: state)
+
 proc contextualStmt(p: var Parser, sp: Span): Expr =
   ## The statement forms whose opening word the LEXER does not tokenize —
   ## `defer:`, `acquire`, `finish`. The expression-level twin of
@@ -1051,15 +1075,8 @@ proc contextualStmt(p: var Parser, sp: Span): Expr =
   of "acquire":
     if p.peek().kind in {tkIdent, tkLBrace}:
       return p.parseResourceOp(sp, exkAcquire)
-  of "enter":
-    # `enter rtc: Armed`: the code moves a device (or a session) to a state
-    # of its protocol, explicitly (owner, 2026-11-29: every move is written).
-    if p.peek().kind == tkIdent and p.peek(2).kind == tkColon and p.peek(3).kind == tkIdent:
-      discard p.advance()
-      let target = p.advance().value
-      discard p.advance()
-      let state = p.advance().value
-      return Expr(span: sp, kind: exkEnter, enterTarget: target, enterState: state)
+  of "lend", "take": return p.handoverStmt(sp)
+  of "enter": return p.enterStmt(sp)
   else: discard
   nil
 

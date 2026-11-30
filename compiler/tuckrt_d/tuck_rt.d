@@ -2675,3 +2675,6 @@ void tuckPartEnter(long slot, long code) @nogc nothrow {
 bool tuckPartIs(long slot, long code) @nogc nothrow {
     return atomicLoad(*cast(shared ubyte*)&tuckPartStates[cast(size_t)slot]) == code;
 }
+
+/// `lend B to X` / `take B from X`: a buffer changes hands; a full fence.
+void tuckHandover() @nogc nothrow { atomicFence(); }

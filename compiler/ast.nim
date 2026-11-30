@@ -426,6 +426,7 @@ type
                  # (ast_query.markUnimplemented); elsewhere — an actor
                  # body, an errors handler — it stays a no-op.
     exkStateIs   # `inverter is Armed` — a run-time test of a part's protocol state
+    exkHandover  # `lend Ping to stream` / `take Ping from stream` — a buffer's owner passes it
     exkEnter     # `enter rtc: Armed` — the code moves a device to a protocol state
                  # (system layer); checked by system_protocol, emits nothing
     exkImport
@@ -716,6 +717,10 @@ type
       discardVal*: Expr   # nil = bare `discard`, a pure no-op statement
     of exkTripleDot:
       discard             # `...` carries nothing; the node IS the statement
+    of exkHandover:
+      hoBuffer*: string     # the buffer
+      hoPart*: string       # the part it is lent to, or taken back from
+      hoTake*: bool         # `take ... from` (else `lend ... to`)
     of exkEnter, exkStateIs:
       enterTarget*: string  # the instance (`rtc`) or a session variable (`s`)
       enterState*: string   # the protocol state it enters, or is tested for

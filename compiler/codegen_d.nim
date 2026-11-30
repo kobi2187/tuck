@@ -1713,6 +1713,7 @@ proc genDExpr*(ctx: var DCodegenCtx, e: Expr): string =
   of exkEnter:          # a protocol state move: the run-time shadow follows it
     if e.partSlot == 0: ""
     else: "rt.tuckPartEnter(" & $(e.partSlot - 1) & ", " & $e.stateCode & ")"
+  of exkHandover: "rt.tuckHandover()"   # a barrier: the other side sees every write
   of exkStateIs: "rt.tuckPartIs(" & $max(e.partSlot - 1, 0) & ", " & $e.stateCode & ")"
   of exkImport: ""   # imports are assembled by dImports from realModules
   of exkIfaceCall: ctx.genDIfaceCall(e)

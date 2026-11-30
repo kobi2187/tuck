@@ -15,7 +15,7 @@ them passes `tuck check` today, which is the finding.
 
 ## Findings (2026-11-30)
 
-### 1. A lease is only tracked inside one fn (`pingpong_lease_bug.tuck`)
+### 1. A lease is only tracked inside one fn (`pingpong_lease_bug.tuck`) (FIXED)
 
 A DMA buffer in double-buffer mode stays lent across interrupts, so its lease
 has to live in an actor field. From there the lease checker no longer knows
@@ -33,7 +33,7 @@ machinery: a handler of the transfer-complete event starts with that half
 back on the CPU side, the other one still lent. Then the lease need not be
 carried in a field at all: the event returns it.
 
-### 2. Plain `.address` bypasses leases (`pingpong.tuck`)
+### 2. Plain `.address` bypasses leases (`pingpong.tuck`) (FIXED)
 
 The natural first version hands the buffers to DMA with `.address` and
 passes every check, while the CPU writes them during the transfer. A buffer
@@ -41,6 +41,31 @@ that a DMA register has taken the `.address` of is, in fact, lent.
 
 **Opportunity:** `.address` into a DMA register counts as a lend (or is
 refused outside boot), so the unsafe version is not the easy one.
+
+**Fixed (findings 1 and 2), owner ruling 2026-11-30: ownership is passed
+explicitly, in the syntax.** `pingpong_owned.tuck` is the result:
+
+```text
+system Player:
+  synth: Synth
+    owns: Ping, Pong                      # at rest, the synth's
+  synth -> stream: lends Ping, Pong       # who may lend what to whom
+device DmaStream:
+  borrows Ping until AudioEvents.PingDone # and when it comes back
+
+on AudioEvents.PingDone():                # in the synth's code
+  take Ping from stream
+  ... refill ...
+  lend Ping to stream
+```
+
+The subject is the current part (whose code it is), proved to be the owner
+(boot acts for any owner). Ownership is followed across the whole program:
+touching a buffer while it is lent, taking it outside the handler of the
+event that returns it, a handler that does not lend it back, an address of a
+buffer not lent, and a lend no edge declares are each reported (TK-SY16,
+TK-SY22). Leases (`B.lend`) stay for a part handing its own buffer to its
+own hardware within one fn (the drone's DShot).
 
 ### 3. No exclusivity between sessions (`spibus_bug.tuck`) (FIXED)
 

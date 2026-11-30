@@ -11,6 +11,7 @@ import std/[os, strutils, algorithm]
 import ../harness
 
 const Dev = currentSourcePath().parentDir / ".." / "metal" / "devices"
+const Owned = staticRead(currentSourcePath().parentDir / ".." / "metal" / "devices" / "stress" / "pingpong_owned.tuck")
 
 proc says(t: var T, name: string, cmd: string, wanted: seq[string], wantRc = 0,
           file = "", dir = "", extra: seq[string] = @[], absent: seq[string] = @[]) =
@@ -626,6 +627,37 @@ proc run*(t: var T) =
            "`if pinger is Idle:`"]
   t.src async.replace("  reset\n  return 0", "  if pinger is Idle:\n    reset\n  return 0")
   t.says "...and a run-time test of the state answers it", "system", @["The code matches the declaration."]
+
+  # --- buffers change hands explicitly: lend B to X / take B from X ------
+  t.src Owned
+  t.says "a DMA ping-pong passing its buffers explicitly matches", "system",
+         @["The code matches the declaration."]
+  t.okCheck "...and checks"
+  let forgot = Owned.replace("    take Ping from stream\n", "")
+  t.src forgot
+  t.says "the owner touching a buffer it lent, without taking it back", "system",
+         @["[TK-SY16] synth touches Ping while it is lent to stream: `take Ping from stream` first"]
+  t.src Owned.replace("    phase = {phase: phase} fillPing\n    lend Ping to stream\n", "    phase = {phase: phase} fillPing\n")
+  t.says "a handler that takes a buffer back must lend it again", "system",
+         @["[TK-SY16] the AudioEvents.PingDone handler can end with Ping still synth's: lend it back to stream"]
+  t.src Owned.replace("    take Pong from stream\n", "    take Ping from stream\n    take Pong from stream\n")
+  t.says "a buffer is taken back only in the handler of the event that returns it", "system",
+         @["[TK-SY16] take Ping from stream here, but stream holds it until AudioEvents.PingDone: take it in that event's handler"]
+  t.src Owned.replace("  synth -> stream: lends Ping, Pong\n", "  synth -> stream: lends Pong\n")
+  t.says "a lend the system does not declare says the edge to write", "system",
+         @["[TK-SY22] lend Ping to stream, but the system declares no such lend; the code needs `synth -> stream: lends Ping`"]
+  t.src Owned.replace("  lend Ping to stream             # boot", "  DMA1_S4M0AR.M0A = Ping.address\n  lend Ping to stream             # boot")
+  t.says "an address is only of a lent buffer", "system",
+         @["[TK-SY16] Ping.address in board's code while Ping is synth's: an address is for the part it is lent to"]
+  t.src Owned.replace("  borrows Pong until AudioEvents.PongDone\n", "")
+  t.says "a buffer is lent only to a part whose device borrows it", "system",
+         @["[TK-SY22] lend Pong to stream, but stream's device does not borrow it"]
+  t.src Owned.replace("  board: Board\n    phase: boot", "  board: Board\n    owns: Ping\n    phase: boot")
+  t.says "a buffer has one owner", "system", @["[TK-SY22] Ping is owned by both synth and board"]
+  t.src Owned.replace("    take Ping from stream\n    phase", "    take Ping from stream\n    lend Ping to stream\n    phase").replace(
+      "    phase = {phase: phase} fillPing\n    lend Ping to stream\n", "    phase = {phase: phase} fillPing\n")
+  t.says "the subject is the current part: the borrower's code may not be touched by the owner", "system",
+         @["[TK-SY16] synth touches Ping while it is lent to stream"]
 
   # --- pending edges (TK-SY19) and the connection manifest ---------------
   t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n  work -> tick: onTick [pending]\n")

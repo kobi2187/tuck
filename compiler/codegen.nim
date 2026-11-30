@@ -1234,6 +1234,7 @@ proc genExpr*(ctx: var CodegenCtx, e: Expr): string =
   of exkEnter:                  # a protocol state move: the run-time shadow follows it
     if e.partSlot == 0: "discard"
     else: "tuckPartEnter(" & $(e.partSlot - 1) & ", " & $e.stateCode & ")"
+  of exkHandover: "tuckHandover()"   # a barrier: the other side sees every write
   of exkStateIs: "tuckPartIs(" & $max(e.partSlot - 1, 0) & ", " & $e.stateCode & ")"
   of exkChain:
     raiseAssert "codegen: a `..` chain reached the emitter; lowering_chains " &

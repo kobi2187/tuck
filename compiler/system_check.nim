@@ -287,7 +287,7 @@ proc edgeDeclared(sys: SystemDef, frm, to, item: string): (bool, bool) =
   ## (an edge frm -> to exists, and it lists item)
   for e in sys.edges:
     if e.frm == frm and e.to == to:
-      if item in e.items or e.items.len == 0: return (true, true)
+      if item in e.items or (e.items.len == 0 and e.lends.len == 0): return (true, true)
       result[0] = true
 
 proc claimant*(sys: SystemDef, reg: string): string =
@@ -390,7 +390,7 @@ proc checkFacts(md: var SysModel, used: var Backed) =
 proc checkBareEdges(md: var SysModel) =
   ## Every edge names what it carries (owner, 2026-11-30): no bare edges.
   for e in md.sys.edges:
-    if e.items.len > 0: continue
+    if e.items.len > 0 or e.lends.len > 0: continue
     let k = e.frm & " -> " & e.to
     md.atDecl(dcSyBareEdge, e.line, "the edge " & k & " names nothing it carries" &
       (if k in md.inferred: "; the code needs `" & k & ": " & md.inferred[k].join(", ") & "`"
@@ -419,6 +419,7 @@ proc checkUnbacked(md: var SysModel, used: Backed) =
   ## A declared edge the code does not make is stale; a `[pending]` one is
   ## planned, until the code makes it, when it is built and says so.
   for e in md.sys.edges:
+    if e.lends.len > 0: continue                # the ownership check's (system_owner)
     for it in (if e.items.len == 0: @[""] else: e.items):
       let what = e.frm & " -> " & e.to & (if it == "": "" else: ": " & it)
       let made = (e.frm, e.to, it) in used
@@ -688,6 +689,7 @@ proc mermaid*(md: SysModel): string =
          $inst.bindPriority else: "") & "\"]\n"
   for e in md.sys.edges:
     let arrow = if e.pending: " -.->|pending: " else: " -->|"
-    result.add "  " & e.frm & arrow & e.items.join(", ") & "| " & e.to & "\n"
+    let what = if e.lends.len > 0: "lends " & e.lends.join(", ") else: e.items.join(", ")
+    result.add "  " & e.frm & arrow & what & "| " & e.to & "\n"
   for n in md.sys.nevers:
     result.add "  " & n.frm & " -. never .-x " & n.to & "\n"

@@ -2737,3 +2737,8 @@ tuckPartEnter :: proc "contextless" (slot: int, code: int) {
 tuckPartIs :: proc "contextless" (slot: int, code: int) -> bool {
 	return int(intrinsics.volatile_load(&tuckPartStates[slot])) == code
 }
+
+// `lend B to X` / `take B from X`: a buffer changes hands; a full fence.
+tuckHandover :: proc "contextless" () {
+	intrinsics.atomic_thread_fence(.Seq_Cst)
+}

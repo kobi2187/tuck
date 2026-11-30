@@ -85,12 +85,16 @@ proc deviceLine(dev: var DeviceDef, t: string, ln: int) =
   elif t.startsWith("setup "): dev.setup.add splitList(t.after("setup "))
   elif t.startsWith("+"): dev.addIncludes(t)
   elif t.startsWith("bounds:"): dev.bounds.add parseBounds(t.after("bounds:"), ln)
+  elif t.startsWith("borrows "):
+    let w = t.after("borrows ").split(" until ")
+    dev.borrows.add SysBorrow(buffer: w[0].strip, line: ln,
+                              until: (if w.len > 1: w[1].strip else: ""))
   elif t.startsWith("handle "):
     let h = t.after("handle ").strip
     dev.exclusive = "[exclusive]" in h
     dev.handle = h.split('[')[0].strip
   elif t.startsWith("needs ") or t.startsWith("facts"): discard   # documentation
-  else: bad(ln, "a device line is raises, serves, setup, handle, + Part, bounds:, protocol:, needs or facts: " & t)
+  else: bad(ln, "a device line is raises, serves, setup, borrows, handle, + Part, bounds:, protocol:, needs or facts: " & t)
 
 proc parseDeviceBlock*(lines: seq[string], first: int): DeviceDef =
   ## `lines[0]` is the `device NAME[: + A + B]:` line, at source line `first`.
@@ -120,6 +124,7 @@ proc instanceLine(inst: var SysInstance, t: string, ln: int) =
   if t.startsWith("hw:"): inst.hw.add splitList(t.after("hw:"))
   elif t.startsWith("pins:"): inst.pins.add parsePins(t.after("pins:"), ln)
   elif t.startsWith("phase:"): inst.phase = t.after("phase:").strip
+  elif t.startsWith("owns:"): inst.owns.add splitList(t.after("owns:"))
   elif t.startsWith("line:"):
     let rest = t.after("line:").strip
     let b = rest.find('[')
@@ -127,7 +132,7 @@ proc instanceLine(inst: var SysInstance, t: string, ln: int) =
     let attrs = if b >= 0: rest[b .. ^1] else: ""
     inst.bindPriority = attrInt(attrs, "priority")
     inst.bindQueue = attrInt(attrs, "queue")
-  else: bad(ln, "an instance line is hw:, pins:, line: or phase: " & t)
+  else: bad(ln, "an instance line is hw:, pins:, owns:, line: or phase: " & t)
 
 proc neverLine(t: string, ln: int): SysEdge =
   ## `never a -> b`: no direct edge. `never a ~> b`: not reachable at all.
@@ -155,8 +160,11 @@ proc edgeLine(text: string, ln: int): SysEdge =
   let colon = t.find(':')
   let ends = (if colon >= 0: t[0 ..< colon] else: t).split("->")
   if ends.len != 2: bad(ln, "an edge is `a -> b: operation, Registry.Event`")
-  SysEdge(frm: ends[0].strip, to: ends[1].strip, line: ln, pending: pending,
-          items: (if colon >= 0: splitList(t[colon + 1 .. ^1]) else: @[]))
+  let items = if colon >= 0: splitList(t[colon + 1 .. ^1]) else: @[]
+  if items.len > 0 and items[0].startsWith("lends "):   # `a -> b: lends Ping, Pong`
+    return SysEdge(frm: ends[0].strip, to: ends[1].strip, line: ln, pending: pending,
+                   lends: @[items[0].after("lends ").strip] & items[1 .. ^1])
+  SysEdge(frm: ends[0].strip, to: ends[1].strip, line: ln, pending: pending, items: items)
 
 proc systemLine(r: var SystemDef, t: string, ln: int): bool =
   ## One line of the system body. True when it opened an instance.

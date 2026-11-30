@@ -35,6 +35,10 @@ proc opStr*(op: UnaryOp): string =
   of uoNot: "not "
   of uoComposition: "+ "
 
+proc handoverString(e: Expr): string =
+  ## `lend B to X` / `take B from X`.
+  (if e.hoTake: "take " & e.hoBuffer & " from " else: "lend " & e.hoBuffer & " to ") & e.hoPart
+
 proc toString*(e: Expr): string
 
 proc optToString(e: Expr, prefix = ""): string =
@@ -144,6 +148,7 @@ proc toString*(e: Expr): string =
   of exkTripleDot: return "..."
   of exkEnter: return "enter " & e.enterTarget & ": " & e.enterState
   of exkStateIs: return e.enterTarget & " is " & e.enterState
+  of exkHandover: return handoverString(e)
   of exkImport:
     return "import"
   of exkSend:

@@ -445,6 +445,12 @@ Ruled later on 2026-11-29:
   unlisted operation (TK-SY02) each say the line the code needs, and
   `tuck system FILE --suggest` prints every edge the code needs against the
   declaration. It never writes the declaration (no `--accept`).
+- **Ownership is passed explicitly (2026-11-30).** A buffer is owned by a
+  part (`owns:`), lent along a declared edge (`synth -> stream: lends
+  Ping`) to a part whose device `borrows Ping until AudioEvents.PingDone`,
+  and the code says each handover: `lend Ping to stream`, `take Ping from
+  stream`. The subject is implicit, the part whose code it is, and the
+  check proves it is the owner.
 - **No `[allow]`.** A disagreement kept on purpose is declared instead: an
   edge, a `shared:` register, a `pending` edge. Hardware rules are strict
   anyway, so there is nothing left for an exception marker to cover.
@@ -498,6 +504,7 @@ Every check below runs in `tuck check` and is pinned in
 | explicit moves: `enter rtc: Armed`, allowed where a call on every path made the move possible (its own node, `exkEnter`; emits nothing) | `compiler/parser_expr.nim`, `compiler/system_protocol.nim` | TK-SY15, TK-SY18 |
 | many connections: `handle Session` and `protocol per Session:` (with `end:` states) in a device; each value of the handle type has its own state, opened by an operation returning it, moved by `enter s: Open`, required to be in an `end:` state at every exit; a rename (`let t = s.value`) follows it, any other use hands it on | `compiler/system_session.nim` | TK-SY15, TK-SY18 |
 | no bare edges (TK-SY20, always an error); every missing or incomplete edge names the line the code needs; `tuck system FILE --suggest`; a served operation no fn implements (TK-SY21) | `compiler/system_check.nim` | TK-SY01, 02, 05, 20, 21 |
+| buffer ownership between parts: `owns:`, `-> X: lends B`, `borrows B until Event`, `lend B to X` / `take B from X` (a barrier at each), followed program-wide; an address only of a lent buffer | `compiler/system_owner.nim` | TK-SY16, TK-SY22 |
 | a run-time shadow of each part's protocol state: `enter` stores it, `x is S` tests it (a byte per part, `start` is 0); a state the part's own events lead to can be there at any time, so a call it does not allow needs `if x is S:` first; `end:` states in a device protocol; `handle T [exclusive]`; chains sum what they run | `compiler/system_protocol.nim`, `compiler/system_session.nim`, `compiler/system_check.nim`, the three runtimes | TK-SY15, TK-SY18 |
 | hardware rules (registers, lines, pins) always errors | `compiler/system_check.nim` (`HardwareRules`), `tuck.nim` | TK-SY06, 07, 09, 10, 17 |
 | `a -> b: op [pending]`: planned, not stale; reported once the code makes it | `compiler/system_check.nim` | TK-SY19 |

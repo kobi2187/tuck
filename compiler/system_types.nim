@@ -24,6 +24,12 @@ type
     num*: int             ## 4
     line*: int
 
+  SysBorrow* = object
+    ## `borrows Ping until AudioEvents.PingDone`: the part holds a buffer lent
+    ## to it until that event gives it back ("" : until the lender takes it).
+    buffer*, until*: string
+    line*: int
+
   DeviceDef* = object
     name*: string
     raises*, serves*, setup*, includes*: seq[string]
@@ -36,12 +42,14 @@ type
     perStart*: string             ## `protocol per Session:`'s start
     perEnds*: seq[string]         ## its `end:` states: where a session may be dropped
     perProtocol*: seq[SysTransition]
+    borrows*: seq[SysBorrow]
     line*: int
 
   SysInstance* = object
     name*, device*, phase*: string
     hw*: seq[string]              ## register-name prefixes it claims (`TIM2_`)
     pins*: seq[SysPin]
+    owns*: seq[string]            ## `owns: Ping, Pong`: buffers this part holds at rest
     bindLines*: seq[string]
     bindPriority*, bindQueue*: int
     line*: int
@@ -50,6 +58,7 @@ type
     frm*, to*: string
     items*: seq[string]           ## for a `never`, "reach" marks `~>`
     pending*: bool                ## `a -> b: op [pending]`: planned, not built yet
+    lends*: seq[string]           ## `a -> b: lends Ping, Pong`: buffers a may lend b
     line*: int
 
   SysChain* = object

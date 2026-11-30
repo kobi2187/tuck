@@ -66,6 +66,7 @@ type
     depth: int
     modByPath: Table[string, Module]
     exits: St                ## the states at every `return` of the root body
+    calleeExits: seq[St]     ## the returns of each helper being followed
 
 proc dead(x: St): bool = x.s.len == 0
 
@@ -137,8 +138,10 @@ proc followHelper(f: var Flow, callee: Decl, x: St): St =
   let saved = currentFile
   currentFile = f.md.modOf[key(callee)][0]
   result = x
+  f.calleeExits.add St()
   for body in callee.ownExprs:
     if body != nil: result = f.flow(body, result)
+  result = result.join(f.calleeExits.pop)      # a helper's returns come back here
   currentFile = saved
   dec f.depth
 
@@ -242,6 +245,7 @@ proc flow(f: var Flow, e: Expr, x: St): St =
   of exkReturn:
     let at = f.flow(e.returnVal, x)
     if f.depth == 0: f.exits = f.exits.join(at)
+    else: f.calleeExits[^1] = f.calleeExits[^1].join(at)
     result = St()                      # this path ends here
   of exkEnter:
     result = f.enterFlow(e, x)
@@ -324,33 +328,35 @@ proc checkProtocolNames(md: var SysModel) =
         md.atCode(dcSyUnknownName, Site(file: file, line: dev.line), name &
           "'s protocol ends at '" & e & "', which no edge names")
 
+proc checkEnterNode(md: var SysModel, n: Expr, path: string) =
+  ## One `enter x: S` / `x is S`: x a part with a protocol, S one of its
+  ## states (a session variable is the session check's).
+  if n.enterTarget notin md.instOf:
+    if n.kind == exkStateIs or not toSeq(md.devices.values).anyIt(it.handle != ""):
+      md.atCode(dcSyUnknownName, Site(file: path, line: n.span.line),
+        $n.toString & ", but " & n.enterTarget & " is not an instance of " & md.sys.name &
+        (if n.kind == exkStateIs: IsUses else: ""))
+    return
+  let dev = md.devOf(n.enterTarget)
+  var states: HashSet[string]
+  for t in dev.protocol:
+    states.incl t.frm
+    states.incl t.to
+  if n.enterState notin states:
+    md.atCode(dcSyUnknownName, Site(file: path, line: n.span.line),
+      $n.toString & ", but " & dev.name & "'s protocol has no state " & n.enterState &
+      (if states.len > 0: " (it has " & toSeq(states).sorted.join(", ") & ")"
+       else: " (it declares no protocol)"))
+
 proc checkEnterNames(md: var SysModel) =
-  ## An `enter` names an instance with a protocol and one of its states (a
-  ## session variable is the session check's).
+  ## Every `enter` and `is` names a part and one of its protocol's states.
   for id, d in md.declOf:
     if d.kind != dkFn or key(d) notin md.modOf: continue
     let path = md.modOf[key(d)][0]
     for body in d.ownExprs:
       if body == nil: continue
       for n in body.nodes:
-        if n.kind notin {exkEnter, exkStateIs}: continue
-        if n.enterTarget notin md.instOf:
-          if n.kind == exkStateIs or not toSeq(md.devices.values).anyIt(it.handle != ""):
-            md.atCode(dcSyUnknownName, Site(file: path, line: n.span.line),
-              $n.toString & ", but " & n.enterTarget & " is not an instance of " & md.sys.name &
-              (if n.kind == exkStateIs: IsUses else: ""))
-          continue
-        let dev = md.devOf(n.enterTarget)
-        var states: HashSet[string]
-        for t in dev.protocol:
-          states.incl t.frm
-          states.incl t.to
-        if n.enterState notin states:
-          md.atCode(dcSyUnknownName, Site(file: path, line: n.span.line),
-            $n.toString & ", but " & dev.name &
-            "'s protocol has no state " & n.enterState &
-            (if states.len > 0: " (it has " & toSeq(states).sorted.join(", ") & ")"
-             else: " (it declares no protocol)"))
+        if n.kind in {exkEnter, exkStateIs}: md.checkEnterNode(n, path)
 
 proc checkProtocols*(res: Resolution, md: var SysModel) =
   ## Every body owned by another instance, against each instance's protocol.
