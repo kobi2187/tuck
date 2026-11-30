@@ -18,7 +18,7 @@
 # not live on EVERY path that reaches it (affine: "maybe released" is not
 # good enough), and an exit is an error when the lease is live on ANY path.
 import std/[tables, sets, sequtils, algorithm]
-import ast, ast_ops, ast_query, resolution, diagnostics
+import ast, ast_ops, ast_query, resolution, diagnostics, flow_walk
 
 type
   LState = enum lsLive, lsGone, lsMoved
@@ -33,20 +33,18 @@ type
     line*: int
     msg*: string
 
-  Loop = object
-    breaks, continues: Env
-
   Walk = object
     res: Resolution
     file, fnName: string
     bufOf: Table[string, string]  ## lease -> the buffer it lent ("" for a parameter)
     lineOf: Table[string, int]    ## lease -> where it was lent
-    defers: seq[Expr]
-    loops: seq[Loop]
+    fs: FlowState[Env]
     found: seq[LeaseFinding]
     seen: HashSet[string]
 
 proc deadEnv(): Env = Env(dead: true)
+proc deadOf(t: typedesc[Env]): Env = deadEnv()
+proc isDead(s: Env): bool = s.dead
 
 proc join(a, b: Env): Env =
   ## Union: a lease missing on one side did not exist there (declared in the
@@ -59,7 +57,7 @@ proc join(a, b: Env): Env =
     let y = b.ls.getOrDefault(k, {lsGone})
     result.ls[k] = x + y
 
-proc `==`(a, b: Env): bool =
+proc sameAs(a, b: Env): bool =
   if a.dead or b.dead: return a.dead == b.dead
   if a.ls.len != b.ls.len: return false
   for k, v in a.ls:
@@ -71,6 +69,10 @@ proc report(w: var Walk, line: int, msg: string) =
   if k in w.seen: return
   w.seen.incl k
   w.found.add LeaseFinding(file: w.file, line: line, msg: msg)
+
+# the walk's hooks (flow_walk.nim), declared before any `w.flow` instantiates it
+proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env
+proc atExit(w: var Walk, t: Env, line: int)
 
 proc isLease(w: Walk, e: Expr, s: Env): bool =
   ## A read of a lease variable: in scope as one, and typed Lease where the
@@ -96,12 +98,6 @@ proc needLive(w: var Walk, s: Env, name: string, line: int, use: string) =
   if st != {lsLive}:
     w.report(line, "`" & name & "` is " & what(st) & " here, so it cannot be " & use &
       ": a lease is used once (release it, or hand it on), on every path")
-
-proc flow(w: var Walk, e: Expr, s: Env): Env
-
-proc flowChildren(w: var Walk, e: Expr, s: Env): Env =
-  result = s
-  for ch in e.children: result = w.flow(ch, result)
 
 proc lend(w: var Walk, buf: string, line: int, name: string, s: Env): Env =
   result = s
@@ -130,12 +126,8 @@ proc touch(w: var Walk, e: Expr, s: Env) =
     w.report(e.span.line, lent & " until `" & holder & ".release`; " &
       "the CPU may not touch it meanwhile")
 
-proc exitCheck(w: var Walk, s: Env, line: int) =
-  ## The end of a path: every `defer:` runs, then no lease may be live.
-  if s.dead: return
-  var t = s
-  for i in countdown(w.defers.high, 0): t = w.flow(w.defers[i], t)
-  if t.dead: return
+proc atExit(w: var Walk, t: Env, line: int) =
+  ## The end of a path, its `defer:` blocks run: no lease may be live.
   for l in toSeq(t.ls.keys).sorted:
     if lsLive in t.ls[l]:
       let at = w.lineOf.getOrDefault(l, line)
@@ -163,21 +155,6 @@ proc fieldFlow(w: var Walk, e: Expr, s: Env): Env =
     return
   w.flowChildren(e, s)
 
-proc loopFlow(w: var Walk, s: Env, cond, body: Expr, exitsAtCond: bool): Env =
-  ## Zero or more iterations; `break` leaves, `continue` goes round again.
-  w.loops.add Loop(breaks: deadEnv(), continues: deadEnv())
-  var head = s
-  var atCond = s
-  for _ in 0 ..< 16:
-    atCond = if cond != nil: w.flow(cond, head) else: head
-    let after = w.flow(body, atCond)
-    let next = head.join(after).join(w.loops[^1].continues)
-    if next == head: break
-    head = next
-  let lp = w.loops.pop
-  result = lp.breaks
-  if exitsAtCond: result = result.join(atCond)
-
 proc assignFlow(w: var Walk, e: Expr, s: Env): Env =
   let v = e.assignVal
   if e.isDecl and e.target != nil and e.target.kind == exkVar and v != nil and
@@ -187,45 +164,12 @@ proc assignFlow(w: var Walk, e: Expr, s: Env): Env =
   result = w.flow(v, s)
   if e.target != nil and e.target.kind != exkVar: result = w.flow(e.target, result)
 
-proc jumpFlow(w: var Walk, e: Expr, s: Env): Env =
-  ## `break` and `continue` go to their loop, `return` ends its path, a
-  ## `defer:` runs at every exit.
-  result = deadEnv()
+proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
+  ## A lend, a release, a touch of a buffer, a lease handed on.
+  handled = true
   case e.kind
-  of exkBreak:
-    if w.loops.len > 0: w.loops[^1].breaks = w.loops[^1].breaks.join(s)
-  of exkContinue:
-    if w.loops.len > 0: w.loops[^1].continues = w.loops[^1].continues.join(s)
-  of exkReturn:
-    w.exitCheck(w.flow(e.returnVal, s), e.span.line)
-  else:
-    w.defers.add e.deferBody
-    result = s
-
-proc flow(w: var Walk, e: Expr, s: Env): Env =
-  if e == nil or s.dead: return s
-  case e.kind
-  of exkBlock:
-    result = s
-    for st in e.stmts: result = w.flow(st, result)
-  of exkIf:
-    let c = w.flow(e.cond, s)
-    result = w.flow(e.thenBranch, c).join(
-      if e.elseBranch != nil: w.flow(e.elseBranch, c) else: c)
-  of exkMatch:
-    let c = w.flow(e.subject, s)
-    result = deadEnv()
-    for arm in e.arms: result = result.join(w.flow(arm.body, c))
-  of exkFor:
-    result = w.loopFlow(w.flow(e.iterable, s), nil, e.body, true)
-  of exkWhile:
-    result = w.loopFlow(s, e.whileCond, e.whileBody, e.whileCond != nil)
-  of exkBreak, exkContinue, exkReturn, exkDefer:
-    result = w.jumpFlow(e, s)
-  of exkAssign:
-    result = w.assignFlow(e, s)
-  of exkField:
-    result = w.fieldFlow(e, s)
+  of exkAssign: result = w.assignFlow(e, s)
+  of exkField: result = w.fieldFlow(e, s)
   of exkBufferRef:
     w.touch(e, s)
     result = s
@@ -235,19 +179,18 @@ proc flow(w: var Walk, e: Expr, s: Env): Env =
       w.needLive(s, e.name, e.span.line, "handed on")
       result.ls[e.name] = {lsMoved}
   else:
-    result = w.flowChildren(e, s)
+    handled = false
+    result = s
 
 proc checkBody(w: var Walk, d: Decl) =
   var s = Env()
   w.bufOf.clear
   w.lineOf.clear
-  w.defers.setLen 0
   for p in d.fnParams:
     if p.typ != nil and p.typ.kind == tkNamed and p.typ.name == "Lease":
       s.ls[p.name] = {lsLive}
       w.lineOf[p.name] = d.span.line
-  let fin = w.flow(d.fnBody, s)
-  w.exitCheck(fin, d.span.line)
+  discard w.walkBody(d.fnBody, s, d.span.line)
 
 proc mentionsLease(d: Decl): bool =
   for p in d.fnParams:
