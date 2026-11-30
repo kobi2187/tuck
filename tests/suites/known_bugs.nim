@@ -9020,7 +9020,7 @@ fn main() -> int:
   return {fd: 1, c: true} oneBranch
 """
   t.quietly: t.checkSays "A199: a handle finished on one branch only is reported", "TK-RS12"
-  t.bugOpen "A199: a handle finished on one branch only is reported"
+  t.bugFixed "A199: a handle finished on one branch only is reported"
 
   # A200: ...and one left open by an early return.
   t.src Slots & """
@@ -9036,7 +9036,7 @@ fn main() -> int:
   return {fd: 1, c: true} early
 """
   t.quietly: t.checkSays "A200: a handle left open by an early return is reported", "TK-RS12"
-  t.bugOpen "A200: a handle left open by an early return is reported"
+  t.bugFixed "A200: a handle left open by an early return is reported"
 
   # A201: a handle finished twice passes the check; the run stops with
   # "TUCK RESOURCE [slot]: finish of slot 0, which nobody holds".
@@ -9052,7 +9052,7 @@ fn main() -> int:
   return {fd: 1} twice
 """
   t.quietly: t.badCheck "A201: a handle finished twice is refused", "TK-RS"
-  t.bugOpen "A201: a handle finished twice is refused"
+  t.bugFixed "A201: a handle finished twice is refused"
 
   # A202: a handle used after it is finished passes, and nothing at run
   # time notices either.
@@ -9068,7 +9068,7 @@ fn main() -> int:
   return {fd: 1} after
 """
   t.quietly: t.badCheck "A202: a handle used after it is finished is refused", "TK-RS"
-  t.bugOpen "A202: a handle used after it is finished is refused"
+  t.bugFixed "A202: a handle used after it is finished is refused"
 
   # A203: a sum type's transitions are not followed around a loop's back
   # edge: the second pass goes Locked -> Open, which no edge allows.
@@ -9093,7 +9093,7 @@ fn main() -> int:
   return 0
 """
   t.quietly: t.badCheck "A203: a transition is checked around a loop's back edge", "Locked -> Open"
-  t.bugOpen "A203: a transition is checked around a loop's back edge"
+  t.bugFixed "A203: a transition is checked around a loop's back edge"
 
   # A204: ...and a reassignment in `defer:` is checked where it is written:
   # the wrong edge is Open -> Locked at exit, reported as Locked -> Open on
@@ -9116,7 +9116,7 @@ fn main() -> int:
   return 0
 """
   t.quietly: t.badCheck "A204: a transition in `defer:` happens at exit", "Open -> Locked"
-  t.bugOpen "A204: a transition in `defer:` happens at exit"
+  t.bugFixed "A204: a transition in `defer:` happens at exit"
 
   # A205: the system layer's statements leak into a program with no system:
   # `lend B to x` compiles to a run-time handover, and `lock x:` to a

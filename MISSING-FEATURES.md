@@ -22,7 +22,7 @@ open bugs and the measured async/concurrency gaps.
 
 ---
 
-## A. Open bugs (11)
+## A. Open bugs (5)
 
 A bug here has a regression test written as the CORRECT behaviour, marked
 `bug_open`. Fixing one means flipping the marker to `bug_fixed`, which locks
@@ -42,16 +42,19 @@ pinned in `known_bugs` as the correct behaviour ("A195: …" to "A202: …").
 - **A198 — a session in a collection is not followed.** One taken out of a
   `Seq` is used in any state; the pinned case publishes on a session that was
   never opened.
-- **A199/A200 — TK-RS12 is not path-sensitive** (as LANGUAGE-OVERVIEW says):
+- **A199/A200 — TK-RS12 was not path-sensitive.** **Fixed:** resource handles
+  are followed on the one flow walk, every path:
   a handle finished on one branch only, or left open by an early return, passes.
-- **A201 — a handle finished twice passes the check;** the run stops with
+- **A201 — a handle finished twice passed the check** (**fixed:** TK-RS13); the run stops with
   `TUCK RESOURCE [slot]: finish of slot 0, which nobody holds`.
-- **A202 — a handle used after `finish` passes,** and nothing at run time
+- **A202 — a handle used after `finish` passed** (**fixed:** TK-RS14), and nothing at run time
   notices.
-- **A203 — a sum type's transitions skip a loop's back edge.** A body that
+- **A203 — a sum type's transitions skipped a loop's back edge.** **Fixed:** the
+  body is checked to a fixpoint. A body that
   ends `Locked` and starts `d = Door.Open` passes (§6's flow analysis), in
   `for` and `loop:` alike.
-- **A204 — a reassignment in `defer:` is checked where it is written,** as
+- **A204 — a reassignment in `defer:` was checked where it is written** (**fixed:**
+  replayed where it runs), as
   A195–A197 are: the wrong edge is reported, on the wrong line.
 - **A205 — `lend`, `take` and `lock` leaked into a program with no system.** **Fixed:** TK-SY26, always an error.
   `lend B to x` compiles to a run-time handover and `lock x:` to a critical

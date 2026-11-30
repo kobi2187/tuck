@@ -824,11 +824,12 @@ if cond:
 
 A transition attempted against a set `@{A | B}` is legal only if the
 target is reachable from EVERY member of the set (the edge must exist
-from `A` and from `B`). Loops get no special treatment — the loop body is
-checked once against the entry set, same as any other block; there is no
-fixed-point iteration or loop simulation. A bogus edge inside a loop body
-fails at that transition site regardless of how many times the loop could
-run.
+from `A` and from `B`). A loop body runs zero or more times, so it is
+checked against the entry set and then against entry ∪ its own exit until
+that stops growing (owner, 2026-11-30: a single pass let a body ending in
+`Locked` start with `d = Door.Open` the second time round). A reassignment
+inside `defer:` is checked where it runs — the end of its block, a
+`return`, a `break` or `continue` — not where it is written.
 
 **Function boundaries carry the narrowing, not the signature.** A fn's
 declared param/return type stays the general `Type` (no `@Variant` in

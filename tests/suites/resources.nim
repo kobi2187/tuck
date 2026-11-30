@@ -1201,13 +1201,19 @@ pending:
 fn openUdp({port: u16}) -> ?UdpHandle [io, resource: udp]:
   return acquire {port: port} rawOpen, udp
 
+fn close({h: UdpHandle}) [resource: udp]:
+  finish h, udp
+
 fn main() -> int [io, resource: udp]:
   let a = {port: 1} openUdp
   if a.ok:
-    finish a.value, udp
-    finish a.value, udp
+    {h: a.value} close
+    {h: a.value} close
   return 0
 """
+  # Two finishes through a helper: the check follows a handle within one fn
+  # (TK-RS13 refuses `finish a.value` twice there), and a handle handed to a
+  # fn that takes it over is that fn's. The run is what this pins.
   t.hostRuns "a stale handle reports identically on every runtime", 1,
              "finish of a stale handle for slot 0: tenancy 1, slot is on 2"
 
