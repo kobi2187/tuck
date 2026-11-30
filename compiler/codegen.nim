@@ -1235,6 +1235,7 @@ proc genExpr*(ctx: var CodegenCtx, e: Expr): string =
     if e.partSlot == 0: "discard"
     else: "tuckPartEnter(" & $(e.partSlot - 1) & ", " & $e.stateCode & ")"
   of exkShareRef: "cast[ptr " & nimPrimitive(e.shareType) & "](addr tuckShares[" & $e.shareSlot & "])[]"
+  of exkRestart: "discard"          # lowered before checking (system_super)
   of exkHandover: "tuckHandover()"   # a barrier: the other side sees every write
   of exkStateIs: "tuckPartIs(" & $max(e.partSlot - 1, 0) & ", " & $e.stateCode & ")"
   of exkChain:

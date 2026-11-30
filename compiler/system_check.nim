@@ -77,7 +77,7 @@ const IsUses* = ". `x is S` tests a part's protocol state; a registry's most " &
   "recent event is `Registry.latest is Event`; to test which variant a sum value " &
   "holds, use `match`"
 
-const AlwaysErrors* = HardwareRules + {dcSyBareEdge, dcSyShare}
+const AlwaysErrors* = HardwareRules + {dcSyBareEdge, dcSyShare, dcSySupervise}
   ## Errors whatever `[strict]` says: the hardware, and an edge that names
   ## nothing (owner, 2026-11-30: no bare edges).
 
@@ -172,7 +172,7 @@ proc instanceName(md: var SysModel, target: string, site: Site): string =
             "instance of " & md.sys.name & " nor a device")
   ""
 
-proc actorFulfils(d: Decl): string =
+proc actorFulfils*(d: Decl): string =
   for a in d.attrs:
     if a.name == "fulfils": return a.value.strip
   ""
@@ -324,10 +324,25 @@ proc needs(md: SysModel, frm, to: string): string =
   if k notin md.inferred: return ""
   "; the code needs `" & k & ": " & md.inferred[k].join(", ") & "`"
 
+proc supervisorOf*(md: SysModel): Table[string, string] =
+  ## part -> the supervisor that owns it (`owns:` naming instances).
+  for inst in md.sys.instances:
+    for o in inst.owns:
+      if o in md.instOf: result[o] = inst.name
+
 proc checkCall(md: var SysModel, f: Fact, used: var Backed) =
-  # Boot may call any instance's setup operations; the running system may not.
+  # A part's reset is its supervisor's alone (boot may reset at power-up).
+  if f.to in md.instOf and f.item == md.devOf(f.to).resetOp:
+    if md.phaseOf(f.frm) != "boot" and md.supervisorOf.getOrDefault(f.to) != f.frm:
+      md.atCode(dcSySupervise, f.site, f.frm & " calls " & f.to & "." & f.item &
+                ", its reset, but only " & f.to & "'s supervisor may")
+    used.incl (f.frm, f.to, f.item)
+    return
+  # Boot may call any instance's setup operations, and a supervisor its parts'
+  # when it restarts them; the rest of the running system may not.
   if f.item in md.setupOps.getOrDefault(f.to):
-    if md.phaseOf(f.frm) != "boot" and not f.inSetup:
+    if md.phaseOf(f.frm) != "boot" and not f.inSetup and
+       md.supervisorOf.getOrDefault(f.to) != f.frm:
       md.atCode(dcSySetupOutsideBoot, f.site, f.frm & " calls " & f.to & "." & f.item &
                 ", a setup operation, outside boot")
     used.incl (f.frm, f.to, f.item)
@@ -408,7 +423,7 @@ proc checkImplemented(md: var SysModel) =
     done.incl inst.device
     let dev = md.deviceOf(inst.device)
     let insts = md.sys.instances.filterIt(it.device == inst.device).mapIt(it.name)
-    for op in dev.serves & dev.setup:
+    for op in dev.serves & dev.setup & (if dev.resetOp != "": @[dev.resetOp] else: @[]):
       if not insts.anyIt((it, op) in have):
         md.found.add SysFinding(code: dcSyUnimplemented, side: "declaration",
           file: md.deviceFile.getOrDefault(inst.device), line: dev.line,
@@ -523,7 +538,7 @@ proc shortEvent(item: string): string =
   let i = item.rfind('.')
   if i >= 0: item[i + 1 .. ^1] else: item
 
-proc forwardedTo(md: SysModel, h: int): seq[int] =
+proc forwardedTo*(md: SysModel, h: int): seq[int] =
   ## A lifted registry handler is one `send` to its actor: the actor's
   ## handler it sends to, where the work (and its calls) is.
   if h notin md.actorOfHandler or h notin md.declOf: return

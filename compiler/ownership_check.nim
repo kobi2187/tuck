@@ -427,7 +427,7 @@ proc walkExpr(c: var Check, e: Expr, use: Use) =
   of exkReset: c.walkReset(e)
   of exkLit, exkVar, exkField, exkQualified, exkStruct, exkList, exkFill,
      exkBracket, exkBracketAssign, exkCall, exkChain, exkBinary, exkUnary, exkCast,
-     exkDiscard, exkTripleDot, exkEnter, exkStateIs, exkHandover, exkShareRef, exkImport, exkSend, exkAcquire, exkFinish,
+     exkDiscard, exkTripleDot, exkEnter, exkStateIs, exkHandover, exkShareRef, exkRestart, exkImport, exkSend, exkAcquire, exkFinish,
      exkActorRef, exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef, exkMixinRef,
      exkSlabRef, exkArenaRef, exkCombinator, exkOrdinal, exkValidate,
      exkIfaceCall, exkIfaceIs, exkLatestIs, exkIfacePayload, exkWrapOk, exkAbsent,

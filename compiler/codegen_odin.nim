@@ -1933,6 +1933,7 @@ proc genOdinExpr*(ctx: var OdinCodegenCtx, e: Expr): string =
     if e.partSlot == 0: ""
     else: "rt.tuckPartEnter(" & $(e.partSlot - 1) & ", " & $e.stateCode & ")"
   of exkShareRef: "(^" & e.shareType & ")(&rt.tuckShares[" & $e.shareSlot & "])^"   # plain types keep their names
+  of exkRestart: ""                 # lowered before checking (system_super)
   of exkHandover: "rt.tuckHandover()"   # a barrier: the other side sees every write
   of exkStateIs: "rt.tuckPartIs(" & $max(e.partSlot - 1, 0) & ", " & $e.stateCode & ")"
   of exkChain:

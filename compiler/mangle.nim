@@ -366,7 +366,7 @@ proc mangleExpr(res: Resolution, e: Expr, names: MangleNames, locals: var HashSe
   # `var tuck_x`, because the declaration was renamed and the reference
   # inside the combinator was not. Every kind is listed now, so the next one
   # stops the build here instead.
-  of exkLit, exkBreak, exkContinue, exkImport, exkTripleDot, exkEnter, exkStateIs, exkHandover, exkShareRef:
+  of exkLit, exkBreak, exkContinue, exkImport, exkTripleDot, exkEnter, exkStateIs, exkHandover, exkShareRef, exkRestart:
     discard
 
 proc mangleFnBody(res: Resolution, d: Decl, names: MangleNames,

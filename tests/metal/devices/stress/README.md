@@ -162,3 +162,15 @@ DS3231 before configuring the alarm line, so a minute passing in between
 pulled INT low with no edge seen and no alarm ever came. The line is now
 configured first (arming clears the flags last, so INT rises); the old
 protocol comment had this backwards.
+
+## Recovery: supervisors (`pingpong_supervised.tuck`)
+
+What if the hardware fails mid-transfer? The model and the hardware would
+part ways, so recovery is a restart to a known state, not a repair. The
+DMA's transfer error is a failure event (`fails on AudioEvents.DmaError`);
+a supervisor (an actor singleton) owns the stream and the synth, which are
+coupled by the buffers they pass, and restarts both: the stream's reset
+(after which Ping and Pong are the synth's again), `restart synth` (its
+fields back to their initial values), then it re-lends the buffers and
+starts the stream, acting for its parts. TK-SY25 holds it to that.
+

@@ -310,7 +310,8 @@ proc checkProtocolNames(md: var SysModel) =
   ## edge that never matches.
   for name, dev in md.devices:
     let file = md.deviceFile.getOrDefault(name)
-    let known = (dev.serves & dev.setup & dev.raises).toHashSet
+    let known = (dev.serves & dev.setup & dev.raises &
+                 (if dev.resetOp != "": @[dev.resetOp] else: @[])).toHashSet
     var states: HashSet[string]
     for t in dev.protocol & dev.perProtocol:
       states.incl t.frm

@@ -85,6 +85,8 @@ proc deviceLine(dev: var DeviceDef, t: string, ln: int) =
   elif t.startsWith("setup "): dev.setup.add splitList(t.after("setup "))
   elif t.startsWith("+"): dev.addIncludes(t)
   elif t.startsWith("bounds:"): dev.bounds.add parseBounds(t.after("bounds:"), ln)
+  elif t.startsWith("fails on "): dev.failsOn.add splitList(t.after("fails on "))
+  elif t.startsWith("reset "): dev.resetOp = t.after("reset ").strip
   elif t.startsWith("borrows "):
     let w = t.after("borrows ").split(" until ")
     dev.borrows.add SysBorrow(buffer: w[0].strip, line: ln,
@@ -94,7 +96,7 @@ proc deviceLine(dev: var DeviceDef, t: string, ln: int) =
     dev.exclusive = "[exclusive]" in h
     dev.handle = h.split('[')[0].strip
   elif t.startsWith("needs ") or t.startsWith("facts"): discard   # documentation
-  else: bad(ln, "a device line is raises, serves, setup, borrows, handle, + Part, bounds:, protocol:, needs or facts: " & t)
+  else: bad(ln, "a device line is raises, serves, setup, borrows, fails on, reset, handle, + Part, bounds:, protocol:, needs or facts: " & t)
 
 proc parseDeviceBlock*(lines: seq[string], first: int): DeviceDef =
   ## `lines[0]` is the `device NAME[: + A + B]:` line, at source line `first`.
@@ -125,6 +127,10 @@ proc instanceLine(inst: var SysInstance, t: string, ln: int) =
   elif t.startsWith("pins:"): inst.pins.add parsePins(t.after("pins:"), ln)
   elif t.startsWith("phase:"): inst.phase = t.after("phase:").strip
   elif t.startsWith("owns:"): inst.owns.add splitList(t.after("owns:"))
+  elif t.startsWith("restarts:"):
+    inst.restarts = t.after("restarts:").strip
+    if inst.restarts notin ["one_for_one", "one_for_all"]:
+      bad(ln, "a supervisor restarts `one_for_one` or `one_for_all`: " & inst.restarts)
   elif t.startsWith("line:"):
     let rest = t.after("line:").strip
     let b = rest.find('[')
@@ -132,7 +138,7 @@ proc instanceLine(inst: var SysInstance, t: string, ln: int) =
     let attrs = if b >= 0: rest[b .. ^1] else: ""
     inst.bindPriority = attrInt(attrs, "priority")
     inst.bindQueue = attrInt(attrs, "queue")
-  else: bad(ln, "an instance line is hw:, pins:, owns:, line: or phase: " & t)
+  else: bad(ln, "an instance line is hw:, pins:, owns:, restarts:, line: or phase: " & t)
 
 proc neverLine(t: string, ln: int): SysEdge =
   ## `never a -> b`: no direct edge. `never a ~> b`: not reachable at all.

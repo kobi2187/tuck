@@ -43,13 +43,17 @@ type
     perEnds*: seq[string]         ## its `end:` states: where a session may be dropped
     perProtocol*: seq[SysTransition]
     borrows*: seq[SysBorrow]
+    failsOn*: seq[string]         ## `fails on AudioEvents.DmaError`: what counts as failing
+    resetOp*: string              ## `reset stopStream`: back to `start` from any state
     line*: int
 
   SysInstance* = object
     name*, device*, phase*: string
     hw*: seq[string]              ## register-name prefixes it claims (`TIM2_`)
     pins*: seq[SysPin]
-    owns*: seq[string]            ## `owns: Ping, Pong`: buffers this part holds at rest
+    owns*: seq[string]            ## `owns: Ping, Pong`: buffers this part holds at rest,
+                                  ## or, on a supervisor, the parts it owns and restarts
+    restarts*: string             ## a supervisor's strategy: one_for_one (default), one_for_all
     bindLines*: seq[string]
     bindPriority*, bindQueue*: int
     line*: int

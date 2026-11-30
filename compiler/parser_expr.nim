@@ -1033,6 +1033,13 @@ proc parseCriticalExpr(p: var Parser, sp: Span): Expr =
                   line = sp.line, col = sp.col)
   Expr(span: sp, kind: exkCritical, criticalBody: p.parseBlock())
 
+proc restartStmt(p: var Parser, sp: Span): Expr =
+  ## `restart synth`: a supervisor resets the actor part it owns. nil when it
+  ## is not that shape (then `restart` is an ordinary name).
+  if p.peek().kind != tkIdent or p.peek(2).kind notin {tkNewline, tkEOF, tkDedent}: return nil
+  discard p.advance()
+  Expr(span: sp, kind: exkRestart, restartPart: p.advance().value)
+
 proc handoverStmt(p: var Parser, sp: Span): Expr =
   ## `lend Ping to stream` / `take Ping from stream`: the current part passes
   ## a buffer it owns, or takes it back (the system layer checks who). nil
@@ -1087,6 +1094,7 @@ proc contextualStmt(p: var Parser, sp: Span): Expr =
     if p.peek().kind in {tkIdent, tkLBrace}:
       return p.parseResourceOp(sp, exkAcquire)
   of "lend", "take": return p.handoverStmt(sp)
+  of "restart": return p.restartStmt(sp)
   of "lock":
     if p.peek().kind == tkIdent and p.peek(2).kind == tkColon: return p.parseLockExpr(sp)
   of "enter": return p.enterStmt(sp)

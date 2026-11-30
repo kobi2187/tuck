@@ -11,6 +11,7 @@ import std/[os, strutils, algorithm]
 import ../harness
 
 const Dev = currentSourcePath().parentDir / ".." / "metal" / "devices"
+const Supervised = staticRead(currentSourcePath().parentDir / ".." / "metal" / "devices" / "stress" / "pingpong_supervised.tuck")
 const Owned = staticRead(currentSourcePath().parentDir / ".." / "metal" / "devices" / "stress" / "pingpong_owned.tuck")
 
 proc says(t: var T, name: string, cmd: string, wanted: seq[string], wantRc = 0,
@@ -376,6 +377,37 @@ fn main() -> int [fulfils: board]:
   return n
 """
 
+const Restart = """
+device Work:
+
+device Boss:
+  serves reboot
+
+device Board:
+
+system S:
+  work: Work
+  boss: Boss
+    owns: work
+  board: Board
+    phase: boot
+
+  board -> boss: reboot
+
+actor Worker [queue: 4, fulfils: work]:
+  n: int = 3
+  on bump():
+    n = n + 10
+
+fn reboot() [fulfils: boss]:
+  restart work
+
+fn main() -> int [fulfils: board]:
+  Worker.n = 50
+  reboot
+  return Worker.n
+"""
+
 proc run*(t: var T) =
   # --- the three device programs match their declarations -----------------
   for (dir, prog) in [("drone", "drone.tuck"), ("irrigation", "irrigation.tuck"),
@@ -727,6 +759,38 @@ proc run*(t: var T) =
       "  lock hits:\n    n = hits\n", "  n = 7\n")
   t.says "one part's one entry point: private memory, no lock needed", "system",
          @["The code matches the declaration."]
+
+  # --- supervisors: an actor singleton owning the parts it restarts -----
+  t.src Restart
+  t.says "a supervisor owning an actor part may restart it", "system", @["The code matches the declaration."]
+  t.hostRuns "`restart` puts the actor's fields back to their initial values, on every backend", 3
+  t.src Supervised
+  t.says "a supervisor restarting a coupled stream and synth after a DMA error matches", "system",
+         @["The code matches the declaration."]
+  t.src Supervised.replace("    restart synth                     # its phase back to 0\n", "")
+  t.says "one_for_all: the handler restarts every part it owns", "check",
+         @["System Error [TK-SY25]: the AudioEvents.DmaError handler does not restart synth (sup restarts one_for_all)"], wantRc = 1
+  t.src Supervised.replace("    restarts: one_for_all               # coupled by Ping and Pong\n", "")
+  t.says "coupled parts restart together", "system",
+         @["[TK-SY25] stream and synth are coupled (lends Ping, Pong): they restart together: `restarts: one_for_all`"], wantRc = 1
+  t.src Supervised.replace("    owns: stream, synth                 # parts: only sup restarts them\n    restarts: one_for_all               # coupled by Ping and Pong\n", "")
+  t.says "a part that can fail has a supervisor", "system",
+         @["[TK-SY25] stream fails on AudioEvents.DmaError, but no supervisor owns it"], wantRc = 1
+  t.src Supervised.replace("    take Ping from stream\n", "    stopStream\n    take Ping from stream\n")
+  t.says "only a part's supervisor resets it", "system",
+         @["[TK-SY25] synth calls stream.stopStream, its reset, but only stream's supervisor may"], wantRc = 1
+  t.src Supervised.replace("    Idle -> Idle: stopStream\n", "")
+  t.says "a reset leads every state back to start", "system",
+         @["[TK-SY25] DmaStream's reset stopStream must lead every state back to Idle, and Idle has no `Idle -> Idle: stopStream`"], wantRc = 1
+  t.src Supervised.replace("    enter stream: Idle\n    restart synth", "    restart synth")
+  t.says "a reset part's state is entered explicitly", "system",
+         @["[TK-SY25] the AudioEvents.DmaError handler resets stream but does not `enter stream: Idle`"], wantRc = 1
+  t.src Supervised.replace("    stopStream                        # the stream's reset", "    lend Ping to stream\n    stopStream                        # the stream's reset")
+  t.says "the buffers come back only with the reset", "system",
+         @["[TK-SY16] lend Ping to stream while Ping can be lent to stream: take it back first"]
+  t.src Supervised.replace("    take Pong from stream\n", "    restart synth\n    take Pong from stream\n")
+  t.says "only a part's supervisor restarts it", "system",
+         @["[TK-SY25] synth restarts synth, but only synth's supervisor may (sup)"], wantRc = 1
 
   # --- pending edges (TK-SY19) and the connection manifest ---------------
   t.src Prog.replace("  work -> sensor: readSensor\n", "  work -> sensor: readSensor\n  work -> tick: onTick [pending]\n")

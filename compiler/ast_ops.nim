@@ -362,7 +362,7 @@ iterator childSlots*(e: Expr): var Expr =
     of exkReturn: yield e.returnVal
     of exkRaise: yield e.raiseVal
     of exkDiscard: yield e.discardVal
-    of exkTripleDot, exkEnter, exkStateIs, exkHandover, exkShareRef: discard
+    of exkTripleDot, exkEnter, exkStateIs, exkHandover, exkShareRef, exkRestart: discard
     of exkSend: yield e.sendPayload
     of exkSelect:
       for arm in e.selArms.mitems:

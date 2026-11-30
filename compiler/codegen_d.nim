@@ -1727,6 +1727,7 @@ proc genDExpr*(ctx: var DCodegenCtx, e: Expr): string =
     if e.partSlot == 0: ""
     else: "rt.tuckPartEnter(" & $(e.partSlot - 1) & ", " & $e.stateCode & ")"
   of exkShareRef: "(*cast(" & dShareType(e.shareType) & "*)&rt.tuckShares[" & $e.shareSlot & "])"
+  of exkRestart: ""                 # lowered before checking (system_super)
   of exkHandover: "rt.tuckHandover()"   # a barrier: the other side sees every write
   of exkStateIs: "rt.tuckPartIs(" & $max(e.partSlot - 1, 0) & ", " & $e.stateCode & ")"
   of exkImport: ""   # imports are assembled by dImports from realModules

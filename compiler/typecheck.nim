@@ -6377,6 +6377,7 @@ proc synthesizeKind(tc: var TypeChecker, e: Expr): Type =
   of exkStateIs: Type(span: e.span, kind: tkNamed, name: "bool")
   of exkHandover: Type(span: e.span, kind: tkNamed, name: "unit")
   of exkShareRef: Type(span: e.span, kind: tkNamed, name: e.shareType)
+  of exkRestart: unitType(e.span)   # lowered before checking; a stray one is a no-op
   of exkChain: tc.synthChain(e)
   of exkSend: tc.synthSend(e)
   of exkSelect: tc.synthSelect(e)

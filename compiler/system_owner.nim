@@ -22,7 +22,7 @@
 # register), nobody else may while it is lent, and an address is only of a
 # lent buffer (stress findings 1 and 2).
 import std/[strutils, tables, sets, sequtils, algorithm]
-import ast, ast_ops, resolution, diagnostics, system_check
+import ast, ast_ops, resolution, diagnostics, system_check, system_super
 
 type
   States = HashSet[string]              ## "cpu" or "lent:PART"
@@ -67,6 +67,18 @@ proc report(w: var Walk, code: DiagCode, site: Site, msg: string) =
 
 proc isBoot(w: Walk, part: string): bool = w.md[].phaseOf(part) == "boot"
 
+proc actsFor(w: Walk, part, owner: string): bool =
+  ## The owner itself, boot, or the owner's supervisor (it re-initialises
+  ## the parts it restarts) may lend, take and touch the owner's buffers.
+  part == owner or w.isBoot(part) or w.md[].supervisorOf.getOrDefault(owner) == part
+
+proc rewind(w: Walk, env: var Env, part: string) =
+  ## A part reset or restarted: every buffer it borrowed or owns is back
+  ## with its owner.
+  for b, owner in w.ownerOf:
+    if b notin env.buf: continue
+    if owner == part or ("lent:" & part) in env.buf[b]: env.buf[b] = ["cpu"].toHashSet
+
 proc borrowOf(w: Walk, part, buf: string): (bool, SysBorrow) =
   if part notin w.md.instOf: return
   for b in w.md[].devOf(part).borrows:
@@ -89,14 +101,14 @@ proc touch(w: var Walk, e: Expr, env: Env, part, file: string, field: string) =
         w.report(dcSyLease, site, b & ".address in " & part & "'s code while " & b &
           " is " & owner & "'s: an address is for the part it is lent to (`lend " & b &
           " to ...` first)")
-      elif part != owner and not w.isBoot(part):
+      elif not w.actsFor(part, owner):
         w.report(dcSyLease, site, part & " touches " & b & ", which is " & owner &
           "'s (owns:): ask " & owner & " for it, or let " & owner & " lend it")
     else:
       let holder = s[5 .. ^1]
       if part != holder:
         w.report(dcSyLease, site, part & " touches " & b & " while it is lent to " &
-          holder & (if part == owner or w.isBoot(part): ": `take " & b & " from " & holder &
+          holder & (if w.actsFor(part, owner): ": `take " & b & " from " & holder &
           "` first" else: ""))
 
 proc lendFlow(w: var Walk, e: Expr, env: Env, part, file: string): Env =
@@ -108,7 +120,7 @@ proc lendFlow(w: var Walk, e: Expr, env: Env, part, file: string): Env =
       b & " (owns:)")
     return
   let owner = w.ownerOf[b]
-  if part != owner and not w.isBoot(part):
+  if not w.actsFor(part, owner):
     w.report(dcSyOwnership, site, part & " lends " & b & ", but " & b & " is " & owner &
       "'s (owns:): only its owner lends it")
   if not w.md.sys.edges.anyIt(it.frm == owner and it.to == e.hoPart and b in it.lends):
@@ -130,7 +142,7 @@ proc takeFlow(w: var Walk, e: Expr, env: Env, part, file: string): Env =
   let site = Site(file: file, line: e.span.line)
   if b notin w.ownerOf: return
   let owner = w.ownerOf[b]
-  if part != owner and not w.isBoot(part):
+  if not w.actsFor(part, owner):
     w.report(dcSyOwnership, site, part & " takes " & b & ", but " & b & " is " & owner &
       "'s (owns:): only its owner takes it back")
   let held = env.buf.getOrDefault(b)
@@ -158,6 +170,10 @@ proc callFlow(w: var Walk, e: Expr, env: Env, part, file: string): Env =
   let callee = w.res.resolvedCallee(m, e)
   if callee == nil or callee.fnBody == nil or key(callee) notin w.md.modOf: return
   let callPart = w.md.owner.getOrDefault(key(callee))
+  if callPart != "" and callPart in w.md.instOf and
+     writtenName(callee) == w.md[].devOf(callPart).resetOp:
+    w.rewind(result, callPart)                 # the reset: its buffers come back
+    return
   inc w.depth
   w.calleeExits.add deadEnv()
   result = w.flow(callee.fnBody, result, (if callPart == "": part else: callPart),
@@ -211,6 +227,7 @@ proc flow(w: var Walk, e: Expr, env: Env, part, file: string): Env =
   of exkBlock:
     result = env
     for st in e.stmts: result = w.flow(st, result, part, file)
+    if e.id in restartSites: w.rewind(result, restartSites[e.id])   # `restart x`
   of exkIf, exkMatch, exkFor, exkWhile, exkBreak, exkContinue, exkReturn:
     result = w.controlFlow(e, env, part, file)
   of exkHandover:
@@ -273,6 +290,7 @@ proc checkHandlerEnd(w: var Walk, d: Decl, entry: Env, fin: Env) =
 proc collectOwners(w: var Walk, md: var SysModel) =
   for inst in md.sys.instances:
     for b in inst.owns:
+      if b in md.instOf: continue                # a part: a supervisor's (system_super)
       if b in w.ownerOf:
         md.atDecl(dcSyOwnership, inst.line, b & " is owned by both " & w.ownerOf[b] &
           " and " & inst.name)

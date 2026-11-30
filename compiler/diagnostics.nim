@@ -265,6 +265,7 @@ type
     dcSyOwnership = "TK-SY22"           ## a buffer's owner, lends or borrows disagree with the code
     dcSyShare = "TK-SY23"               ## a share touched outside its lock, by a part it is not shared with, ...
     dcSyShareUnused = "TK-SY24"         ## a share's sharer that never touches it
+    dcSySupervise = "TK-SY25"           ## a supervisor that does not restart what it owns as declared
     dcReReadOnly = "TK-RE01"            ## writing a field declared [read]
     dcReWriteOnly = "TK-RE02"           ## reading a field declared [write]
     dcReBitRange = "TK-RE03"            ## a bit index outside the register's width
@@ -1363,6 +1364,8 @@ proc ruleExplanation(d: DiagCode): string =
     "A share (`share target: int = 0 between speed, current`) is the one way two parts hold the same value, so it is hard to misuse: only the listed parts touch it, only inside `lock target:` (unless one entry point is its only user), a lock holds no send, raise, I/O or other part's operation, and `[writer: p]` lets only p write it. Fix: touch it inside its lock, from a part it is shared with, and keep the lock short."
   of dcSyShareUnused:
     "A share lists a part whose code never touches it: the declaration says more is shared than is. Fix: remove the part from `between`, or use the share there."
+  of dcSySupervise:
+    "A supervisor (an actor part whose `owns:` names parts) restarts them when they fail: it handles every `fails on` event of every part it owns, resets what its strategy restarts (the failed part, or all with `restarts: one_for_all`) by the part's `reset` operation or `restart`, and enters each reset part's `start`. Parts that lend each other buffers or hold a share restart together. Only a part's supervisor resets it or sets it up after boot, and a reset must lead every protocol state back to `start`. Fix: handle the failure, restart what is coupled, or correct the declaration."
   of dcSyPendingBuilt:
     "An edge marked `[pending]` is planned: the code does not make it yet, so no TK-SY08 is reported for it. This one the code now makes, so it is built. Fix: drop `[pending]` from the edge."
   of dcRgNameClash:

@@ -150,6 +150,7 @@ proc toString*(e: Expr): string =
   of exkStateIs: return e.enterTarget & " is " & e.enterState
   of exkHandover: return handoverString(e)
   of exkShareRef: return e.shareName
+  of exkRestart: return "restart " & e.restartPart
   of exkImport:
     return "import"
   of exkSend:
