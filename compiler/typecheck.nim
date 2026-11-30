@@ -5504,6 +5504,12 @@ proc noteExit(tc: var TypeChecker, line: int) =
   ensureId(body)
   semLayer.exitVariants.mgetOrPut(body.id, @[]).add (line, tc.varVariants)
 
+proc noteFallOff(tc: var TypeChecker, body: Expr) =
+  ## A body that can run off its end: that end is an exit too (its defers ran).
+  if body == nil or alwaysExits(body): return
+  let last = if body.kind == exkBlock and body.stmts.len > 0: body.stmts[^1] else: nil
+  tc.noteExit(if last != nil: last.span.line else: body.span.line)
+
 proc replayAtExit(tc: var TypeChecker, downTo: int) =
   ## A path leaves blocks here: their `defer:` bodies run against the sets
   ## here; the path ends, so the sets after it are unchanged.
@@ -6805,9 +6811,7 @@ proc checkFnBody(tc: var TypeChecker, name: string, params: seq[Param],
   if tailV != nil and tailV.kind == exkStruct:
     body.stmts[^1] = tc.constructedAs(tailV, ret)
   let bodyT = tc.synthesize(body)
-  if body != nil and not alwaysExits(body):       # off the end (its defers ran)
-    let last = if body.kind == exkBlock and body.stmts.len > 0: body.stmts[^1] else: nil
-    tc.noteExit(if last != nil: last.span.line else: body.span.line)
+  tc.noteFallOff(body)
   # A value body's tail `match` is its return value (implicitTailValue).
   if ret != nil and not (ret.kind == tkNamed and ret.name == "void"):
     failIfBlockAsValue(implicitTailValue(body))
