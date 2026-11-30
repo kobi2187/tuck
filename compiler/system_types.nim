@@ -32,6 +32,7 @@ type
     protocol*: seq[SysTransition]
     protoEnds*: seq[string]       ## `end:` in `protocol:`: where a part may be left on purpose
     handle*: string               ## `handle Session`: a type whose every value is a session
+    exclusive*: bool              ## `handle Transaction [exclusive]`: one open at a time
     perStart*: string             ## `protocol per Session:`'s start
     perEnds*: seq[string]         ## its `end:` states: where a session may be dropped
     perProtocol*: seq[SysTransition]

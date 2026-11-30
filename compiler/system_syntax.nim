@@ -85,7 +85,10 @@ proc deviceLine(dev: var DeviceDef, t: string, ln: int) =
   elif t.startsWith("setup "): dev.setup.add splitList(t.after("setup "))
   elif t.startsWith("+"): dev.addIncludes(t)
   elif t.startsWith("bounds:"): dev.bounds.add parseBounds(t.after("bounds:"), ln)
-  elif t.startsWith("handle "): dev.handle = t.after("handle ").strip
+  elif t.startsWith("handle "):
+    let h = t.after("handle ").strip
+    dev.exclusive = "[exclusive]" in h
+    dev.handle = h.split('[')[0].strip
   elif t.startsWith("needs ") or t.startsWith("facts"): discard   # documentation
   else: bad(ln, "a device line is raises, serves, setup, handle, + Part, bounds:, protocol:, needs or facts: " & t)
 

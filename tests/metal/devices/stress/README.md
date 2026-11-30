@@ -42,15 +42,15 @@ that a DMA register has taken the `.address` of is, in fact, lent.
 **Opportunity:** `.address` into a DMA register counts as a lend (or is
 refused outside boot), so the unsafe version is not the easy one.
 
-### 3. No exclusivity between sessions (`spibus_bug.tuck`)
+### 3. No exclusivity between sessions (`spibus_bug.tuck`) (FIXED)
 
 Each `Transaction` is checked on its own, so two open at once on one bus
 (two chip selects low, two chips driving MISO) passes.
 
-**Opportunity: `handle Transaction [exclusive]`** (or a capacity): at most
-one value of the handle type outside its `end:` states at a time, checked by
-the same per-value flow. Across actors this also says where a transaction
-may not span an await.
+Fixed: `handle Transaction [exclusive]` allows at most one value of the
+handle type outside its `end:` states at a time, checked by the same
+per-value flow; `spibus_bug.tuck` is now reported. Still open: across
+actors, a transaction must not span an await (none of these do).
 
 ### 4. No state an interrupt can own (`motor.tuck`)
 

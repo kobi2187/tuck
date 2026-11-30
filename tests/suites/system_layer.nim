@@ -528,6 +528,16 @@ proc run*(t: var T) =
   t.says "a misspelled state is said once, not cascaded", "system",
          @["[TK-SY18] enter a: Opne, but Broker's protocol per Session has no state Opne (it has Closed, Open)"],
          absent = @["a.close is out of order", "a.publish is out of order"]
+  let excl = Sessions.replace("  handle Session\n", "  handle Session [exclusive]\n")
+  t.src excl
+  t.says "an exclusive handle refuses a second one while the first is open", "system",
+         @["t.tuck:" & $lineOf(excl, "  let b = {id: 2} connect") &
+           ": [TK-SY15] a second Session opened while `a` can still be Open: Broker's " &
+           "Session is exclusive (one open at a time)"]
+  t.src excl.replace("  let b = {id: 2} connect\n  if not b.ok:\n    {s: a.value} close\n    enter a: Closed\n    return 1\n  enter b: Open\n",
+                     "  {s: a.value} close\n  enter a: Closed\n  let b = {id: 2} connect\n  if not b.ok:\n    return 1\n  enter b: Open\n").replace(
+                     "  {s: a.value, v: 5} publish\n", "").replace("  {s: a.value} close\n  enter a: Closed\n  {s: b", "  {s: b")
+  t.says "...and accepts one after another", "system", @["The code matches the declaration."]
   t.src Sessions.replace("  protocol per Session:", "  protocol per Sesion:")
   t.badCheck "a per-value protocol names the device's handle type", "`protocol per X:` names the device's `handle` type"
 

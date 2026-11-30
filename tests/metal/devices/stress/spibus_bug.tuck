@@ -26,7 +26,7 @@ const displayDc: u32 = 2         # PB1: 0 command, 1 data
 
 device SpiBus:
   serves choose, transfer, unselect
-  handle Transaction
+  handle Transaction [exclusive]
   protocol per Transaction:
     start: Idle
     end: Idle
