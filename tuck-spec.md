@@ -2756,6 +2756,27 @@ instance (TK-SY17). Warnings, unless the system is `[strict]`. `tuck system
 FILE` prints the comparison and each chain's sum of upper bounds;
 `--mermaid` draws it.
 
+The layer also checks:
+- **Edges carry lists.** Every edge names what it carries; a bare edge is TK-SY20, and the
+  compiler infers the line to write (`--suggest`). `--manifest`, `--write:` and `--check:`
+  keep the wiring as built as a reviewed file.
+- **Protocol moves are explicit.** `enter x: S` writes each move: a call makes it possible,
+  and the code enters it. `x is S` tests a run-time shadow of the state; a state the part's
+  own events reach can be there at any time and needs that test (TK-SY15). `end:` names
+  states where a part may be left.
+- **Sessions.** `handle T [exclusive]` with `protocol per T:` checks each value of T on its
+  own.
+- **Buffer ownership.** `owns:`, an edge `a -> b: lends B` and a device's
+  `borrows B until Event` declare who holds a buffer. `lend B to X` and `take B from X` pass
+  it, followed program-wide (TK-SY16, TK-SY22); within one part, `B.lend` gives an affine
+  `Lease`.
+- **Shares.** `share x: T = v between a, b [writer: a]` is touched only inside `lock x:`, a
+  critical section at the sharers' priority ceiling that never blocks (TK-SY23).
+- **Supervisors.** An actor whose instance `owns:` parts restarts them: a device declares
+  `fails on Event` and `reset op`, and `restart x` resets an actor part (TK-SY25).
+- **Strictness.** Hardware rules, bare edges, shares and supervision are errors whatever
+  `[strict]` says.
+
 At runtime the registry is a small static array of slots, one per variant, holding
 the last payload. `raise` writes the slot and calls all registered handlers in
 declaration order, synchronously. No queues, no dynamic allocation, no cascading
