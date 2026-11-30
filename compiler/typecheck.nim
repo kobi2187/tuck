@@ -188,6 +188,7 @@ proc checkFnValueCall(tc: var TypeChecker, fnT: Type, e: Expr): Type
 
 
 proc synthesize(tc: var TypeChecker, e: Expr): Type
+proc replayDefers(tc: var TypeChecker, downTo: int)
 proc synthBracket(tc: var TypeChecker, e: Expr): Type
 proc synthBracketAssign(tc: var TypeChecker, e: Expr): Type
 proc checkCallArgs(tc: var TypeChecker, fnName: string, sig: FnSig, e: Expr,
@@ -5359,10 +5360,13 @@ proc synthBlock(tc: var TypeChecker, e: Expr): Type =
   ## guard narrows everything after it — so the narrowing is applied here,
   ## where statements are sequenced, and undone when the block ends.
   tc.pushScope()
+  tc.deferFrames.add @[]
   var narrowed: seq[string]
   result = Type(span: e.span, kind: tkNamed, name: "unit")
   for s in e.stmts:
     result = tc.synthStmt(e, s, narrowed)
+  if not alwaysExits(e): tc.replayDefers(tc.deferFrames.high)   # the block ends
+  tc.deferFrames.setLen tc.deferFrames.len - 1
   # Unwind BEFORE popScope: the narrowing lives on the binding, and a guard
   # set here may have marked a binding from an ENCLOSING scope (the block
   # pushes its own scope, but `let r` sits outside it). Popping first would
@@ -5410,19 +5414,23 @@ proc narrowedNames(tc: TypeChecker): HashSet[string] =
       if b.narrowed: result.incl name
 
 proc synthLoopBody(tc: var TypeChecker, body: Expr, guard = "") =
-  ## spec 4.4b: the body is checked ONCE against the entry set (no
-  ## fixed-point simulation); after the loop the state is entry ∪ body-exit.
+  ## spec 4.4b: the body runs zero or more times, so it is checked against
+  ## the entry set and again against entry ∪ its own exit until that stops
+  ## growing (A203: a body ending Locked that starts `d = Door.Open` goes
+  ## Locked -> Open the second time round); after the loop the state is that
+  ## union.
   ##
-  ## Optional narrowing is the exception (audit T1): a name narrowed on
-  ## entry that the body un-narrows (`r = {n: -1} mi`) is not narrowed at the
-  ## top of the next iteration, so `r.value` there read a `none`. The body is
-  ## checked again with those names un-narrowed — once, only when that
-  ## happened, against the same variant sets as the first pass. A `for x.ok:`
-  ## guard is re-established at the top of every iteration, so it stays.
+  ## Optional narrowing (audit T1): a name narrowed on entry that the body
+  ## un-narrows (`r = {n: -1} mi`) is not narrowed at the top of the next
+  ## iteration, so `r.value` there read a `none`. The body is checked again
+  ## with those names un-narrowed — once, only when that happened. A
+  ## `for x.ok:` guard is re-established at the top of every iteration, so
+  ## it stays.
   let entryVariants = tc.varVariants
   let entryNarrowed = tc.narrowedNames()
   let entryHoles = tc.holeState()   # the body may not run (T10)
   inc tc.loopDepth
+  tc.loopDeferBase.add tc.deferFrames.len
   discard tc.synthesize(body)
   var lost = entryNarrowed - tc.narrowedNames()
   lost.excl guard
@@ -5432,8 +5440,16 @@ proc synthLoopBody(tc: var TypeChecker, body: Expr, guard = "") =
     for n in lost: tc.setNarrowed(n, false)
     discard tc.synthesize(body)
     tc.varVariants = firstExit
+  var head = entryVariants
+  for _ in 0 ..< 8:                 # round again while the sets grow
+    let next = mergeVariants(head, tc.varVariants)
+    if sameVariants(next, head): break
+    head = next
+    tc.varVariants = head
+    discard tc.synthesize(body)
+  tc.loopDeferBase.setLen tc.loopDeferBase.len - 1
   dec tc.loopDepth
-  tc.varVariants = mergeVariants(entryVariants, tc.varVariants)
+  tc.varVariants = mergeVariants(head, tc.varVariants)
   tc.joinHoles([entryHoles])
 
 proc synthFor(tc: var TypeChecker, e: Expr): Type =
@@ -5465,10 +5481,18 @@ proc synthWhile(tc: var TypeChecker, e: Expr): Type =
   if guard != "": tc.setNarrowed(guard, false)
   unitType(e.span)
 
+proc replayAtExit(tc: var TypeChecker, downTo: int) =
+  ## A path leaves blocks here: their `defer:` bodies run against the sets
+  ## here; the path ends, so the sets after it are unchanged.
+  let here = tc.varVariants
+  tc.replayDefers(downTo)
+  tc.varVariants = here
+
 proc synthLoopExit(tc: var TypeChecker, e: Expr, what: string): Type =
   ## `break` / `continue` are legal only inside a loop.
   if tc.loopDepth == 0:
     fail("Control Flow Error: " & what & " outside of a loop", e.span)
+  if tc.loopDeferBase.len > 0: tc.replayAtExit(tc.loopDeferBase[^1])
   unitType(e.span)
 
 proc ownErrTypes(m: Module, fnName: string): seq[string] =
@@ -5953,6 +5977,7 @@ proc synthReturn(tc: var TypeChecker, e: Expr): Type =
     tc.failValueWithoutReturnType(e)
   else:
     tc.failIfReturnNeedsValue(e)
+  tc.replayAtExit(0)
   unitType(e.span)
 
 proc synthDiscard(tc: var TypeChecker, e: Expr): Type =
@@ -6033,9 +6058,29 @@ proc synthDefer(tc: var TypeChecker, e: Expr): Type =
   ## block is written; only WHEN it runs moves, not what it means. The
   ## statement itself is unit: a defer block's value is never observable,
   ## because nothing is left in scope to observe it by the time it runs.
+  ##
+  ## Its transitions are checked where it RUNS (A204): here it is checked for
+  ## types with transitions quiet and the variant sets left as they were,
+  ## and `replayDefers` checks it again at the end of its block, a `return`
+  ## or a `break`/`continue`, against the sets there.
   if e.deferBody != nil:
+    let before = tc.varVariants
+    inc tc.quietTransitions
     discard tc.synthesize(e.deferBody)
+    dec tc.quietTransitions
+    tc.varVariants = before
+    if tc.deferFrames.len > 0: tc.deferFrames[^1].add e.deferBody
   unitType(e.span)
+
+proc replayDefers(tc: var TypeChecker, downTo: int) =
+  ## The `defer:` bodies of every open block above `downTo`, innermost first,
+  ## against the variant sets here; only those that move a tracked var.
+  var i = tc.deferFrames.high
+  while i >= downTo:
+    let frame = tc.deferFrames[i]
+    for j in countdown(frame.high, 0):
+      if tc.movesTracked(frame[j]): discard tc.synthesize(frame[j])
+    dec i
 
 proc errEnumsOwning(tc: TypeChecker, variant: string): seq[string] =
   ## Which of the current fn's declared error enums have this variant.

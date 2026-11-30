@@ -1,25 +1,80 @@
 # compiler/resource_leaks.nim
 #
-# A RESOURCE THAT IS NEVER RELEASED, found at build time (spec §7.4's
-# acquire-must-finish, the conservative half).
+# A RESOURCE HANDLE FOLLOWED ON EVERY PATH (spec §7.4's acquire-must-finish),
+# on the one flow walk (flow_walk.nim) the system layer's checks use.
 #
-# Declaring a resource kind is about releasing it properly. The runtime already
-# says so at exit: OPEN RESOURCES lists every handle nobody finished. This pass
-# says the same thing at the line that loses it, before the program runs, and
-# asks nothing new of the author — it reads `acquire`, `finish` and the handle
-# types they already wrote.
+# Each local holding a handle — from `acquire`, from a call that returns one,
+# or a parameter its fn takes over — is in one of four states on each path:
+# open, absent (a `?Handle` whose `.ok` is false), finished, or handed on.
 #
-# The rule is deliberately narrow, so it never fires on code that does handle
-# its resource: a local holding a handle (from `acquire`, or from a call that
-# returns one) whose ONLY use in the fn is testing `.ok`. Any other use — a
-# `finish`, in a `defer` or not, a `return`, passing it to a call, storing it
-# — counts as handling it, because the handle went somewhere a person decided.
-# What is left is the shape of a forgotten release: acquire, check, walk away.
+#   * `if h.ok:` narrows: the then-branch holds an open handle, the else-branch
+#     none (and `if not h.ok:` the other way round);
+#   * `finish h.value, kind` finishes it; a second finish on a path where it
+#     can already be finished is TK-RS13 (an error: the run stops there);
+#   * a use of a handle that can be finished — read, passed, stored — is
+#     TK-RS14 (an error: a finished slot may already belong to someone else);
+#   * returning it, storing it, or passing it to a fn that takes it over (one
+#     that finishes, stores, returns or passes it on itself; a body-less one
+#     that declares `[keeps: p]`) hands it on; passing it to any other fn
+#     lends it for the call;
+#   * a handle that can reach an exit open, its `defer:` blocks run, is
+#     TK-RS12 (a warning: a program may hold one until exit on purpose, where
+#     OPEN RESOURCES lists it).
 #
-# A warning, as OPEN RESOURCES is a report and not an error: a program may
-# hold a handle until exit on purpose. Only the module being built is checked,
-# like the size report: a dependency's leak is its author's to fix.
-import ast, ast_ops, resolution, diagnostics
+# Path-sensitive since 2026-11-30 (A199, A200): the old rule fired only on a
+# handle whose ONLY use was `.ok`, so one finished on one branch, or left
+# open by an early return, passed. Only the module being built is checked,
+# like the size report: a dependency's handles are its author's.
+import std/[tables, sets, algorithm]
+import ast, ast_ops, ast_query, resolution, diagnostics, flow_walk, typecheck_util
+from ownership_rules import payloadOf
+
+type
+  HState = enum hOpen, hAbsent, hDone, hMoved
+  HStates = set[HState]
+
+  Env = object
+    dead: bool
+    hs: Table[string, HStates]      ## each handle in scope
+
+  Walk = object
+    fs: FlowState[Env]
+    res: Resolution
+    m: Module
+    kinds: seq[string]
+    fnName: string
+    kindOf: Table[string, string]   ## handle -> its kind
+    lineOf: Table[string, int]      ## handle -> where it was bound
+    finishedSomewhere: HashSet[string]
+    warned: HashSet[string]
+    takes: Table[string, bool]      ## memo: "fn\0param" takes the handle over
+
+proc deadOf(t: typedesc[Env]): Env = Env(dead: true)
+proc isDead(s: Env): bool = s.dead
+
+proc join(a, b: Env): Env =
+  ## Union; a handle missing on one side was not bound there: as good as absent.
+  if a.dead: return b
+  if b.dead: return a
+  result = Env()
+  for k, v in a.hs: result.hs[k] = v + b.hs.getOrDefault(k, {hAbsent})
+  for k, v in b.hs:
+    if k notin result.hs: result.hs[k] = v + {hAbsent}
+
+proc sameAs(a, b: Env): bool =
+  if a.dead or b.dead: return a.dead == b.dead
+  if a.hs.len != b.hs.len: return false
+  for k, v in a.hs:
+    if b.hs.getOrDefault(k) != v: return false
+  true
+
+# the walk's hooks (flow_walk.nim), declared before any `w.flow` instantiates it
+proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env
+proc narrowIf(w: var Walk, cond: Expr, s: Env): (Env, Env)
+proc atExit(w: var Walk, s: Env, line: int)
+proc onReturn(w: var Walk, val: Expr, s: Env): Env
+
+# --- which values are handles ------------------------------------------------
 
 proc handleKind(t: Type, kinds: seq[string]): string =
   ## The kind whose handle `t` is — bare or `?`-wrapped — or "".
@@ -31,41 +86,248 @@ proc handleKind(t: Type, kinds: seq[string]): string =
   for k in kinds:
     if resourceHandleName(k) == t.name: return k
 
-proc boundHandle(n: Expr, kinds: seq[string]): string =
-  ## The kind of the handle a `let`/`var` binds, or "".
-  if n.kind != exkAssign or not n.isDecl or n.target == nil or
-     n.target.kind != exkVar or n.assignVal == nil: return ""
-  if n.assignVal.kind == exkAcquire: return n.assignVal.acquireKind
-  handleKind(semLayer.typeFor(n.assignVal), kinds)
+proc optional(t: Type): bool =
+  t != nil and t.kind == tkApp and t.base != nil and t.base.kind == tkNamed and
+    t.base.name in ["?", "!?"]
 
-proc onlyTested(body: Expr, name: string, binding: Expr): bool =
-  ## Is every mention of `name` in `body` the receiver of `.ok`?
-  var tested: seq[Expr]
-  for n in body.nodes:
-    if n.kind == exkField and n.fieldName == "ok" and n.receiver != nil and
-       n.receiver.kind == exkVar and n.receiver.name == name:
-      tested.add n.receiver
-  for n in body.nodes:
-    if n.kind == exkVar and n.name == name and n != binding and n notin tested:
-      return false
-  true
+proc named(e: Expr, s: Env): string =
+  ## The handle `e` is (`h` or `h.value`), or "".
+  if e == nil or s.dead: return ""
+  if e.kind == exkVar and e.name in s.hs: return e.name
+  if e.kind == exkField and e.fieldName == "value" and e.receiver != nil and
+     e.receiver.kind == exkVar and e.receiver.name in s.hs: return e.receiver.name
 
-proc checkBody(owner: string, body: Expr, kinds: seq[string]) =
-  for n in body.nodes:
-    let kind = boundHandle(n, kinds)
-    if kind == "" or not onlyTested(body, n.target.name, n.target): continue
-    let v = n.target.name
-    warn(dcRsUnfinished, "'" & v & "' holds a " & kind & " handle that '" &
-         owner & "' never finishes and never hands on, so it stays open " &
-         "until exit, where OPEN RESOURCES reports it. Fix: `finish " & v &
-         ".value, " & kind & "` once it is done with — in a `defer:` right " &
-         "after the `if " & v & ".ok:` guard, so every path releases it",
-         n.span.line, n.span.col)
+# --- does a fn take a handle parameter over? -------------------------------
+
+proc takesParam(w: var Walk, d: Decl, p: string): bool
+
+proc handsOn(w: var Walk, n: Expr, p: string): bool =
+  ## Does node `n` finish, return, store or pass on the handle `p`?
+  let mine = proc (e: Expr): bool =
+    e != nil and ((e.kind == exkVar and e.name == p) or (e.kind == exkField and
+      e.fieldName == "value" and e.receiver != nil and e.receiver.kind == exkVar and
+      e.receiver.name == p))
+  case n.kind
+  of exkFinish: mine(n.finishHandle)
+  of exkReturn: mine(n.returnVal)
+  of exkStruct:
+    for f in n.fields:
+      if mine(f.value): return true
+    false
+  of exkList:
+    for x in n.items:
+      if mine(x): return true
+    false
+  of exkAssign: not n.isDecl and mine(n.assignVal)
+  of exkCall:
+    let payload = payloadOf(n)
+    if payload == nil: return false
+    let callee = w.res.calleeDecl(w.m, n)
+    for f in payload.fields:
+      if mine(f.value) and callee != nil and w.takesParam(callee, f.name): return true
+    false
+  else: false
+
+proc takesParam(w: var Walk, d: Decl, p: string): bool =
+  ## A fn takes a handle parameter over when it finishes, returns, stores or
+  ## passes it on, on some path (its own walk then holds it to every path);
+  ## a body-less one when it declares `[keeps: p]`.
+  if d == nil: return false
+  if d.fnBody == nil: return p in d.externKeeps
+  let key = $d.id.uint32 & "\0" & d.name & "\0" & p
+  if key in w.takes: return w.takes[key]
+  w.takes[key] = false                         # asked again while answering: borrows
+  var found = false
+  for n in d.fnBody.nodes:
+    if n.kind == exkStruct:                    # a call's payload is judged by the call
+      continue
+    if w.handsOn(n, p):
+      found = true
+      break
+  w.takes[key] = found
+  found
+
+# --- the walk ---------------------------------------------------------------
+
+proc warnOnce(w: var Walk, key: string, msg: string, line, col: int) =
+  if key in w.warned: return
+  w.warned.incl key
+  warn(dcRsUnfinished, msg, line, col)
+
+proc use(w: var Walk, h: string, s: Env, e: Expr, what: string) =
+  ## A use of `h` that needs it open: TK-RS14 when it can be finished.
+  let st = s.hs[h]
+  if hDone in st:
+    fail(dcRsUsedAfterFinish, "'" & h & "' " & (if st == {hDone}: "is" else: "can be") &
+      " finished here (a " & w.kindOf[h] & " handle), so it cannot be " & what &
+      ": a finished handle's slot may already belong to another. Fix: finish it " &
+      "after its last use", e.span)
+
+proc finishFlow(w: var Walk, e: Expr, s: Env): Env =
+  result = s
+  let h = named(e.finishHandle, s)
+  if h == "": return w.flowChildren(e, s)
+  let st = s.hs[h]
+  if hDone in st:
+    fail(dcRsFinishedTwice, "'" & h & "' " & (if st == {hDone}: "is" else: "can be") &
+      " finished already, and is finished again here: the second finish would " &
+      "release a slot that may already belong to another " & w.kindOf[h] &
+      " handle. Fix: finish it once, on every path (a `defer:` right after the " &
+      "`if " & h & ".ok:` guard)", e.span)
+  result.hs[h] = {hDone}
+
+proc bindHandle(w: var Walk, name: string, kind: string, line: int) =
+  w.kindOf[name] = kind
+  w.lineOf[name] = line
+
+proc assignFlow(w: var Walk, e: Expr, s: Env): Env =
+  let v = e.assignVal
+  if e.isDecl and e.target != nil and e.target.kind == exkVar:
+    let src = named(v, s)
+    if src != "":                                # `let t = h.value`: a rename
+      w.use(src, s, v, "read")
+      result = s
+      result.hs[e.target.name] = s.hs[src]
+      result.hs.del src
+      w.bindHandle(e.target.name, w.kindOf[src], w.lineOf[src])
+      return
+    result = w.flow(v, s)
+    let t = if v != nil and v.kind == exkAcquire: nil else: w.res.typeFor(v)
+    let kind = if v != nil and v.kind == exkAcquire: v.acquireKind
+               else: handleKind(t, w.kinds)
+    if kind != "" and not result.dead:
+      w.bindHandle(e.target.name, kind, e.span.line)
+      result.hs[e.target.name] =
+        if v.kind == exkAcquire or t.optional: {hOpen, hAbsent} else: {hOpen}
+    return
+  let h = named(v, s)
+  if h != "":                                    # stored somewhere: handed on
+    w.use(h, s, v, "stored")
+    result = w.flow(e.target, s)
+    result.hs[h] = {hMoved}
+    return
+  result = w.flowChildren(e, s)
+
+proc callFlow(w: var Walk, e: Expr, s: Env): Env =
+  ## A handle passed to a fn that takes it over is handed on; to any other,
+  ## lent for the call.
+  let payload = payloadOf(e)
+  if payload == nil: return w.flowChildren(e, s)
+  let callee = w.res.calleeDecl(w.m, e)
+  result = s
+  for f in payload.fields:
+    let h = named(f.value, result)
+    if h == "":
+      result = w.flow(f.value, result)
+      continue
+    w.use(h, result, f.value, "passed on")
+    if callee != nil and w.takesParam(callee, f.name): result.hs[h] = {hMoved}
+
+proc storeFlow(w: var Walk, e: Expr, s: Env): Env =
+  ## A handle put in a record, a list or a message is handed on.
+  result = s
+  for c in e.children:
+    let h = named(c, result)
+    if h == "":
+      result = w.flow(c, result)
+    else:
+      w.use(h, result, c, "stored")
+      result.hs[h] = {hMoved}
+
+proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
+  handled = true
+  case e.kind
+  of exkFinish: result = w.finishFlow(e, s)
+  of exkAssign: result = w.assignFlow(e, s)
+  of exkCall: result = w.callFlow(e, s)
+  of exkStruct, exkList, exkSend: result = w.storeFlow(e, s)
+  of exkField:
+    let h = named(e.receiver, s)
+    if h != "" and e.fieldName == "ok": return s          # a test, not a use
+    if named(e, s) != "":
+      w.use(named(e, s), s, e, "read")
+      return s
+    result = w.flowChildren(e, s)
+  of exkVar:
+    if e.name in s.hs: w.use(e.name, s, e, "read")
+    result = s
+  else:
+    handled = false
+    result = s
+
+proc okTest(cond: Expr, s: Env): (string, bool) =
+  ## `h.ok` -> (h, false); `not h.ok` -> (h, true); else ("", _).
+  var c = cond
+  var negated = false
+  if c != nil and c.kind == exkUnary and c.unaryOp == uoNot:
+    c = c.operand
+    negated = true
+  if c != nil and c.kind == exkField and c.fieldName == "ok" and c.receiver != nil and
+     c.receiver.kind == exkVar and c.receiver.name in s.hs:
+    return (c.receiver.name, negated)
+  ("", false)
+
+proc narrowIf(w: var Walk, cond: Expr, s: Env): (Env, Env) =
+  ## `if h.ok:` — the then-branch holds it, the else-branch does not.
+  let (h, negated) = okTest(cond, s)
+  if h == "": return (s, s)
+  var yes = s
+  var no = s
+  let st = s.hs[h]
+  yes.hs[h] = if st - {hAbsent} == {}: {hAbsent} else: st - {hAbsent}
+  no.hs[h] = if hAbsent in st: {hAbsent} else: st
+  if negated: (no, yes) else: (yes, no)
+
+proc onReturn(w: var Walk, val: Expr, s: Env): Env =
+  ## A returned handle is the caller's now.
+  result = s
+  let h = named(val, s)
+  if h != "": result.hs[h] = {hMoved}
+
+proc atExit(w: var Walk, s: Env, line: int) =
+  ## The end of a path, its `defer:` blocks run: no handle may be open.
+  var names: seq[string]
+  for h in s.hs.keys: names.add h
+  for h in names.sorted:
+    if hOpen notin s.hs[h] or w.lineOf.getOrDefault(h) == 0: continue
+    let at = w.lineOf[h]
+    let kind = w.kindOf[h]
+    let how = if h in w.finishedSomewhere:
+                "does not finish on every path: it can reach line " & $line & " still open"
+              else: "never finishes and never hands on"
+    w.warnOnce(h & $at, "'" & h & "' holds a " & kind & " handle that '" & w.fnName &
+      "' " & how & ", so it stays open until exit, where OPEN RESOURCES reports it. " &
+      "Fix: `finish " & h & ".value, " & kind & "` once it is done with — in a " &
+      "`defer:` right after the `if " & h & ".ok:` guard, so every path releases it",
+      at, 1)
+
+proc checkFn(w: var Walk, d: Decl) =
+  var s = Env()
+  w.kindOf.clear
+  w.lineOf.clear
+  w.finishedSomewhere.clear
+  w.fnName = d.name
+  for n in d.fnBody.nodes:                       # what some path finishes
+    if n.kind == exkFinish and n.finishHandle != nil:
+      let f = n.finishHandle
+      if f.kind == exkVar: w.finishedSomewhere.incl f.name
+      elif f.kind == exkField and f.receiver != nil and f.receiver.kind == exkVar:
+        w.finishedSomewhere.incl f.receiver.name
+  for p in d.fnParams:
+    let kind = handleKind(p.typ, w.kinds)
+    if kind == "": continue
+    w.kindOf[p.name] = kind
+    # a parameter the fn takes over is held to every path; one it only reads
+    # is the caller's (line 0: never reported at exit)
+    w.lineOf[p.name] = if w.takesParam(d, p.name): d.span.line else: 0
+    s.hs[p.name] = if p.typ.optional: {hOpen, hAbsent} else: {hOpen}
+  discard w.walkBody(d.fnBody, s, d.span.line)
 
 proc warnUnfinishedHandles*(m: Module, kinds: seq[string]) =
   ## Every fn and task body of `m`, members included.
   if kinds.len == 0: return
+  var w = Walk(res: semLayer, m: m, kinds: kinds)
   for d in m.allDecls:
     if d != nil and d.kind in {dkFn, dkTask} and d.fnBody != nil and
        d.origin == NoModule:
-      checkBody(d.name, d.fnBody, kinds)
+      w.checkFn(d)

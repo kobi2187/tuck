@@ -282,7 +282,9 @@ type
     dcRsCannotClose = "TK-RS09"         ## a state the closing one cannot be reached from
     dcRsBadStatesType = "TK-RS10"       ## `states:` names no sum type, or one with no edges
     dcRsIncoherent = "TK-RS11"          ## two knobs on one kind that cannot both mean anything
-    dcRsUnfinished = "TK-RS12"          ## a handle whose only use is `.ok`: never finished or handed on
+    dcRsUnfinished = "TK-RS12"          ## a handle that can reach an exit open: not finished or handed on, on some path
+    dcRsFinishedTwice = "TK-RS13"       ## `finish` of a handle that can be finished already
+    dcRsUsedAfterFinish = "TK-RS14"     ## a use of a handle that can be finished
     dcTmCriticalNest = "TK-TM01"        ## `critical:` blocks nested inside each other
     dcTmStackDepth = "TK-TM02"          ## approximate worst-case stack, reported not rejected
     dcCrDecoded = "TK-CR01"             ## a decoded crash fault, reported post-mortem
@@ -1442,14 +1444,25 @@ proc ruleExplanation(d: DiagCode): string =
     "declares the kind, since an app adding a cap is what makes a library's " &
     "`on_full` start to mean something."
   of dcRsUnfinished:
-    "A warning. A local holds a resource handle (from `acquire`, or from a " &
-    "call that returns one), and the fn only ever tests it with `.ok`: it is " &
-    "never finished, returned, passed on or stored. So it stays open until " &
-    "the program exits, where OPEN RESOURCES lists it. Fix: release it where " &
-    "the work with it ends, usually `defer: finish h.value, kind` right " &
-    "inside the `if h.ok:` guard, so every path out of the scope releases " &
-    "it. Any other use of the handle counts as handling it, so this never " &
-    "fires on a handle that goes somewhere."
+    "A warning. A local holds a resource handle (from `acquire`, from a call " &
+    "that returns one, or a parameter its fn takes over), and on some path " &
+    "the fn ends with it still open: not finished, returned, stored or passed " &
+    "to a fn that takes it over. So it stays open until the program exits, " &
+    "where OPEN RESOURCES lists it. Every path is followed: a handle finished " &
+    "on one branch only, or left open by an early return, is reported. Fix: " &
+    "release it where the work with it ends, usually `defer: finish h.value, " &
+    "kind` right inside the `if h.ok:` guard, so every path out of the scope " &
+    "releases it."
+  of dcRsFinishedTwice:
+    "`finish` of a handle that can be finished already on some path here. The " &
+    "second finish would release a slot that may already belong to another " &
+    "handle; at run time it stops the program (`finish of slot N, which nobody " &
+    "holds`). Fix: finish it once, on every path — a `defer:` right after the " &
+    "`if h.ok:` guard does."
+  of dcRsUsedAfterFinish:
+    "A handle that can be finished on some path here is read, passed or stored. " &
+    "Its slot may already belong to another handle, and nothing at run time " &
+    "notices. Fix: finish it after its last use."
   of dcRsBadStatesType:
     "`states: T` points a resource kind at its protocol: T must be a sum " &
     "type carrying a `transitions:` block. The kind NAMES it rather than " &
