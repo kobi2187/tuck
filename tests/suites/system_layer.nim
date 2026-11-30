@@ -594,7 +594,7 @@ proc run*(t: var T) =
          @["[TK-SY15] sensor.readSensor is out of order: Sensor's protocol allows it from On, " &
            "and here sensor can only be Off"]
   t.src "fn main() -> int:\n  enter rtc: Armed\n  return 0\n"
-  t.badCheck "an enter with no system names nothing", "TK-SY18.*enter rtc: Armed, but the program declares no system"
+  t.badCheck "an enter with no system names nothing", "TK-SY26.*enter rtc: Armed, but the program declares no system"
   t.src Prog.replace("    On -> On: readSensor", "    On -> On: readSensor ok")
   t.badCheck "a protocol label is one operation; the code enters the state",
              "a protocol label is one operation or event; the code enters the state it leads to"
@@ -674,8 +674,17 @@ proc run*(t: var T) =
   t.src Lamp.replace("  if lamp is Lit:\n", "  if lamp is Lt:\n")
   t.says "`is` names a state of the protocol", "system",
          @["[TK-SY18] lamp is Lt, but Lamp's protocol has no state Lt"]
+  # TK-SY26: inside a system, a system form names what the system declares.
+  t.src Owned.replace("    lend Ping to stream\n", "    lend Pnig to stream\n")
+  t.badCheck "a lend names a declared buffer (TK-SY26)",
+             "TK-SY26.*lend Pnig to stream, but Pnig is not a declared buffer"
+  t.src Owned.replace("    take Ping from stream\n", "    take Ping from strem\n")
+  t.badCheck "a take names a part (TK-SY26)",
+             "TK-SY26.*take Ping from strem, but strem is not an instance of Player"
+  t.src "fn main() -> int:\n  lock x:\n    return 1\n  return 0\n"
+  t.badCheck "`lock` with no system names nothing", "TK-SY26.*lock x.*declares no system"
   t.src "fn main() -> int:\n  if rtc is Armed:\n    return 1\n  return 0\n"
-  t.badCheck "`is` with no system names nothing", "TK-SY18.*rtc is Armed, but the program declares no system"
+  t.badCheck "`is` with no system names nothing", "TK-SY26.*rtc is Armed, but the program declares no system"
   let async = Handshake.replace("  serves ack\n", "  serves ack, reset\n").replace(
       "    Fired -> Idle: ack\n", "    Fired -> Idle: ack\n    Idle -> Idle: reset\n").replace(
       "  work -> pinger: ack\n", "  work -> pinger: ack\n  board -> pinger: reset\n").replace(

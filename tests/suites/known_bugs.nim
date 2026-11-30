@@ -9129,7 +9129,7 @@ fn main() -> int:
   return 0
 """
   t.quietly: t.badCheck "A205: `lend`/`take`/`lock` need a declared system", "declares no system"
-  t.bugOpen "A205: `lend`/`take`/`lock` need a declared system"
+  t.bugFixed "A205: `lend`/`take`/`lock` need a declared system"
 
   # A206: inside a system, `x is S` on a value that is not a part is only a
   # warning, and compiles to a test of slot 0 (here the lamp's state).
@@ -9162,7 +9162,7 @@ fn main() -> int [fulfils: board]:
     return 1
   return 0
 """
-  t.quietly: t.badCheck "A206: `is` on a value that is not a part is refused", "TK-SY18.*use `match`"
-  t.bugOpen "A206: `is` on a value that is not a part is refused"
+  t.quietly: t.badCheck "A206: `is` on a value that is not a part is refused", "TK-SY26.*use `match`"
+  t.bugFixed "A206: `is` on a value that is not a part is refused"
 
   t.finish()

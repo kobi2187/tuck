@@ -334,7 +334,7 @@ proc checkEnterNode(md: var SysModel, n: Expr, path: string) =
   ## states (a session variable is the session check's).
   if n.enterTarget notin md.instOf:
     if n.kind == exkStateIs or not toSeq(md.devices.values).anyIt(it.handle != ""):
-      md.atCode(dcSyUnknownName, Site(file: path, line: n.span.line),
+      md.atCode(dcSySystemForm, Site(file: path, line: n.span.line),
         $n.toString & ", but " & n.enterTarget & " is not an instance of " & md.sys.name &
         (if n.kind == exkStateIs: IsUses else: ""))
     return
@@ -349,8 +349,25 @@ proc checkEnterNode(md: var SysModel, n: Expr, path: string) =
       (if states.len > 0: " (it has " & toSeq(states).sorted.join(", ") & ")"
        else: " (it declares no protocol)"))
 
+proc checkHandoverNames(md: var SysModel, n: Expr, path: string, buffers: HashSet[string]) =
+  ## `lend B to X` / `take B from X`: B a declared buffer, X a part.
+  let verb = if n.hoTake: "take " & n.hoBuffer & " from " else: "lend " & n.hoBuffer & " to "
+  if n.hoBuffer notin buffers:
+    md.atCode(dcSySystemForm, Site(file: path, line: n.span.line), verb & n.hoPart &
+      ", but " & n.hoBuffer & " is not a declared buffer")
+  if n.hoPart notin md.instOf:
+    md.atCode(dcSySystemForm, Site(file: path, line: n.span.line), verb & n.hoPart &
+      ", but " & n.hoPart & " is not an instance of " & md.sys.name)
+
+proc declaredBuffers(md: SysModel): HashSet[string] =
+  for id, (path, m) in md.modOf:
+    for d in m.allDecls:
+      if d != nil and d.kind == dkBuffer: result.incl d.name
+
 proc checkEnterNames(md: var SysModel) =
-  ## Every `enter` and `is` names a part and one of its protocol's states.
+  ## Every `enter` and `is` names a part and one of its protocol's states;
+  ## every `lend`/`take` a buffer and a part.
+  let buffers = md.declaredBuffers
   for id, d in md.declOf:
     if d.kind != dkFn or key(d) notin md.modOf: continue
     let path = md.modOf[key(d)][0]
@@ -358,6 +375,7 @@ proc checkEnterNames(md: var SysModel) =
       if body == nil: continue
       for n in body.nodes:
         if n.kind in {exkEnter, exkStateIs}: md.checkEnterNode(n, path)
+        elif n.kind == exkHandover: md.checkHandoverNames(n, path, buffers)
 
 proc checkProtocols*(res: Resolution, md: var SysModel) =
   ## Every body owned by another instance, against each instance's protocol.

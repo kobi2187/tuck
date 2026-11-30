@@ -1171,15 +1171,21 @@ proc lowerSystemForms(path: string, prog: seq[LoadedModule]) =
   if err == "": err = lowerRestarts(prog.mapIt(it.m))
   if err != "": die(path & ":" & err)
 
-proc refuseStrayEnter(prog: seq[LoadedModule]) =
-  ## `enter x: S` and `x is S` name a part of a declared system; with none
-  ## they name nothing.
+proc systemForm(n: Expr): bool =
+  ## A statement that names a part, buffer or share of a declared system.
+  n.kind in {exkEnter, exkStateIs, exkHandover} or
+    (n.kind == exkCritical and n.criticalLock != "")
+
+proc refuseStraySystemForms(prog: seq[LoadedModule]) =
+  ## `enter`, `is`, `lend`, `take` and `lock s:` name a part, buffer or share
+  ## of a declared system; with none they name nothing (TK-SY26, an error).
   for lm in prog:
     for body in lm.m.bodies:
       for n in body.nodes:
-        if n.kind in {exkEnter, exkStateIs}:
-          die(lm.path & ":" & $n.span.line & ":1: " & withSeverity(dcSyUnknownName, "Error",
-              n.toString & ", but the program declares no system" &
+        if n.systemForm:
+          die(lm.path & ":" & $n.span.line & ":1: " & withSeverity(dcSySystemForm, "Error",
+              (if n.kind == exkCritical: "lock " & n.criticalLock else: n.toString.splitLines[0]) &
+              ", but the program declares no system" &
               (if n.kind == exkStateIs: IsUses else: "")))
 
 proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
@@ -1190,7 +1196,7 @@ proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
   for lm in prog: mods.add (lm.name, lm.path, lm.m)
   if systemReport: return
   if not hasSystem(mods):
-    refuseStrayEnter(prog)
+    refuseStraySystemForms(prog)
     return
   let md = systemModel(prog)
   numberParts(md, mods)                      # the shadow's slots, for the backends
@@ -1210,7 +1216,7 @@ proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
     elif md.sys.strict: inc errors
   if hardware > 0:
     die("tuck: " & $hardware & " disagreement(s) with system " & md.sys.name &
-        " that are always errors (registers, pins, interrupt lines, bare edges)")
+        " that are always errors (the board, the declared connections and the system forms)")
   if errors > 0:
     die("tuck: " & $errors & " disagreement(s) with system " & md.sys.name & " [strict]")
 
