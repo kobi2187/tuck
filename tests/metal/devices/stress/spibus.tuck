@@ -11,6 +11,13 @@ register SPI1_SR at 0x40013008:
   TXE: bit 1 [read]
   BSY: bit 7 [read]
 
+register GPIOA_MODER at 0x40020000:
+  MODER4: bits 8..9 [read, write]
+
+register GPIOB_MODER at 0x40020400:
+  MODER0: bits 0..1 [read, write]
+  MODER1: bits 2..3 [read, write]
+
 register GPIOA_BSRR at 0x40020018:
   BSRR: bits 0..31 [write]
 
@@ -118,6 +125,9 @@ fn forever() -> bool:
   return false
 
 fn main() -> int [io, fulfils: board]:
+  GPIOA_MODER.MODER4 = 1          # flash CS, display CS and DC: outputs
+  GPIOB_MODER.MODER0 = 1
+  GPIOB_MODER.MODER1 = 1
   GPIOA_BSRR.BSRR = flashCs
   GPIOB_BSRR.BSRR = displayCs
   {pred: :forever} runTasksUntil

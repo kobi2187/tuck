@@ -174,3 +174,14 @@ coupled by the buffers they pass, and restarts both: the stream's reset
 fields back to their initial values), then it re-lends the buffers and
 starts the stream, acting for its parts. TK-SY25 holds it to that.
 
+## Pins: configured before they are driven
+
+A pin does nothing useful until its mode is set; every pin starts as an
+input, and a set/reset write to a pin that is not an output has no effect.
+The pin check now decodes the configuration writes (F1 CRL/CRH, F4 MODER)
+and holds boot to configuring a pin before driving it, the running system to
+driving only pins configured as outputs, and `pins: PA4 [out]` to how the
+code configures PA4. It found two programs that never configured their
+chip-select pins (the drone's IMU CS, the SPI bus's flash CS, display CS and
+DC): every write to them would have done nothing. Both now set the mode.
+

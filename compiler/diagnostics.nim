@@ -1351,7 +1351,7 @@ proc ruleExplanation(d: DiagCode): string =
   of dcSyLease:
     "A buffer lent to hardware may not be read or written until it is back. Within one part, `B.lend` gives an affine `Lease`, returned with `lease.release` on every path. Between parts, `lend B to X` passes the buffer to X and only its owner's `take B from X` gets it back, in the handler of the event X's device `borrows B until`; meanwhile no code but X's may touch it, and an address is only of a lent buffer. Fix: finish with the buffer before lending it, and take it back (or release the lease) once the transfer is done."
   of dcSyPin:
-    "A GPIO pin belongs to one instance (`pins:`). This access drives or reads a pin another instance owns, or one no instance owns. Fix: claim the pin in the instance that uses it, or ask the owner through an operation."
+    "A GPIO pin belongs to one instance (`pins:`), and does nothing useful until its mode is set: every pin starts as an input. This access drives or reads a pin another instance owns or none owns; or drives a pin not configured as an output (boot before configuring it, or anywhere when nothing does: the write has no effect); or a pin's declared direction (`[out]`, `[in]`, `[alt]`) is not how the code configures it. Fix: claim the pin in the instance that uses it, configure it (CRL/CRH, MODER) before driving it, or correct the declaration."
   of dcSyUnknownName:
     "A `fulfils`, an instance or an edge names a system, instance or device that is not declared. Fix: correct the name, or declare it."
   of dcSyBareEdge:

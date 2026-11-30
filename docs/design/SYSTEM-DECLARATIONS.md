@@ -518,6 +518,7 @@ Every check below runs in `tuck check` and is pinned in
 | explicit moves: `enter rtc: Armed`, allowed where a call on every path made the move possible (its own node, `exkEnter`; emits nothing) | `compiler/parser_expr.nim`, `compiler/system_protocol.nim` | TK-SY15, TK-SY18 |
 | many connections: `handle Session` and `protocol per Session:` (with `end:` states) in a device; each value of the handle type has its own state, opened by an operation returning it, moved by `enter s: Open`, required to be in an `end:` state at every exit; a rename (`let t = s.value`) follows it, any other use hands it on | `compiler/system_session.nim` | TK-SY15, TK-SY18 |
 | no bare edges (TK-SY20, always an error); every missing or incomplete edge names the line the code needs; `tuck system FILE --suggest`; a served operation no fn implements (TK-SY21) | `compiler/system_check.nim` | TK-SY01, 02, 05, 20, 21 |
+| a pin is configured before it is driven: configuration writes decoded per pin (F1 CRL/CRH, F4 MODER), boot checked in order, the running system drives only pins configured as outputs, a declared `[out]`/`[in]`/`[alt]` matches | `compiler/system_pins.nim` | TK-SY17 |
 | supervisors: `owns:` parts and `restarts:` on the supervisor's instance, `fails on` and `reset` on a device, `restart x` (lowered to the actor's field resets); checks in TK-SY25 (always an error) | `compiler/system_super.nim` | TK-SY25 |
 | shares and locks: `share x: T = v between a, b [writer: a]`, `lock x:` (a critical section at the sharers' ceiling); a slot each in the runtime, typed at use; a share with one entry point is private memory | `compiler/system_share.nim` | TK-SY12, TK-SY23, TK-SY24 |
 | buffer ownership between parts: `owns:`, `-> X: lends B`, `borrows B until Event`, `lend B to X` / `take B from X` (a barrier at each), followed program-wide; an address only of a lent buffer | `compiler/system_owner.nim` | TK-SY16, TK-SY22 |
@@ -541,5 +542,5 @@ Chosen where §10 left a question open (the owner's to confirm or change):
 Not built: projection of one global protocol onto several parts (§5; today
 each device's own protocol is checked at its callers); measured evidence from Renode for bounds;
 sessions kept in a collection (a `Seq[Session]` is not followed, element by
-element); a pin's own configure-before-use order.
+element).
 

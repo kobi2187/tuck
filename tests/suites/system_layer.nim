@@ -244,7 +244,7 @@ actor Worker [queue: 4, fulfils: work]:
 
 fn main() -> int [fulfils: board]:
   GPIOA_CRL.PIN4 = 3
-  GPIOA_BSRR.BSRR = 1
+  GPIOA_BSRR.BSRR = 16
   return 0
 """
 
@@ -814,6 +814,18 @@ proc run*(t: var T) =
   t.src Prog.replace("bind EXTI0 -> onTick [priority: 2]", "bind EXTI0 -> onTick [priority: 1]")
   t.says "a bind that disagrees with its line fails tuck check, [strict] or not", "check",
          @["System Error [TK-SY09]", "1 disagreement(s) with system S that are always errors"], wantRc = 1
+
+  # --- a pin is configured before it is driven (TK-SY17) ----------------
+  t.src Pins.replace("  GPIOA_CRL.PIN4 = 3\n  GPIOA_BSRR.BSRR = 16\n", "  GPIOA_BSRR.BSRR = 16\n  GPIOA_CRL.PIN4 = 3\n")
+  t.says "boot driving a pin before configuring it as an output", "check",
+         @["System Error [TK-SY17]: boot drives PA4 (GPIOA_BSRR) before anything configures it as an output"], wantRc = 1
+  t.src Pins.replace("  GPIOA_CRL.PIN4 = 3\n", "  GPIOA_CRL.PIN4 = 4\n")
+  t.says "a pin configured as an input, driven by its part", "system",
+         @["[TK-SY17] led drives PA4 (GPIOA_BSRR), which nothing configures as an output",
+           "[TK-SY17] led's PA4 is declared [out], but the code configures it only as in"], wantRc = 1
+  t.src Pins.replace("  GPIOA_CRL.PIN4 = 3\n", "  GPIOA_CRL.PIN4 = 11\n")
+  t.says "an alternate-function pin is not an output either", "system",
+         @["[TK-SY17] led's PA4 is declared [out], but the code configures it only as alt"], wantRc = 1
 
   # --- strictness is opt-in (ruled 2026-11-29) -----------------------------
   t.src Prog.replace("    n += readSensor", "    n += 1")

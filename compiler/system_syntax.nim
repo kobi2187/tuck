@@ -51,7 +51,10 @@ proc parsePins(text: string, ln: int): seq[SysPin] =
     let name = raw.split('[')[0].strip
     if name.len < 3 or name[0] != 'P' or name[1] notin {'A'..'K'}:
       bad(ln, "a pin is written PA4, PB12...: " & raw)
-    try: result.add SysPin(name: name, port: name[1], num: parseInt(name[2 .. ^1]), line: ln)
+    let b = raw.find('[')
+    let dir = if b >= 0: raw[b + 1 .. ^1].strip(chars = {']', ' '}) else: ""
+    if dir notin ["", "out", "in", "alt"]: bad(ln, "a pin's direction is [out], [in] or [alt]: " & raw)
+    try: result.add SysPin(name: name, port: name[1], num: parseInt(name[2 .. ^1]), dir: dir, line: ln)
     except ValueError: bad(ln, "a pin is written PA4, PB12...: " & raw)
 
 proc addIncludes(dev: var DeviceDef, text: string) =

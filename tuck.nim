@@ -1146,6 +1146,7 @@ proc systemModel(prog: seq[LoadedModule]): SysModel =
   result.checkConnections(mods)
   checkProtocols(semLayer, result)
   checkPins(semLayer, result)
+  checkPinModes(semLayer, result)
   checkSessions(semLayer, result)
   checkOwnership(semLayer, result)
   checkShares(semLayer, result, mods)
