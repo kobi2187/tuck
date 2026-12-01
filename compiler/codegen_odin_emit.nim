@@ -293,6 +293,20 @@ proc metalEntryHead(): string =
     "tuck_main :: proc \"c\" () -> i32 {\n" &
     "\tcontext = rt.tuckMetalContext()\n"
 
+proc metalBindInit(): string =
+  ## On a board, `bind` sets each line's priority and enables it once the
+  ## actors are running and before main (as the Nim entry's tuckBindInit).
+  if metalBuild: "\trt.tuckBindInit()\n" else: ""
+
+proc entryTail(ctx: OdinCodegenCtx, m: Module, tracks, mainReturns: bool): string =
+  ## The end of the entry: a board's returns main's status to startup; a
+  ## hosted one closes up and exits with it.
+  if metalBuild:
+    return (if mainReturns: "\treturn i32(mainRc)\n}\n" else: "\treturn 0\n}\n")
+  result = ctx.exitLines(m, tracks)
+  if mainReturns: result.add("\tos.exit(mainRc)\n")
+  result.add("}\n")
+
 proc genEntryPoint*(ctx: OdinCodegenCtx, m: Module, body, mains: string): string =
   ## Tuck's `fn main` is a plain proc; Odin's entry point calls it. Static
   ## asserts fold into the same entry (Odin has #assert for compile-time, but
@@ -337,9 +351,7 @@ proc genEntryPoint*(ctx: OdinCodegenCtx, m: Module, body, mains: string): string
   # A value-returning `fn main` IS the process exit code (mirrors tuck.nim).
   let mainFn = mainDecl(m)
   let mainReturns = mainFn != nil and mainFn.returnsValue
-  # On a board, `bind` sets each line's priority and enables it once the
-  # actors are running and before main (as the Nim entry's tuckBindInit).
-  if metalBuild: result.add("\trt.tuckBindInit()\n")
+  result.add(metalBindInit())
   if mainFn != nil:
     result.add(if mainReturns: "\tmainRc := " & mainFn.name & "()\n"
                else: "\t" & mainFn.name & "()\n")
@@ -352,12 +364,7 @@ proc genEntryPoint*(ctx: OdinCodegenCtx, m: Module, body, mains: string): string
   # is detached, so without this a `send` races the process teardown.
   if actorNames.len > 0 or bootPkgs.len > 0:
     result.add("\trt.tuckDrainActors()\n")
-  if metalBuild:
-    result.add(if mainReturns: "\treturn i32(mainRc)\n}\n" else: "\treturn 0\n}\n")
-    return
-  result.add(ctx.exitLines(m, tracks))
-  if mainReturns: result.add("\tos.exit(mainRc)\n")
-  result.add("}\n")
+  result.add(ctx.entryTail(m, tracks, mainReturns))
 
 # Odin errors on unused imports, so the header is assembled from what the
 # body actually referenced rather than emitted wholesale.

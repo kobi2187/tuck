@@ -57,6 +57,10 @@ proc loadBoard*(name: string): BoardConf =
   if result.cpu == "" or result.console == "":
     quit("tuck: " & conf & " needs `cpu = ...` and `console = ...`", 1)
 
+proc prioBitsOr8*(b: BoardConf): int =
+  ## The NVIC priority bits the board implements; 8 when its board.conf says none.
+  if b.prioBits > 0: b.prioBits else: 8
+
 proc boardLines*(b: BoardConf): seq[(string, int)] =
   ## boards/<board>/interrupts.conf: `NAME = IRQ number`, one per line.
   let f = b.dir / "interrupts.conf"
@@ -103,9 +107,9 @@ proc vectorSource*(b: BoardConf, binds: seq[Decl], paths: seq[string]): string =
   # The NVIC priority bits the chip implements, for the Odin and D runtimes'
   # priority ceilings (Nim gets -d:tuckPrioBits instead).
   result.add "};\n\nint tuck_bind_count = " & $binds.len & ";\n" &
-             "const int tuck_prio_bits = " & $(if b.prioBits > 0: b.prioBits else: 8) & ";\n" &
+             "const int tuck_prio_bits = " & $b.prioBitsOr8 & ";\n" &
              "\nvoid tuck_bind_init(void) {\n"
-  let shift = 8 - (if b.prioBits > 0: b.prioBits else: 8)
+  let shift = 8 - b.prioBitsOr8
   for d in binds:
     let n = known[d.bindLine]
     if n < 0:

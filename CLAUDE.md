@@ -80,6 +80,7 @@ reason the modes exist.
 ./tuck frames file.tuck    # stackless colouring (#216): frame fns, pause sites
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules instead of std/
 ./tuck b f.tuck --board:lm3s6965evb        # bare metal: a Cortex-M ELF for boards/NAME/
+./tuck b f.tuck --board:lm3s6965evb --odin # ...on Odin's freestanding target (or --dlang: LDC)
 ./tuck sim tests/metal/task_await.tuck     # bare metal: build freestanding, boot under QEMU
 ./tuck sim tests/metal/task_await.tuck --host   # ...or against host shims, on Nim, Odin and D
 ./tuck b f.tuck --target:linux-kmod        # a Linux kernel module (.ko), docs/kernel/
@@ -89,7 +90,8 @@ tools/kernel/linux-run.sh out/f.ko         # load a .ko under QEMU, print its lo
 
 Bare metal (Cortex-M, QEMU) has its own docs and queue in `docs/bare-metal/`
 (`README.md` first, then `ROADMAP.md`). It needs `qemu-system-arm`,
-`arm-none-eabi-gcc` and a one-time `boards/picolibc/build.sh`; its suites
+`arm-none-eabi-gcc` and a one-time `boards/picolibc/build.sh` (plus `odin` and
+LDC's `ldc2` for the Odin and D metal builds); its suites
 (`metal_runtime`, `sim_tick`, ...) SKIP when those are absent. A metal run's
 exit status is main's return value; 124 means it was still running, never a
 pass.

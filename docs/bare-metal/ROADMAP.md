@@ -48,11 +48,15 @@ ladder (VISION §4.9), never "code written".
 - Source breakpoints: host gdb, and gdb-multiarch on the QEMU target
   (`gdb-run.sh`) [`crash_decode`, `metal_runtime`].
 - `tuck sim --host` byte-identical output on Nim/Odin/D [`sim_host`].
+- **Every QEMU stage on all three backends** (Phase 8, 2026-12-01): `tuck b
+  --board:NAME --odin` / `--dlang` builds the ELF with the Odin and D metal
+  runtimes, and `metal_runtime` runs each stage on Nim, Odin and D
+  [`metal_runtime`].
 
 **Not there yet** (ranked in the review): no real interrupt is ever taken;
 no timed wait or `WFI` idle; register writes read-modify-write w1c registers;
 -O0 builds; ~4.6 KB hidden RAM; QEMU-grade linker scripts; semihosting-only
-output (faults on hardware without a debugger); metal is Nim-only; host sim
+output (faults on hardware without a debugger); host sim
 is 64-bit only; and **nothing is reusable across applications yet**: each
 register instance is its own global (`USART1_SR`, `USART2_SR`) and `[irq]`
 is written on the handler, so a driver cannot be shared (VISION §2a).
@@ -179,9 +183,9 @@ lands on all three backends or with a pinned, tracked gap.
 
 | ID | Work | Exit | Rung |
 |---|---|---|---|
-| 8.1 | D via LDC `-betterC -mtriple=thumbv7m-none-eabi` against the contract | `task_await`, `critical_nest`, `panic_bounds` green on QEMU in D | qemu |
-| 8.2 | Odin `-target:freestanding_arm32` against the contract | same three stages in Odin | qemu |
-| 8.3 | `metal_runtime` runs every QEMU stage on every metal backend | three-backend metal parity, like `sim_host` | qemu |
+| 8.1 | ~~D via LDC `-betterC -mtriple=thumbv7m-none-eabi` against the contract~~ **DONE 2026-12-01**: `tuck b --board:NAME --dlang` compiles the program with LDC in betterC against `compiler/tuckrt_d_metal/tuck_rt.d` (frames from a fixed frame block, mailboxes as rings, picolibc's heap for Seqs and slabs, `strict-align`) and links it with the board's objects through a C `main` that calls the emitted `tuck_main` (`compiler/board_build.nim`). On a board a C `long` is 32 bits, so a C extern taking an `int` is wrapped | `task_await`, `critical_nest`, `panic_bounds` green on QEMU in D | qemu |
+| 8.2 | ~~Odin `-target:freestanding_arm32` against the contract~~ **DONE 2026-12-01**: `--odin` compiles with `-target:freestanding_arm32 -no-crt -no-entry-point` against `compiler/tuckrt_metal/` plus the hosted runtime's pure `tuck_values.odin`; Odin's type table lives in flash and its thread-local block in `.data` (`__aeabi_read_tp` in startup). The emitters write `bind` vectors, interrupt-raised event delivery, `at` buffers (an external symbol the link defines at its address) and priority ceilings on a board, and tag each statement with its Tuck line so a PANIC names it (`tuck sim` reads it back) | same three stages in Odin | qemu |
+| 8.3 | ~~`metal_runtime` runs every QEMU stage on every metal backend~~ **DONE 2026-12-01**: every QEMU stage, the device programs and the memory examples included, on Nim, Odin and D (Renode's board stays Nim-only until Renode is in CI) | three-backend metal parity, like `sim_host` | qemu |
 
 ## Phase 9 — Safety features
 
