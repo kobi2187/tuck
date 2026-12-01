@@ -62,17 +62,6 @@ proc genDCallArgs*(ctx: var DCodegenCtx, e: Expr): seq[string] =
              else: e.args
   for a in args: result.add(ctx.genDExpr(a))
 
-proc explodeRecordArgD(ctx: var DCodegenCtx, e: Expr,
-                       calleeStr: string): string =
-  ## codegen_common.recordArgFields, printed: `f(p.a, p.b)`, or "" when the
-  ## call is not a record variable standing for its payload.
-  let fields = recordArgFields(ctx.res, ctx.module, e)
-  if fields.isNone: return ""
-  let recv = ctx.genDExpr(e.args[0])
-  var parts: seq[string]
-  for f in fields.get: parts.add(recv & "." & f)
-  calleeStr & "(" & parts.join(", ") & ")"
-
 proc genDRecordCtor(ctx: var DCodegenCtx, e: Expr): string =
   ## `{fields} TypeName` — a named-argument struct literal of the DECLARED
   ## type. A production site: an invariant-carrying value validates before
@@ -103,15 +92,8 @@ proc renderShape(ctx: var DCodegenCtx, s: RecordShape): string =
   ##
   ## ponytail: exkVar receivers only, matching the Odin backend — a non-var
   ## receiver declines and the call proceeds as a plain one.
-  if s.ctor == ckPassThrough: return ""
-  for r in s.receivers:
-    if r.kind != exkVar or ctx.res.typeFor(r) == nil: return ""
   var parts: seq[string]
-  for f in s.fields:
-    let value = case f.src
-                of vsExpr: ctx.genDExpr(f.value)
-                of vsProject: ctx.genDExpr(f.fromExpr) & "." & f.fromField
-    parts.add(f.name & ": " & value)
+  for (name, value) in ctx.shapeFieldTexts(s, genDExpr): parts.add(name & ": " & value)
   if parts.len == 0: return ""
   if s.ctor == ckStructural:
     return ctx.recStructNameD(s.declFields) & "(" & parts.join(", ") & ")"
@@ -169,7 +151,7 @@ proc asCombinatorCallD(ctx: var DCodegenCtx, e: Expr,
   let builtin = ctx.asParenBuiltinD(e, calleeStr)
   if builtin != "": return builtin
   if ctx.isRecordConstructionD(e): return ctx.genDRecordCtor(e)
-  return ctx.explodeRecordArgD(e, calleeStr)
+  return ctx.explodeRecordArg(e, calleeStr, genDExpr)
 
 proc resolveDCallee*(ctx: var DCodegenCtx, e: Expr): string =
   ## A bare-name callee (exkVar) resolves like an unqualified exkQualified:
@@ -206,11 +188,8 @@ proc dSumVariantCtor(ctx: var DCodegenCtx, typeName, variantName: string,
   if v.fields.len == 0 or payload == nil:
     return q & "(" & q & "Kind." & variantName & ")"
   var parts: seq[string]
-  for f in v.fields:
-    for pf in payload.fields:
-      if pf[0] == f.name:
-        parts.add(f.name & ": " & ctx.genDExpr(pf[1]))
-        break
+  for (name, value) in payloadInDeclOrder(v, payload):
+    if value != nil: parts.add(name & ": " & ctx.genDExpr(value))
   # A tagged struct is built by NAMING the discriminant and the variant's own
   # union member. Positionally, the second argument binds to the union's FIRST
   # member whatever variant this is, so `Shape.Rect` built a `Shape_Circle`
@@ -481,7 +460,7 @@ proc dPayloadSumField(ctx: var DCodegenCtx, e: Expr): string =
     # Inside a match arm that narrowed this subject to one variant, that
     # variant is the ONLY one this access can mean — never re-derive from
     # field name alone, which picks whichever variant happens to declare it
-    # first (see codegen.nim's twin fix).
+    # first (see the Nim backend's twin fix).
     let receiverStr = ctx.genDExpr(e.receiver)
     var owner = ""
     if ctx.matchNarrowed.hasKey(receiverStr): owner = ctx.matchNarrowed[receiverStr]

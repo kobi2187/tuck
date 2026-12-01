@@ -4,7 +4,7 @@
 # sum owns), and the moved-from assignment target.
 
 import std/[strutils, tables]
-import ../../[ast, resolution, ast_query, codegen_common]
+import ../../[ast, ast_query, codegen_common]
 from ../../ast_ops import pathOf, nodes
 from ../../ownership_elab import owning, dropsDeep
 import ./odin_ctx
@@ -66,7 +66,7 @@ proc genOdinSlabOp*(ctx: var OdinCodegenCtx, e: Expr): string =
 
 proc recordOwns*(ctx: OdinCodegenCtx, d: Decl): bool =
   ## A plain record of this module with a field that owns storage: it gets a
-  ## derived `_drop` (codegen_odin_decl), like a payload sum.
+  ## derived `_drop` (odin_types), like a payload sum.
   if d.typeBody == nil or d.typeBody.kind != tkRecord or d.generics.len > 0 or
      d.typeExternHeader != "": return false
   for f in d.typeBody.fields:
@@ -74,7 +74,7 @@ proc recordOwns*(ctx: OdinCodegenCtx, d: Decl): bool =
 
 proc payloadSumNamed*(ctx: OdinCodegenCtx, t: Type): bool =
   ## A payload sum, or a record that owns storage, of this module with a
-  ## derived `_drop` (codegen_odin_decl): not generic, so its name alone says
+  ## derived `_drop` (odin_types): not generic, so its name alone says
   ## which procedure.
   if t == nil or t.kind != tkNamed: return false
   let d = ctx.module.findDecl(dkType, t.name)
@@ -105,16 +105,3 @@ proc genDrop*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## plain values is one buffer; anything else is walked (rule G).
   ctx.odinDrop(e.dropType, pathOf(e.dropped), e.dropDeep)
 
-proc movedAssignTarget*(ctx: OdinCodegenCtx, t: Expr): string =
-  ## The emitted spelling of an assignment target, for the two FAST PATHS
-  ## below: the in-place append and the MOVED twin. Both bypass the field
-  ## handling in the normal assign path, so both must qualify the target
-  ## themselves.
-  ##
-  ## They did not, and the asymmetry is what made it hard to see: the
-  ## right-hand side is built by the ordinary expression emitter, which DOES
-  ## add the `self.`, so an actor handler emitted `st = f(self.st, ...)` —
-  ## qualified on the right, bare on the left. Rejected here and by D; Nim
-  ## was correct only because its backend never takes this path. EV-9.
-  if ctx.res.isOwnerField(t): "self." & t.name
-  else: pathOf(t)

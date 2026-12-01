@@ -86,14 +86,14 @@ type
                             # instead of dying. Empty everywhere else.
     matchNarrowed*: Table[string, string]  # subject text -> the variant a
                                             # match arm currently narrows it
-                                            # to (see codegen.nim's twin)
+                                            # to (see the Nim backend's twin)
     idx: DeclIndex   # O(1) name lookups; a scan here is quadratic over the
                      # emit hot path (measured — see decl_index.nim). Built
                      # with the ctx: D makes no throwaway ones.
     cLibs*: HashSet[string]  # `lib:` specs from C-FFI extern blocks; each
                             # becomes a pragma(lib) at module top level
     implMods*: Table[string, string]  # `impl: d "..."` alias -> module path,
-                            # mirrors codegen_odin.nim's implMods
+                            # mirrors the Odin backend's implMods
     movedParam*: string      # while emitting a fn's MOVED twin: the param
                              # it takes destructively, so a read of it needs
                              # no defensive .dup (the caller proved it dead)
@@ -126,7 +126,7 @@ proc dHandlerFnName*(name: string): string =
 
 proc dImplAlias*(module: string): string =
   ## Module alias for an `impl: d "..."` spec — the file's own D module
-  ## name, which is just the last path segment. Mirrors codegen_odin.nim's
+  ## name, which is just the last path segment. Mirrors the Odin backend's
   ## implAlias, minus the ':' handling: D import paths use only '/'.
   if '/' in module: module.rsplit('/', 1)[^1] else: module
 
@@ -139,7 +139,7 @@ proc pkgQualifierD*(ctx: DCodegenCtx, id: ModuleId): string =
 proc bangInner*(t: Type): Type =
   ## The payload of a `!T` / `?T` / `!?T`, or nil when the type is plain.
   ## Both spellings are ONE carrier (rt.TuckResult) whose status says which
-  ## — see codegen.nim's bangInfo.
+  ## — see the Nim backend's bangInfo.
   if t != nil and t.kind == tkApp and t.base != nil and
      t.base.kind == tkNamed and t.base.name in ["!", "?", "!?"] and
      t.args.len == 1:

@@ -1,7 +1,6 @@
 # compiler/codegen/nim/nim_type.nim
 #
-# Tuck type -> Nim type text. Split out of codegen.nim, which was doing the
-# whole backend in one file; this is the part that answers ONE question and
+# Tuck type -> Nim type text. Split out of the old single-file Nim emitter; this is the part that answers ONE question and
 # needs nothing else to answer it.
 #
 # Why this is the safe piece to lift out: genType is a pure function of the
@@ -9,10 +8,10 @@
 # in the dependency DAG and can never need to call back up into expression
 # emission. That is the whole test for what belongs here. Anything that wants
 # `ctx` (fieldType hoisting an inline enum, saturatingBase reading the decl
-# index) stays in codegen.nim where the context lives.
+# index) stays in the nim_* modules, where the context lives.
 #
-# The Odin backend has its own odinType in codegen_odin.nim rather than
-# sharing this one, and deliberately so — per codegen.nim's header rule:
+# The Odin backend has its own odinType in odin_ctx.nim rather than
+# sharing this one, and deliberately so — per nim_expr.nim's header rule:
 # share the logic, never share the syntax. `uint32` vs `u32` IS the target
 # language, not incidental duplication.
 import std/strutils
@@ -92,7 +91,7 @@ proc genFuncType(t: Type): string =
   ## A resolved function reference (`:plus`) carries its real signature.
   ## `auto` is fine for a PARAM (Nim monomorphizes per bake) but is not a type
   ## a record field can hold, so a tracked signature emits the concrete proc
-  ## type instead. Mirrors codegen_odin.nim.
+  ## type instead. Mirrors the Odin backend.
   var ps: seq[string]
   for p in t.params: ps.add(genType(p))
   let r = if t.result != nil and not (t.result.kind == tkNamed and

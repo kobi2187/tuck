@@ -303,7 +303,7 @@ against a guess.
 | 1 | Parser | `ast.nim`, `parser.nim`, `parser_decl_kinds.nim`, `parser_expr.nim` |
 | 2 | Checker | `typecheck_collect.nim`, `typecheck.nim`, `semantics.nim`, `diagnostics.nim` |
 | 3 | Runtime | `tuck_rt.nim`, `tuckrt/`, `tuckrt_d/` |
-| 4 | Codegen | `codegen_decl.nim`, `codegen_odin_decl.nim`, `codegen_d_decl.nim` + the three expr arms |
+| 4 | Codegen | `nim_resources.nim`, `odin_resources.nim`, `d_resources.nim` + the three expr arms |
 | 5 | Flow + report | `typecheck_flow.nim`, `tuck.nim` |
 | 6 | Docs | `tuck-spec.md`, `LANGUAGE-OVERVIEW.md`, `ROADMAP.md`, `examples/` |
 

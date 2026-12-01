@@ -98,7 +98,7 @@ proc externShapeArg*(ctx: var DCodegenCtx, ret: Type, retStr: string): string =
 
 proc genDImplFwd*(ctx: var DCodegenCtx, mem: Decl, module: string): string =
   ## `impl: d "..."` — the bodies live in a named D module rather than the
-  ## runtime. Mirrors genImplForwarders (codegen_odin.nim): a local
+  ## runtime. Mirrors genImplForwarders (odin_externs.nim): a local
   ## forwarder into the aliased module, so call sites read exactly like
   ## Nim's/Odin's own bare-name reach. `tuck.nim`'s D build step adds the
   ## module's directory as an extra dmd `-I`, since a D `import` is a bare

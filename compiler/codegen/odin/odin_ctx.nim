@@ -325,10 +325,10 @@ proc fieldType*(ctx: var OdinCodegenCtx, parent: string, f: FieldDef): string =
       return enumName
   return ctx.odinType(f.typ)
 
-# --- Shared declaration lookups (mirror codegen.nim) -----------------------
+# --- Shared declaration lookups (mirror the Nim backend) -----------------------
 #
 # hasInvariants / externInvRet / isRecordType / isErrEnumRef used to be
-# copy-pasted here from codegen.nim (this backend began as a fork). They are
+# copy-pasted here from the Nim backend (this backend began as a fork). They are
 # backend-neutral questions about the AST, so they live in ast_query.
 
 proc genQualified*(ctx: OdinCodegenCtx, e: Expr): string =

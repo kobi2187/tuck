@@ -343,12 +343,45 @@ those moved into `codegen_common.nim`. But `genObjectDecl` stayed duplicated,
 because Nim spells it `type X = object` and Odin spells it `X :: struct {}`. A
 shared abstraction over a genuine difference is worse than two honest copies; it
 turns into a template engine nobody can read. **Share the logic, not the
-syntax.**
+syntax.** Where only the logic is common, the shared half is a query that hands
+back data and each backend prints it: `payloadInDeclOrder` (a sum constructor's
+payload), `genericInstanceArgs` (a generic constructor's type arguments),
+`shapeFieldTexts` in `record_shape.nim` (a combinator's fields).
+
+**Three: one module per concern, the same set in every backend.** Each backend
+is a directory of small modules with matching names, so a construct is in the
+same place in all three. `nim_calls.nim`, `odin_calls.nim` and `d_calls.nim`
+are directly comparable, and porting a fix is a matter of opening the twin.
+
+| concern | Nim | what is in it |
+|---|---|---|
+| dispatch | `nim_expr`, `nim_decl` | the two `case`s, and nothing else |
+| context | `nim_ctx`, `nim_type` | per-emit state, type text, the hooks below |
+| statements | `nim_stmts` | a statement, a block, a fn body |
+| leaves | `nim_literals` | literals, names, list/struct literals |
+| calls | `nim_calls` | calls, constructors, combinators, spawns, field access |
+| operators | `nim_ops` | binary/unary, checked and saturating arithmetic |
+| memory | `nim_memory` | pools, slabs (and drops, on Odin and D) |
+| control | `nim_control` | return, raise, if, loops, defer, critical, send, select |
+| assignment | `nim_assign` | targets, declarations, stores |
+| match | `nim_match` | arms and the whole statement |
+| declarations | `nim_fns`, `nim_types`, `nim_actors`, `nim_registry`, `nim_hardware`, `nim_resources`, `nim_externs` | one family of `DeclKind` each |
+| a whole module | `nim_emit`, `nim_stages` | file assembly; stackless frames |
+
+Odin and D use the same names with `odin_` and `d_`. Expression emission
+recurses across these modules (a call's arguments are expressions, an `if`'s
+arms are statements), and Nim modules cannot import each other in a cycle. So
+`genExpr` lives in the ctx module as a forwarder over a proc variable, and
+`nim_expr.nim` installs its dispatch there when it is loaded. Concern modules
+import the ctx; the dispatch imports the concerns. `genDecl` works the same
+way, and D adds a `genDStmt` hook, because a D statement `match` and its arms'
+bodies recurse into each other.
 
 ### The decision-table trick
 
-`genFnDecl` in `codegen.nim` has a nice optimization worth reading. A Tuck
-decision table compiles one of two ways:
+`compiler/lowering_decisions.nim` has a nice optimization worth reading. It runs
+before any emitter, once for all three backends, and a Tuck decision table
+compiles one of two ways:
 
 - If every input column has a small enumerable set of values, the whole table
   collapses into a single `case` over one packed integer key. Every combination
@@ -397,7 +430,7 @@ Dependencies point one way only. Nothing below depends on anything above it:
                      |
               codegen_common                    what the backends share
               /       |       \
-       codegen  codegen_odin  codegen_d         the three emitters
+   codegen/nim  codegen/odin  codegen/d         the three emitters
               \       |       /
                    tuck.nim                     the driver
 ```
@@ -469,7 +502,7 @@ Depending on what you're curious about:
 - **"How does a language get *defined*?"** — `synthFieldAccess` in
   `compiler/typecheck.nim`. Seven meanings for `a.b`, in priority order.
 - **"How is code generated?"** — `genFnDecl` in `compiler/codegen/nim/nim_fns.nim`,
-  especially the decision-table part.
+  then the decision tables in `compiler/lowering_decisions.nim`.
 - **"What does the whole thing do?"** — `checkProgram` in `tuck.nim`.
 
 ### A trick worth knowing: exhaustive dispatch as a free check

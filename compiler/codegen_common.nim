@@ -1,12 +1,12 @@
 # compiler/codegen_common.nim
 #
-# Small helpers that were copy-pasted byte-for-byte into both codegen.nim
-# (Nim backend) and codegen_odin.nim (Odin backend) because each backend's
-# context type is different (CodegenCtx vs OdinCodegenCtx) but the logic
-# only ever touched the `module`/`moduleName` fields both contexts carry.
-# Written out here once, taking those fields directly instead of a ctx
-# object, so the two backends can't drift apart on questions that have
-# nothing to do with which language is being emitted.
+# Small helpers that were copy-pasted byte-for-byte into the backends
+# (compiler/codegen/nim, odin, d) because each backend's context type is
+# different (CodegenCtx, OdinCodegenCtx, DCodegenCtx) but the logic only ever
+# touched fields every context carries (`module`, `res`). Written out here
+# once — taking those fields directly, or the ctx generically together with
+# the backend's own genExpr (explodeRecordArg) — so the backends can't drift
+# apart on questions that have nothing to do with which language is emitted.
 #
 # THE TEST FOR BELONGING HERE: is it a QUERY or an EMITTER? A query asks the
 # tree a question and returns data — satisfiersOf ("which objects satisfy this
@@ -16,7 +16,7 @@
 # An emitter interleaves that traversal with syntax — composeInto and
 # genObjectDecl walk the same decls in the same order in both backends, but
 # each line they build is target-specific and each calls back into its own
-# backend's emitters. Those stay duplicated on purpose; see codegen.nim's
+# backend's emitters. Those stay duplicated on purpose; see nim_expr.nim's
 # header: share the logic, never share the syntax.
 #
 # Sits below both backends in the dependency DAG, alongside ast_query and
@@ -161,7 +161,7 @@ proc slabOpCall*(op: SlabOpKind, slab, arg, value: string, rt = "",
 
 const SlabsReleaseProc* = "tuckSlabsRelease"
   ## Odin: each module's proc that hands its slabs back at exit under
-  ## TUCK_TRACK (codegen_odin_decl.genOdinSlabsRelease).
+  ## TUCK_TRACK (odin_resources.genOdinSlabsRelease).
 
 const UnhandledHandlerName* = "tuck_unhandled"
 
@@ -1084,6 +1084,105 @@ proc memoIndexExpr*(d: Decl,
     let dom = memoTypeDomain(p.typ.name)
     let term = offset(p.name, p.typ.name == "bool", dom.half)
     result = if i == 0: term else: "(" & result & ") * " & $dom.size & " + " & term
+
+proc payloadInDeclOrder*(v: VariantDef, payload: Expr): seq[(string, Expr)] =
+  ## A variant constructor's payload, one entry per DECLARED field in declared
+  ## order, with the expression written for it (nil when none was). The three
+  ## backends' sum constructors walk this and differ only in how they print.
+  for f in v.fields:
+    var value: Expr = nil
+    for pf in payload.fields:
+      if pf[0] == f.name: value = pf[1]
+    result.add (f.name, value)
+
+proc genericInstanceArgs*(res: Resolution, e: Expr, base: string): Option[seq[Type]] =
+  ## The type arguments of a generic construction `base(...)`, read from the
+  ## checker's type stamp; none when `e` is not an instantiation of `base`.
+  ## Each backend prints the list in its own brackets (genericCtorName).
+  let t = res.typeFor(e)
+  if t == nil or t.kind != tkApp or t.base == nil or
+     t.base.kind != tkNamed or t.base.name != base: return none(seq[Type])
+  some(t.args)
+
+proc explodeRecordArg*[C](ctx: var C, e: Expr, calleeStr: string,
+                          emit: proc(ctx: var C, e: Expr): string {.nimcall.}): string =
+  ## recordArgFields, printed: `f(p.a, p.b)`, or "" when the call is not a
+  ## record variable standing for its payload.
+  ##
+  ## Type-directed explosion: a record-typed VAR as the whole payload
+  ## (`p advance`) explodes to the fn's params by field name, in param order —
+  ## the same subset matching the checker verified. The spelling is the same
+  ## on every target, so this is shared; `emit` is the backend's genExpr.
+  let fields = recordArgFields(ctx.res, ctx.module, e)
+  if fields.isNone: return ""
+  let recv = emit(ctx, e.args[0])
+  var parts: seq[string]
+  for f in fields.get: parts.add(recv & "." & f)
+  calleeStr & "(" & parts.join(", ") & ")"
+
+proc movedAssignTarget*(res: Resolution, t: Expr): string =
+  ## The emitted spelling of an assignment target, for the two FAST PATHS of
+  ## the Odin and D backends: the in-place append and the MOVED twin. Both
+  ## bypass the field handling in the normal assign path, so both must qualify
+  ## the target themselves.
+  ##
+  ## They did not, and the asymmetry is what made it hard to see: the
+  ## right-hand side is built by the ordinary expression emitter, which DOES
+  ## add the `self.`, so an actor handler emitted `st = f(self.st, ...)` —
+  ## qualified on the right, bare on the left. Nim was correct only because its
+  ## backend never takes this path. EV-9.
+  if res.isOwnerField(t): "self." & t.name
+  else: pathOf(t)
+
+# --- which declared sum owns a bare variant tag ---------------------------
+# Used by the Odin and D backends, whose enum tags are always qualified.
+
+var tagOwnerHint* = ""
+  ## The sum type the surrounding place expects (a `match` subject's type, the
+  ## checker's type for a bare variant). When two sum types declare a tag, the
+  ## owner is THIS one, not whichever is declared first (issue #102).
+
+proc hintOf*(t: Type): string =
+  ## The name to put in `tagOwnerHint` for a place of type `t`.
+  if t != nil and t.kind == tkNamed: t.name else: ""
+
+template withTagHint*(t: Type, body: untyped) =
+  let savedTagHint = tagOwnerHint
+  tagOwnerHint = hintOf(t)
+  try: body
+  finally: tagOwnerHint = savedTagHint
+
+proc ownsTag(d: Decl, tag: string): bool =
+  ## Is `d` a declared sum with a variant called `tag`?
+  if d == nil or d.kind != dkType or d.typeBody == nil or
+     d.typeBody.kind != tkSum: return false
+  for v in d.typeBody.variants:
+    if v.name == tag: return true
+
+proc tagEnumName(d: Decl): string =
+  ## The enum the tags of sum `d` live on: its `<Name>Kind` when any variant
+  ## carries a payload, else the sum itself.
+  for v in d.typeBody.variants:
+    if v.fields.len > 0: return d.name & "Kind"
+  d.name
+
+proc enumTagDecl*(m: Module, tag: string): Decl =
+  ## The declared sum that owns a variant tag, or nil (an inline sum). When two
+  ## sums share the tag, the hinted one wins (issue #102); otherwise the first
+  ## declared.
+  if tagOwnerHint != "":
+    for d in m.decls:
+      if d != nil and d.name == tagOwnerHint and d.ownsTag(tag): return d
+  for d in m.decls:
+    if d.ownsTag(tag): return d
+  nil
+
+proc enumTagOwner*(m: Module, tag: string): string =
+  ## The declared enum (or its Kind enum) that owns a variant tag, if any.
+  ## A payload sum's tags live on its `<Name>Kind` enum, so that is the owner.
+  ## Empty when no declared sum has the tag (an inline sum).
+  let d = enumTagDecl(m, tag)
+  if d == nil: "" else: d.tagEnumName
 
 proc declaredCalleeName*(e: Expr, emitted: string): string =
   ## A call's callee as declared — the bare name of an exkVar callee — when

@@ -7,7 +7,6 @@
 
 import std/[strutils, sets, tables]
 import ../../[ast, resolution, ast_query, codegen_common]
-from ../odin/odin_util import enumTagOwner, enumTagDecl, tagOwnerHint, hintOf, withTagHint
 import ./d_ctx
 
 proc importDeclaring*(ctx: DCodegenCtx, name: string): ModuleId =

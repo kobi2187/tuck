@@ -6,7 +6,7 @@
 import std/[strutils, sets, tables]
 import ../../[bounds_guard, ast, resolution, ast_query, codegen_common, decl_index]
 import ./d_ctx
-import ./d_calls, ./d_literals, ./d_memory, ./d_stmts
+import ./d_calls, ./d_literals, ./d_stmts
 
 proc genDRaise*(ctx: var DCodegenCtx, e: Expr): string =
   ## `err X` / `return Error.x` — an early return carrying the code. A
@@ -148,7 +148,7 @@ proc genDFor*(ctx: var DCodegenCtx, e: Expr): string =
             else: "(" & ctx.genDExpr(r.right) & " - " & ctx.genDExpr(r.left) &
                   (if r.binOp == boRangeIncl: " + 1)" else: ")")
     for t in e.fillTargets:
-      reserve.add ctx.indD & "rt.tuckReserve(" & ctx.movedAssignTarget(t) & ", " & n & ");\n"
+      reserve.add ctx.indD & "rt.tuckReserve(" & movedAssignTarget(ctx.res, t) & ", " & n & ");\n"
   let guards = loopGuards(e)
   if guards.len == 0:
     return reserve & ctx.indD & "foreach (" & dForVars(e) & "; " & iterStr & ") {\n" &
@@ -198,7 +198,7 @@ proc dSelectTimeoutMs(ctx: var DCodegenCtx, arm: SelectArm): string =
 proc genDSelect*(ctx: var DCodegenCtx, e: Expr): string =
   ## Task `on select` (spec §9.3): a `read <fd>` arm racing a `timeout <ms>`
   ## arm via rt.tuckAwaitReadOrTimeout — true means the fd won (run the read
-  ## body), false means the deadline won. Mirrors codegen_odin.nim's
+  ## body), false means the deadline won. Mirrors the Odin backend's
   ## genOdinSelect. rt.tuckAwaitReadOrTimeout takes Tuck `int` (D `long`)
   ## for both fd and timeoutMs, so no narrowing cast is needed here — the
   ## narrowing to a real C `int` happens inside tuck_coro.d, once, at the
@@ -213,7 +213,7 @@ proc genDSelect*(ctx: var DCodegenCtx, e: Expr): string =
     of sskRead: readArm = addr arm
     of sskTimeout: timeoutArm = addr arm
     of sskTimeoutTyped, sskOther: discard
-  # One arm is a plain await, not a race — see codegen.nim's genSelect for
+  # One arm is a plain await, not a race — see the Nim backend's genSelect for
   # why this is its own case rather than the marker below (issue #56).
   if readArm != nil and timeoutArm == nil:
     return ctx.indD & "rt.tuckAwaitRead(" & ctx.genDExpr(readArm.arg) &

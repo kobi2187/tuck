@@ -63,20 +63,6 @@ proc genCombinator*(ctx: var CodegenCtx, e: Expr): string =
             of ckMerge: "tuckMerge"
   ctx.renderShape(shapeOf(ctx.module, ctx.res, e), tag)
 
-proc explodeRecordArg(ctx: var CodegenCtx, e: Expr, calleeStr: string): string =
-  ## codegen_common.recordArgFields, printed: `f(p.a, p.b)`, or "" when the
-  ## call is not a record variable standing for its payload.
-  ##
-  ## Type-directed explosion: a record-typed VAR as the whole payload
-  ## (`p advance`) explodes to the fn's params by field name, in param order —
-  ## same subset matching the checker verified.
-  let fields = recordArgFields(ctx.res, ctx.module, e)
-  if fields.isNone: return ""
-  let recv = ctx.genExpr(e.args[0])
-  var parts: seq[string]
-  for f in fields.get: parts.add(recv & "." & f)
-  calleeStr & "(" & parts.join(", ") & ")"
-
 # {payload} Type.Variant — construction of a payload-carrying sum type
 # (object variant: kind enum + per-variant payload tuple). Fieldless-only
 # sums are plain Nim enums, where Type.Variant is already valid — returns ""
@@ -93,11 +79,8 @@ proc sumVariantCtor(ctx: var CodegenCtx, typeName, variantName: string,
     return typeName & "(kind: " & variantName & ")"
   # payload tuple in DECLARED field order
   var parts: seq[string]
-  for f in v.fields:
-    var valStr = ""
-    for pf in payload.fields:
-      if pf[0] == f.name: valStr = ctx.genExpr(pf[1])
-    parts.add(f.name & ": " & valStr)
+  for (name, value) in payloadInDeclOrder(v, payload):
+    parts.add(name & ": " & (if value == nil: "" else: ctx.genExpr(value)))
   typeName & "(kind: " & variantName & ", " &
     sumPayloadField(variantName) & ": " & sumPayloadType(typeName, variantName) &
     "(" & parts.join(", ") & "))"
@@ -124,11 +107,10 @@ proc bangInfo*(t: Type): tuple[wrapped: bool, inner: string, innerT: Type] =
 # was easy and silent, so they are one proc now.
 proc genericCtorName(ctx: var CodegenCtx, e: Expr, base: string): string =
   ## A generic type: the checker's ty stamp carries the inferred instantiation.
-  let t = ctx.res.typeFor(e)
-  if t == nil or t.kind != tkApp or t.base == nil or
-     t.base.kind != tkNamed or t.base.name != base: return base
+  let args = genericInstanceArgs(ctx.res, e, base)
+  if args.isNone: return base
   var gparts: seq[string]
-  for a in t.args: gparts.add(genType(a))
+  for a in args.get: gparts.add(genType(a))
   base & "[" & gparts.join(", ") & "]"
 
 proc isRecordConstruction(ctx: var CodegenCtx, e: Expr): bool =
@@ -288,7 +270,7 @@ proc genConstruction(ctx: var CodegenCtx, e: Expr): string =
   # cannot say which fn is meant once a top-level fn shares it (#50).
   let member = memberCallee(ctx.res, ctx.module, e)
   if member != "": calleeStr = member
-  let combinator = ctx.explodeRecordArg(e, calleeStr)
+  let combinator = ctx.explodeRecordArg(e, calleeStr, genExpr)
   if combinator != "": return combinator
   let args = ctx.genCallArgs(e)
   ctx.genCallWithArgs(ctx.withTypeArgs(calleeStr, e), args,

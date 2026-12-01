@@ -5,7 +5,6 @@
 
 import std/[strutils, tables]
 import ../../[ast, resolution, ast_query, codegen_common]
-from ../odin/odin_util import enumTagOwner, enumTagDecl, tagOwnerHint, hintOf, withTagHint
 import ./d_ctx
 import ./d_literals, ./d_stmts
 
@@ -56,7 +55,7 @@ proc genDMatchArm(ctx: var DCodegenCtx, arm: MatchArm, narrowKey = ""): string =
              else: ctx.indD & "case " & label & ":\n"
   # A variant pattern narrows the subject's storage for the arm body:
   # `v.field` must read the MATCHED variant's union member, not whichever
-  # variant happens to declare `field` first (see codegen.nim's twin fix).
+  # variant happens to declare `field` first (see the Nim backend's twin fix).
   var narrowed = false
   if narrowKey != "" and not isWild and arm.pattern.kind == pkVar and
      "." notin arm.pattern.name:

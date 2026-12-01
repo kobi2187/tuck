@@ -60,7 +60,7 @@ proc genDPayloadSum*(ctx: var DCodegenCtx, d: Decl, body: Type): string =
   ##
   ## This is D's parallel of NIM's case-object, not of Odin's: Odin has a
   ## native tagged union that carries its own tag and has no `.kind` field
-  ## (codegen_odin.nim's `X :: union {...}`), so the three backends do NOT
+  ## (the Odin backend's `X :: union {...}`), so the three backends do NOT
   ## share a representation here and a fix for one is not a fix for another.
   var res = "enum " & d.name & "Kind { "
   var tags: seq[string]

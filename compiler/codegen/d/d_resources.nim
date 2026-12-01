@@ -21,7 +21,7 @@ proc dOnFullName(f: ResourceOnFull): string =
   of rofError: "rt.RtOnFull.Error"
 
 proc genDResourceTables*(d: Decl): string =
-  ## spec §7.4, the D twin of codegen_decl.genResourceTables. `__gshared`
+  ## spec §7.4, the D twin of nim_resources.genResourceTables. `__gshared`
   ## rather than plain module scope, exactly as a pool is: D module-level
   ## mutable state is thread-local by default, and a registry is the process's
   ## handle table, not one thread's.

@@ -122,7 +122,7 @@ proc odinFieldNeq(f: FieldDef, ind: string, sums: HashSet[string]): string =
 
 proc genSumEqProc(d: Decl, ind: string, sums: HashSet[string]): string =
   ## Structural `==` for a payload sum, as a PROC: Odin has no operator
-  ## overloading, so codegen_odin's genBinary routes `==`/`!=` here.
+  ## overloading, so odin_ops.genBinary routes `==`/`!=` here.
   ##
   ## Odin refuses to compare a union that is not "simply comparable", and a
   ## recursive sum never is — its edges are dynamic arrays, and neither the

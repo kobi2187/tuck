@@ -117,8 +117,8 @@ proc flattenRegistryRaise(e: Expr) =
   ##                 `.raise` field access].
   ##
   ## Both flatten to a plain call to `raise_Registry_Event` — which every
-  ## backend already generates (codegen.nim's genRegistry,
-  ## codegen_odin.nim's registry codegen) and emits like any other call,
+  ## backend already generates (nim_registry.genRegistry,
+  ## odin_registry.genRegistry) and emits like any other call,
   ## never learning registries exist.
   ##
   ## The no-payload shape was never actually matched here: the ORIGINAL
@@ -384,7 +384,7 @@ proc composeObject(m: Module, d: Decl) =
   ## field has to actually be there.
   ##
   ## This ran at EMIT TIME in both existing backends, as two copies of the
-  ## same walk (codegen.composeInto and codegen_odin's) differing only in
+  ## same walk (the Nim and Odin backends') differing only in
   ## how a field line is spelled. It is a whole-program fact, so it belongs
   ## here; each backend then emits a plain object and never learns that `+`
   ## exists. An unresolved name is left in place for the backend to report
@@ -403,7 +403,7 @@ proc normalizeSelf(d: Decl) =
   ## An object member takes its object as `self`.
   ##
   ## This was re-derived at emit time by BOTH existing backends (codegen's
-  ## genMemberFn and codegen_odin's genOdinMemberFn held the same twenty
+  ## genMemberFn and odin_fns.genOdinMemberFn held the same twenty
   ## lines with one word different), and the D backend had no copy at all —
   ## which is how a zero-parameter member came to emit a fn taking nothing
   ## and a body still mentioning `self`.

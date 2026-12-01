@@ -67,7 +67,7 @@ proc genSlabDecl*(d: Decl): string =
   ## A slab (slab proposal, section 5): one global of the runtime storage its
   ## attributes chose, starting empty and carrying only its written name, for
   ## the messages a stale reference stops with. No reference type is emitted:
-  ## every `<Slab>Ref` is the runtime's one `SlabRef` (codegen_type), the
+  ## every `<Slab>Ref` is the runtime's one `SlabRef` (nim_type), the
   ## checker having kept two slabs' references apart.
   let elem = genType(d.slabElem)
   let store = case d.slabStorage

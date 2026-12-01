@@ -6,7 +6,7 @@
 
 import std/[strutils, sets]
 import ../../[ast, resolution, ast_query, codegen_common]
-import ./odin_util, ./odin_ctx
+import ./odin_ctx
 
 const OdinWidthNames* = ["u8", "u16", "u32", "u64",
                         "i8", "i16", "i32", "i64", "f32"]

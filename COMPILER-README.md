@@ -46,8 +46,8 @@ flowchart TD
   rep --> opt["optimize.nim<br/>OPTIONAL, -O only"]
   opt --> mangle["mangle.nim<br/>tuck_ prefix, WHOLE closure, ONCE"]
   mangle --> copy{"deepCopy per backend"}
-  copy --> ln["lowering.nim (Nim copy)"] --> nim["codegen.nim → .nim"]
-  copy --> lo["lowering.nim (Odin copy)"] --> odin["codegen_odin.nim → .odin"]
+  copy --> ln["lowering.nim (Nim copy)"] --> nim["codegen/nim/ → .nim"]
+  copy --> lo["lowering.nim (Odin copy)"] --> odin["codegen/odin/ → .odin"]
 ```
 
 | Stage | File | Job |
@@ -63,7 +63,7 @@ flowchart TD
 | optimize | `optimize.nim` | **off by default**, `-O:pass[,…]`; a no-op with no flag |
 | mangle | `mangle.nim` | `tuck_` prefix on user names, so nothing collides with a backend keyword or a runtime proc |
 | lower | `lowering.nim` | registry raises → plain calls; payload explosion → positional args |
-| emit | `codegen.nim`, `codegen_odin.nim` | tree → target source text |
+| emit | `codegen/nim/`, `codegen/odin/`, `codegen/d/` | tree → target source text |
 
 ### Two caches (`modules.nim:24-55`)
 
@@ -330,8 +330,8 @@ shadowed-name test *first*: the correct unshadowed case passes either way.
 
 ## 6. The backends
 
-`codegen.nim` (Nim, 1,940 lines) and `codegen_odin.nim` (Odin, 2,492) are
-twins. By the time code reaches either, every hard question is answered — types
+`compiler/codegen/nim/` and `compiler/codegen/odin/` (and `codegen/d/`) are
+twins, module for module (`nim_calls.nim` / `odin_calls.nim` / `d_calls.nim`, ...). By the time code reaches either, every hard question is answered — types
 check, effects add up, names cannot collide, fancy constructs are lowered away.
 What is left is transcription.
 
@@ -349,7 +349,7 @@ arms delegate to small named procs.
 `genObjectDecl` exists in both because Nim spells it `type X = object` and Odin
 spells it `X :: struct {}`. Share the logic; never share the syntax.
 
-What Odin makes harder (each is a real branch in `codegen_odin.nim`):
+What Odin makes harder (each is a real branch in `compiler/codegen/odin/`):
 
 | Odin lacks | Consequence |
 |---|---|
@@ -567,7 +567,7 @@ category's block.
 - **Prefer the table to the scan.** `fnSigs`/`typeDecls`/`Resolution.decls`
   exist because `findDecl`-per-node is O(N²). Several `isXType`-style helpers in
   the backends build a one-shot `HashSet` on first call for the same reason
-  (`codegen_odin.nim:59-79`).
+  (the decl-index lookups in each backend's `*_ctx.nim`).
 
 ## 10. Your first change
 

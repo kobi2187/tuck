@@ -2818,7 +2818,7 @@ Source File
   → Lowering — per backend (each gets its own copy of the checked tree):
     rewrites constructs that are pleasant to WRITE into ones that are easy
     to EMIT (e.g. a registry raise becomes an ordinary call)
-  → Emitter — codegen.nim (Nim) / codegen_odin.nim (Odin): walks the tree,
+  → Emitter — codegen/nim (Nim) / codegen/odin (Odin) / codegen/d (D): walks the tree,
     concatenates target-language source text directly, no separate IR
   → Nim or Odin compiler → Binary
 ```
@@ -2911,7 +2911,7 @@ rather than trusting stale data.
 
 ### 11.6 The Emitter
 
-Two emitters — `codegen.nim` (Nim) and `codegen_odin.nim` (Odin), sharing
+Three emitters — `compiler/codegen/nim/`, `codegen/odin/` and `codegen/d/`, sharing
 helpers via `codegen_common.nim` — each a `case` statement over the real AST's
 kind enums (§11.2) that concatenates target-language source strings directly.
 Neither builds a Nim or Odin AST of its own; by the time a tree reaches here,

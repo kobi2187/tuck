@@ -7,7 +7,7 @@
 import std/[strutils, sets]
 import ../../[ast, resolution, ast_query, twin_calls, codegen_common, decl_index, concurrency]
 import ./d_ctx
-import ./d_calls, ./d_literals, ./d_memory
+import ./d_calls, ./d_literals
 
 proc genDLocalDecl(ctx: var DCodegenCtx, e: Expr, valStr: string): string
 
@@ -29,8 +29,8 @@ proc genDMovedCall(ctx: var DCodegenCtx, e: Expr): string =
      not ctx.res.isOwnerField(e.target):
     ctx.definedVars.incl(e.target.name)
     return ctx.genDLocalDecl(e, call)
-  if e.dropsOld: return "rt.tuckReplace(" & ctx.movedAssignTarget(e.target) & ", " & call & ")"
-  ctx.movedAssignTarget(e.target) & " = " & call
+  if e.dropsOld: return "rt.tuckReplace(" & movedAssignTarget(ctx.res, e.target) & ", " & call & ")"
+  movedAssignTarget(ctx.res, e.target) & " = " & call
 
 proc genDStacklessBind(ctx: var DCodegenCtx, e: Expr, ret: string,
                        args: seq[string], slot: string): string =
@@ -123,7 +123,7 @@ proc genDAppend*(ctx: var DCodegenCtx, e: Expr): string =
   ## array each time — an O(n) loop against an O(n^2) one.
   ## The block growth leaves behind is freed (`rt.tuckPush`), and so are a
   ## `str`'s old bytes when the body owns them (`appendFreesOld`).
-  let target = ctx.movedAssignTarget(e.appendTarget)
+  let target = movedAssignTarget(ctx.res, e.appendTarget)
   let value = ctx.genDExpr(e.appendValue)
   if e.appendsElement and e.appendFilled:   # room reserved before the loop
     "rt.tuckPushFilled(" & target & ", " & value & ")"

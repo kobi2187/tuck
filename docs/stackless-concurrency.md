@@ -259,8 +259,8 @@ How it was built, where the plan above left room:
   an id. A jump that leaves scopes calls their exit procs (`TuckXˑfˑN`),
   which run and disarm the armed `defer`s, innermost first.
 
-**Phase 3 on Odin and D** (`codegen_odin_stages.nim`,
-`codegen_d_stages.nim`, `tuckrt/tuck_sl.odin`, `tuckrt_d/tuck_sl.d`). They
+**Phase 3 on Odin and D** (`codegen/odin/odin_stages.nim`,
+`codegen/d/d_stages.nim`, `tuckrt/tuck_sl.odin`, `tuckrt_d/tuck_sl.d`). They
 print the same `StagePlan` the Nim printer does:
 * **Fields by name:** Odin opens each stage with `using tuckF`. Stackless
   files declare `#+feature using-stmt`; stackful files are unchanged. D

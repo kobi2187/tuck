@@ -301,11 +301,11 @@ proc writtenParams(d: Decl, ptrSelf: bool): seq[string] =
 
 proc genOdinMemoWrapper(ctx: var OdinCodegenCtx, d: Decl, header, retTypeStr: string): string =
   ## `fn memo(N) f` in Odin: N direct-mapped slots in a thread-local array, or
-  ## a thread-local map when unbounded. See genMemoWrapper in codegen_decl.
+  ## a thread-local map when unbounded. See genMemoWrapper in nim_fns.nim.
   let v = memoVar(d)
   let fname = d.name.replace(".", "_")
   let raw = fname & MemoRawSuffix
-  var fieldDecls, names, params, cmp, assign, init: seq[string]
+  var fieldDecls, names, cmp, assign, init: seq[string]
   for i, p in d.fnParams:
     let t = ctx.odinType(p.typ)
     fieldDecls.add "k" & $i & ": " & t

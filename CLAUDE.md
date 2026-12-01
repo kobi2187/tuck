@@ -187,6 +187,13 @@ semantic side-table, so `semantics.nim` must run *after* it or its notes are
 wiped before codegen. Constraints like this are written on `checkOrDie` in
 `tuck.nim` — when you find a new one, write it down there.
 
+**A backend module is reached through its ctx hook, never by a cycle.**
+`genExpr` / `genDecl` (and Odin's, D's twins, plus D's `genDStmt`) live in
+the backend's `*_ctx.nim` as forwarders over a proc variable that the dispatch
+module installs at load. A concern module imports the ctx, never the dispatch.
+A new construct goes in the concern module its twins are in, in all three
+backends. Do not add `include`.
+
 ## Two kinds of example
 
 `examples/` holds two artifacts, told apart by whether the file has `fn main`:
@@ -220,6 +227,10 @@ lexer.nim          text -> tokens
 tuck.nim           the CLI driver; checkProgram is the whole pipeline
 compiler/          parser -> rewrite -> typecheck -> semantics -> lowering -> codegen
   optimize.nim     OPTIONAL passes, off unless -O names them
+  codegen/nim/     the Nim backend, one module per concern (nim_expr, nim_calls,
+  codegen/odin/      nim_fns, ...); odin_* and d_* use the same names, so a
+  codegen/d/         construct's three emitters are twins (COMPILER-TOUR Stage 8)
+  codegen_common   what the backends share: queries, never syntax
   tuckrt/          the Odin runtime
   tuckrt_d/        the D runtime (the Nim one is compiler/tuck_*.nim)
 std/               the standard library, in Tuck

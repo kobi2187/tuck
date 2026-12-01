@@ -96,7 +96,7 @@ proc genReturn*(ctx: var CodegenCtx, e: Expr): string =
 
 proc genIndented(ctx: var CodegenCtx, e: Expr): string =
   ## Emit a nested body one level deeper, restoring the indent afterwards.
-  ## Twin of codegen_odin's genIndented.
+  ## Twin of odin_control.genIndented.
   ## A nested body is its own SCOPE, so a name declared inside it is gone
   ## afterwards. `definedVars` is what decides declaration-vs-assignment, and
   ## it was keyed by bare name with no scope at all: a second `let lead` in a

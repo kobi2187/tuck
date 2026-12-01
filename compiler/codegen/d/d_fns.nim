@@ -43,7 +43,7 @@ proc dTrailingReturn*(body: Expr, retStr: string, indent: int): string =
   ## already proved exhaustive by other means) gets a zero-value return.
   ## `typeof(return)` names the type without repeating it, so this works for
   ## a carrier, a record or a scalar alike. Odin needs the same thing and
-  ## spells it `return {}` (codegen_odin ensureTrailingReturn).
+  ## spells it `return {}` (odin_fns.ensureTrailingReturn).
   if retStr == "void": return ""
   if body != nil and body.kind == exkBlock and body.stmts.len > 0 and
      body.stmts[^1].kind in {exkReturn, exkRaise}: return ""
@@ -69,7 +69,7 @@ proc genDErrHandler*(ctx: var DCodegenCtx, d: Decl): string =
   ctx.indent = 0
   ctx.definedVars.clear()
   # rt logger FIRST, then the user's body — the same order Nim and Odin use
-  # (codegen_decl.genErrHandler, codegen_odin_decl.genErrHandler). D used to
+  # (nim_fns.genErrHandler, odin_fns.genErrHandler). D used to
   # emit the logger only when the body was empty, so a D program with a
   # handler of its own reported nothing: an error the other two backends
   # printed was invisible here.

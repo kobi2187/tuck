@@ -13,18 +13,6 @@ import ./odin_literals
 
 proc genStacklessSpawn(ctx: var OdinCodegenCtx, e: Expr): string
 
-# Type-directed explosion: a record-typed VAR as the whole payload
-# (`p advance`) explodes to the fn's params by field name, in param order.
-proc explodeRecordArg(ctx: var OdinCodegenCtx, e: Expr, calleeStr: string): string =
-  ## codegen_common.recordArgFields, printed: `f(p.a, p.b)`, or "" when the
-  ## call is not a record variable standing for its payload.
-  let fields = recordArgFields(ctx.res, ctx.module, e)
-  if fields.isNone: return ""
-  let recv = ctx.genOdinExpr(e.args[0])
-  var parts: seq[string]
-  for f in fields.get: parts.add(recv & "." & f)
-  calleeStr & "(" & parts.join(", ") & ")"
-
 proc recCtorFromLiteral*(ctx: var OdinCodegenCtx, declFields: seq[FieldDef],
                         litFields: seq[FieldInit]): string =
   ## A hoisted record struct built from a struct literal: fields named in
@@ -103,15 +91,12 @@ proc sumVariantCtor(ctx: var OdinCodegenCtx, typeName, variantName: string,
   if v.fields.len == 0 or payload == nil:
     return vName & "{}"
   var vals: seq[string]
-  for f in v.fields:
-    for pf in payload.fields:
-      if pf[0] == f.name:
-        vals.add(f.name & " = " & ctx.genOdinExpr(pf[1]))
-        break
+  for (name, value) in payloadInDeclOrder(v, payload):
+    if value != nil: vals.add(name & " = " & ctx.genOdinExpr(value))
   vName & "{" & vals.join(", ") & "}"
 
 # expr bake {slot: value, ...} — rebuild the record with slots overridden.
-# Ported from codegen.nim; neither Beef nor this backend had an arm for it,
+# Ported from the Nim backend; neither Beef nor this backend had an arm for it,
 # so `bake` used to fall through to a plain call and emit nonsense.
 # The four record combinators share one emitter; what each PRODUCES is
 # decided in record_shape.nim. Odin's part is only its own syntax: a struct
@@ -125,15 +110,8 @@ proc renderShape(ctx: var OdinCodegenCtx, s: RecordShape): string =
   ## A record combinator's shape as an Odin struct literal (`name = value`), a
   ## structural shape landing on a hoisted struct. Declines ("") for a non-var
   ## receiver, which would need a temp this backend cannot declare here.
-  if s.ctor == ckPassThrough: return ""
-  for r in s.receivers:
-    if r.kind != exkVar or ctx.res.typeFor(r) == nil: return ""
   var parts: seq[string]
-  for f in s.fields:
-    let value = case f.src
-                of vsExpr: ctx.genOdinExpr(f.value)
-                of vsProject: ctx.genOdinExpr(f.fromExpr) & "." & f.fromField
-    parts.add(f.name & " = " & value)
+  for (name, value) in ctx.shapeFieldTexts(s, genOdinExpr): parts.add(name & " = " & value)
   if parts.len == 0: return ""
   if s.ctor == ckStructural:
     return ctx.recStructName(s.declFields) & "{" & parts.join(", ") & "}"
@@ -160,11 +138,10 @@ proc genericCtorName(ctx: var OdinCodegenCtx, e: Expr, base: string): string =
   ## correctly. Odin never merges package scopes: a package member is ALWAYS
   ## `pkg.name`.
   let qbase = ctx.importedTypeQualifier(base)
-  let t = ctx.res.typeFor(e)
-  if t == nil or t.kind != tkApp or t.base == nil or
-     t.base.kind != tkNamed or t.base.name != base: return qbase
+  let args = genericInstanceArgs(ctx.res, e, base)
+  if args.isNone: return qbase
   var gparts: seq[string]
-  for a in t.args: gparts.add(ctx.odinType(a))
+  for a in args.get: gparts.add(ctx.odinType(a))
   qbase & "(" & gparts.join(", ") & ")"
 
 proc genRecordCtor(ctx: var OdinCodegenCtx, e: Expr): string =
@@ -220,7 +197,7 @@ proc asParenBuiltinOdin(ctx: var OdinCodegenCtx, e: Expr,
   ## syntax — unlike D, which spells these as a postfix property), so this
   ## is a name rewrite, not a shape change. `offsetof` has no example to
   ## verify against and no verified Odin translation, so — mirroring
-  ## codegen_d.nim's stance on the same gap — it is left alone here rather
+  ## the D backend's stance on the same gap — it is left alone here rather
   ## than guessed: "" falls through to a plain call, and the Odin compiler
   ## itself reports "undeclared name: offsetof" if one is ever emitted.
   ## "" when `calleeStr` names none of these, so the caller falls through
@@ -242,12 +219,12 @@ proc asCombinatorCall(ctx: var OdinCodegenCtx, e: Expr,
   let builtin = ctx.asParenBuiltinOdin(e, calleeStr)
   if builtin != "": return builtin
   if isRecordConstruction(ctx.module, e): return ctx.genRecordCtor(e)
-  return ctx.explodeRecordArg(e, calleeStr)
+  return ctx.explodeRecordArg(e, calleeStr, genOdinExpr)
 
 proc genSaturatingCtor(ctx: var OdinCodegenCtx, satT: Type,
                        calleeStr, arg: string): string =
   ## spec 4.1: constructing a [saturating] type CLAMPS instead of wrapping.
-  ## Mirrors codegen.nim — the guard runs on a wider intermediate so the value
+  ## Mirrors the Nim backend — the guard runs on a wider intermediate so the value
   ## is checked against the real bounds, not after it has wrapped.
   let satBase = ctx.odinType(satT)
   let unsigned = satBase.startsWith("u")

@@ -18,7 +18,7 @@ proc genDDecl*(ctx: var DCodegenCtx, d: Decl): string =
   ## type decls print nothing — their own module emits them.
   if d == nil: return ""
   # Imported type decls are injected for checking only; the origin module
-  # emits them (mirrors codegen.nim:1756 / codegen_odin.nim:2234).
+  # emits them (mirrors the Nim and Odin backends).
   if d.kind in {dkType, dkObject, dkInterface, dkActor, dkRegister} and d.origin != NoModule:
     return ""
   case d.kind

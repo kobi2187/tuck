@@ -4,7 +4,7 @@
 # target.
 
 import std/[strutils]
-import ../../[ast, resolution, ast_query, codegen_common]
+import ../../[ast, ast_query, codegen_common]
 import ./d_ctx
 
 proc genDPoolOp*(ctx: var DCodegenCtx, e: Expr): string =
@@ -41,16 +41,3 @@ proc genDSlabOp*(ctx: var DCodegenCtx, e: Expr): string =
            ", " & value & ")"
   slabOpCall(e.slabOp, ctx.dSlab(e.slabRef.refName), arg, value, "rt.")
 
-proc movedAssignTarget*(ctx: DCodegenCtx, t: Expr): string =
-  ## The emitted spelling of an assignment target, for the two FAST PATHS
-  ## below: the in-place append and the MOVED twin. Both bypass the field
-  ## handling in the normal assign path, so both must qualify the target
-  ## themselves.
-  ##
-  ## They did not, and the asymmetry is what made it hard to see: the
-  ## right-hand side is built by the ordinary expression emitter, which DOES
-  ## add the `self.`, so an actor handler emitted `st = f(self.st, ...)` —
-  ## qualified on the right, bare on the left. Rejected here and by Odin;
-  ## Nim was correct only because its backend never takes this path. EV-9.
-  if ctx.res.isOwnerField(t): "self." & t.name
-  else: pathOf(t)

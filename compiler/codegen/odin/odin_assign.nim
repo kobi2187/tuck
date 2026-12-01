@@ -82,8 +82,8 @@ proc genThreadedAssign(ctx: var OdinCodegenCtx, e, threaded: Expr): string =
               not ctx.res.isOwnerField(e.target)
   if isNew: ctx.definedVars.incl(e.target.name)
   let call = movedName(base) & "(" & ctx.genCallArgs(threaded).join(", ") & ")"
-  if isNew: ctx.movedAssignTarget(e.target) & " := " & call
-  else: ctx.dropThenStore(e, ctx.movedAssignTarget(e.target), call)
+  if isNew: movedAssignTarget(ctx.res, e.target) & " := " & call
+  else: ctx.dropThenStore(e, movedAssignTarget(ctx.res, e.target), call)
 
 proc genReassign(ctx: var OdinCodegenCtx, e: Expr, valStr: string): string =
   ## An assignment to something that already exists.
@@ -112,7 +112,7 @@ proc genAppend*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## prints it. Odin's strings do not grow: `s += t` is a concatenation that
   ## frees the old bytes when the body owns them (`appendFreesOld`), and
   ## leaves them otherwise (an actor's field may hold a static literal).
-  let target = ctx.movedAssignTarget(e.appendTarget)
+  let target = movedAssignTarget(ctx.res, e.appendTarget)
   let value = ctx.genOdinExpr(e.appendValue)
   if e.appendsElement and e.appendFilled:   # room reserved before the loop
     "rt.tuckPushFilled(&" & target & ", " & value & ")"

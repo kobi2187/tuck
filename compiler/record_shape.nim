@@ -167,3 +167,19 @@ proc shapeOf*(m: Module, res: Resolution, e: Expr): RecordShape =
   of ckBake:  updateShape(m, res, e, preserveType = false)
   of ckAlias: aliasShape(m, res, e)
   of ckMerge: mergeShape(m, res, e)
+
+proc shapeFieldTexts*[C](ctx: var C, s: RecordShape,
+                         emit: proc(ctx: var C, e: Expr): string {.nimcall.}): seq[(string, string)] =
+  ## A shape's fields as (name, value text), for a backend that cannot bind a
+  ## receiver to a temp inside an expression (Odin, D): empty — decline, and
+  ## let the call proceed as a plain one — for a pass-through shape or when a
+  ## receiver is not a variable. The backend prints the pairs in its own
+  ## struct-literal syntax. Nim binds temps, and keeps its own walk.
+  if s.ctor == ckPassThrough: return
+  for r in s.receivers:
+    if r.kind != exkVar or ctx.res.typeFor(r) == nil: return
+  for f in s.fields:
+    let value = case f.src
+                of vsExpr: emit(ctx, f.value)
+                of vsProject: emit(ctx, f.fromExpr) & "." & f.fromField
+    result.add (f.name, value)

@@ -72,7 +72,7 @@ fn main() -> int:
   # caller is about to bind. An earlier version of the provenance pass
   # reported BOTH as returning fresh values, because it assumed the binding
   # `var keep = q.items` copied — which inside a twin the emitter
-  # deliberately suppresses (codegen_odin:1199).
+  # deliberately suppresses (the Odin backend).
   #
   # THE `omitsOdin` IS THE GUARD, NOT THE EXIT CODE. Tried it: making the
   # emitter free unconditionally fails the omits assertion and the program

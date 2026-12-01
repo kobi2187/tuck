@@ -148,7 +148,7 @@ proc genFor*(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =
             else: "(" & ctx.genOdinExpr(it.right) & " - " & ctx.genOdinExpr(it.left) &
                   (if it.binOp == boRangeIncl: " + 1)" else: ")")
     for t in e.fillTargets:
-      reserve.add ind & "rt.tuckReserve(&" & ctx.movedAssignTarget(t) & ", " & n & ")\n"
+      reserve.add ind & "rt.tuckReserve(&" & movedAssignTarget(ctx.res, t) & ", " & n & ")\n"
   let guards = loopGuards(e)
   if guards.len == 0:
     let bodyStr = ctx.genIndented(e.body)
@@ -275,9 +275,9 @@ proc genOdinSelect*(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =
     of sskRead: readArm = addr arm
     of sskTimeout: timeoutArm = addr arm
     of sskTimeoutTyped, sskOther: discard
-  # One arm is a plain await, not a race — see codegen.nim's genSelect for
+  # One arm is a plain await, not a race — see the Nim backend's genSelect for
   # why this is its own case rather than the marker below (issue #56).
-  # SEQUENTIAL, not nested — see codegen.nim's genSelect.
+  # SEQUENTIAL, not nested — see the Nim backend's genSelect.
   if readArm != nil and timeoutArm == nil:
     return "rt.tuckAwaitRead(" & ctx.genOdinExpr(readArm.arg) & ")\n" &
            ind & ctx.genOdinExpr(readArm.body)

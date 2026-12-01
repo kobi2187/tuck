@@ -66,10 +66,10 @@ import compiler/codegen/nim/nim_emit  # emitNim: genDecl/genExpr sit below this 
                               # Nim backend's entry point from here, not
                               # compiler/codegen directly.
 import compiler/codegen/odin/odin_emit  # emitOdin/emitOdinModule: same reasoning
-                                    # as codegen_emit above, for the Odin
+                                    # as nim_emit above, for the Odin
                                     # backend.
 import compiler/codegen/d/d_emit  # emitD/emitDModule: same reasoning as
-                                # codegen_emit above, for the D backend.
+                                # nim_emit above, for the D backend.
 import compiler/ast_serializer
 import compiler/modules
 import compiler/type_identity   # a type name two modules declare (A88)

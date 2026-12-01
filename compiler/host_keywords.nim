@@ -30,7 +30,7 @@
 #     examples/14-task.tuck, which has used `body` all along.
 #   - `string` is not a D keyword at all — it is an alias in object.d — so a
 #     parameter may be called that, even though a MODULE may not (which is a
-#     different collision, see codegen_d_emit.DShadowingModuleNames).
+#     different collision, see d_emit.DShadowingModuleNames).
 #
 # Counts at the time of measurement: D refuses 99, Nim 71, Odin 40; the union
 # is 154. Re-measure rather than edit by hand if a backend's version moves.

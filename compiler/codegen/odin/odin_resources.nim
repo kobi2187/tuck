@@ -23,7 +23,7 @@ proc odinOnFullName(f: ResourceOnFull): string =
   of rofError: ".Error"
 
 proc genOdinResourceTables*(d: Decl, ind: string): string =
-  ## spec §7.4, the Odin twin of codegen_decl.genResourceTables. A static
+  ## spec §7.4, the Odin twin of nim_resources.genResourceTables. A static
   ## package-level initializer, for the same reason: the knobs ARE the
   ## declaration, and the runtime sizes a capped table on first acquire.
   for k in d.resKinds:
