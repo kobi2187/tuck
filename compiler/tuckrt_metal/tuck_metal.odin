@@ -155,14 +155,23 @@ tuckHeapAllocator :: proc "contextless" () -> runtime.Allocator {
 
 // The context a board's entry starts with (it is a C-convention proc, which
 // has none): picolibc's heap for every allocation, and an assertion that
-// stops like any other check.
+// stops like any other check. Built from a zeroed Context rather than
+// runtime.default_context(), which installs the default random generator
+// (ChaCha8, 1 KB of state), logger and temp allocator: about 6 KB of flash and
+// 1 KB of RAM an empty program paid for and nothing on a board calls
+// (docs/bare-metal/FOOTPRINT.md, F2). The logger is a no-op.
 tuckMetalContext :: proc "contextless" () -> runtime.Context {
-	c := runtime.default_context()
+	c: runtime.Context
+	c.logger = runtime.Logger{procedure = metalLog}
 	c.allocator = tuckHeapAllocator()
 	c.temp_allocator = tuckHeapAllocator()
 	c.assertion_failure_proc = metalAssertFailed
 	return c
 }
+
+@(private)
+metalLog :: proc(data: rawptr, level: runtime.Logger_Level, text: string,
+                 options: runtime.Logger_Options, location := #caller_location) {}
 
 @(private)
 metalAssertFailed :: proc(prefix, message: string, loc: runtime.Source_Code_Location) -> ! {

@@ -219,10 +219,11 @@ fn main() -> int:
           board = "stm32vldiscovery")
 
   # Footprint (docs/bare-metal/FOOTPRINT.md), size-optimised, measured by
-  # tools/metal/size-report.sh. The irrigation controller fits a 32 KB / 6 KB
-  # part (STM32C011 class) on every backend, with the stack reserve; an empty
-  # `main` boots in under 3 KB of RAM on Nim, because what the runtime
-  # reserves is sized from the program (board_build.metalSizing, F1).
+  # tools/metal/size-report.sh. The irrigation controller fits a 16 KB / 6 KB
+  # part on every backend, with the stack reserve. An empty `main` boots in
+  # under 3 KB of RAM on all three, because what the runtime reserves is sized
+  # from the program (board_build.metalSizing, F1) and the link drops what
+  # nothing references; on Odin it is under 6 KB of flash (F2).
   block:
     let script = t.root / "tools" / "metal" / "size-report.sh"
     let idx = t.needCmd(@["env", "SIZE_OPT=1", "TMPDIR=" & getTempDir() / "tuck-size-guard",
@@ -247,10 +248,12 @@ fn main() -> int:
         t.no name, text
       for backend in MetalBackends:
         t.fits(text, "irrigation", backend,
-               "the irrigation controller fits 32 KB flash / 6 KB RAM [" & backend & "]",
-               32768, 6144)
-      t.fits(text, "boot_nop", "nim", "an empty main boots in under 3 KB of RAM",
-             high(int), 3072)
+               "the irrigation controller fits 16 KB flash / 6 KB RAM [" & backend & "]",
+               16384, 6144)
+        t.fits(text, "boot_nop", backend,
+               "an empty main boots in under 3 KB of RAM [" & backend & "]", high(int), 3072)
+      t.fits(text, "boot_nop", "odin", "an empty main on Odin is under 6 KB of flash",
+             6144, high(int))
 
   # `--board:NAME` (roadmap 0.1) is judged before anything is built.
   t.src "fn main() -> int:\n  return 0\n"

@@ -224,6 +224,9 @@ proc boardNimFlags*(b: BoardConf, projectDir, outDir: string,
     # execute. A program that reached one faulted (found by bit_ops, measuring
     # footprints). linkBoardElf passes the same for Odin and D.
     " --passL:-mthumb --passL:-mcpu=" & b.cpu &
+    # One section per function and datum, and the link drops the unreferenced
+    # ones — as linkBoardElf does for Odin and D (FOOTPRINT.md F2).
+    " --passC:-ffunction-sections --passC:-fdata-sections --passL:-Wl,--gc-sections" &
     " --passL:-nostartfiles"
   for o in objs: result.add " --passL:" & quoteShell(o)
   result.add " --passL:" & quoteShell(picolibc / "lib" / "libc.a") &
@@ -313,7 +316,10 @@ proc linkBoardElf*(b: BoardConf, objs: seq[string], elf: string,
                    extra: seq[string] = @[]): bool =
   ## Link a program's objects with the board's, picolibc, libgcc and the
   ## board's linker script into the ELF QEMU boots.
-  var cmd = "arm-none-eabi-gcc -mcpu=" & b.cpu & " -mthumb -nostartfiles"
+  # --gc-sections: drop what nothing references, e.g. state a runtime
+  # declares beside procs the program never calls (FOOTPRINT.md F2). The
+  # linker script KEEPs the vector tables, the only roots it cannot see.
+  var cmd = "arm-none-eabi-gcc -mcpu=" & b.cpu & " -mthumb -nostartfiles -Wl,--gc-sections"
   for o in objs: cmd.add " " & quoteShell(o)
   cmd.add " " & quoteShell(picolibcDir() / "lib" / "libc.a") & " -lgcc" &
           " -T" & quoteShell(b.dir / "board.ld")

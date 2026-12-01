@@ -31,3 +31,14 @@ void __assert_func(const char *file, int line, const char *func, const char *exp
   (void)file; (void)line; (void)func; (void)expr;
   tuck_fatal("assertion failed");
 }
+
+/* The ARM EHABI personality routines. LLVM's unwind tables (Odin and LDC
+   objects) name them, and libgcc's versions pull in its whole unwinder,
+   about 2.2 KB of flash. Nothing unwinds on a board: Odin and betterC D have
+   no exceptions, and a failed check traps. Defining them here keeps
+   libgcc's out of the link; reaching one would mean something tried to
+   unwind, and it stops the way every runtime check does
+   (docs/bare-metal/FOOTPRINT.md, F3). */
+void __aeabi_unwind_cpp_pr0(void) { tuck_fatal("unwind (no exceptions on a board)"); }
+void __aeabi_unwind_cpp_pr1(void) { tuck_fatal("unwind (no exceptions on a board)"); }
+void __aeabi_unwind_cpp_pr2(void) { tuck_fatal("unwind (no exceptions on a board)"); }
