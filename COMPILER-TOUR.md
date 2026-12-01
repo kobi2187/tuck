@@ -322,7 +322,7 @@ and with three backends, that saving triples.
 
 ## Stage 8 — Codegen: printing it out
 
-**Files:** `compiler/codegen.nim` (Nim), `compiler/codegen_odin.nim` (Odin),
+**Files:** `compiler/codegen/nim/` (Nim), `compiler/codegen_odin.nim` (Odin),
 `compiler/codegen_d.nim` (D), `compiler/codegen_common.nim` (the shared bits)
 
 The final stage walks the tree and prints source code in the target language.
@@ -468,7 +468,7 @@ Depending on what you're curious about:
   being built.
 - **"How does a language get *defined*?"** — `synthFieldAccess` in
   `compiler/typecheck.nim`. Seven meanings for `a.b`, in priority order.
-- **"How is code generated?"** — `genFnDecl` in `compiler/codegen.nim`,
+- **"How is code generated?"** — `genFnDecl` in `compiler/codegen/nim/nim_fns.nim`,
   especially the decision-table part.
 - **"What does the whole thing do?"** — `checkProgram` in `tuck.nim`.
 

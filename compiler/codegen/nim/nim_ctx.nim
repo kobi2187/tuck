@@ -1,16 +1,23 @@
-# compiler/codegen_ctx.nim
+# compiler/codegen/nim/nim_ctx.nim
 #
 # The Nim backend's codegen context: per-emit mutable state (indent, hoisted
 # decls, the fn currently being emitted), plus the decl-index fast-lookup
 # cache (buildDeclIndex and its O(1) answers) that replaced repeated
 # decl-list scans per call expression. No genExpr/genDecl calls here — pure
 # state and lookups, safe to split from the recursive expression/decl
-# codegen in codegen.nim.
-import ast, tables, sets, strutils
-import ast_query
-import resolution
-import codegen_type
-import decl_index
+# codegen in nim_expr.nim and the concern modules beside it.
+#
+# THE genExpr HOOK. Expression emission is mutually recursive across concerns:
+# a call's arguments are expressions, an `if` arm's body is statements, and
+# every one of them goes back through the one dispatch. Nim modules cannot
+# import each other in a cycle, so the dispatch is reached through `genExpr`
+# below, a forwarder over a proc variable that nim_expr.nim fills in when it
+# is loaded. The concern modules (nim_calls, nim_ops, ...) import only this
+# file for it; nim_expr imports them all. genDecl is the same arrangement,
+# filled in by nim_decl.nim.
+import ../../[ast, ast_query, resolution, decl_index]
+import std/[tables, sets, strutils]
+import ./nim_type
 export decl_index
 
 type
@@ -204,3 +211,18 @@ proc isRuntimeExtern*(ctx: var CodegenCtx, fnName: string): bool =
   ## already qualify every runtime call as `rt.name` for the same reason.
   ctx.buildDeclIndex()
   fnName in ctx.rtExterns
+
+var nimExprGen*: proc(ctx: var CodegenCtx, e: Expr): string {.nimcall.}
+  ## The expression dispatch, installed by nim_expr.nim at load (see above).
+
+proc genExpr*(ctx: var CodegenCtx, e: Expr): string =
+  ## One expression as Nim text: the dispatch in nim_expr.nim.
+  nimExprGen(ctx, e)
+
+var nimDeclGen*: proc(ctx: var CodegenCtx, d: Decl): string {.nimcall.}
+  ## The declaration dispatch, installed by nim_decl.nim at load. A record's
+  ## member fns and a mixin's members are declarations inside a declaration.
+
+proc genDecl*(ctx: var CodegenCtx, d: Decl): string =
+  ## One declaration as Nim text: the dispatch in nim_decl.nim.
+  nimDeclGen(ctx, d)

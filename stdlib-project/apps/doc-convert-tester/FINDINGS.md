@@ -52,7 +52,7 @@ Expected one of (first mismatch at [position]):
 [2] proc encode(self: var tuck_CsvCodec; key: string; val: string): string
 ```
 
-**Root cause** (read, not edited): `compiler/codegen.nim`'s `genIfaceDispatch`
+**Root cause** (read, not edited): `genIfaceDispatch` (today `genIfaceCall`, `compiler/codegen/nim/nim_calls.nim`)
 (around line 453-472) builds each dispatch-case arm as
 `ic.member & "(tmp" & extra & ")"`, where `extra` (line 465) is
 `", " & ctx.genExpr(e.dotArg)` — the whole payload record literal lowered as

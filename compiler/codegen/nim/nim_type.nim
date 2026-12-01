@@ -1,4 +1,4 @@
-# compiler/codegen_type.nim
+# compiler/codegen/nim/nim_type.nim
 #
 # Tuck type -> Nim type text. Split out of codegen.nim, which was doing the
 # whole backend in one file; this is the part that answers ONE question and
@@ -15,8 +15,8 @@
 # sharing this one, and deliberately so — per codegen.nim's header rule:
 # share the logic, never share the syntax. `uint32` vs `u32` IS the target
 # language, not incidental duplication.
-import ast, strutils
-import resolution   # slabOfRefType: every `<Slab>Ref` is the runtime's SlabRef
+import std/strutils
+import ../../[ast, resolution]   # slabOfRefType: every `<Slab>Ref` is the runtime's SlabRef
 
 proc widenOddWidth(name: string): string =
   ## Odd bit widths from decision tables (u2, u12, ...) round up to a real

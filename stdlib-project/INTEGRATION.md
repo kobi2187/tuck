@@ -96,7 +96,7 @@ experience: `import fs`, it works, no resolution step ever becomes visible.
 Interface dispatch is currently broken for any method whose payload has
 fields beyond `self` — found independently by two apps in this session's
 dogfooding pass (`doc-convert-tester`, `config-schema-validator`).
-`genIfaceDispatch` (`compiler/codegen.nim`, ~line 465) packs the extra
+`genIfaceDispatch` (today `genIfaceCall` in `compiler/codegen/nim/nim_calls.nim`) packs the extra
 payload into a Nim named tuple at the call site while the concrete
 implementer is emitted expecting those same fields splatted as separate
 positional params — a real arity mismatch, not a design gap. Since nearly

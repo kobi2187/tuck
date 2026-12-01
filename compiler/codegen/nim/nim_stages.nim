@@ -1,4 +1,4 @@
-# compiler/codegen_stages.nim
+# compiler/codegen/nim/nim_stages.nim
 #
 # Stackless transform, phase 2 (#216): print a frame fn's StagePlan
 # (stages.nim) as Nim. The code between the cuts goes through the ordinary
@@ -14,9 +14,8 @@
 #   TuckNewˑf(...)   allocate and fill one, entry stage set
 #   TuckSˑfˑK        stage K: `proc (env: pointer): TuckHop`
 import std/[strutils, sets, tables]
-import ast, ast_query, resolution, stages
-import codegen_ctx, codegen_type
-import ./codegen
+import ../../[ast, stages]
+import ./nim_ctx, ./nim_type, ./nim_expr
 
 proc frameType*(name: string): string = "TuckFˑ" & name
 proc frameNew*(name: string): string = "TuckNewˑ" & name

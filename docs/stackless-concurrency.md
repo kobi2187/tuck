@@ -212,7 +212,7 @@ in scope here.
 The pieces:
 * `compiler/concurrency.nim`: the flag.
 * `compiler/stages.nim`: the backend-neutral splitter.
-* `compiler/codegen_stages.nim`: the Nim printer.
+* `compiler/codegen/nim/nim_stages.nim`: the Nim printer.
 * `compiler/tuck_sl.nim`: the runtime.
 
 How it was built, where the plan above left room:

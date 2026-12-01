@@ -89,7 +89,7 @@ The parenthesis is the bug, written down and left.
 Lowering has two transforms, and the other one is done twice. Payload
 explosion (`{a: 1, b: 2} f` -> `f(1, 2)`) is performed by `lowerExpr`, but
 codegen ALSO performs it independently from the checker's recorded mapping
-(compiler/codegen.nim:311-318). So inside a task body the payload transform
+(compiler/codegen/nim/nim_calls.nim, `explodeRecordArg`). So inside a task body the payload transform
 still happens — verified, including scrambled field order `{b: 9, a: 8}`
 correctly emitting `(8, 9)` — and only the registry-raise transform, which has
 no second implementation, is missing.
@@ -707,7 +707,7 @@ either a block or a single-line `return`.
 
 ### Fix
 
-`compiler/codegen.nim:processMatchArm` bumps the indent for the bare-body
+`compiler/codegen/nim/nim_match.nim:processMatchArm` bumps the indent for the bare-body
 path too. Only the first line is prefixed there; the rest carry their own
 indent, which is why the bump is what fixes them. Guarded by
 `actor_mode`'s "a send inside a match arm stays inside the arm".

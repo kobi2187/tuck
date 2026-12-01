@@ -10,7 +10,7 @@ import ../compiler/parser
 import ../compiler/semantics
 import ../compiler/typecheck
 import ../compiler/lowering
-import ../compiler/codegen_emit
+import ../compiler/codegen/nim/nim_emit
 import ../compiler/resolution
 import ../compiler/ast
 

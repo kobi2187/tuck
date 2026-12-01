@@ -1091,7 +1091,7 @@ before the default can be switched.
 ### 5. `invariant` gets a flag too — and should be available in release
 Related decision, and it revises shipped behaviour rather than a pending
 design. Today invariants are stripped unconditionally:
-`compiler/codegen.nim:1398` emits
+`compiler/codegen/nim/nim_types.nim` (`genRecordType`) emits
 
 ```nim
 proc validate*(self: T) =

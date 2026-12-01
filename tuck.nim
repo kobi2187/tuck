@@ -61,7 +61,7 @@ import compiler/codegen_common  # nimEntryStem: the ENTRY module's file stem
 import compiler/shape_pool
                                  # needs the same shadowing check an import
                                  # already gets — see the outName fix below
-import compiler/codegen_emit  # emitNim: genDecl/genExpr sit below this in
+import compiler/codegen/nim/nim_emit  # emitNim: genDecl/genExpr sit below this in
                               # the import order, so tuck.nim reaches the
                               # Nim backend's entry point from here, not
                               # compiler/codegen directly.

@@ -1,17 +1,13 @@
-# compiler/codegen_emit.nim
+# compiler/codegen/nim/nim_emit.nim
 #
 # Whole-module orchestration for the Nim backend: walk a module's decls by
 # kind, calling genDecl on each, then stitch together imports/link flags/
 # entry point into one Nim source file. The public entry point
-# (`emitNim`) — imported by tuck.nim, not codegen.nim, since genDecl (and
-# transitively genExpr) has to sit BELOW this in the import order.
-import ast, strutils, tables, sets
-import resolution
-import ast_query
-import codegen_common
-import name_prefix
-import codegen_ctx
-import ./codegen_decl
+# (`emitNim`) — imported by tuck.nim; genDecl (nim_decl.nim) and, below it,
+# genExpr (nim_expr.nim) sit beneath this in the import order.
+import std/[strutils, tables, sets]
+import ../../[ast, resolution, ast_query, codegen_common, name_prefix]
+import ./nim_ctx, ./nim_decl
 
 proc genDeclsOfKind*(ctx: var CodegenCtx, m: Module, kinds: set[DeclKind]): string =
   ## Emits every declaration of `m` whose kind is in `kinds`, in source order,
