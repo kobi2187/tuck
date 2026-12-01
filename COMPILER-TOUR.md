@@ -323,7 +323,7 @@ and with three backends, that saving triples.
 ## Stage 8 — Codegen: printing it out
 
 **Files:** `compiler/codegen/nim/` (Nim), `compiler/codegen/odin/` (Odin),
-`compiler/codegen_d.nim` (D), `compiler/codegen_common.nim` (the shared bits)
+`compiler/codegen/d/` (D), `compiler/codegen_common.nim` (the shared bits)
 
 The final stage walks the tree and prints source code in the target language.
 It's the least mysterious stage — mostly string building — but there are two

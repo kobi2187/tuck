@@ -1,21 +1,15 @@
-# compiler/codegen_d_emit.nim
+# compiler/codegen/d/d_emit.nim
 #
 # Whole-module orchestration for the D backend: walk a module's decls by
 # kind, calling genDDecl on each, then stitch together imports/link flags/
 # entry point into one D source file. The public entry points
 # (`emitD`/`emitDModule`) sit above genDDecl/genDExpr in the import order,
-# same shape as codegen_emit.nim / codegen_odin_emit.nim.
-import shape_pool
-import concurrency   # --concurrency:stackless (#216)
-import ast, strutils, tables, sets
-import resolution
-import ast_query
-import codegen_common
-import name_prefix
-import codegen_d_ctx
-import ./codegen_d_decl
-import ./codegen_d
-from ownership_elab import owning
+# same shape as nim_emit.nim / odin_emit.nim.
+import std/[strutils, tables, sets]
+import ../../[shape_pool, ast, resolution, ast_query, codegen_common, name_prefix]
+import ../../concurrency   # --concurrency:stackless (#216)
+from ../../ownership_elab import owning
+import ./d_ctx, ./d_decl
 
 proc emitDBody*(ctx: var DCodegenCtx, m: Module): tuple[body, mains: string] =
   ## Splits a module into its declarations (`body`) and its top-level

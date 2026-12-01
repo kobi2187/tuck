@@ -1,7 +1,7 @@
-# compiler/codegen_d_stages.nim
+# compiler/codegen/d/d_stages.nim
 #
 # Stackless transform, phase 3 (#216): print a frame fn's StagePlan
-# (stages.nim) as D — the twin of codegen_stages.nim (Nim), which explains
+# (stages.nim) as D — the twin of nim_stages.nim (Nim), which explains
 # the shape. Each stage's statements sit inside `with (*tuckF) { ... }`, so
 # the frame's fields read by their own names and the ordinary statement
 # emitter prints the code between the cuts unchanged. A `return` finishes
@@ -13,10 +13,9 @@
 # function of its own (`TuckJˑfˑN`): D has no statement-expression to run
 # the scope exits and return in one place.
 import std/[strutils, sets, tables]
-import ast, stages
-import codegen_d_ctx
-from codegen_common import metalBuild
-import ./codegen_d
+import ../../[ast, stages]
+from ../../codegen_common import metalBuild
+import ./d_ctx, ./d_expr
 
 proc frameType(name: string): string = "TuckFˑ" & name
 proc stageName(name: string, k: int): string = "TuckSˑ" & name & "ˑ" & $k

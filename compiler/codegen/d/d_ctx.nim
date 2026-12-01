@@ -1,14 +1,15 @@
-# compiler/codegen_d_ctx.nim
+# compiler/codegen/d/d_ctx.nim
 #
 # The D backend's codegen context and type emission. No genDExpr/genDDecl
 # calls here — pure state and type translation, safe to split from the
-# recursive expression/decl codegen in codegen_d.nim.
-import shape_pool
-import name_prefix
-import ast, tables, sets, strutils
-import ast_query
-import resolution
-import decl_index
+# recursive expression/decl codegen in d_expr.nim and the modules beside it.
+#
+# THE HOOKS. genDExpr and genDStmt below forward to proc variables that
+# d_expr.nim fills in when it is loaded: the concerns recurse into both
+# dispatches, and Nim modules cannot import in a cycle. The same arrangement
+# as the Nim backend's nim_ctx.nim.
+import std/[tables, sets, strutils]
+import ../../[shape_pool, name_prefix, ast, ast_query, resolution, decl_index]
 
 const dPrims = {
   # Tuck int is 64-bit (ROADMAP 2026-08-25 ruling 1); D's `int` is 32-bit,
@@ -445,3 +446,31 @@ proc newDCtx*(m: Module, realModules: ModuleMap,
     if d != nil and d.kind == dkErrors: result.errPolicy = d.policyName
   # One policy per application (ruling 2026-11-22).
   if res.programErrPolicy != "": result.errPolicy = res.programErrPolicy
+
+proc genDParams*(ctx: var DCodegenCtx, params: seq[Param],
+                refSelf = false): string =
+  ## `refSelf`: inside an object member, `self` is D's `ref` — the identical
+  ## construct to the `self: var T` the Nim backend emits (verified: two
+  ## bumps on one var really accumulate there, so the mutation must reach
+  ## the caller's value).
+  var parts: seq[string]
+  for p in params:
+    if refSelf and p.name == "self":
+      parts.add("ref " & ctx.dType(p.typ) & " " & p.name)
+    else:
+      parts.add(ctx.dType(p.typ) & " " & p.name)
+  parts.join(", ")
+
+var dExprGen*: proc(ctx: var DCodegenCtx, e: Expr): string {.nimcall.}
+  ## The expression dispatch, installed by d_expr.nim at load.
+
+proc genDExpr*(ctx: var DCodegenCtx, e: Expr): string =
+  ## One expression as D text: the dispatch in d_expr.nim.
+  dExprGen(ctx, e)
+
+var dStmtGen*: proc(ctx: var DCodegenCtx, s: Expr): string {.nimcall.}
+  ## The statement dispatch, installed by d_expr.nim at load.
+
+proc genDStmt*(ctx: var DCodegenCtx, s: Expr): string =
+  ## One statement inside a block: the dispatch in d_expr.nim.
+  dStmtGen(ctx, s)
