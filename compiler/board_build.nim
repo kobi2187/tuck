@@ -216,6 +216,12 @@ proc boardNimFlags*(b: BoardConf, projectDir, outDir: string,
     # -mno-unaligned-access makes the compiler agree with the trap.
     " --passC:-mno-unaligned-access" &
     " --passC:-g --passC:-I" & quoteShell(picolibc / "include") &
+    # The LINK must name the core too: gcc picks libgcc's multilib from these
+    # flags, and without them it linked the default ARM-mode libgcc, whose
+    # helpers (__popcountdi2, __aeabi_uldivmod, soft float) a Cortex-M cannot
+    # execute. A program that reached one faulted (found by bit_ops, measuring
+    # footprints). linkBoardElf passes the same for Odin and D.
+    " --passL:-mthumb --passL:-mcpu=" & b.cpu &
     " --passL:-nostartfiles"
   for o in objs: result.add " --passL:" & quoteShell(o)
   result.add " --passL:" & quoteShell(picolibc / "lib" / "libc.a") &
@@ -266,10 +272,13 @@ proc objectsIn(dir: string): seq[string] =
 
 proc buildOdinForBoard*(b: BoardConf, outDir, elf, odinExe: string,
                         binds: seq[Decl], bindPaths: seq[string],
-                        bufs: seq[Decl], debugLines: bool, cObjs: seq[string] = @[]): bool =
+                        bufs: seq[Decl], debugLines: bool, cObjs: seq[string] = @[],
+                        release = false): bool =
   ## The emitted package (with the metal runtime in ./tuckrt) as ARM objects,
   ## linked with the board: Odin's freestanding target, no C runtime, no
   ## entry point of its own (the emitted entry exports `tuck_main`).
+  ## `release` (`tuck b --release`): optimised for size, as for every backend
+  ## on a board — flash is what a small part runs out of (FOOTPRINT.md).
   requireBoardTools(b)
   let objDir = outDir / "odin-objs"
   removeDir(objDir)
@@ -282,6 +291,7 @@ proc buildOdinForBoard*(b: BoardConf, outDir, elf, odinExe: string,
             # for the same reason.
             " -target-features:+strict-align" &
             " -disable-red-zone" & (if debugLines: " -debug" else: "") &
+            (if release: " -o:size" else: "") &
             " -out:" & quoteShell(objDir / "prog.o") & " " & getEnv("TUCK_ODIN_EXTRA")
   if execShellCmd(cmd) != 0: return false
   let objs = objectsIn(objDir) & boardObjects(b, outDir, binds, bindPaths) &
@@ -290,9 +300,11 @@ proc buildOdinForBoard*(b: BoardConf, outDir, elf, odinExe: string,
 
 proc buildDForBoard*(b: BoardConf, outDir, entry, elf: string, implDirs: seq[string],
                      binds: seq[Decl], bindPaths: seq[string], bufs: seq[Decl],
-                     debugLines: bool, cObjs: seq[string] = @[]): bool =
+                     debugLines: bool, cObjs: seq[string] = @[],
+                     release = false): bool =
   ## The emitted modules (with the metal tuck_rt.d) as ARM objects through
-  ## LDC in betterC (no GC, no druntime), linked with the board.
+  ## LDC in betterC (no GC, no druntime), linked with the board. `release`
+  ## optimises for size (-Oz) instead of -O1.
   requireBoardTools(b)
   let ldc = findExe("ldc2")
   if ldc == "":
@@ -303,7 +315,8 @@ proc buildDForBoard*(b: BoardConf, outDir, entry, elf: string, implDirs: seq[str
   createDir(objDir)
   var cmd = quoteShell(ldc) & " -mtriple=" & ldcTriple(b.cpu) & " -mcpu=" & b.cpu &
             " -mattr=+strict-align" &   # misaligned access traps (CCR.UNALIGN_TRP)
-            " -betterC -c -i -d-version=TuckMetal -O1 -od=" & quoteShell(objDir) &
+            " -betterC -c -i -d-version=TuckMetal" & (if release: " -Oz" else: " -O1") &
+            " -od=" & quoteShell(objDir) &
             (if debugLines: " -g" else: "") & " -I" & quoteShell(outDir)
   for d in implDirs: cmd.add " -I" & quoteShell(d)
   cmd.add " " & quoteShell(entry) & " " & getEnv("TUCK_LDC_EXTRA")

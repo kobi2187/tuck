@@ -21,7 +21,10 @@ real hardware yet. What works and what is next is in
 5. **`PROGRAMS-2026-11-22.md`**: three programs on real parts (irrigation,
    MP3 recorder, quad) in `tests/metal/devices/`: what read well, the
    frictions, the blockers, the compiler bugs they found.
-6. `archive/`: the plans these replaced. Rationale and experiment log only.
+6. **`FOOTPRINT.md`**: flash and RAM of every metal program on each
+   backend, which MCU class each fits, where the bytes go, and how to
+   measure your own (`tools/metal/size-report.sh`).
+7. `archive/`: the plans these replaced. Rationale and experiment log only.
 
 ## Where things live
 

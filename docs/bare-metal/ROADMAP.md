@@ -156,6 +156,7 @@ Depends on Phase 3.2 (timestamps) and 0.2 (per-board console).
 | 5.1 | Stack from `-fstack-usage` joined to the call graph and ISR priority levels; `[stack: N]` a hard error | the reported worst case is ≥ the measured high-water mark (stack painting) on every stage | qemu |
 | 5.2 | Measured cycles per stage and handler (QEMU `-icount`; DWT on hardware) beside the static score | report shows both; the static score is calibrated or dropped | qemu |
 | 5.3 | **D8** (as ruled in 1.0): periods and deadlines stated by the application; a library may state guarantees; utilisation and longest masked interval | a task set over 100% utilisation is flagged (old T11 exit), with the driver unchanged between two applications | ch |
+| 5.4 | Footprint: fixed RAM reservations sized from the program, Odin and D runtime trimmed, a `[flash:, ram:]` budget (FOOTPRINT.md F1–F4; measured 2026-12-01) | FOOTPRINT.md's exits | qemu |
 
 ## Phase 6 — Peripherals as types
 

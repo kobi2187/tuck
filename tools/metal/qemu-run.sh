@@ -73,7 +73,9 @@ if [ "${TUCK_FAULT_ISR_DROP:-}" = "1" ]; then
   esac
 fi
 echo "=== board build (--board:$BOARD, $BACKEND) ==="
-./tuck b "$SRC" $TUCK_FLAGS --board:"$BOARD" $EXTRA -o:"$OUT" 2>&1 | tail -20
+# TUCK_BUILD_FLAGS: extra `tuck b` flags (`tuck sim --release` sets the
+# size-optimised build here).
+./tuck b "$SRC" $TUCK_FLAGS --board:"$BOARD" $EXTRA ${TUCK_BUILD_FLAGS:-} -o:"$OUT" 2>&1 | tail -20
 
 ELF="$OUT/${BASE}"
 # `tuck b` names a binary whose file starts with a digit `m_<name>` (a Nim

@@ -100,6 +100,18 @@ fn main() -> int:
   # --- under QEMU --------------------------------------------------------
   t.metal "nested critical: keeps interrupts masked; an early return unmasks",
           "critical_nest", "nest", 0, @["NEST_OK"]
+  t.metal "std/bits on a board: every bit op links, 64-bit counts in Thumb libgcc",
+          "bit_ops", "bits", 0, @["BITS_OK"]
+  # `--release` on a board is the size-optimised build (Nim -Os, Odin
+  # -o:size, LDC -Oz; docs/bare-metal/FOOTPRINT.md). The optimiser must not
+  # change what a program does: tasks, ISR handoff, critical sections and
+  # the panics that name a failed check, optimised, on all three backends.
+  for (stage, rc, want) in [("task_await", 0, "TASK_OK"), ("two_tasks", 0, "STACKLESS_OK"),
+                            ("isr_handoff", 0, "ISR_SPSC_OK"), ("critical_nest", 0, "NEST_OK"),
+                            ("bit_ops", 0, "BITS_OK"),
+                            ("panic_bounds", 1, "PANIC: index out of bounds")]:
+    t.metal("size-optimised (--release): " & stage, stage, "rel-" & stage, rc, @[want],
+            extra = @["--release"])
   t.metal "a second ISR post to a full slot is dropped and counted",
           "isr_overrun", "overrun", 0, @["OVERRUN_OK"]
   t.metal "an out-of-bounds index panics and names the Tuck line",
@@ -205,6 +217,33 @@ fn main() -> int:
   t.metal("the MP3 recorder boots; no SD card is exit 1",
           "devices/recorder/recorder", "recorder", 1, @["qemu exit: 1"],
           board = "stm32vldiscovery")
+
+  # Footprint (docs/bare-metal/FOOTPRINT.md): the irrigation controller,
+  # size-optimised, fits a tiny part — 32 KB of flash, 8 KB of RAM with the
+  # stack reserve — on every backend. tools/metal/size-report.sh measures it.
+  block:
+    let script = t.root / "tools" / "metal" / "size-report.sh"
+    let idx = t.needCmd(@["env", "SIZE_OPT=1", "TMPDIR=" & getTempDir() / "tuck-size-guard",
+                          script, "tests/metal/devices/irrigation/irrigation.tuck"], vRun)
+    let ready = findExe("arm-none-eabi-size") != "" and findExe("arm-none-eabi-gcc") != "" and
+                findExe("odin") != "" and findExe("ldc2") != "" and
+                dirExists(t.root / "build" / "picolibc" / "install")
+    if t.phase == pCollect:
+      createDir(getTempDir() / "tuck-size-guard")
+      if not ready: t.work[idx].skipped = true
+    elif t.skippedCmd(idx): t.skip "the irrigation controller fits 32 KB flash / 8 KB RAM"
+    else:
+      let (_, text) = t.resultOf(idx)
+      for backend in MetalBackends:
+        let name = "the irrigation controller fits 32 KB flash / 8 KB RAM [" & backend & "]"
+        var found = false
+        for line in text.splitLines:
+          let f = line.splitWhitespace
+          if f.len == 6 and f[0] == "irrigation" and f[2] == backend:
+            found = true
+            if parseInt(f[3]) <= 32768 and parseInt(f[5]) <= 8192: t.ok name
+            else: t.no name, line
+        if not found: t.no name, text
 
   # `--board:NAME` (roadmap 0.1) is judged before anything is built.
   t.src "fn main() -> int:\n  return 0\n"

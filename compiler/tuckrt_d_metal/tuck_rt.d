@@ -253,6 +253,44 @@ T tuckSatI(T)(long v)
     return cast(T) v;
 }
 
+// --- bit operations (twin of the hosted ones; std/bits.tuck) --------------------
+// Tuck has no bitwise operators: std/bits declares these as postfix calls. The
+// drone's DShot and CRSF code is written against them, which is how their
+// absence here was found (a footprint measurement could not build it on D).
+
+ulong bitAnd(ulong a, ulong b) nothrow @nogc { return a & b; }
+ulong bitOr(ulong a, ulong b) nothrow @nogc { return a | b; }
+ulong bitXor(ulong a, ulong b) nothrow @nogc { return a ^ b; }
+ulong bitNot(ulong a) nothrow @nogc { return ~a; }
+
+long popCount(ulong a) nothrow @nogc { import core.bitop : popcnt; return popcnt(a); }
+long leadingZeros(ulong a) nothrow @nogc { import core.bitop : bsr; return a == 0 ? 64 : 63 - bsr(a); }
+long trailingZeros(ulong a) nothrow @nogc { import core.bitop : bsf; return a == 0 ? 64 : bsf(a); }
+ulong rotateLeft(ulong a, long by) nothrow @nogc
+{
+    immutable n = cast(uint)(by & 63);
+    return n == 0 ? a : (a << n) | (a >> (64 - n));
+}
+ulong rotateRight(ulong a, long by) nothrow @nogc
+{
+    immutable n = cast(uint)(by & 63);
+    return n == 0 ? a : (a >> n) | (a << (64 - n));
+}
+ulong byteSwap(ulong a) nothrow @nogc { import core.bitop : bswap; return bswap(a); }
+
+/// A shift at or past the width is 0, not undefined (as hosted).
+ulong shiftLeft(ulong a, long by) nothrow @nogc
+{
+    if (by >= 64 || by < 0) return 0;
+    return a << by;
+}
+
+ulong shiftRight(ulong a, long by) nothrow @nogc
+{
+    if (by >= 64 || by < 0) return 0;
+    return a >> by;
+}
+
 // --- Seq and Array access -------------------------------------------------------
 
 ref T tuckAt(T)(T[] items, long index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)

@@ -1646,6 +1646,11 @@ when isMainModule:
       if opts.anyIt(it == "--time:fast") or tickGiven:
         env = "TUCK_VIRTUAL_TIME=1 TUCK_ICOUNT_SHIFT=" & $tickShift & " "
       if opts.anyIt(it == "--fault:isr-drop"): env = env & "TUCK_FAULT_ISR_DROP=1 "
+      # `--release`: the size-optimised board build (FOOTPRINT.md). The
+      # function-size budget --release also enforces is a style gate, not a
+      # board concern, so a sim run lifts it.
+      if opts.anyIt(it == "--release"):
+        env = env & "TUCK_BUILD_FLAGS='--release --max-fn-lines:0 --max-complexity:0' "
       # The backend the board build uses (bare-metal roadmap Phase 8): Nim
       # unless `--odin` or `--dlang` says otherwise.
       if "--odin" in opts: env = env & "TUCK_BACKEND=odin "
@@ -2328,7 +2333,10 @@ when isMainModule:
           # clang when installed (TUCK_CC=gcc keeps gcc): the same emitted C ran
           # scheduler 6x and richards 3x faster under clang than gcc -O3
           # -flto, which leaves by-value aggregates in memory (SCORES.md).
-          if freestandingBuild: " --opt:none -d:tuckFast "
+          # On a board, --release optimises for SIZE: flash is what a small
+          # part runs out of (docs/bare-metal/FOOTPRINT.md). Runtime checks
+          # stay on either way; only the C optimisation level changes.
+          if freestandingBuild: (if wantRelease: " --opt:size -d:tuckFast " else: " --opt:none -d:tuckFast ")
           elif wantRelease: (if findExe("clang") != "" and getEnv("TUCK_CC") != "gcc": " --cc:clang " else: "") &
                           " -d:release --passC:-flto --passL:-flto --passC:-U_FORTIFY_SOURCE --passC:-D_FORTIFY_SOURCE=0 --overflowChecks:off " &
                           (if "--native" in opts: " --passC:-march=native " else: "")
@@ -2417,7 +2425,8 @@ when isMainModule:
           let elf = outDir / binBase
           let odT0 = epochTime()
           if not buildOdinForBoard(board, outDir, elf, odinExe, binds, bindPaths,
-                                   atBuffers, "--debug-lines" in opts, metalCObjs):
+                                   atBuffers, "--debug-lines" in opts, metalCObjs,
+                                   release = wantRelease):
             die("tuck: odin compilation for --board:" & board.name & " failed")
           echo "built ", elf, "  ", reportBuild(elf, (epochTime() - odT0) * 1000)
         else:
@@ -2468,7 +2477,7 @@ when isMainModule:
           let dT0 = epochTime()
           if not buildDForBoard(board, outDir, outDir / (base & ".d"), elf, implDirs,
                                 binds, bindPaths, atBuffers, "--debug-lines" in opts,
-                                metalCObjs):
+                                metalCObjs, release = wantRelease):
             die("tuck: D compilation for --board:" & board.name & " failed")
           echo "built ", elf, "  ", reportBuild(elf, (epochTime() - dT0) * 1000)
         elif dmdExe == "":
