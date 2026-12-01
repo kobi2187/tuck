@@ -40,6 +40,7 @@ tuckˑfnˑmain :: proc () {
   tuckOwnTmp1 := tuckˑfnˑfetch(tuckˑvˑrequest.url)
   defer rt.tuckDrop(tuckOwnTmp1.metadata)
   tuckˑvˑresponse := tuckˑfnˑselectEpisodes(tuckˑfnˑparse(tuckOwnTmp1.hasNew, tuckOwnTmp1.episodes, tuckOwnTmp1.metadata))
+  _ = tuckˑvˑresponse
   tuckˑvˑfeed := tuckˑfnˑfetch("https://example.com/feed")
   defer rt.tuckDrop(tuckˑvˑfeed.metadata)
   if tuckˑvˑfeed.hasNew {

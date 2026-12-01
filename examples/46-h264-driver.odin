@@ -258,6 +258,7 @@ tuckˑfnˑstream :: proc () {
 
 tuckˑfnˑmain :: proc () -> int {
   tuckˑvˑf := __validated_tuckˑtypeˑFrame(tuckˑtypeˑFrame{width = 1920, height = 1080, bytes = 4096})
+  _ = tuckˑvˑf
   tuckˑfnˑstream()
   rt.tuckWaitOn(tuckˑactorˑPipelineSlot, tuckˑfnˑdrained)
   return ((tuckˑactorˑPipelineSingleton.decoded * 10) + tuckˑactorˑPipelineSingleton.dropped)

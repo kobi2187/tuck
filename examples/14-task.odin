@@ -61,6 +61,7 @@ TuckIOˑtuckˑtaskˑfetchFeedˑ0 :: proc(env: rawptr) {
   tuckF := (^TuckFˑtuckˑtaskˑfetchFeed)(env)
   using tuckF
   tuckˑvˑresp = tuckˑmodˑhttp.tuckˑfnˑget(url)
+  _ = tuckˑvˑresp
 }
 
 TuckSˑtuckˑtaskˑfetchFeedˑ2 :: proc(env: rawptr) -> rt.TuckHop {

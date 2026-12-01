@@ -42,6 +42,7 @@ TuckSˑtuckˑtaskˑreadOrGiveUpˑ0 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑreadOrGiveUp)(env)
   using tuckF
   tuckˑvˑcode = 0
+  _ = tuckˑvˑcode
   return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑreadOrGiveUpˑ1, TuckIOˑtuckˑtaskˑreadOrGiveUpˑ0)
 }
 

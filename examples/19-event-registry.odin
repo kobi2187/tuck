@@ -33,12 +33,14 @@ tuckˑfnˑtriggerEvent :: proc () {
 
 tuckˑfnˑAppEvents_SensorFailure :: proc (port: u8, reason: string) {
   tuckˑvˑx := port
+  _ = tuckˑvˑx
   tuckˑvˑy := reason
   defer rt.tuckDrop(tuckˑvˑy)
 }
 
 tuckˑfnˑAppEvents_LowMemory :: proc (remaining: u32) {
   tuckˑvˑleft := remaining
+  _ = tuckˑvˑleft
 }
 
 main :: proc() {

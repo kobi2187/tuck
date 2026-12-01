@@ -53,6 +53,7 @@ TuckSˑtuckˑtaskˑcomputeˑ1 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑcompute)(env)
   using tuckF
   tuckˑvˑa = tuckˑfnˑstepIo(base)
+  _ = tuckˑvˑa
   return rt.tuckSlYield(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑcomputeˑ2)
 }
 
@@ -60,6 +61,7 @@ TuckSˑtuckˑtaskˑcomputeˑ2 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑcompute)(env)
   using tuckF
   tuckˑvˑb = tuckˑfnˑstepIo(base)
+  _ = tuckˑvˑb
   return TuckRetˑtuckˑtaskˑcompute(tuckF, TRec_r(int){r = (tuckˑvˑa.v + tuckˑvˑb.v)})
 }
 

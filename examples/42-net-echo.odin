@@ -91,6 +91,7 @@ TuckIOˑtuckˑtaskˑserveˑ0 :: proc(env: rawptr) {
   tuckF := (^TuckFˑtuckˑtaskˑserve)(env)
   using tuckF
   tuckˑvˑc = tuckˑmodˑnet.accept(lfd)
+  _ = tuckˑvˑc
 }
 
 TuckSˑtuckˑtaskˑserveˑ2 :: proc(env: rawptr) -> rt.TuckHop {
@@ -122,6 +123,7 @@ TuckIOˑtuckˑtaskˑserveˑ1 :: proc(env: rawptr) {
   tuckF := (^TuckFˑtuckˑtaskˑserve)(env)
   using tuckF
   tuckOwnTmp1 = tuckˑmodˑnet.recv(tuckˑvˑc.value.fd, 256)
+  _ = tuckOwnTmp1
 }
 
 TuckSˑtuckˑtaskˑserveˑ6 :: proc(env: rawptr) -> rt.TuckHop {
@@ -234,6 +236,7 @@ TuckIOˑtuckˑtaskˑclientˑ0 :: proc(env: rawptr) {
   tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
   using tuckF
   tuckˑvˑc = tuckˑmodˑnet.connect("127.0.0.1", port)
+  _ = tuckˑvˑc
 }
 
 TuckSˑtuckˑtaskˑclientˑ2 :: proc(env: rawptr) -> rt.TuckHop {
@@ -289,6 +292,7 @@ TuckIOˑtuckˑtaskˑclientˑ2 :: proc(env: rawptr) {
   tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
   using tuckF
   tuckˑvˑr = tuckˑmodˑnet.recv(tuckˑvˑc.value.fd, 256)
+  _ = tuckˑvˑr
 }
 
 TuckSˑtuckˑtaskˑclientˑ8 :: proc(env: rawptr) -> rt.TuckHop {
