@@ -21,3 +21,13 @@ void _fini(void) { }
 
 /* Console and exit: boards/common/semihosting.c (tuck_board_puts,
    tuck_board_exit), or a real board's own file with the same two functions. */
+
+/* A C `assert` (and a D program's own array bounds and `assert` under
+   betterC, which LDC lowers to this) stops the way every runtime check does:
+   a PANIC line and a trap the fault recorder reports. picolibc's version
+   prints to stderr, which a board has none of. */
+void tuck_fatal(const char *msg) __attribute__((noreturn));
+void __assert_func(const char *file, int line, const char *func, const char *expr) {
+  (void)file; (void)line; (void)func; (void)expr;
+  tuck_fatal("assertion failed");
+}

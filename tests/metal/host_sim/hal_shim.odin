@@ -1,3 +1,4 @@
+#+build !freestanding
 // Odin host shim for the embedded experiment — twin of hal_shim.nim.
 // Same package as print_shim.odin (the emitted import names the directory),
 // same observable lines. No register block is touched: the real addresses

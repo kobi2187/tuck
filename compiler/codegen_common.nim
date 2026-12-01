@@ -32,6 +32,12 @@ import name_prefix
 export twin_shape
 
 const TagField* = "tuckTag"
+
+var metalBuild* = false
+  ## A board build (`--board:NAME`, bare-metal roadmap Phase 8): the Odin and D
+  ## emitters write a `tuck_main` the board's startup calls instead of a hosted
+  ## `main`, and the driver copies the metal runtime beside the program. Nim
+  ## needs no flag: its emitted text says `when defined(freestanding)`.
   ## The discriminator an actor's message envelope and a registry's event type
   ## carry. NOT `kind`: those two are the only generated types that flatten
   ## user payload fields in beside a field of codegen's own, so a handler

@@ -14,6 +14,7 @@
 import std/[strutils, sets, tables]
 import ast, stages
 import codegen_odin_ctx
+from codegen_common import metalBuild
 import ./codegen_odin
 
 proc frameType(name: string): string = "TuckFˑ" & name
@@ -75,7 +76,11 @@ proc genFrameNew(ctx: var OdinCodegenCtx, d: Decl): string =
   # or nil for the heap (#219).
   result = "TuckNewˑ" & d.name & " :: proc(" & params.join(", ") & ") -> ^" &
            frameType(d.name) & " {\n\tf := tuckAt\n" &
-           "\tif f == nil { f = new(" & frameType(d.name) & ") } else { f^ = {}; f.tuckHdr.embedded = true }\n" &
+           # On a board, frames come from the runtime's frame heap, as Nim's
+           # and D's do there (tuck_sl): a fixed block, reused by size.
+           "\tif f == nil { f = " &
+           (if metalBuild: "rt.tuckNewFrame(" & frameType(d.name) & ")" else: "new(" & frameType(d.name) & ")") &
+           " } else { f^ = {}; f.tuckHdr.embedded = true }\n" &
            "\tf.tuckHdr.stage = " & stageName(d.name, 0) & "\n" &
            "\tf.tuckRes = tuckRes\n\tf.tuckDest = tuckDest\n"
   for p in d.fnParams: result.add "\tf." & p.name & " = " & p.name & "\n"
@@ -90,7 +95,8 @@ proc genRet(ctx: var OdinCodegenCtx, d: Decl): string =
   result.add(if d.isVoid: "\tif tuckF.tuckRes != nil do rt.tuckSlComplete(tuckF.tuckRes, true)\n"
              else: "\trt.tuckSlFinish(tuckF.tuckRes, tuckF.tuckDest, v)\n")
   result.add "\t" & exitProc(d.name) & "(tuckF)\n\th := rt.tuckSlReturnHop(&tuckF.tuckHdr)\n" &
-             "\tif !tuckF.tuckHdr.embedded do free(tuckF)\n\treturn h\n}\n"
+             "\tif !tuckF.tuckHdr.embedded do " &
+             (if metalBuild: "rt.tuckFreeFrame(tuckF)" else: "free(tuckF)") & "\n\treturn h\n}\n"
 
 # --- terminators -----------------------------------------------------------------
 

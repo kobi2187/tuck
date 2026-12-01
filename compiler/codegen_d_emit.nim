@@ -198,6 +198,18 @@ proc genDEntryPoint*(ctx: DCodegenCtx, m: Module, mains: string): string =
     ctx.slabReports(m) &
     # ...and every actor's state, after the drain above left them idle.
     ctx.actorFieldReleases(m)
+  if metalBuild:
+    # A board's entry (bare-metal roadmap Phase 8): startup's C `main`
+    # (board_build.entryGlue) calls this, and its value is QEMU's exit status.
+    # No argv, no leak report; `bind` lines enabled before main, as on Nim.
+    let call = if mainFn == nil: ""
+               elif mainFn.returnsValue: "    auto mainRc = " & mainFn.name & "();\n"
+               else: "    " & mainFn.name & "();\n"
+    let rc = if mainFn != nil and mainFn.returnsValue: "cast(int) mainRc" else: "0"
+    return "extern (C) int tuck_main() {\n" & boot & mains &
+           "    rt.tuckBindInit();\n" & call & stacklessDrainD(hasTasks) &
+           (if programRunsActors(m, ctx.realModules): "    rt.tuckDrainActors();\n" else: "") &
+           "    return " & rc & ";\n}\n"
   let head = "(string[] args) {\n" & seedArgs & boot & "    rt.tuckLeakMark();\n" & mains
   if mainFn != nil and mainFn.returnsValue:
     # The exit code is main's result, but tasks still get to finish first.

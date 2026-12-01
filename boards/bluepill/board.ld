@@ -21,7 +21,11 @@ SECTIONS
      Reset_Handler copies it in whole words, which trap when unaligned. */
   .text : {
     KEEP(*(.isr_vector)) KEEP(*(.isr_vector_irqs)) *(.text*) *(.rodata*)
-    *(.ARM.extab* .gnu.linkonce.armextab.*) *(.ARM.exidx* .gnu.linkonce.armexidx.*)
+    *(.ARM.extab* .gnu.linkonce.armextab.*)
+    /* libgcc's unwinder names the table's bounds; LDC's D objects carry
+       .eh_frame (read by nothing on metal, kept so it is not an orphan). */
+    __exidx_start = .; *(.ARM.exidx* .gnu.linkonce.armexidx.*) __exidx_end = .;
+    KEEP(*(.eh_frame*))
     . = ALIGN(4);
   } > FLASH
   /* 64 bytes of scratch at the start of RAM, 0x20000000..0x2000003F, kept
@@ -33,6 +37,12 @@ SECTIONS
   .data : AT (ADDR(.text) + SIZEOF(.text)) {
     _sdata = .;
     *(.data*)
+    /* Odin's type table, and the thread-local block an Odin build's runtime
+       keeps (one thread: __aeabi_read_tp in startup returns this block). */
+    *(.odinti*)
+    . = ALIGN(8);
+    __tuck_tls_start = .;
+    *(.tdata .tdata.*) *(.tbss .tbss.*)
     /* A GOT, if the toolchain emits one, is initialised with .data: QEMU's
        loaders do not all initialise RAM segments themselves. */
     *(.got) *(.got.plt)

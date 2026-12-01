@@ -45,6 +45,48 @@ void tuck_fatal(const char *msg) {
   for (;;) {}
 }
 
+/* The platform primitives the Odin and D metal runtimes call (Nim inlines
+   the same instructions in tuck_sl.nim). `critical:` saves PRIMASK and masks;
+   a priority ceiling raises BASEPRI (BASEPRI_MAX only ever raises, so a
+   ceiling nests inside a wider mask), which ARMv6-M does not have: there it
+   masks everything, as Nim does. */
+unsigned tuck_irq_save(void) {
+  unsigned r;
+  __asm volatile("mrs %0, primask\n\tcpsid i" : "=r"(r) :: "memory");
+  return r;
+}
+void tuck_irq_restore(unsigned saved) {
+  __asm volatile("msr primask, %0" :: "r"(saved) : "memory");
+}
+unsigned tuck_irq_masked(void) {
+  unsigned r;
+  __asm volatile("mrs %0, primask" : "=r"(r));
+  return r & 1u;
+}
+#if defined(__ARM_ARCH_7M__) || defined(__ARM_ARCH_7EM__) || defined(__ARM_ARCH_8M_MAIN__)
+unsigned tuck_basepri_raise(unsigned level) {
+  unsigned r;
+  __asm volatile("mrs %0, basepri\n\tmsr basepri_max, %1" : "=&r"(r) : "r"(level) : "memory");
+  return r;
+}
+void tuck_basepri_restore(unsigned saved) {
+  __asm volatile("msr basepri, %0" :: "r"(saved) : "memory");
+}
+#else
+unsigned tuck_basepri_raise(unsigned level) { (void)level; return tuck_irq_save(); }
+void tuck_basepri_restore(unsigned saved) { tuck_irq_restore(saved); }
+#endif
+void tuck_dmb(void) { __asm volatile("dmb" ::: "memory"); }
+void tuck_wfi(void) { __asm volatile("wfi" ::: "memory"); }
+
+/* The thread pointer, for an Odin build: its runtime keeps a few variables
+   thread-local, and a board has one thread, so the TLS block is a plain
+   piece of .data (board.ld's __tuck_tls_start). ARM's variant-1 layout puts
+   the block 8 bytes above the pointer. The EABI lets this clobber r0 only. */
+__attribute__((naked, used)) void __aeabi_read_tp(void) {
+  __asm volatile("ldr r0, =__tuck_tls_start - 8\n\tbx lr");
+}
+
 static char hexbuf[128];
 static const char *hexdig = "0123456789abcdef";
 static void appendHex(char *b, int *i, unsigned int v) {

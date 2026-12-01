@@ -15,6 +15,7 @@
 import std/[strutils, sets, tables]
 import ast, stages
 import codegen_d_ctx
+from codegen_common import metalBuild
 import ./codegen_d
 
 proc frameType(name: string): string = "TuckFˑ" & name
@@ -76,7 +77,10 @@ proc genFrameNew(ctx: var DCodegenCtx, d: Decl): string =
   # or null for the (GC) heap (#219).
   result = frameType(d.name) & "* TuckNewˑ" & d.name & "(" & params.join(", ") & ")\n{\n" &
            "    auto f = tuckAt;\n" &
-           "    if (f is null) f = new " & frameType(d.name) & ";\n" &
+           # On a board (betterC, no GC) the frame comes from the runtime's
+           # frame heap, as Nim's metal frames do (tuck_sl).
+           (if metalBuild: "    if (f is null) f = rt.tuckNewFrame!(" & frameType(d.name) & ")();\n"
+            else: "    if (f is null) f = new " & frameType(d.name) & ";\n") &
            "    else { *f = " & frameType(d.name) & ".init; f.tuckHdr.embedded = true; }\n" &
            "    f.tuckHdr.stage = &" & stageName(d.name, 0) & ";\n" &
            "    f.tuckRes = tuckRes;\n    f.tuckDest = tuckDest;\n"
@@ -90,8 +94,13 @@ proc genRet(ctx: var DCodegenCtx, d: Decl): string =
            (if void: "" else: ", " & ctx.resultType(d) & " v") & ")\n{\n"
   result.add(if void: "    if (tuckF.tuckRes !is null) rt.tuckSlComplete(tuckF.tuckRes, true);\n"
              else: "    rt.tuckSlFinish(tuckF.tuckRes, tuckF.tuckDest, v);\n")
-  result.add "    " & exitProc(d.name) & "(tuckF);\n" &
-             "    return rt.tuckSlReturnHop(&tuckF.tuckHdr);\n}\n"
+  result.add "    " & exitProc(d.name) & "(tuckF);\n"
+  # On a board the frame goes back to the runtime's frame heap (the GC keeps
+  # a hosted one); the hop is read first, from the frame being freed.
+  result.add(if metalBuild:
+               "    auto h = rt.tuckSlReturnHop(&tuckF.tuckHdr);\n" &
+               "    if (!tuckF.tuckHdr.embedded) rt.tuckFreeFrame(tuckF);\n    return h;\n}\n"
+             else: "    return rt.tuckSlReturnHop(&tuckF.tuckHdr);\n}\n")
 
 # --- terminators -----------------------------------------------------------------
 

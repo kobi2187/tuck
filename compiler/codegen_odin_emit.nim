@@ -136,6 +136,7 @@ proc shouldImportFmt(body, mains: string): bool =
 
 proc shouldImportOs(m: Module, body: string): bool =
   ## Check if os import is needed.
+  if metalBuild: return "os.exit(" in body   # a board's entry returns its status
   let mainFn = mainDecl(m)
   (mainFn != nil and mainFn.returnsValue) or "os.exit(" in body
 
@@ -193,7 +194,8 @@ proc odinImports*(ctx: OdinCodegenCtx, m: Module, body, mains: string,
   # slab's package, though the body may name neither (genEntryPoint).
   let slabPkgs = slabPackages(m, realModules)
   let bootPkgs = actorBootModules(m, realModules) & registerModules(m, realModules)
-  if tracksAllocations(m, body, mains) or slabPkgs.len > 0 or bootPkgs.len > 0:
+  if tracksAllocations(m, body, mains) or slabPkgs.len > 0 or bootPkgs.len > 0 or
+     metalBuild:                    # a board's entry starts with the runtime's context
     result.add("import rt \"./tuckrt\"")
   # Imported Tuck modules are sibling packages (mod_<name>/), referenced
   # qualified as `<name>.fn` — import each one the body actually calls. The
@@ -282,6 +284,15 @@ proc stacklessDrainOdin(hasTasks: bool): string =
   ## Stackless frames nobody awaited still run to their end (#216).
   if drainsFrames(hasTasks): "\trt.tuckSlRunAll()\n" else: ""
 
+proc metalEntryHead(): string =
+  ## A board's entry (bare-metal roadmap Phase 8): the board's startup calls C
+  ## `main` (board_build.entryGlue), which calls this; its value is the QEMU
+  ## exit status. A C-convention proc has no context, so it starts with the
+  ## metal runtime's (its allocator is picolibc's heap).
+  "@(export, link_name = \"tuck_main\")\n" &
+    "tuck_main :: proc \"c\" () -> i32 {\n" &
+    "\tcontext = rt.tuckMetalContext()\n"
+
 proc genEntryPoint*(ctx: OdinCodegenCtx, m: Module, body, mains: string): string =
   ## Tuck's `fn main` is a plain proc; Odin's entry point calls it. Static
   ## asserts fold into the same entry (Odin has #assert for compile-time, but
@@ -290,7 +301,7 @@ proc genEntryPoint*(ctx: OdinCodegenCtx, m: Module, body, mains: string): string
   ## Runtime boot mirrors the Nim entry (tuck.nim): init the scheduler and
   ## reactor, start every actor's drain coroutine, run main, then drive the
   ## loop so spawned tasks and actors get to finish.
-  result = "main :: proc() {\n"
+  result = if metalBuild: metalEntryHead() else: "main :: proc() {\n"
   # Allocation tracking, for a program that uses the runtime or allocates.
   #
   # Odin rejects an unused import, so the header carries `rt` only when the
@@ -326,6 +337,9 @@ proc genEntryPoint*(ctx: OdinCodegenCtx, m: Module, body, mains: string): string
   # A value-returning `fn main` IS the process exit code (mirrors tuck.nim).
   let mainFn = mainDecl(m)
   let mainReturns = mainFn != nil and mainFn.returnsValue
+  # On a board, `bind` sets each line's priority and enables it once the
+  # actors are running and before main (as the Nim entry's tuckBindInit).
+  if metalBuild: result.add("\trt.tuckBindInit()\n")
   if mainFn != nil:
     result.add(if mainReturns: "\tmainRc := " & mainFn.name & "()\n"
                else: "\t" & mainFn.name & "()\n")
@@ -338,6 +352,9 @@ proc genEntryPoint*(ctx: OdinCodegenCtx, m: Module, body, mains: string): string
   # is detached, so without this a `send` races the process teardown.
   if actorNames.len > 0 or bootPkgs.len > 0:
     result.add("\trt.tuckDrainActors()\n")
+  if metalBuild:
+    result.add(if mainReturns: "\treturn i32(mainRc)\n}\n" else: "\treturn 0\n}\n")
+    return
   result.add(ctx.exitLines(m, tracks))
   if mainReturns: result.add("\tos.exit(mainRc)\n")
   result.add("}\n")
