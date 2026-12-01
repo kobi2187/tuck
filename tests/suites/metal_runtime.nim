@@ -10,37 +10,58 @@
 import std/[os, strutils]
 import ../harness
 
-proc metal(t: var T, name, stage, slot: string, wantRc: int,
-           wants: seq[string], extra: seq[string] = @[], board = "",
-           input = "") =
-  ## Boot `tests/metal/<stage>.tuck` under QEMU via `tuck sim` and
-  ## assert the exit status and every text in `wants`. `extra` is passed to
-  ## `tuck sim`; `board` picks a board other than the default; `input` is
-  ## typed on the board's serial port (printf `%b` escapes).
+const MetalBackends = ["nim", "odin", "d"]
+  ## Every QEMU stage runs on all three backends (bare-metal roadmap Phase 8):
+  ## a feature lands on all three or with a pinned, tracked gap.
+
+proc metalOne(t: var T, name, stage, slot: string, wantRc: int,
+              wants: seq[string], extra: seq[string], board, input, backend: string) =
+  ## Boot `tests/metal/<stage>.tuck` under QEMU via `tuck sim`, built by
+  ## `backend`, and assert the exit status and every text in `wants`.
   let exe = t.root / "tuck"
   let src = t.root / "tests" / "metal" / (stage & ".tuck")
-  var argv = @["env", "TUCK_OUT_DIR=" & getTempDir() / ("tuck-metal-" & slot),
+  var argv = @["env", "TUCK_OUT_DIR=" & getTempDir() / ("tuck-metal-" & slot & "-" & backend),
                "TUCK_SKIP_TUCK_BUILD=1"]
   if board != "": argv.add "TUCK_BOARD=" & board
   if input != "": argv.add "TUCK_SIM_INPUT=" & input
   argv.add @[exe, "sim", src, "--tick:4"] & extra
+  case backend
+  of "odin": argv.add "--odin"
+  of "d": argv.add "--dlang"
+  else: discard
   let idx = t.needCmd(argv, vRun)
+  let compilerReady = case backend
+                      of "odin": findExe("odin") != ""
+                      of "d": findExe("ldc2") != ""
+                      else: true
   let metalReady = findExe("qemu-system-arm") != "" and
-                   findExe("arm-none-eabi-gcc") != "" and
+                   findExe("arm-none-eabi-gcc") != "" and compilerReady and
                    dirExists(t.root / "build" / "picolibc" / "install")
+  let label = name & (if backend == "nim": "" else: " [" & backend & "]")
   if t.phase == pCollect:
     if not metalReady: t.work[idx].skipped = true
     return
-  if t.skippedCmd(idx): t.skip name; return
+  if t.skippedCmd(idx): t.skip label; return
   let (rc, text) = t.resultOf(idx)
   var missing: seq[string]
   for w in wants:
     if not text.contains(w): missing.add w
   if rc == wantRc and missing.len == 0:
-    t.ok name
+    t.ok label
   else:
-    t.no name, "expected rc=" & $wantRc & " and " & $missing & ", got rc=" &
+    t.no label, "expected rc=" & $wantRc & " and " & $missing & ", got rc=" &
       $rc & ": " & text
+
+proc metal(t: var T, name, stage, slot: string, wantRc: int,
+           wants: seq[string], extra: seq[string] = @[], board = "",
+           input = "", backends: openArray[string] = MetalBackends) =
+  ## Boot `tests/metal/<stage>.tuck` under QEMU via `tuck sim` on each of
+  ## `backends` (all three unless a stage says otherwise), asserting the exit
+  ## status and every text in `wants`. `extra` is passed to `tuck sim`;
+  ## `board` picks a board other than the default; `input` is typed on the
+  ## board's serial port (printf `%b` escapes).
+  for b in backends:
+    t.metalOne(name, stage, slot, wantRc, wants, extra, board, input, b)
 
 proc run*(t: var T) =
   # --- the lowering, as text: no toolchain ---------------------------------
@@ -169,8 +190,10 @@ fn main() -> int:
                                     ("bind_systick", "bp-systick", 0, "BEAT_OK"),
                                     ("actor_ring", "bp-ring", 0, "ACTOR_RING_OK"),
                                     ("pool_dma", "bp-pool", 0, "POOL_DMA_OK")]:
+      # Nim only so far: Renode is not in this repository's CI, so the Odin
+      # and D builds have not been run on it.
       t.metal("on Renode's STM32F103 (bluepill): " & stage, stage, slot, rc,
-              @[want], board = "bluepill")
+              @[want], board = "bluepill", backends = ["nim"])
   else:
     t.skip "Renode boards (no renode on PATH or in /opt/renode)"
   # The device programs build for a board and fail CLEANLY with no device on

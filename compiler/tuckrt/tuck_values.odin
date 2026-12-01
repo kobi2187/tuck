@@ -329,30 +329,30 @@ tuckTypeOwns :: proc($T: typeid) -> bool {
 	return owns
 }
 
-tuckAt_slice :: proc(items: []$T, index: int) -> T {
-	if index < 0 || index >= len(items) { tuckOutOfBounds(index, len(items), "at") }
+tuckAt_slice :: proc(items: []$T, index: int, loc := #caller_location) -> T {
+	if index < 0 || index >= len(items) { tuckOutOfBounds(index, len(items), "at", loc) }
 	return items[index]
 }
 
-tuckAt_dyn :: proc(items: [dynamic]$T, index: int) -> T {
-	return tuckAt_slice(items[:], index)
+tuckAt_dyn :: proc(items: [dynamic]$T, index: int, loc := #caller_location) -> T {
+	return tuckAt_slice(items[:], index, loc)
 }
 
 tuckAt :: proc{tuckAt_slice, tuckAt_dyn}
 
 at :: proc{tuckAt_slice, tuckAt_dyn}
 
-tuckSetAt_slice :: proc(items: []$T, index: int, value: T) {
+tuckSetAt_slice :: proc(items: []$T, index: int, value: T, loc := #caller_location) {
 	// The container owns its elements (rule G): the one replaced is dropped.
 	// `value` is evaluated before the call, so it may read the old element.
-	if index < 0 || index >= len(items) { tuckOutOfBounds(index, len(items), "setAt") }
+	if index < 0 || index >= len(items) { tuckOutOfBounds(index, len(items), "setAt", loc) }
 	old := items[index]
 	items[index] = value
 	tuckDrop(old)
 }
 
-tuckSetAt_dyn :: proc(items: [dynamic]$T, index: int, value: T) {
-	tuckSetAt_slice(items[:], index, value)
+tuckSetAt_dyn :: proc(items: [dynamic]$T, index: int, value: T, loc := #caller_location) {
+	tuckSetAt_slice(items[:], index, value, loc)
 }
 
 tuckSetAt :: proc{tuckSetAt_slice, tuckSetAt_dyn}
@@ -367,13 +367,13 @@ setAt :: proc{tuckSetAt_slice, tuckSetAt_dyn}
 // dodge this because THIS proc, not a Tuck fn, is what the bracket actually
 // lowers to; core.array's `at`/`setAt` must be `extern` declarations bound
 // to these, with no Tuck body to recurse in — same shape, one container over.
-tuckArrayAt :: proc(items: [$N]$T, index: int) -> T {
-	if index < 0 || index >= N { tuckOutOfBounds(index, N, "at") }
+tuckArrayAt :: proc(items: [$N]$T, index: int, loc := #caller_location) -> T {
+	if index < 0 || index >= N { tuckOutOfBounds(index, N, "at", loc) }
 	return items[index]
 }
 
-tuckArraySetAt :: proc(items: ^[$N]$T, index: int, value: T) {
-	if index < 0 || index >= N { tuckOutOfBounds(index, N, "setAt") }
+tuckArraySetAt :: proc(items: ^[$N]$T, index: int, value: T, loc := #caller_location) {
+	if index < 0 || index >= N { tuckOutOfBounds(index, N, "setAt", loc) }
 	old := items[index]
 	items[index] = value
 	tuckDrop(old)
@@ -422,26 +422,26 @@ OvPolicy :: enum { Trap, Wrap, Sat }
 
 // `a /i b`, truncating; the minimum divided by -1 faults on the host, so it
 // stops as an overflow.
-tuckDivI :: #force_inline proc "contextless" (a, b: $T, tn: string) -> T
+tuckDivI :: #force_inline proc "contextless" (a, b: $T, tn: string, loc := #caller_location) -> T
 	where intrinsics.type_is_integer(T) {
-	if b == 0 { tuckDivTrap(tn, "/i") }
+	if b == 0 { tuckDivTrap(tn, "/i", loc) }
 	when intrinsics.type_is_unsigned(T) == false {
-		if b == -1 && a == min(T) { tuckOverflowTrap(tn, "/i") }
+		if b == -1 && a == min(T) { tuckOverflowTrap(tn, "/i", loc) }
 	}
 	return a / b
 }
 
 // `a % b`; the minimum mod -1 is 0, which the host's divide faults on.
-tuckModI :: #force_inline proc "contextless" (a, b: $T, tn: string) -> T
+tuckModI :: #force_inline proc "contextless" (a, b: $T, tn: string, loc := #caller_location) -> T
 	where intrinsics.type_is_integer(T) {
-	if b == 0 { tuckDivTrap(tn, "%") }
+	if b == 0 { tuckDivTrap(tn, "%", loc) }
 	when intrinsics.type_is_unsigned(T) == false {
 		if b == -1 { return 0 }
 	}
 	return a % b
 }
 
-tuckArith :: proc "contextless" (a, b: $T, $op: OvOp, $pol: OvPolicy, tn: string) -> T
+tuckArith :: proc "contextless" (a, b: $T, $op: OvOp, $pol: OvPolicy, tn: string, loc := #caller_location) -> T
 	where intrinsics.type_is_integer(T) {
 	r: T
 	over: bool
@@ -456,7 +456,7 @@ tuckArith :: proc "contextless" (a, b: $T, $op: OvOp, $pol: OvPolicy, tn: string
 		when pol == .Trap {
 			opname := "*"
 			when op == .Add { opname = "+" } else when op == .Sub { opname = "-" }
-			tuckOverflowTrap(tn, opname)
+			tuckOverflowTrap(tn, opname, loc)
 		} else when pol == .Sat {
 			// Which end the EXACT result is past.
 			when intrinsics.type_is_unsigned(T) {

@@ -625,10 +625,13 @@ proc genDBracket(ctx: var DCodegenCtx, e: Expr): string =
   ## loop's unchecked copy is the one being printed.
   let loop = vouchingLoop(e)
   if loop != NodeId(0) and loop in ctx.fastLoops:
+    # A pointer index is a size_t: on a board (32-bit) a `long` does not
+    # convert to one implicitly.
+    let ix = proc (i: string): string = (if metalBuild: "cast(size_t)(" & i & ")" else: i)
     if e.kind == exkBracket:
-      return "(" & ctx.genDExpr(e.brReceiver) & ").ptr[" & ctx.genDExpr(e.brArgs[0]) & "]"
+      return "(" & ctx.genDExpr(e.brReceiver) & ").ptr[" & ix(ctx.genDExpr(e.brArgs[0])) & "]"
     return "(" & ctx.genDExpr(e.brTarget.brReceiver) & ").ptr[" &
-           ctx.genDExpr(e.brTarget.brArgs[0]) & "] = " & ctx.genDExpr(e.brValue)
+           ix(ctx.genDExpr(e.brTarget.brArgs[0])) & "] = " & ctx.genDExpr(e.brValue)
   if ctx.res.hasCall(e): ctx.genDExpr(ctx.res.call(e)) else: ""
 
 proc genDSatWide(ctx: var DCodegenCtx, e: Expr): string =
@@ -1315,7 +1318,7 @@ proc genDStmt*(ctx: var DCodegenCtx, s: Expr): string =
 proc genDBlock*(ctx: var DCodegenCtx, e: Expr): string =
   ## A block's statements, each on its own line at the current indent.
   for s in e.stmts:
-    result.add(ctx.genDStmt(s))
+    result.add(tagTuckLine(ctx.genDStmt(s), if s == nil: 0 else: s.span.line))
 
 proc genDNested(ctx: var DCodegenCtx, body: Expr): string =
   ## A branch/loop body one level deeper, always brace-wrapped by the caller.

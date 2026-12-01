@@ -37,6 +37,23 @@ const DefaultEventQueue* = 8
   ## The `[stream]` queue of an event no `bind` sizes (raised from normal
   ## code, or by a bound fn whose bind gives no `queue:`).
 
+var debugLineTags* = false
+  ## `--debug-lines` on an Odin or D build: each statement's first generated
+  ## line ends `// @tuck N`, its Tuck line, and the file ends naming its Tuck
+  ## source. A check's PANIC names the generated file and line it failed at,
+  ## and `tuck sim` reads the Tuck line there (Nim says it in DWARF instead).
+
+proc tagTuckLine*(code: string, line: int): string =
+  ## `code` with its first line tagged with Tuck line `line`.
+  if not debugLineTags or line <= 0 or code == "": return code
+  let nl = code.find('\n')
+  if nl < 0: code & "  // @tuck " & $line
+  else: code[0 ..< nl] & "  // @tuck " & $line & code[nl .. ^1]
+
+proc tuckSourceTrailer*(path: string): string =
+  ## The last line of a generated file under --debug-lines: its Tuck source.
+  if not debugLineTags or path == "": "" else: "\n// @tuck-source " & path & "\n"
+
 var metalBuild* = false
   ## A board build (`--board:NAME`, bare-metal roadmap Phase 8): the Odin and D
   ## emitters write a `tuck_main` the board's startup calls instead of a hosted

@@ -47,24 +47,35 @@ noreturn tuckFatal(scope const(char)[][] parts...) nothrow @nogc
     tuck_fatal(fatalBuf.ptr);
 }
 
-void tuckOutOfBounds(long index, long length, string op) nothrow @nogc
+/// `msg`, then its caller's place in the generated code on the next line;
+/// with --debug-lines `tuck sim` reads the Tuck line the emitter wrote there.
+noreturn tuckFatalAt(string file, size_t line, scope const(char)[] msg) nothrow @nogc
 {
-    tuckFatal("index out of bounds");
+    char[12] d;
+    size_t k = d.length;
+    size_t v = line;
+    do { d[--k] = cast(char)('0' + v % 10); v /= 10; } while (v != 0 && k > 0);
+    tuckFatal(msg, "\n  at ", file, ":", d[k .. $]);
 }
 
-void tuckSeqBounds(long index, long length, string op) nothrow @nogc
+void tuckOutOfBounds(long index, long length, string op, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
 {
-    if (index < 0 || index >= length) tuckOutOfBounds(index, length, op);
+    tuckFatalAt(file, line, "index out of bounds");
 }
 
-void tuckOverflowTrap(string ty, string op) nothrow @nogc
+void tuckSeqBounds(long index, long length, string op, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
 {
-    tuckFatal("arithmetic overflow on a [trapping] integer");
+    if (index < 0 || index >= length) tuckOutOfBounds(index, length, op, file, line);
 }
 
-void tuckDivTrap(string ty, string op) nothrow @nogc
+void tuckOverflowTrap(string ty, string op, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
 {
-    tuckFatal("division by zero");
+    tuckFatalAt(file, line, "arithmetic overflow on a [trapping] integer");
+}
+
+void tuckDivTrap(string ty, string op, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
+{
+    tuckFatalAt(file, line, "division by zero");
 }
 
 void tuckPoolMisuse(scope const(char)[] what) nothrow @nogc
@@ -171,24 +182,24 @@ enum OvOp { Add, Sub, Mul }
 enum OvPolicy { Trap, Wrap, Sat }
 
 pragma(inline, true)
-T tuckDivI(T)(T a, T b, string tn)
+T tuckDivI(T)(T a, T b, string tn, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    if (b == 0) tuckDivTrap(tn, "/i");
+    if (b == 0) tuckDivTrap(tn, "/i", file, line);
     static if (!__traits(isUnsigned, T))
-        if (b == -1 && a == T.min) tuckOverflowTrap(tn, "/i");
+        if (b == -1 && a == T.min) tuckOverflowTrap(tn, "/i", file, line);
     return cast(T)(a / b);
 }
 
 pragma(inline, true)
-T tuckModI(T)(T a, T b, string tn)
+T tuckModI(T)(T a, T b, string tn, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    if (b == 0) tuckDivTrap(tn, "%");
+    if (b == 0) tuckDivTrap(tn, "%", file, line);
     static if (!__traits(isUnsigned, T))
         if (b == -1) return 0;
     return cast(T)(a % b);
 }
 
-T tuckArith(T, OvOp op, OvPolicy pol)(T a, T b, string tn)
+T tuckArith(T, OvOp op, OvPolicy pol)(T a, T b, string tn, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
     bool over = false;
     bool high = false;
@@ -225,7 +236,7 @@ T tuckArith(T, OvOp op, OvPolicy pol)(T a, T b, string tn)
     if (over)
     {
         static if (pol == OvPolicy.Trap)
-            tuckOverflowTrap(tn, op == OvOp.Add ? "+" : op == OvOp.Sub ? "-" : "*");
+            tuckOverflowTrap(tn, op == OvOp.Add ? "+" : op == OvOp.Sub ? "-" : "*", file, line);
         else static if (pol == OvPolicy.Sat)
             return high ? T.max : T.min;
     }
@@ -244,31 +255,31 @@ T tuckSatI(T)(long v)
 
 // --- Seq and Array access -------------------------------------------------------
 
-ref T tuckAt(T)(T[] items, long index)
+ref T tuckAt(T)(T[] items, long index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(index, cast(long) items.length, "at");
+    tuckSeqBounds(index, cast(long) items.length, "at", file, line);
     return items[cast(size_t) index];
 }
 
-T at(T)(T[] items, long index) { return tuckAt(items, index); }
+T at(T)(T[] items, long index, string file = __FILE_FULL_PATH__, size_t line = __LINE__) { return tuckAt(items, index, file, line); }
 
-void tuckSetAt(T)(ref T[] items, long index, T value)
+void tuckSetAt(T)(ref T[] items, long index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(index, cast(long) items.length, "setAt");
+    tuckSeqBounds(index, cast(long) items.length, "setAt", file, line);
     items[cast(size_t) index] = value;
 }
 
-void setAt(T)(ref T[] items, long index, T value) { tuckSetAt(items, index, value); }
+void setAt(T)(ref T[] items, long index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__) { tuckSetAt(items, index, value, file, line); }
 
-T tuckArrayAt(T, size_t N)(T[N] items, long index)
+T tuckArrayAt(T, size_t N)(T[N] items, long index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(index, cast(long) N, "at");
+    tuckSeqBounds(index, cast(long) N, "at", file, line);
     return items[cast(size_t) index];
 }
 
-void tuckArraySetAt(T, size_t N)(ref T[N] items, long index, T value)
+void tuckArraySetAt(T, size_t N)(ref T[N] items, long index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(index, cast(long) N, "setAt");
+    tuckSeqBounds(index, cast(long) N, "setAt", file, line);
     items[cast(size_t) index] = value;
 }
 
@@ -276,14 +287,12 @@ long getLength(T)(T x) { return cast(long) x.length; }
 
 long count(T)(T[] items) { return cast(long) items.length; }
 
-/// A new seq of `items` then `value`, on picolibc's heap.
+/// A new seq of `items` then `value`: nothing shared with `items`.
 T[] push(T)(T[] items, T value)
 {
-    auto p = cast(T*) malloc((items.length + 1) * T.sizeof);
-    if (p is null) tuckFatal("tuck heap exhausted");
-    foreach (i, x; items) p[i] = x;
-    p[items.length] = value;
-    return p[0 .. items.length + 1];
+    auto r = tuckCopy(items);
+    tuckPush(r, value);
+    return r;
 }
 
 // --- frames ------------------------------------------------------------------
@@ -807,4 +816,335 @@ void tuckPuts(scope const(char)[] s) nothrow @nogc
         b[n] = 0;
         tuck_board_puts(b.ptr);
     }
+}
+
+// --- slabs and arenas (twin of the hosted ones; board-sized) ---------------------
+//
+// The hosted slab's cells come from the GC; here from picolibc's heap. A
+// page is 8 chunk pointers and a chunk 256 bytes, as on Nim and Odin: a
+// host's 64 KiB chunk would not fit a board's RAM.
+
+struct SlabRef { uint slot; uint gen; }
+
+struct SlabCell(T)
+{
+    uint gen;
+    int link;      // SLAB_LIVE while it holds a value; else next free + 1 (0 = end)
+    T value;
+}
+
+enum int SLAB_LIVE = -1;
+enum uint SLAB_PAGE_SHIFT = 3;
+enum uint SLAB_PAGE_N = 1u << SLAB_PAGE_SHIFT;
+enum uint SLAB_TOP_N = 64;
+enum size_t SLAB_CHUNK_BYTES = 256;
+
+template slabChunkShift(T)
+{
+    enum uint slabChunkShift = () {
+        uint s = 0;
+        while ((2u << s) * SlabCell!T.sizeof <= SLAB_CHUNK_BYTES) s++;
+        return s;
+    }();
+}
+
+private void* slabZeroed(size_t n)
+{
+    auto p = cast(ubyte*) malloc(n);
+    if (p is null) tuckFatal("tuck heap exhausted");
+    foreach (i; 0 .. n) p[i] = 0;
+    return p;
+}
+
+private void slabStale(string name, uint slot)
+{
+    Words w;
+    w.put("stale reference to cell "); w.put(slot);
+    tuckSlabMisuse(name, w.text);
+}
+
+struct SlabChunked(T)
+{
+    alias Chunk = SlabCell!T*;
+    alias Page = Chunk[SLAB_PAGE_N];
+    string name;
+    Page*[SLAB_TOP_N] top;
+    uint len;
+    int freeHead;
+    long live;
+
+    private enum uint cs = slabChunkShift!T;
+
+    SlabCell!T* cellAt(uint i)
+    {
+        auto pg = top.ptr[i >> (cs + SLAB_PAGE_SHIFT)];
+        return (*pg).ptr[(i >> cs) & (SLAB_PAGE_N - 1)] + (i & ((1u << cs) - 1));
+    }
+
+    uint grow()
+    {
+        immutable i = len;
+        if ((i & ((1u << cs) - 1)) == 0)
+        {
+            immutable pi = i >> (cs + SLAB_PAGE_SHIFT);
+            if (pi >= SLAB_TOP_N)
+            {
+                Words w;
+                w.put("full ("); w.put(i); w.put(" cells)");
+                tuckSlabMisuse(name, w.text);
+            }
+            if (top[pi] is null) top[pi] = cast(Page*) slabZeroed(Page.sizeof);
+            immutable ci = (i >> cs) & (SLAB_PAGE_N - 1);
+            if ((*top[pi])[ci] is null)
+                (*top[pi])[ci] = cast(SlabCell!T*) slabZeroed(SlabCell!T.sizeof << cs);
+        }
+        len++;
+        return i;
+    }
+}
+
+struct SlabFixed(T, size_t N)
+{
+    string name;
+    SlabCell!T[N] cells;
+    uint len;
+    int freeHead;
+    long live;
+
+    SlabCell!T* cellAt(uint i) { return cells.ptr + i; }
+    uint grow() { return len++; }
+}
+
+struct SlabSeq(T)
+{
+    string name;
+    SlabCell!T* cells;
+    size_t cap;
+    uint len;
+    int freeHead;
+    long live;
+
+    SlabCell!T* cellAt(uint i) { return cells + i; }
+    uint grow()
+    {
+        if (len == cap)
+        {
+            immutable n = cap == 0 ? 8 : cap * 2;
+            auto p = cast(SlabCell!T*) realloc(cells, n * SlabCell!T.sizeof);
+            if (p is null) tuckFatal("tuck heap exhausted");
+            foreach (k; cap .. n) p[k] = SlabCell!T.init;
+            cells = p;
+            cap = n;
+        }
+        return len++;
+    }
+}
+
+private uint slabTake(S)(ref S s)
+{
+    if (s.freeHead != 0)
+    {
+        immutable i = cast(uint)(s.freeHead - 1);
+        s.freeHead = s.cellAt(i).link;
+        return i;
+    }
+    return s.grow();
+}
+
+private SlabRef slabFill(S, T)(ref S s, uint i, T v)
+{
+    auto c = s.cellAt(i);
+    c.gen++;
+    c.link = SLAB_LIVE;
+    c.value = v;
+    s.live++;
+    return SlabRef(i, c.gen);
+}
+
+SlabRef tuckSlabNew(T)(ref SlabChunked!T s, T v) { return slabFill(s, slabTake(s), v); }
+SlabRef tuckSlabNew(T)(ref SlabSeq!T s, T v) { return slabFill(s, slabTake(s), v); }
+
+TuckResult!SlabRef tuckSlabNew(T, size_t N)(ref SlabFixed!(T, N) s, T v)
+{
+    if (s.freeHead == 0 && s.len >= N) return tnone!SlabRef();
+    return tok(slabFill(s, slabTake(s), v));
+}
+
+auto tuckSlabCell(S)(ref S s, SlabRef r)
+{
+    if (r.slot >= s.len) slabStale(s.name, r.slot);
+    auto c = s.cellAt(r.slot);
+    if (c.link != SLAB_LIVE || c.gen != r.gen) slabStale(s.name, r.slot);
+    return c;
+}
+
+bool tuckSlabLive(S)(ref S s, SlabRef r)
+{
+    if (r.slot >= s.len) return false;
+    auto c = s.cellAt(r.slot);
+    return c.link == SLAB_LIVE && c.gen == r.gen;
+}
+
+void tuckSlabFree(S)(ref S s, SlabRef r)
+{
+    auto c = tuckSlabCell(s, r);
+    c.link = s.freeHead;
+    s.freeHead = cast(int) r.slot + 1;
+    s.live--;
+}
+
+void tuckSlabReset(S)(ref S s) { s.len = 0; s.freeHead = 0; s.live = 0; }
+
+void tuckSlabRelease(S)(ref S s) {}
+
+long tuckSlabCount(S)(ref S s) { return s.live; }
+
+struct ArenaBudget { long size; long used; }
+
+TuckResult!SlabRef tuckArenaNew(T)(ref SlabChunked!T s, ref ArenaBudget b, long cost, T v)
+{
+    if (b.used + cost > b.size) return tnone!SlabRef();
+    b.used += cost;
+    return tok(tuckSlabNew(s, v));
+}
+
+/// Never-freed cells are not reported on a board.
+void tuckSlabReport(S)(ref S s) {}
+
+// --- the system layer (twin of the hosted runtime's) -----------------------------
+
+/// `lease.release`: the buffer is the CPU's again; a barrier.
+void tuckLeaseRelease(uint lease) { tuck_dmb(); }
+
+/// The run-time shadow of each part's protocol state; zero is `start`.
+__gshared ubyte[64] tuckPartStates;
+
+void tuckPartEnter(long slot, long code) {
+    volatileStore(&tuckPartStates[cast(size_t) slot], cast(ubyte) code);
+}
+
+bool tuckPartIs(long slot, long code) {
+    return volatileLoad(&tuckPartStates[cast(size_t) slot]) == code;
+}
+
+/// `lend B to X` / `take B from X`: a buffer changes hands; a barrier.
+void tuckHandover() { tuck_dmb(); }
+
+/// The system layer's shares: a slot each, typed at use, inside its `lock`.
+__gshared long[64] tuckShares;
+
+// --- Seq storage on picolibc's heap ---------------------------------------------
+//
+// A block this runtime made carries a header before its first element: a
+// magic word and its capacity in elements, so a push grows it in place and
+// a block it did not make (a literal in flash, a slice of an array) is
+// copied rather than resized.
+
+private enum ulong seqMagic = 0x5455434B53455131UL;   // "TUCKSEQ1"
+
+private struct SeqHead { ulong magic; size_t cap; size_t pad; }
+
+private T* seqAlloc(T)(size_t cap)
+{
+    auto h = cast(SeqHead*) malloc(SeqHead.sizeof + cap * T.sizeof);
+    if (h is null) tuckFatal("tuck heap exhausted");
+    h.magic = seqMagic;
+    h.cap = cap;
+    return cast(T*)(h + 1);
+}
+
+private SeqHead* seqHeadOf(T)(T* p)
+{
+    if (p is null) return null;
+    auto h = (cast(SeqHead*) p) - 1;
+    return h.magic == seqMagic ? h : null;
+}
+
+/// A Seq built from its elements.
+T[] tuckSeqOf(T, size_t N)(auto ref T[N] a)
+{
+    auto p = seqAlloc!T(N < 4 ? 4 : N);
+    foreach (i; 0 .. N) p[i] = a[i];
+    return p[0 .. N];
+}
+
+/// A Seq of plain values, copied.
+T[] tuckDupSeq(T)(const(T)[] v)
+{
+    auto p = seqAlloc!T(v.length < 4 ? 4 : v.length);
+    foreach (i; 0 .. v.length) p[i] = cast(T) v[i];
+    return p[0 .. v.length];
+}
+
+/// Room for `want` elements in `xs`'s own block.
+private void seqGrow(T)(ref T[] xs, size_t want)
+{
+    auto h = seqHeadOf(xs.ptr);
+    if (h !is null && h.cap >= want) return;
+    immutable n = xs.length;
+    immutable cap = want < 4 ? 4 : want;
+    if (h !is null)
+    {
+        auto nh = cast(SeqHead*) realloc(h, SeqHead.sizeof + cap * T.sizeof);
+        if (nh is null) tuckFatal("tuck heap exhausted");
+        nh.cap = cap;
+        xs = (cast(T*)(nh + 1))[0 .. n];
+        return;
+    }
+    auto p = seqAlloc!T(cap);
+    foreach (i; 0 .. n) p[i] = xs[i];
+    xs = p[0 .. n];
+}
+
+void tuckPush(T)(ref T[] xs, T v)
+{
+    immutable n = xs.length;
+    seqGrow(xs, n < 2 ? 4 : (n + 1 > n * 2 ? n + 1 : n * 2));
+    xs = xs.ptr[0 .. n + 1];
+    xs[n] = v;
+}
+
+void tuckReserve(T)(ref T[] xs, long extra)
+{
+    if (extra > 0) seqGrow(xs, xs.length + cast(size_t) extra);
+}
+
+void tuckPushFilled(T)(ref T[] xs, T v)
+{
+    xs = xs.ptr[0 .. xs.length + 1];
+    xs[$ - 1] = v;
+}
+
+/// A copy that shares no block with `v` (a Seq's elements are plain on a board).
+T tuckCopy(T)(T v)
+{
+    static if (is(T == E[], E) && !is(E == immutable))
+    {
+        auto p = seqAlloc!E(v.length < 4 ? 4 : v.length);
+        foreach (i; 0 .. v.length) p[i] = v[i];
+        return p[0 .. v.length];
+    }
+    else return v;
+}
+
+/// `a ~ b` for str, on the heap.
+string tuckCat(string a, string b)
+{
+    immutable n = a.length + b.length;
+    if (n == 0) return "";
+    auto p = seqAlloc!char(n);
+    foreach (i; 0 .. a.length) p[i] = a[i];
+    foreach (i; 0 .. b.length) p[a.length + i] = b[i];
+    return cast(string) p[0 .. n];
+}
+
+void tuckStrAppend(ref string s, string t)
+{
+    if (t.length == 0) return;
+    char[] m = cast(char[]) s;
+    immutable n = m.length;
+    seqGrow(m, n + t.length < 32 ? 32 : (n + t.length) * 2);
+    m = m.ptr[0 .. n + t.length];
+    foreach (i; 0 .. t.length) m[n + i] = t[i];
+    s = cast(string) m;
 }

@@ -1335,6 +1335,9 @@ when isMainModule:
     # Odin and D build for a board too (bare-metal roadmap Phase 8): their
     # emitters write the board entry and the driver copies the metal runtime.
     metalBuild = board.name != ""
+    # A board build names Tuck lines in its PANICs (`--debug-lines`, which
+    # the board profile turns on): Odin and D tag each generated statement.
+    debugLineTags = board.name != ""
     opts.add "--concurrency:stackless"
     if not opts.anyIt(it.startsWith("--actors:")): opts.add "--actors:single"
     if board.name != "" and "--debug-lines" notin opts: opts.add "--debug-lines"
@@ -1670,6 +1673,10 @@ when isMainModule:
     # A fault is the interesting outcome: decode it here rather than making
     # the developer copy a hex line into a second command. `qemu-run`
     # prints ELF=<path>, so the log is self-describing.
+    # An Odin or D build's PANIC names the generated place it failed at:
+    # say the Tuck line written there (Nim's is in DWARF, decoded below).
+    for place in tuckPlaces(simOut):
+      stdout.write "  Tuck line: " & place & "\n"
     let fl = faultLine(simOut)
     if fl != "" or simOut.contains("Lockup"):
       if fl != "":
@@ -1952,12 +1959,14 @@ when isMainModule:
           let modDir = outDir / ("mod_" & moduleSlug(lm.id))
           createDir(modDir)
           let modOdPath = modDir / (moduleSlug(lm.id) & ".odin")
-          writeFile(modOdPath, trimFeatures(emitOdinModule(lm.name, lm.m, semLayer, odReal, shapes)))
+          writeFile(modOdPath, trimFeatures(emitOdinModule(lm.name, lm.m, semLayer, odReal, shapes)) &
+                    tuckSourceTrailer(absolutePath(lm.path)))
           echo "wrote ", modOdPath
           vSub(lm.name, ts)
         let tsEntry = epochTime()
         let odPath = outDir / (base & ".odin")
-        writeFile(odPath, trimFeatures(emitOdin(odProg[^1].m, semLayer, odReal, base, shapes)))
+        writeFile(odPath, trimFeatures(emitOdin(odProg[^1].m, semLayer, odReal, base, shapes)) &
+                  tuckSourceTrailer(absolutePath(odProg[^1].path)))
         echo "wrote ", odPath
         let shapesOdin = emitOdinShapes(shapes)
         if shapesOdin != "":
@@ -2019,12 +2028,14 @@ when isMainModule:
         for lm in dProg[0 ..< dProg.high]:
           let ts = epochTime()
           let modDPath = outDir / ("mod_" & moduleSlug(lm.id) & ".d")
-          writeFile(modDPath, emitDModule(lm.name, lm.m, semLayer, dReal, shapes))
+          writeFile(modDPath, emitDModule(lm.name, lm.m, semLayer, dReal, shapes) &
+                    tuckSourceTrailer(absolutePath(lm.path)))
           echo "wrote ", modDPath
           vSub(lm.name, ts)
         let tsEntry = epochTime()
         let dPath = outDir / (base & ".d")
-        writeFile(dPath, emitD(dProg[^1].m, semLayer, dReal, base, shapes))
+        writeFile(dPath, emitD(dProg[^1].m, semLayer, dReal, base, shapes) &
+                  tuckSourceTrailer(absolutePath(dProg[^1].path)))
         echo "wrote ", dPath
         let shapesD = emitDShapes(shapes)
         if shapesD != "": writeFile(outDir / ("mod_" & shapes.module & ".d"), shapesD)

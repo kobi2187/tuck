@@ -18,7 +18,7 @@ import ast_query
 import codegen_common
 import twin_calls  # which calls take the moved twin — decided in prepare
 from twin_shape import seqFieldNames
-from ast_ops import pathOf
+from ast_ops import pathOf, nodes
 from ownership_rules import constructs
 from ownership_elab import owning, dropsDeep
 
@@ -1521,15 +1521,33 @@ proc genStmt*(ctx: var OdinCodegenCtx, s: Expr, ind: string): string =
   # Odin has no statement terminator
   if ctx.ownsItsLayout(s) or ownsLayout: code else: ind & "  " & code
 
+proc unreadBinding(stmts: seq[Expr], i: int): string =
+  ## The emitted name of a `let`/`var` at `stmts[i]` that no later statement
+  ## of the block reads, or "".
+  let s = stmts[i]
+  if s == nil or s.kind != exkAssign or not s.isDecl or s.target == nil or
+     s.target.kind != exkVar: return ""
+  let name = s.target.name
+  for j in i + 1 ..< stmts.len:
+    if stmts[j] == nil: continue
+    for n in stmts[j].nodes:
+      if n.kind == exkVar and n.name == name: return ""
+  name
+
 proc genBlock*(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =
   ## No braces here: Odin's block-owning constructs (proc, if, for) emit their
   ## own `{`, and a bare nested block is rare enough not to need one.
   let saved = ctx.indent
   ctx.indent += 1
   var lines: seq[string]
-  for s in e.stmts:
-    let code = ctx.genStmt(s, ind)
+  for i, s in e.stmts:
+    let code = tagTuckLine(ctx.genStmt(s, ind), if s == nil: 0 else: s.span.line)
     if code != "": lines.add(code)
+    # A binding nothing after it reads (`let clocks = {tx: 255} spi2`, kept
+    # for its call) is "declared but not used" to Odin, which refuses it.
+    let unread = unreadBinding(e.stmts, i)
+    if unread != "" and code != "":
+      lines.add(ind & "  ".repeat(ctx.indent - saved) & "_ = " & unread)
   ctx.indent = saved
   lines.join("\n")
 

@@ -369,7 +369,7 @@ tuckTrackReport :: proc() -> int {
 
 // A bounds PRECONDITION broken: the same words as Nim and D, exit 1, and a
 // real check — `assert` gave 132 and is gone under -disable-assert (audit Y3).
-tuckOutOfBounds :: proc "contextless" (index: int, length: int, op: string) -> ! {
+tuckOutOfBounds :: proc "contextless" (index: int, length: int, op: string, loc := #caller_location) -> ! {
 	context = runtime.default_context()
 	fmt.eprintln(op, ": index ", index, " out of bounds for seq of length ", length, sep = "")
 	os.exit(1)
@@ -426,7 +426,7 @@ ord :: proc(ch: string) -> int {
 // Contextless, because arithmetic is emitted inside callbacks with a foreign
 // calling convention (a `"c"` proc has no Odin `context`); the trap makes the
 // context it needs itself.
-tuckOverflowTrap :: proc "contextless" (ty: string, op: string) {
+tuckOverflowTrap :: proc "contextless" (ty: string, op: string, loc := #caller_location) {
 	context = runtime.default_context()
 	fmt.eprintln("Arithmetic overflow on ", ty, ": ", op, sep = "")
 	os.exit(1)
@@ -434,7 +434,7 @@ tuckOverflowTrap :: proc "contextless" (ty: string, op: string) {
 
 // Integer `/i` or `%` by zero stops at the site with exit 1, as an overflow
 // trap does, on every backend (audit Y2: Odin died on SIGILL, exit 132).
-tuckDivTrap :: proc "contextless" (ty: string, op: string) {
+tuckDivTrap :: proc "contextless" (ty: string, op: string, loc := #caller_location) {
 	context = runtime.default_context()
 	fmt.eprintln("Division by zero on ", ty, ": ", op, sep = "")
 	os.exit(1)

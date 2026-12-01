@@ -13,6 +13,7 @@
 // failures it calls are defined here.
 package tuckrt
 
+import "base:intrinsics"
 import "base:runtime"
 
 foreign {
@@ -54,17 +55,37 @@ tuckFatal :: proc "contextless" (parts: ..string) -> ! {
 	tuck_fatal(cstring(&fatalBuf[0]))
 }
 
-// The value code's failures, in the Nim metal runtime's words.
-tuckOutOfBounds :: proc "contextless" (index: int, length: int, op: string) -> ! {
-	tuckFatal("index out of bounds")
+// The value code's failures, in the Nim metal runtime's words. Each carries
+// its caller's place in the generated code; the PANIC line names it, and with
+// --debug-lines `tuck sim` reads the Tuck line the emitter wrote there.
+tuckOutOfBounds :: proc "contextless" (index: int, length: int, op: string,
+                                       loc := #caller_location) -> ! {
+	tuckFatalAt(loc, "index out of bounds")
 }
 
-tuckOverflowTrap :: proc "contextless" (ty: string, op: string) {
-	tuckFatal("arithmetic overflow on a [trapping] integer")
+tuckOverflowTrap :: proc "contextless" (ty: string, op: string, loc := #caller_location) {
+	tuckFatalAt(loc, "arithmetic overflow on a [trapping] integer")
 }
 
-tuckDivTrap :: proc "contextless" (ty: string, op: string) {
-	tuckFatal("division by zero")
+tuckDivTrap :: proc "contextless" (ty: string, op: string, loc := #caller_location) {
+	tuckFatalAt(loc, "division by zero")
+}
+
+@(private)
+lineBuf: [12]u8
+
+// `msg`, then the place it was found on the next line: `  at FILE:LINE`.
+tuckFatalAt :: proc "contextless" (loc: runtime.Source_Code_Location, msg: string) -> ! {
+	n := len(lineBuf)
+	v := int(loc.line)
+	for {
+		n -= 1
+		lineBuf[n] = u8('0' + v % 10)
+		v /= 10
+		if v == 0 || n == 0 do break
+	}
+	if loc.file_path == "" do tuckFatal(msg)
+	tuckFatal(msg, "\n  at ", loc.file_path, ":", string(lineBuf[n:]))
 }
 
 tuckPoolMisuse :: proc(what: string) {
@@ -269,3 +290,27 @@ tuckPuts :: proc "contextless" (s: string) {
 		tuck_board_puts(cstring(&putsBuf[0]))
 	}
 }
+
+// --- the system layer (twin of the hosted runtime's) --------------------------
+
+// `lease.release`: the transfer is done and the buffer is the CPU's again. A
+// barrier, so what the DMA wrote is what the CPU reads next.
+tuckLeaseRelease :: proc "contextless" (lease: u32) { tuck_dmb() }
+
+// The run-time shadow of each part's protocol state: `enter` stores a
+// state's code, `x is S` reads it; zero is the protocol's `start`.
+tuckPartStates: [64]u8
+
+tuckPartEnter :: proc "contextless" (slot: int, code: int) {
+	intrinsics.volatile_store(&tuckPartStates[slot], u8(code))
+}
+
+tuckPartIs :: proc "contextless" (slot: int, code: int) -> bool {
+	return int(intrinsics.volatile_load(&tuckPartStates[slot])) == code
+}
+
+// `lend B to X` / `take B from X`: a buffer changes hands; a barrier.
+tuckHandover :: proc "contextless" () { tuck_dmb() }
+
+// The system layer's shares: a slot each, typed at use, inside its `lock`.
+tuckShares: [64]i64
