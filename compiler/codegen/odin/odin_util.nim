@@ -1,7 +1,7 @@
-# compiler/codegen_odin_util.nim
+# compiler/codegen/odin/odin_util.nim
 #
 # Odin-backend helpers that need no OdinCodegenCtx. Split out of
-# codegen_odin.nim, which was the largest file in the compiler.
+# the Odin emitter, which was the largest file in the compiler.
 #
 # The seam is the same one used to split the Nim backend: everything here is a
 # pure function of its arguments — a string, or a plain AST node — so it sits
@@ -14,7 +14,8 @@
 #   * emission utilities  — library specs, string padding, error-code hashing
 #   * pure AST predicates — what does this pattern print as, which enum owns
 #                           a variant tag
-import ast, ast_query, strutils
+import std/strutils
+import ../../[ast, ast_query]
 
 proc odinLibSpec*(lib: string): string =
   ## `lib: "..."` -> Odin's `foreign import` spec. A bare name is a system

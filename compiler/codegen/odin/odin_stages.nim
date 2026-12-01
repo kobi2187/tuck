@@ -1,7 +1,7 @@
-# compiler/codegen_odin_stages.nim
+# compiler/codegen/odin/odin_stages.nim
 #
 # Stackless transform, phase 3 (#216): print a frame fn's StagePlan
-# (stages.nim) as Odin — the twin of codegen_stages.nim (Nim), which
+# (stages.nim) as Odin — the twin of nim_stages.nim (Nim), which
 # explains the shape. Odin has no templates, so each stage opens with
 # `using tuckF` (the file declares `#+feature using-stmt`): the frame's
 # fields read by their own names, and the ordinary statement emitter prints
@@ -12,10 +12,9 @@
 # iteration. An Odin copy is by bits, so it is a view as far as ownership
 # goes: the rules never drop a loop element.
 import std/[strutils, sets, tables]
-import ast, stages
-import codegen_odin_ctx
-from codegen_common import metalBuild
-import ./codegen_odin
+import ../../[ast, stages]
+from ../../codegen_common import metalBuild
+import ./odin_ctx, ./odin_expr
 
 proc frameType(name: string): string = "TuckFˑ" & name
 proc stageName(name: string, k: int): string = "TuckSˑ" & name & "ˑ" & $k

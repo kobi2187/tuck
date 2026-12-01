@@ -65,7 +65,7 @@ import compiler/codegen/nim/nim_emit  # emitNim: genDecl/genExpr sit below this 
                               # the import order, so tuck.nim reaches the
                               # Nim backend's entry point from here, not
                               # compiler/codegen directly.
-import compiler/codegen_odin_emit  # emitOdin/emitOdinModule: same reasoning
+import compiler/codegen/odin/odin_emit  # emitOdin/emitOdinModule: same reasoning
                                     # as codegen_emit above, for the Odin
                                     # backend.
 import compiler/codegen_d_emit  # emitD/emitDModule: same reasoning as

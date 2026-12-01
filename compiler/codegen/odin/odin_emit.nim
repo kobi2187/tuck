@@ -1,19 +1,14 @@
-# compiler/codegen_odin_emit.nim
+# compiler/codegen/odin/odin_emit.nim
 #
 # Whole-module orchestration for the Odin backend: walk a module's decls by
 # kind, calling genOdinDecl on each, then stitch together imports/link
 # flags/entry point into one Odin source file. The public entry points
 # (`emitOdin`/`emitOdinModule`) sit above genOdinDecl/genOdinExpr in the
-# import order, same shape as codegen_emit.nim for the Nim backend.
-import shape_pool
-import ast, ast_ops, strutils, tables, algorithm, sets
-import resolution
-import ast_query
-import codegen_common
-import name_prefix
-import codegen_odin_ctx
-import codegen_odin_util
-import concurrency   # --concurrency:stackless (#216)
+# import order, same shape as nim_emit.nim for the Nim backend.
+import std/[strutils, tables, algorithm]
+import ../../[shape_pool, ast, ast_ops, resolution, ast_query, codegen_common, name_prefix]
+import ../../concurrency   # --concurrency:stackless (#216)
+import ./odin_ctx, ./odin_util
 
 # Odin refuses a compound literal for a `[dynamic]T` unless the file opts in:
 # "Compound literals of dynamic types are disabled by default". Tuck's `Seq[T]`
@@ -22,7 +17,7 @@ import concurrency   # --concurrency:stackless (#216)
 # because no example builds a Seq inside a record. The directive must lead the
 # file, before `package`.
 # `using-stmt`: a stackless stage (#216) opens with `using tuckF`, so the
-# frame's fields read by their own names (codegen_odin_stages.nim). Only a
+# frame's fields read by their own names (odin_stages.nim). Only a
 # stackless build says so, which keeps every stackful file byte-identical.
 proc odinFeatures(): string =
   if concurrencyMode == cmStackless: "#+feature dynamic-literals using-stmt\n"
@@ -34,8 +29,7 @@ proc trimFeatures*(file: string): string =
   if "using tuckF" in file: file
   else: file.replace("#+feature dynamic-literals using-stmt\n", "#+feature dynamic-literals\n")
 
-import ./codegen_odin_decl
-import ./codegen_odin
+import ./odin_decl
 
 proc declaresSlab(m: Module): bool =
   for d in m.decls:

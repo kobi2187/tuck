@@ -29,7 +29,7 @@ import lowering                # getFieldsForType
 # module: the record-shape hash (so both backends name a shape alike) and the
 # enum a bare tag belongs to. Neither is Odin-specific; if a third consumer
 # appears they should move to a backend-neutral module.
-from codegen_odin_util import enumTagOwner, enumTagDecl, tagOwnerHint, hintOf, withTagHint
+from codegen/odin/odin_util import enumTagOwner, enumTagDecl, tagOwnerHint, hintOf, withTagHint
 from mangle import mangleName
 import ./codegen_d_ctx
 import concurrency   # --concurrency:stackless spawn/await sites (#216)

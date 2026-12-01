@@ -1,15 +1,16 @@
-# compiler/codegen_odin_ctx.nim
+# compiler/codegen/odin/odin_ctx.nim
 #
 # The Odin backend's codegen context, type emission, and decl-shape fast
 # lookups. No genOdinExpr/genOdinDecl calls here — pure state and type
 # translation, safe to split from the recursive expression/decl codegen
-# in codegen_odin.nim.
-import shape_pool
-import name_prefix
-import ast, tables, sets, strutils
-import ast_query
-import resolution
-import decl_index
+# in odin_expr.nim / odin_decl.nim and the concern modules beside them.
+#
+# THE HOOKS. genOdinExpr and genOdinDecl below forward to proc variables
+# that odin_expr.nim and odin_decl.nim fill in when they are loaded: the
+# concerns recurse into the dispatch, and Nim modules cannot import in a
+# cycle. The same arrangement as the Nim backend's nim_ctx.nim.
+import std/[tables, sets, strutils]
+import ../../[shape_pool, name_prefix, ast, ast_query, resolution, decl_index]
 export decl_index
 
 type
@@ -371,3 +372,17 @@ proc newOdinCtx*(m: Module, realModules: ModuleMap,
       result.errPolicy = d.policyName
   # One policy per application (ruling 2026-11-22).
   if res.programErrPolicy != "": result.errPolicy = res.programErrPolicy
+
+var odinExprGen*: proc(ctx: var OdinCodegenCtx, e: Expr): string {.nimcall.}
+  ## The expression dispatch, installed by odin_expr.nim at load.
+
+proc genOdinExpr*(ctx: var OdinCodegenCtx, e: Expr): string =
+  ## One expression as Odin text: the dispatch in odin_expr.nim.
+  odinExprGen(ctx, e)
+
+var odinDeclGen*: proc(ctx: var OdinCodegenCtx, d: Decl): string {.nimcall.}
+  ## The declaration dispatch, installed by odin_decl.nim at load.
+
+proc genOdinDecl*(ctx: var OdinCodegenCtx, d: Decl): string =
+  ## One declaration as Odin text: the dispatch in odin_decl.nim.
+  odinDeclGen(ctx, d)
