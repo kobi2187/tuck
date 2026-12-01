@@ -1593,9 +1593,13 @@ proc genOdinCritical(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =
   if e.criticalBody == nil: return ""
   let saved = "tuckCs" & $uint32(e.id)
   let inner = ind & "  "
+  # A priority ceiling (bare-metal roadmap 2.4), on a board: BASEPRI at the
+  # ceiling, as the Nim emitter does there.
+  let ceil = if metalBuild and e.id in ctx.res.criticalCeilings:
+               "At(" & $ctx.res.criticalCeilings[e.id] & ")" else: "()"
   ind & "{\n" &
-    inner & saved & " := rt.tuckCriticalEnter()\n" &
-    inner & "defer rt.tuckCriticalExit(" & saved & ")\n" &
+    inner & saved & " := rt.tuckCriticalEnter" & ceil & "\n" &
+    inner & "defer rt.tuckCriticalExit" & (if ceil == "()": "(" else: "At(") & saved & ")\n" &
     ctx.genBlock(e.criticalBody, ind) & "\n" & ind & "}"
 
 proc genTernary(ctx: var OdinCodegenCtx, e: Expr, condStr: string): string =

@@ -1371,9 +1371,14 @@ proc genDCritical(ctx: var DCodegenCtx, e: Expr): string =
   let ind = ctx.indD
   let saved = "tuckCs" & $uint32(e.id)
   let inner = ind & "    "
+  # A priority ceiling (bare-metal roadmap 2.4), on a board: BASEPRI at the
+  # ceiling, as the Nim emitter does there.
+  let ceil = if metalBuild and e.id in ctx.res.criticalCeilings:
+               "At(" & $ctx.res.criticalCeilings[e.id] & ")" else: "()"
   ind & "{\n" &
-    inner & "auto " & saved & " = rt.tuckCriticalEnter();\n" &
-    inner & "scope(exit) rt.tuckCriticalExit(" & saved & ");\n" &
+    inner & "auto " & saved & " = rt.tuckCriticalEnter" & ceil & ";\n" &
+    inner & "scope(exit) rt.tuckCriticalExit" & (if ceil == "()": "(" else: "At(") &
+    saved & ");\n" &
     ctx.genDNested(e.criticalBody) & ind & "}\n"
 
 proc genDWhile(ctx: var DCodegenCtx, e: Expr): string =

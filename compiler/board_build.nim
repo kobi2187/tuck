@@ -8,6 +8,15 @@
 import std/[os, strutils, tables, algorithm]
 import ast
 
+proc bufferSymbol*(name: string): string =
+  ## The linker symbol an Odin or D build names a `buffer ... at ADDR` by: the
+  ## program declares it external and the link defines it AT the address
+  ## (`--defsym`), so the buffer IS that memory, as Nim's `cast` makes it.
+  result = "tuck_buf_"
+  for c in name:
+    if c in {'a'..'z', 'A'..'Z', '0'..'9'}: result.add c
+    else: result.add "_" & toHex(ord(c), 2)
+
 proc picolibcDir*(): string =
   ## The vendored picolibc boards/picolibc/build.sh installs.
   getAppDir() / "build" / "picolibc" / "install"
@@ -129,8 +138,11 @@ proc atBufferLinkArgs*(bufs: seq[Decl]): seq[string] =
                else: 4'u64
     lo = min(lo, start)
     hi = max(hi, start + size * uint64(d.bufCount))
-  @["-Wl,--defsym=__tuck_at_low=0x" & toHex(lo).strip(trailing = false, chars = {'0'}),
-    "-Wl,--defsym=__tuck_at_high=0x" & toHex(hi).strip(trailing = false, chars = {'0'})]
+  result = @["-Wl,--defsym=__tuck_at_low=0x" & toHex(lo).strip(trailing = false, chars = {'0'}),
+             "-Wl,--defsym=__tuck_at_high=0x" & toHex(hi).strip(trailing = false, chars = {'0'})]
+  # Each buffer's own symbol, at its address (Odin and D name it; Nim casts).
+  for d in bufs:
+    result.add "-Wl,--defsym=" & bufferSymbol(d.name) & "=" & d.bufAt.replace("_", "")
 
 proc atBufferLinkFlags*(bufs: seq[Decl]): string =
   ## The same, as `nim c` flags.
@@ -250,7 +262,7 @@ proc objectsIn(dir: string): seq[string] =
 
 proc buildOdinForBoard*(b: BoardConf, outDir, elf, odinExe: string,
                         binds: seq[Decl], bindPaths: seq[string],
-                        bufs: seq[Decl], debugLines: bool): bool =
+                        bufs: seq[Decl], debugLines: bool, cObjs: seq[string] = @[]): bool =
   ## The emitted package (with the metal runtime in ./tuckrt) as ARM objects,
   ## linked with the board: Odin's freestanding target, no C runtime, no
   ## entry point of its own (the emitted entry exports `tuck_main`).
@@ -269,12 +281,12 @@ proc buildOdinForBoard*(b: BoardConf, outDir, elf, odinExe: string,
             " -out:" & quoteShell(objDir / "prog.o") & " " & getEnv("TUCK_ODIN_EXTRA")
   if execShellCmd(cmd) != 0: return false
   let objs = objectsIn(objDir) & boardObjects(b, outDir, binds, bindPaths) &
-             @[entryGlue(b, outDir / "board-objs")]
+             @[entryGlue(b, outDir / "board-objs")] & cObjs
   linkBoardElf(b, objs, elf, atBufferLinkArgs(bufs))
 
 proc buildDForBoard*(b: BoardConf, outDir, entry, elf: string, implDirs: seq[string],
                      binds: seq[Decl], bindPaths: seq[string], bufs: seq[Decl],
-                     debugLines: bool): bool =
+                     debugLines: bool, cObjs: seq[string] = @[]): bool =
   ## The emitted modules (with the metal tuck_rt.d) as ARM objects through
   ## LDC in betterC (no GC, no druntime), linked with the board.
   requireBoardTools(b)
@@ -293,5 +305,5 @@ proc buildDForBoard*(b: BoardConf, outDir, entry, elf: string, implDirs: seq[str
   cmd.add " " & quoteShell(entry) & " " & getEnv("TUCK_LDC_EXTRA")
   if execShellCmd(cmd) != 0: return false
   let objs = objectsIn(objDir) & boardObjects(b, outDir, binds, bindPaths) &
-             @[entryGlue(b, outDir / "board-objs")]
+             @[entryGlue(b, outDir / "board-objs")] & cObjs
   linkBoardElf(b, objs, elf, atBufferLinkArgs(bufs))

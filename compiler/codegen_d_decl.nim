@@ -4,14 +4,15 @@
 # DeclKind) and everything it calls -- fn/object/actor/registry/register/
 # mixin/err-handler. Calls INTO codegen_d.nim's genDExpr for
 # fn bodies (one-way: genDExpr never calls back into anything here).
-import ast, strutils, sets, tables
+import ast, strutils, sets, tables, sequtils
 import concurrency, codegen_d_stages   # stackless frames (#216)
 import resolution
 import ast_query
 import codegen_common
 import name_prefix
 import codegen_d_ctx
-from mangle import mangleName
+from mangle import mangleName, nkFn
+from board_build import bufferSymbol
 import ./codegen_d
 from ownership_elab import owning
 
@@ -286,6 +287,31 @@ proc dExternTodo*(mem: Decl): string =
              " needs an `impl: d \"...\"` module\n"
   ""
 
+proc metalCBinding(ctx: var DCodegenCtx, mem: Decl, cName, retStr: string): string =
+  ## On a board (32-bit ARM) a C `long` is 32 bits and D's `long` 64, which
+  ## Tuck's `int` maps to: passing one straight through shifts every argument
+  ## after it (examples/25-pools' dmaFill read its count from the wrong
+  ## register). So the C symbol is declared with C's own width under a
+  ## private name, and a wrapper with the Tuck signature converts. Nim's and
+  ## Odin's `int` are pointer-sized, so they need nothing.
+  var cParams, params, args: seq[string]
+  for prm in mem.fnParams:
+    let t = ctx.dType(prm.typ)
+    params.add t & " " & prm.name
+    if t == "long":
+      cParams.add "int " & prm.name
+      args.add "cast(int) " & prm.name
+    else:
+      cParams.add t & " " & prm.name
+      args.add prm.name
+  let cRet = if retStr == "long": "int" else: retStr
+  let inner = "tuckCˑ" & mem.name
+  let call = inner & "(" & args.join(", ") & ")"
+  "extern (C) pragma(mangle, \"" & cName & "\") " & cRet & " " & inner & "(" &
+    cParams.join(", ") & ");\n" &
+    retStr & " " & mem.name & "(" & params.join(", ") & ") { " &
+    (if retStr == "void": call & "; }" else: "return " & call & "; }") & "\n"
+
 proc genDCBinding*(ctx: var DCodegenCtx, mem: Decl): string =
   ## A real C symbol (spec: `extern [c, header: "zlib.h"]`). D declares the
   ## prototype with the C calling convention and the linker resolves it —
@@ -311,6 +337,8 @@ proc genDCBinding*(ctx: var DCodegenCtx, mem: Decl): string =
   let mangle = if cName != mem.name:
                  " pragma(mangle, \"" & cName & "\")"
                else: ""
+  if metalBuild and ("long" in params.mapIt(it.split(" ")[0]) or retStr == "long"):
+    return ctx.metalCBinding(mem, cName, retStr)
   "extern (C)" & mangle & " " & retStr & " " & mem.name & "(" &
     params.join(", ") & ");\n"
 
@@ -595,6 +623,106 @@ proc genDRegister*(ctx: var DCodegenCtx, d: Decl): string =
   "__gshared uint* " & d.name & " = cast(uint*)(" & d.regAddress & ");\n" &
     consts.join("") & accessors.join("")
 
+proc genDBuffer(ctx: var DCodegenCtx, d: Decl): string =
+  ## `buffer NAME: Array[N, T] [at ADDR]`. On a board an `at` buffer is the
+  ## memory AT that address: declared external, and the link defines its
+  ## symbol there (board_build.atBufferLinkArgs), as Nim's cast makes it.
+  let ty = ctx.dType(d.bufElem) & "[" & $d.bufCount & "]"
+  if metalBuild and d.bufAt != "":
+    let sym = bufferSymbol(d.name)
+    return "extern (C) extern __gshared " & ty & " " & sym & ";\nalias " & d.name &
+           " = " & sym & ";\n"
+  "__gshared " & ty & " " & d.name & ";\n"
+
+proc genDBind(d: Decl): string =
+  ## `bind LINE -> fn`: on a board the line's vector entry (a weak
+  ## `tuck_irq_<LINE>` the board build generates) calls the bound `[irq]` fn
+  ## through this strong one. A hosted build has no interrupts.
+  if not metalBuild: return ""
+  "extern (C) void tuck_irq_" & d.bindLine & "() {\n    " &
+    mangleName(d.bindFn, nkFn) & "();\n}\n\n"
+
+proc eventStoreD(d: Decl, v: VariantDef, what: string): string =
+  "tuck" & what & "ˑ" & d.name & "ˑ" & v.name
+
+proc metalQueuedRaiseD(ctx: var DCodegenCtx, d: Decl, v: VariantDef, q: int,
+                       stores: var string): string =
+  ## A `[stream]`/`[signal]`/`[latest]` event on a board (twin of Nim's
+  ## genQueuedRaise): the raise only POSTS, under `critical:`, and readies the
+  ## registry's delivery frame; the handlers run there.
+  var fields, params, inits: seq[string]
+  for f in v.fields:
+    fields.add "    " & ctx.dType(f.typ) & " " & f.name & ";"
+    params.add ctx.dType(f.typ) & " " & f.name
+    inits.add f.name & ": " & f.name
+  let evT = "TuckEvˑ" & d.name & "ˑ" & v.name
+  stores.add "struct " & evT & " {\n" & fields.join("\n") & (if fields.len > 0: "\n" else: "") & "}\n"
+  let elem = if v.fields.len == 0: "bool" else: evT
+  let item = if v.fields.len == 0: "true" else: evT & "(" & inits.join(", ") & ")"
+  var post = "    auto tuckCs = rt.tuckCriticalEnter();\n"
+  case v.delivery
+  of edStream:
+    let buf = eventStoreD(d, v, "Q")
+    let head = eventStoreD(d, v, "QHead")
+    let count = eventStoreD(d, v, "QCount")
+    let dropped = eventStoreD(d, v, "Dropped")
+    stores.add "__gshared " & elem & "[" & $q & "] " & buf & ";\n__gshared size_t " & head &
+               ", " & count & ";\n__gshared uint " & dropped & ";\n"
+    post.add "    if (" & count & " < " & $q & ") {\n" &
+             "        " & buf & "[(" & head & " + " & count & ") % " & $q & "] = " & item & ";\n" &
+             "        " & count & " += 1;\n    } else {\n"
+    if v.overflow == "drop_oldest":
+      post.add "        " & buf & "[" & head & "] = " & item & ";\n" &
+               "        " & head & " = (" & head & " + 1) % " & $q & ";\n"
+    post.add "        " & dropped & " += 1;\n    }\n"
+  of edSignal:
+    stores.add "__gshared uint " & eventStoreD(d, v, "Sig") & ";\n"
+    post.add "    " & eventStoreD(d, v, "Sig") & " += 1;\n"
+  of edLatest:
+    stores.add "__gshared " & elem & " " & eventStoreD(d, v, "Slot") & ";\n__gshared bool " &
+               eventStoreD(d, v, "Has") & ";\n"
+    post.add "    " & eventStoreD(d, v, "Slot") & " = " & item & ";\n" &
+             "    " & eventStoreD(d, v, "Has") & " = true;\n"
+  of edNone: discard
+  post.add "    rt.tuckCriticalExit(tuckCs);\n" &
+           "    rt.tuckDeliveryPost(tuckDeliverˑ" & d.name & ", &tuckDrainˑ" & d.name & ");\n"
+  "void " & raiseProcName(d.name, v.name) & "(" & params.join(", ") & ") {\n" & post & "}\n\n"
+
+proc metalDrainPartD(ctx: var DCodegenCtx, d: Decl, v: VariantDef, q: int): string =
+  ## One event's share of the registry's drain: take ONE posted occurrence
+  ## and run the handlers on it, with `latest` set as a raise sets it.
+  let evT = "TuckEvˑ" & d.name & "ˑ" & v.name
+  let elem = if v.fields.len == 0: "bool" else: evT
+  result = "    {\n        bool tuckGot = false;\n        " & elem & " tuckItem;\n" &
+           "        auto tuckCs = rt.tuckCriticalEnter();\n"
+  case v.delivery
+  of edStream:
+    let buf = eventStoreD(d, v, "Q")
+    let head = eventStoreD(d, v, "QHead")
+    let count = eventStoreD(d, v, "QCount")
+    result.add "        if (" & count & " > 0) {\n" &
+               "            tuckItem = " & buf & "[" & head & "];\n" &
+               "            " & head & " = (" & head & " + 1) % " & $q & ";\n" &
+               "            " & count & " -= 1;\n            tuckGot = true;\n        }\n"
+  of edSignal:
+    let sig = eventStoreD(d, v, "Sig")
+    result.add "        tuckGot = " & sig & " > 0;\n        " & sig & " = 0;\n"
+  of edLatest:
+    result.add "        if (" & eventStoreD(d, v, "Has") & ") {\n" &
+               "            tuckItem = " & eventStoreD(d, v, "Slot") & ";\n" &
+               "            " & eventStoreD(d, v, "Has") & " = false;\n" &
+               "            tuckGot = true;\n        }\n"
+  of edNone: discard
+  result.add "        rt.tuckCriticalExit(tuckCs);\n        if (tuckGot) {\n            did = true;\n"
+  var assigns: seq[string]
+  for f in v.fields:
+    result.add "            auto " & f.name & " = tuckItem." & f.name & ";\n"
+    assigns.add f.name & ": " & f.name
+  let assignStr = if assigns.len > 0: ", " & assigns.join(", ") else: ""
+  result.add "            latest" & d.name & " = " & d.name & "(" & d.name & "Kind." & v.name &
+             assignStr & ");\n            " & latestRaisedName(d.name) & " = true;\n" &
+             ctx.dRegistryHandlerCalls(d, v).indent(8) & "        }\n    }\n"
+
 proc dRegistryRaiseProc*(ctx: var DCodegenCtx, d: Decl,
                         v: VariantDef): string =
   ## `raise_<Registry>_<Event>` — record the event as latest, then run its
@@ -763,8 +891,21 @@ proc genDRegistry*(ctx: var DCodegenCtx, d: Decl): string =
     for f in v.fields: params.add(ctx.dType(f.typ))
     result.add("__gshared void function(" & params.join(", ") & ")[] " &
                handlerListName(d.name, v.name) & ";\n")
+  var stores, drain, raises: string
   for v in d.variants:
-    result.add(ctx.dRegistryRaiseProc(d, v))
+    # On a board a `[stream]`/`[signal]`/`[latest]` event is delivered later,
+    # from the registry's delivery frame (twin of the Nim emitter's).
+    if metalBuild and v.delivery != edNone:
+      let q = ctx.res.eventQueues.getOrDefault(writtenName(d) & "." & v.name,
+                                               DefaultEventQueue)
+      raises.add ctx.metalQueuedRaiseD(d, v, q, stores)
+      drain.add ctx.metalDrainPartD(d, v, q)
+    else:
+      result.add(ctx.dRegistryRaiseProc(d, v))
+  if drain != "":
+    result.add stores & "\n__gshared rt.TuckDelivery tuckDeliverˑ" & d.name & ";\n" &
+               "bool tuckDrainˑ" & d.name & "() {\n    bool did = false;\n" & drain &
+               "    return did;\n}\n\n" & raises
 
 proc genDDispatch*(ctx: var DCodegenCtx, d: Decl,
                   handlers: seq[ActorMsgHandler]): string =
@@ -1218,8 +1359,8 @@ proc genDDecl*(ctx: var DCodegenCtx, d: Decl): string =
   of dkExpr: ""   # top-level statements are collected by emitBody
   of dkConst: ctx.genDConst(d)
   of dkRegister: ctx.genDRegister(d)
-  of dkBuffer: "__gshared " & ctx.dType(d.bufElem) & "[" & $d.bufCount & "] " & d.name & ";\n"
-  of dkBind: ""     # interrupts are a bare-metal build, which is Nim only
+  of dkBuffer: ctx.genDBuffer(d)
+  of dkBind: genDBind(d)
   of dkDevice, dkSystem, dkFulfils: ""   # the system layer is checked, never emitted
   of dkStaticAssert:
     # D checks this at COMPILE time, natively — the identical construct.

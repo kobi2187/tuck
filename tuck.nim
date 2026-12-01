@@ -1326,6 +1326,7 @@ when isMainModule:
   # mmap'd stack), actors on one thread (there are no threads), and Tuck line
   # numbers in DWARF so a fault decodes to the line that caused it.
   var board: BoardConf
+  var metalCObjs: seq[string]   ## `extern ... lib: "x.c"` objects a board build links
   for o in opts:
     if o.startsWith("--board:"): board = loadBoard(o["--board:".len .. ^1])
   if board.name != "" or "--freestanding" in opts:
@@ -1996,9 +1997,12 @@ when isMainModule:
           if not fileExists(cSrc): continue
           let obj = outDir / mem.externLib.changeFileExt("o")
           createDir(obj.parentDir())
-          if execShellCmd("cc -c -fPIC " & quoteShell(cSrc) & " -o " &
-                          quoteShell(obj)) != 0:
+          # On a board, for the board's core, and linked with the program.
+          let cc = if metalBuild: "arm-none-eabi-gcc -c -mthumb -mno-unaligned-access -mcpu=" & board.cpu
+                   else: "cc -c -fPIC"
+          if execShellCmd(cc & " " & quoteShell(cSrc) & " -o " & quoteShell(obj)) != 0:
             die("tuck: failed to compile C source " & cSrc)
+          if metalBuild and obj notin metalCObjs: metalCObjs.add obj
     of bkDlang:
       # Third backend, same discipline: its own deepCopy (lowering mutates),
       # one .d file per module (D modules are files, unlike Odin's package
@@ -2038,9 +2042,12 @@ when isMainModule:
           if not fileExists(cSrc): continue
           let obj = outDir / mem.externLib.changeFileExt("o")
           createDir(obj.parentDir())
-          if execShellCmd("cc -c -fPIC " & quoteShell(cSrc) & " -o " &
-                          quoteShell(obj)) != 0:
+          # On a board, for the board's core, and linked with the program.
+          let cc = if metalBuild: "arm-none-eabi-gcc -c -mthumb -mno-unaligned-access -mcpu=" & board.cpu
+                   else: "cc -c -fPIC"
+          if execShellCmd(cc & " " & quoteShell(cSrc) & " -o " & quoteShell(obj)) != 0:
             die("tuck: failed to compile C source " & cSrc)
+          if metalBuild and obj notin metalCObjs: metalCObjs.add obj
       let rtSrcD = getAppDir() / "compiler" / (if metalBuild: "tuckrt_d_metal" else: "tuckrt_d")
       if dirExists(rtSrcD):
         if metalBuild:         # a hosted build's runtime modules must not be picked up
@@ -2399,7 +2406,7 @@ when isMainModule:
           let elf = outDir / binBase
           let odT0 = epochTime()
           if not buildOdinForBoard(board, outDir, elf, odinExe, binds, bindPaths,
-                                   atBuffers, "--debug-lines" in opts):
+                                   atBuffers, "--debug-lines" in opts, metalCObjs):
             die("tuck: odin compilation for --board:" & board.name & " failed")
           echo "built ", elf, "  ", reportBuild(elf, (epochTime() - odT0) * 1000)
         else:
@@ -2449,7 +2456,8 @@ when isMainModule:
           let elf = outDir / binBase
           let dT0 = epochTime()
           if not buildDForBoard(board, outDir, outDir / (base & ".d"), elf, implDirs,
-                                binds, bindPaths, atBuffers, "--debug-lines" in opts):
+                                binds, bindPaths, atBuffers, "--debug-lines" in opts,
+                                metalCObjs):
             die("tuck: D compilation for --board:" & board.name & " failed")
           echo "built ", elf, "  ", reportBuild(elf, (epochTime() - dT0) * 1000)
         elif dmdExe == "":

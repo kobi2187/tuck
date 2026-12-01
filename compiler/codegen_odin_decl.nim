@@ -12,6 +12,8 @@ import codegen_common
 import codegen_odin_ctx
 import ./codegen_odin
 import concurrency, codegen_odin_stages   # stackless frames (#216)
+from mangle import mangleName, nkFn
+from board_build import bufferSymbol
 from ownership_elab import owning, dropsDeep
 
 const DefaultMailboxSize = "8"
@@ -1007,6 +1009,122 @@ proc genOdinRegister*(ctx: OdinCodegenCtx, m: Module): string =
                  memberProcName(o.name, implementingName(o, iface.name, mem.name)) & "\n")
   result.add("}\n")
 
+proc genOdinBuffer(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
+  ## `buffer NAME: Array[N, T] [at ADDR]`. On a board an `at` buffer is the
+  ## memory AT that address: declared external here, and the link defines its
+  ## symbol there (board_build.atBufferLinkArgs), as Nim's cast makes it.
+  let ty = "[" & $d.bufCount & "]" & ctx.odinType(d.bufElem)
+  if metalBuild and d.bufAt != "":
+    return ind & "foreign {\n" & ind & "\t@(link_name = \"" & bufferSymbol(d.name) &
+           "\")\n" & ind & "\t" & d.name & ": " & ty & "\n" & ind & "}\n"
+  ind & d.name & ": " & ty & "\n"
+
+proc genOdinBind(d: Decl): string =
+  ## `bind LINE -> fn`: on a board the line's vector entry (a weak
+  ## `tuck_irq_<LINE>` the board build generates) calls the bound `[irq]` fn
+  ## through this strong one. A C-convention proc has no context, so it makes
+  ## the runtime's. A hosted build has no interrupts: nothing to emit.
+  if not metalBuild: return ""
+  "@(export, link_name = \"tuck_irq_" & d.bindLine & "\")\n" &
+    "tuckIrqˑ" & d.bindLine & " :: proc \"c\" () {\n" &
+    "\tcontext = rt.tuckMetalContext()\n" &
+    "\t" & mangleName(d.bindFn, nkFn) & "()\n}\n\n"
+
+proc eventStoreOdin(d: Decl, v: VariantDef, what: string): string =
+  "tuck" & what & "ˑ" & d.name & "ˑ" & v.name
+
+proc metalEventItem(v: VariantDef): string =
+  ## The posted occurrence's value: the event's fields as a record.
+  var parts: seq[string]
+  for f in v.fields: parts.add f.name & " = " & f.name
+  "TuckEvˑ" & v.name & "{" & parts.join(", ") & "}"
+
+proc metalQueuedRaiseOdin(ctx: var OdinCodegenCtx, d: Decl, v: VariantDef,
+                          q: int, ind: string, stores: var string): string =
+  ## A `[stream]`/`[signal]`/`[latest]` event on a board (twin of Nim's
+  ## genQueuedRaise): the raise only POSTS, under `critical:`, and readies
+  ## the registry's delivery frame; the handlers run there, after the
+  ## interrupt returns.
+  var fields, params: seq[string]
+  for f in v.fields:
+    fields.add f.name & ": " & ctx.odinType(f.typ)
+    params.add f.name & ": " & ctx.odinType(f.typ)
+  let evT = "TuckEvˑ" & d.name & "ˑ" & v.name
+  stores.add ind & evT & " :: struct { " & fields.join(", ") & " }\n"
+  let item = if v.fields.len == 0: "true" else: metalEventItem(v).replace("TuckEvˑ" & v.name, evT)
+  var post = ind & "\ttuckCs := rt.tuckCriticalEnter()\n"
+  case v.delivery
+  of edStream:
+    let buf = eventStoreOdin(d, v, "Q")
+    let head = eventStoreOdin(d, v, "QHead")
+    let count = eventStoreOdin(d, v, "QCount")
+    let dropped = eventStoreOdin(d, v, "Dropped")
+    let elem = if v.fields.len == 0: "bool" else: evT
+    stores.add ind & buf & ": [" & $q & "]" & elem & "\n" & ind & head & ", " & count &
+               ": int\n" & ind & dropped & ": u32\n"
+    post.add ind & "\tif " & count & " < " & $q & " {\n" &
+             ind & "\t\t" & buf & "[(" & head & " + " & count & ") % " & $q & "] = " & item & "\n" &
+             ind & "\t\t" & count & " += 1\n" & ind & "\t} else {\n"
+    if v.overflow == "drop_oldest":
+      post.add ind & "\t\t" & buf & "[" & head & "] = " & item & "\n" &
+               ind & "\t\t" & head & " = (" & head & " + 1) % " & $q & "\n"
+    post.add ind & "\t\t" & dropped & " += 1\n" & ind & "\t}\n"
+  of edSignal:
+    stores.add ind & eventStoreOdin(d, v, "Sig") & ": u32\n"
+    post.add ind & "\t" & eventStoreOdin(d, v, "Sig") & " += 1\n"
+  of edLatest:
+    let elem = if v.fields.len == 0: "bool" else: evT
+    stores.add ind & eventStoreOdin(d, v, "Slot") & ": " & elem & "\n" &
+               ind & eventStoreOdin(d, v, "Has") & ": bool\n"
+    post.add ind & "\t" & eventStoreOdin(d, v, "Slot") & " = " & item & "\n" &
+             ind & "\t" & eventStoreOdin(d, v, "Has") & " = true\n"
+  of edNone: discard
+  post.add ind & "\trt.tuckCriticalExit(tuckCs)\n" &
+           ind & "\trt.tuckDeliveryPost(&tuckDeliverˑ" & d.name & ", tuckDrainˑ" & d.name & ")\n"
+  ind & raiseProcName(d.name, v.name) & " :: proc(" & params.join(", ") & ") {\n" &
+    post & ind & "}\n\n"
+
+proc metalDrainPartOdin(ctx: var OdinCodegenCtx, d: Decl, v: VariantDef, q: int,
+                        ind: string): string =
+  ## One event's share of the registry's drain: take ONE posted occurrence
+  ## and run the handlers on it, with `latest` set as a raise sets it.
+  let evT = "TuckEvˑ" & d.name & "ˑ" & v.name
+  let elem = if v.fields.len == 0: "bool" else: evT
+  result = ind & "\t{\n" & ind & "\t\ttuckGot := false\n" &
+           ind & "\t\ttuckItem: " & elem & "\n" &
+           ind & "\t\ttuckCs := rt.tuckCriticalEnter()\n"
+  case v.delivery
+  of edStream:
+    let buf = eventStoreOdin(d, v, "Q")
+    let head = eventStoreOdin(d, v, "QHead")
+    let count = eventStoreOdin(d, v, "QCount")
+    result.add ind & "\t\tif " & count & " > 0 {\n" &
+               ind & "\t\t\ttuckItem = " & buf & "[" & head & "]\n" &
+               ind & "\t\t\t" & head & " = (" & head & " + 1) % " & $q & "\n" &
+               ind & "\t\t\t" & count & " -= 1\n" &
+               ind & "\t\t\ttuckGot = true\n" & ind & "\t\t}\n"
+  of edSignal:
+    let sig = eventStoreOdin(d, v, "Sig")
+    result.add ind & "\t\ttuckGot = " & sig & " > 0\n" & ind & "\t\t" & sig & " = 0\n"
+  of edLatest:
+    result.add ind & "\t\tif " & eventStoreOdin(d, v, "Has") & " {\n" &
+               ind & "\t\t\ttuckItem = " & eventStoreOdin(d, v, "Slot") & "\n" &
+               ind & "\t\t\t" & eventStoreOdin(d, v, "Has") & " = false\n" &
+               ind & "\t\t\ttuckGot = true\n" & ind & "\t\t}\n"
+  of edNone: discard
+  result.add ind & "\t\trt.tuckCriticalExit(tuckCs)\n" &
+             ind & "\t\t_ = tuckItem\n" &
+             ind & "\t\tif tuckGot {\n" & ind & "\t\t\tresult = true\n"
+  var assigns: seq[string]
+  for f in v.fields:
+    result.add ind & "\t\t\t" & f.name & " := tuckItem." & f.name & "\n"
+    assigns.add f.name & " = " & f.name
+  let assignStr = if assigns.len > 0: ", " & assigns.join(", ") else: ""
+  result.add ind & "\t\t\tlatest" & d.name & " = " & d.name & "{" & TagField & " = ." &
+             v.name & assignStr & "}\n" &
+             ind & "\t\t\t" & latestRaisedName(d.name) & " = true\n" &
+             ctx.registryHandlerCalls(d, v, ind & "\t\t") & ind & "\t\t}\n" & ind & "\t}\n"
+
 proc registryRaiseProc*(ctx: var OdinCodegenCtx, d: Decl, v: VariantDef,
                        ind: string): string =
   ## `raise_<Registry>_<Event>` — record the event as latest, then run its
@@ -1034,8 +1152,21 @@ proc genRegistry*(ctx: var OdinCodegenCtx, d: Decl): string =
   result.add(ind & "latest" & d.name & ": " & d.name & "\n")
   result.add(ind & latestRaisedName(d.name) & ": bool\n\n")
   result.add(ctx.foreignHandlerLists(d, ind))
+  var stores, drain, raises: string
   for v in d.variants:
-    result.add(ctx.registryRaiseProc(d, v, ind))
+    # On a board a `[stream]`/`[signal]`/`[latest]` event is delivered later,
+    # from the registry's delivery frame (twin of the Nim emitter's).
+    if metalBuild and v.delivery != edNone:
+      let q = ctx.res.eventQueues.getOrDefault(writtenName(d) & "." & v.name,
+                                               DefaultEventQueue)
+      raises.add ctx.metalQueuedRaiseOdin(d, v, q, ind, stores)
+      drain.add ctx.metalDrainPartOdin(d, v, q, ind)
+    else:
+      result.add(ctx.registryRaiseProc(d, v, ind))
+  if drain != "":
+    result.add stores & "\n" & ind & "tuckDeliverˑ" & d.name & ": rt.TuckDelivery\n" &
+               ind & "tuckDrainˑ" & d.name & " :: proc() -> (result: bool) {\n" & drain &
+               ind & "\treturn\n" & ind & "}\n\n" & raises
 
 proc forwarderParamType*(ctx: var OdinCodegenCtx, p: Param, mem: Decl): string =
   ## A bare `fn` param on an extern (std/scheduler's `waitUntil {pred: fn}`)
@@ -1569,8 +1700,8 @@ proc genOdinDecl*(ctx: var OdinCodegenCtx, d: Decl): string =
   of dkConst: ctx.genOdinConst(d, ind)
   of dkExpr: ctx.genOdinExpr(d.expr)
   of dkRegister: ctx.genRegister(d, ind)
-  of dkBuffer: ind & d.name & ": [" & $d.bufCount & "]" & ctx.odinType(d.bufElem) & "\n"
-  of dkBind: ""     # interrupts are a bare-metal build, which is Nim only
+  of dkBuffer: ctx.genOdinBuffer(d, ind)
+  of dkBind: genOdinBind(d)
   of dkDevice, dkSystem, dkFulfils: ""   # the system layer is checked, never emitted
   of dkRegistry: ctx.genRegistry(d)
   of dkStaticAssert: ctx.collectStaticAssert(d)

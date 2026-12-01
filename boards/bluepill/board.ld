@@ -26,6 +26,9 @@ SECTIONS
        .eh_frame (read by nothing on metal, kept so it is not an orphan). */
     __exidx_start = .; *(.ARM.exidx* .gnu.linkonce.armexidx.*) __exidx_end = .;
     KEEP(*(.eh_frame*))
+    /* Odin's type table: built at compile time and never written, so it
+       lives in flash (13 KB of it would not fit an 8 KB part's RAM). */
+    *(.odinti*)
     . = ALIGN(4);
   } > FLASH
   /* 64 bytes of scratch at the start of RAM, 0x20000000..0x2000003F, kept
@@ -37,9 +40,8 @@ SECTIONS
   .data : AT (ADDR(.text) + SIZEOF(.text)) {
     _sdata = .;
     *(.data*)
-    /* Odin's type table, and the thread-local block an Odin build's runtime
-       keeps (one thread: __aeabi_read_tp in startup returns this block). */
-    *(.odinti*)
+    /* The thread-local block an Odin build's runtime keeps (one thread:
+       __aeabi_read_tp in startup returns this block). */
     . = ALIGN(8);
     __tuck_tls_start = .;
     *(.tdata .tdata.*) *(.tbss .tbss.*)

@@ -668,10 +668,6 @@ proc handlerInvokes(ctx: var CodegenCtx, d: Decl, v: VariantDef,
     calls.add("  for h in " & list & ": h(" & argNames.join(", ") & ")")
   if calls.len > 0: calls.join("\n") else: "  discard"
 
-const DefaultEventQueue* = 8
-  ## The `[stream]` queue of an event no `bind` sizes (raised from normal
-  ## code, or by a bound fn whose bind gives no `queue:`).
-
 proc eventTuple(v: VariantDef): string =
   ## The stored form of one event: its payload fields as a named tuple, or a
   ## placeholder bool for an event with none.

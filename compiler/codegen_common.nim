@@ -33,6 +33,10 @@ export twin_shape
 
 const TagField* = "tuckTag"
 
+const DefaultEventQueue* = 8
+  ## The `[stream]` queue of an event no `bind` sizes (raised from normal
+  ## code, or by a bound fn whose bind gives no `queue:`).
+
 var metalBuild* = false
   ## A board build (`--board:NAME`, bare-metal roadmap Phase 8): the Odin and D
   ## emitters write a `tuck_main` the board's startup calls instead of a hosted
