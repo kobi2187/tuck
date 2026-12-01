@@ -339,8 +339,9 @@ T[] push(T)(T[] items, T value)
 // then reused through a free list per size. More live frames than the block
 // holds is a PANIC, not a frame that silently never runs.
 
-version (TuckFrameHeap4096) enum tuckFrameHeap = 4096;
-else enum tuckFrameHeap = 2048;
+// Sized from the program by the compiler (board_build.metalSizing), in a
+// module written beside it: 0 when no fn is a frame.
+import tuck_cfg : tuckFrameHeap;
 
 private __gshared ulong[tuckFrameHeap / 8] frameHeap;
 private __gshared size_t frameCursor;
@@ -374,7 +375,7 @@ private void* frameAlloc(size_t size) nothrow @nogc
     }
     immutable at = (frameCursor + 7) & ~cast(size_t) 7;
     if (at + need > tuckFrameHeap)
-        tuckFatal("tuck frame heap exhausted: more live tasks than its 2048 bytes hold");
+        tuckFatal("tuck frame heap exhausted: more live tasks than its bytes hold");
     frameCursor = at + need;
     return cast(void*)(cast(ubyte*) frameHeap.ptr + at);
 }
@@ -597,8 +598,7 @@ private struct ActorSlot
     bool queued;
 }
 
-version (TuckMaxActors64) enum tuckMaxActors = 64;
-else enum tuckMaxActors = 16;
+import tuck_cfg : tuckMaxActors;   // exactly the program's running actors
 
 private __gshared ActorSlot[tuckMaxActors] actorSlots;
 private __gshared size_t actorSlotCount;

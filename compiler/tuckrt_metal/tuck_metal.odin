@@ -223,7 +223,7 @@ frameAlloc :: proc "contextless" (size: int) -> rawptr {
 		          "TUCK_FRAME_HEAP bytes hold")
 	}
 	frameCursor = at + need
-	return rawptr(uintptr(&frameHeap[0]) + uintptr(at))
+	return rawptr(uintptr(&frameHeap) + uintptr(at))
 }
 
 @(private)

@@ -218,32 +218,39 @@ fn main() -> int:
           "devices/recorder/recorder", "recorder", 1, @["qemu exit: 1"],
           board = "stm32vldiscovery")
 
-  # Footprint (docs/bare-metal/FOOTPRINT.md): the irrigation controller,
-  # size-optimised, fits a tiny part — 32 KB of flash, 8 KB of RAM with the
-  # stack reserve — on every backend. tools/metal/size-report.sh measures it.
+  # Footprint (docs/bare-metal/FOOTPRINT.md), size-optimised, measured by
+  # tools/metal/size-report.sh. The irrigation controller fits a 32 KB / 6 KB
+  # part (STM32C011 class) on every backend, with the stack reserve; an empty
+  # `main` boots in under 3 KB of RAM on Nim, because what the runtime
+  # reserves is sized from the program (board_build.metalSizing, F1).
   block:
     let script = t.root / "tools" / "metal" / "size-report.sh"
     let idx = t.needCmd(@["env", "SIZE_OPT=1", "TMPDIR=" & getTempDir() / "tuck-size-guard",
-                          script, "tests/metal/devices/irrigation/irrigation.tuck"], vRun)
+                          script, "tests/metal/devices/irrigation/irrigation.tuck",
+                          "tests/metal/boot_nop.tuck"], vRun)
     let ready = findExe("arm-none-eabi-size") != "" and findExe("arm-none-eabi-gcc") != "" and
                 findExe("odin") != "" and findExe("ldc2") != "" and
                 dirExists(t.root / "build" / "picolibc" / "install")
     if t.phase == pCollect:
       createDir(getTempDir() / "tuck-size-guard")
       if not ready: t.work[idx].skipped = true
-    elif t.skippedCmd(idx): t.skip "the irrigation controller fits 32 KB flash / 8 KB RAM"
+    elif t.skippedCmd(idx): t.skip "metal footprint guards"
     else:
       let (_, text) = t.resultOf(idx)
-      for backend in MetalBackends:
-        let name = "the irrigation controller fits 32 KB flash / 8 KB RAM [" & backend & "]"
-        var found = false
+      proc fits(t: var T, text, prog, backend, name: string, flash, ram: int) =
         for line in text.splitLines:
           let f = line.splitWhitespace
-          if f.len == 6 and f[0] == "irrigation" and f[2] == backend:
-            found = true
-            if parseInt(f[3]) <= 32768 and parseInt(f[5]) <= 8192: t.ok name
+          if f.len == 6 and f[0] == prog and f[2] == backend:
+            if parseInt(f[3]) <= flash and parseInt(f[5]) <= ram: t.ok name
             else: t.no name, line
-        if not found: t.no name, text
+            return
+        t.no name, text
+      for backend in MetalBackends:
+        t.fits(text, "irrigation", backend,
+               "the irrigation controller fits 32 KB flash / 6 KB RAM [" & backend & "]",
+               32768, 6144)
+      t.fits(text, "boot_nop", "nim", "an empty main boots in under 3 KB of RAM",
+             high(int), 3072)
 
   # `--board:NAME` (roadmap 0.1) is judged before anything is built.
   t.src "fn main() -> int:\n  return 0\n"

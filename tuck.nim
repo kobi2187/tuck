@@ -2111,6 +2111,9 @@ when isMainModule:
             binds.add d
             bindPaths.add lm.path
           if d.kind == dkBuffer and d.bufAt != "": atBuffers.add d
+      var progMods: seq[Module]
+      for lm in prog: progMods.add lm.m
+      let metalSize = metalSizing(progMods, actorNames.len, binds.len)
       for d in m.decls:
         # `m` was mangled above, so `fn main` is now tuck_main here.
         if d != nil and d.kind == dkFn and d.name == mangleName("main", nkFn):
@@ -2289,10 +2292,10 @@ when isMainModule:
         # only writes them into C (`#line`) when lineDir is on. Without this
         # the pragma is dead text and DWARF still names the generated file.
         if "--debug-lines" in opts: nimFlags.add " --lineDir:on"
-        # The metal actor slot table holds exactly the program's actors (24 B
-        # each), not the runtime's default 16.
-        if freestanding and actorNames.len > 0:
-          nimFlags.add " -d:tuckMaxActors=" & $actorNames.len
+        # What the metal runtime reserves — frame heap, actor slots, event
+        # ring — is sized from the program (board_build.metalSizing). Put
+        # first, so a `--nim:-d:...` of the user's still overrides it.
+        if freestanding: nimFlags = metalSize.nimSizingFlags & " " & nimFlags
         # `binNim` is the file nim c actually COMPILES — needs the same
         # collision check as mainNim (dashes already forced binBase through
         # a rewrite for exactly this "the name on disk isn't always the
@@ -2426,7 +2429,7 @@ when isMainModule:
           let odT0 = epochTime()
           if not buildOdinForBoard(board, outDir, elf, odinExe, binds, bindPaths,
                                    atBuffers, "--debug-lines" in opts, metalCObjs,
-                                   release = wantRelease):
+                                   release = wantRelease, sizing = metalSize.odinSizingFlags):
             die("tuck: odin compilation for --board:" & board.name & " failed")
           echo "built ", elf, "  ", reportBuild(elf, (epochTime() - odT0) * 1000)
         else:
@@ -2475,6 +2478,7 @@ when isMainModule:
                     implDirs.add parentDir(lm.path) / module.parentDir()
           let elf = outDir / binBase
           let dT0 = epochTime()
+          writeDSizing(metalSize, outDir)
           if not buildDForBoard(board, outDir, outDir / (base & ".d"), elf, implDirs,
                                 binds, bindPaths, atBuffers, "--debug-lines" in opts,
                                 metalCObjs, release = wantRelease):

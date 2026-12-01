@@ -29,11 +29,12 @@ The columns:
 
 ## The application programs (`--release`, size-optimised)
 
-flash / ram, in KB.
+flash / ram, in KB. The irrigation row is measured after F1; the others before it,
+so their RAM is about 2 KB lower now.
 
 | program | written for | Nim | Odin | D | smallest class that fits |
 |---|---|---|---|---|---|
-| irrigation controller | Blue Pill (64 / 20) | 14.5 / 7.6 | 24.5 / 5.7 | 26.0 / 7.7 | **tiny** (32 / 8) on all three; RAM is tight on Nim and D |
+| irrigation controller | Blue Pill (64 / 20) | 14.5 / 5.6 | 24.5 / 5.3 | 26.0 / 5.3 | **tiny** (32 / 6) on all three |
 | MP3 recorder | STM32F1 class | 19.1 / 7.6 | 50.9 / 5.9 | 29.6 / 7.8 | tiny on Nim and D; Odin needs small (64 KB flash) |
 | quad (drone) | STM32F405 (1024 / 192) | 24.6 / 8.8 | 56.3 / 8.1 | 39.3 / 10.1 | small *by flash*, but more than 8 KB of RAM: a 16–20 KB-RAM part at least |
 | SPI bus stress | — | 10.1 / 7.2 | 22.5 / 5.7 | 21.4 / 7.6 | tiny |
@@ -54,19 +55,23 @@ ship.
 
 ## Where the bytes go
 
-**RAM has a floor of about 5–7.5 KB on every backend, and almost all of it
-is fixed reservations, not the program.** The reservations are:
+**What the runtime reserves in RAM is sized from the program** (F1, done
+2026-12-01, `board_build.metalSizing`):
 
-- the 2 KB stack (`_stack_reserve` in `board.ld`)
-- the 2 KB frame heap for stackless tasks (`freestandingHeap`, D's `frameHeap`)
-- Nim's 1.25 KB event ring
-- 384 B of actor slots
-- picolibc's 1 KB malloc state, on Odin and D
+- the 2 KB frame heap exists only when some fn is a stackless frame (a task,
+  or a fn that awaits)
+- actor slots are exactly the running actors
+- Nim's 1.25 KB event ring is there only when something can post to it:
+  frames, actors, `bind`, `critical:`, or an extern implementation (which
+  may call the ISR handoff)
 
-They are sized for the largest test, not for the program. A 4 KB part
-therefore cannot run any Tuck program today, and an 8 KB part keeps only a
-few hundred bytes of heap. Sizing each reservation from the program (how
-many actors, events and frames it has) is follow-up F1.
+Before F1 these were fixed at their largest-test sizes (2 KB of frames, 16
+actor slots, the ring), which cost an empty `main` 3.7 KB. Now an empty
+`main` boots in **2.5 KB** of RAM on Nim (the 2 KB stack plus ~0.5 KB), 4.9 KB on
+Odin and 5.2 KB on D. The irrigation controller needs **5.5–5.8 KB on every
+backend** (was 7.6–7.9), so it fits a 32 KB / 6 KB part (STM32C011 class).
+What is left on Odin and D is runtime state: picolibc's 1 KB malloc state,
+and on Odin the random generator's 1 KB (F2).
 
 **Flash floors differ by backend.**
 
@@ -103,14 +108,15 @@ many actors, events and frames it has) is follow-up F1.
    critical sections and panics behave the same optimised, on all three
    backends.
 
-A guard in `metal_runtime` keeps the headline claim true: the irrigation
-controller, size-optimised, fits a 32 KB / 8 KB part on every backend.
+Guards in `metal_runtime` keep the headline claims true. Size-optimised,
+the irrigation controller fits a 32 KB / 6 KB part on every backend, and an
+empty `main` boots in under 3 KB of RAM on Nim.
 
 ## Follow-ups
 
 | ID | Work | Exit |
 |---|---|---|
-| F1 | Size the fixed RAM reservations from the program: frame heap from the frames, event ring from the bound events, actor slots from the actors | an empty `main` boots in under 3 KB of RAM; the irrigation controller fits a 4 KB part's RAM or says why not |
+| F1 | **Done 2026-12-01.** Size the fixed RAM reservations from the program | an empty `main` boots in under 3 KB of RAM (Nim: 2.5 KB); irrigation fits 6 KB on every backend. A 4 KB part would need the frame heap sized from the frames' actual sizes and the stack reserve from Phase 5.1 |
 | F2 | Trim what the Odin metal build links: no default random generator, no 128-bit division unless used | an empty `main` on Odin under 6 KB of flash |
 | F3 | Drop the unwinder from D metal builds (no unwind tables in betterC objects) | `__gnu_unwind_execute` absent from a D metal ELF |
 | F4 | A per-program `[flash: N, ram: N]` budget a release build checks, beside Phase 5's stack budget | an over-budget program fails `tuck b --release` naming the section |
