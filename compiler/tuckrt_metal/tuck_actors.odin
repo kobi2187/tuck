@@ -154,6 +154,21 @@ tuckDeliveryPost :: proc "contextless" (d: ^TuckDelivery, drain: DrainProc) {
 	tuck_irq_restore(saved)
 }
 
+// Nothing is ready: sleep until an interrupt, unless something became ready
+// or `pred` came true meanwhile.
+// The check and the sleep happen with interrupts masked: an interrupt that
+// lands between "nothing is ready" and WFI would otherwise run first, ready a
+// frame or make `pred` true, and the core would then sleep through it, waiting
+// for an interrupt that may never come (the last byte on a UART: uart_rx timed
+// out on Odin in CI). WFI still wakes on an interrupt pending while masked;
+// unmasking then runs it.
+@(private)
+tuckIdleUnless :: proc(pred: proc() -> bool) {
+	saved := tuck_irq_save()
+	if !tuckSlHasReady() && !pred() do tuck_wfi()
+	tuck_irq_restore(saved)
+}
+
 // `Actor.waitUntil {pred: :p}`: main runs the scheduler until `p` holds,
 // sleeping until an interrupt when nothing is ready and a line is bound.
 tuckWaitOn :: proc(handle: rawptr, pred: proc() -> bool) {
@@ -162,7 +177,7 @@ tuckWaitOn :: proc(handle: rawptr, pred: proc() -> bool) {
 			if tuck_bind_count == 0 {
 				tuckFatal("waitUntil: nothing left to run and the condition is still false")
 			}
-			tuckIdle()
+			tuckIdleUnless(pred)
 		}
 	}
 }
@@ -175,7 +190,7 @@ runTasksUntil :: proc(pred: proc() -> bool) {
 			if tuck_bind_count == 0 {
 				tuckFatal("runTasksUntil: nothing left to run and the condition is still false")
 			}
-			tuckIdle()
+			tuckIdleUnless(pred)
 		}
 	}
 }

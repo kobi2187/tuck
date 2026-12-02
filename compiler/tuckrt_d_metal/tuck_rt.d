@@ -536,7 +536,6 @@ void tuckCriticalExitAt(uint saved) { tuck_basepri_restore(saved); }
 
 void tuckBindInit() { tuck_bind_init(); }
 void tuckBarrierNow() { tuck_dmb(); }
-void tuckIdle() { tuck_wfi(); }
 
 // --- actors (twin of tuck_actors_metal.nim) ---------------------------------------
 
@@ -692,6 +691,21 @@ void tuckDeliveryPost(ref TuckDelivery d, DrainProc drain)
     tuck_irq_restore(saved);
 }
 
+/// Nothing is ready: sleep until an interrupt, unless something became ready
+/// or `pred` came true meanwhile.
+/// The check and the sleep happen with interrupts masked: an interrupt that
+/// lands between "nothing is ready" and WFI would otherwise run first, ready a
+/// frame or make `pred` true, and the core would then sleep through it, waiting
+/// for an interrupt that may never come (the last byte on a UART: uart_rx timed
+/// out on Odin in CI). WFI still wakes on an interrupt pending while masked;
+/// unmasking then runs it.
+private void tuckIdleUnless(bool function() pred)
+{
+    immutable saved = tuck_irq_save();
+    if (!tuckSlHasReady() && !pred()) tuck_wfi();
+    tuck_irq_restore(saved);
+}
+
 void tuckWaitOn(void* handle, bool function() pred)
 {
     while (!pred())
@@ -700,7 +714,7 @@ void tuckWaitOn(void* handle, bool function() pred)
         {
             if (tuck_bind_count == 0)
                 tuckFatal("waitUntil: nothing left to run and the condition is still false");
-            tuckIdle();
+            tuckIdleUnless(pred);
         }
     }
 }
@@ -713,7 +727,7 @@ void runTasksUntil(bool function() pred)
         {
             if (tuck_bind_count == 0)
                 tuckFatal("runTasksUntil: nothing left to run and the condition is still false");
-            tuckIdle();
+            tuckIdleUnless(pred);
         }
     }
 }

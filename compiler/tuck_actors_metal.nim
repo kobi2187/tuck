@@ -176,11 +176,22 @@ proc tuckDeliveryPost*(d: var TuckDelivery, drain: DrainProc) =
 var tuckBindCount* {.importc: "tuck_bind_count".}: cint
   ## Lines the program binds (vectors.c, generated per board build).
 
-proc tuckIdle*() =
+proc tuckIdle*(pred: proc (): bool {.nimcall.}) =
   ## Nothing is ready: sleep until an interrupt (WFI on a board, a yield in
-  ## a kernel). Only meaningful with a bound line; without one nothing could
-  ## ever wake us.
-  tuckPlatformIdle()
+  ## a kernel), unless something became ready or `pred` came true meanwhile.
+  ## Only meaningful with a bound line; without one nothing could ever wake us.
+  ## The check and the sleep happen with interrupts masked: an interrupt that
+  ## lands between "nothing is ready" and WFI would otherwise run first, ready a
+  ## frame or make `pred` true, and the core would then sleep through it, waiting
+  ## for an interrupt that may never come (the last byte on a UART: uart_rx timed
+  ## out on Odin in CI). WFI still wakes on an interrupt pending while masked;
+  ## unmasking then runs it.
+  when defined(tuckKernel):
+    tuckPlatformIdle()
+  else:
+    let saved = tuckIrqOff()
+    if not tuckSlHasReady() and not pred(): tuckPlatformIdle()
+    tuckIrqOn(saved)
 
 proc tuckWaitOn*(handle: pointer, pred: proc (): bool {.nimcall.}) =
   ## `Actor.waitUntil {pred: :p}`: main runs the scheduler until `p` holds.
@@ -192,7 +203,7 @@ proc tuckWaitOn*(handle: pointer, pred: proc (): bool {.nimcall.}) =
     if not tuckSlRunOne():
       if tuckBindCount == 0:
         tuckFatal("waitUntil: nothing left to run and the condition is still false")
-      tuckIdle()
+      tuckIdle(pred)
 
 proc runTasksUntil*(pred: proc (): bool {.nimcall.}) =
   ## std/scheduler's `runTasksUntil` on metal: the event loop. Run whatever

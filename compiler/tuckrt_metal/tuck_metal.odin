@@ -278,7 +278,6 @@ tuckCriticalExitAt :: proc "contextless" (saved: u32) { tuck_basepri_restore(sav
 tuckBindInit :: proc "contextless" () { tuck_bind_init() }
 
 tuckBarrierNow :: proc "contextless" () { tuck_dmb() }
-tuckIdle :: proc "contextless" () { tuck_wfi() }
 
 // --- the board's console ------------------------------------------------------
 
