@@ -15,6 +15,7 @@ tuckˑfnˑbudget :: proc (d: tuckˑmodˑtime.tuckˑtypeˑMilliseconds) -> tuckˑ
 
 tuckˑfnˑmain :: proc () {
   tuckˑvˑr := tuckˑfnˑbudget(tuckˑmodˑtime.tuckˑfnˑms(u32(5)))
+  _ = tuckˑvˑr
   tuckˑvˑn := tuckˑfnˑasInt(tuckˑmodˑtime.tuckˑfnˑms(u32(42)))
   tuckˑmodˑsys.exit(tuckˑvˑn)
 }

@@ -441,8 +441,8 @@ proc isDistinctAlias*(body: Type): bool =
   ##
   ## Shared by the CHECKER and every backend: the backends had already
   ## drifted from each other (and the checker kept only `distinct` nominal, so
-  ## a `[wrapping]` type lost its name at the first annotation): codegen.nim matched
-  ## all four names, codegen_odin.nim only "distinct", so `u16 [saturating]`
+  ## a `[wrapping]` type lost its name at the first annotation): the Nim backend matched
+  ## all four names, the Odin backend only "distinct", so `u16 [saturating]`
   ## emitted `distinct uint16` on Nim and a plain `:: u16` alias on Odin —
   ## freely mixable with any other u16. Same question, one answer.
   if body == nil: return false

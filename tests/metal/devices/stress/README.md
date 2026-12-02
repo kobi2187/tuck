@@ -77,6 +77,11 @@ handle type outside its `end:` states at a time, checked by the same
 per-value flow; `spibus_bug.tuck` is now reported. Still open: across
 actors, a transaction must not span an await (none of these do).
 
+Since 2026-11-30 a `Transaction` is a sum type (`| Idle`, `| Selected`)
+and its state is its variant: `choose` returns `Transaction.Selected`,
+`t = {t: t} unselect` moves it back, with no `enter` (that names parts
+only, whose state the hardware can change behind the code).
+
 ### 4. No state an interrupt can own (`motor.tuck`) (FIXED)
 
 Tuck has no module-level variable, so the two control loops share their
@@ -173,4 +178,15 @@ coupled by the buffers they pass, and restarts both: the stream's reset
 (after which Ping and Pong are the synth's again), `restart synth` (its
 fields back to their initial values), then it re-lends the buffers and
 starts the stream, acting for its parts. TK-SY25 holds it to that.
+
+## Pins: configured before they are driven
+
+A pin does nothing useful until its mode is set; every pin starts as an
+input, and a set/reset write to a pin that is not an output has no effect.
+The pin check now decodes the configuration writes (F1 CRL/CRH, F4 MODER)
+and holds boot to configuring a pin before driving it, the running system to
+driving only pins configured as outputs, and `pins: PA4 [out]` to how the
+code configures PA4. It found two programs that never configured their
+chip-select pins (the drone's IMU CS, the SPI bus's flash CS, display CS and
+DC): every write to them would have done nothing. Both now set the mode.
 

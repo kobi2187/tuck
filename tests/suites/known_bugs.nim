@@ -18,7 +18,66 @@
 ## execCmdEx — it was a Nim program purely for its harness, and paid a full
 ## compiler rebuild for the privilege.
 
+import std/[os, strutils]
 import ../harness
+
+const OwnedPingPong = staticRead(currentSourcePath().parentDir / ".." / "metal" / "devices" / "stress" / "pingpong_owned.tuck")
+
+const Broker = """
+device Broker:
+  serves connect, publish, close
+  handle Session
+  protocol per Session:
+    start: Closed
+    end: Closed
+    Closed -> Open: connect
+    Open -> Open: publish
+    Open -> Closed: close
+
+device App:
+  serves run
+
+device Board:
+
+system S:
+  broker: Broker
+  app: App
+  board: Board
+    phase: boot
+
+  board -> app: run
+  app -> broker: connect, publish, close
+
+type Session:
+  | Closed({id: int})
+  | Open({id: int})
+  transitions:
+    Closed -> Open
+    Open -> Closed
+
+fn connect({id: int}) -> Session [fulfils: broker]:
+  return {id: id} Session.Open
+
+fn publish({s: Session, v: int}) [fulfils: broker]:
+  return
+
+fn close({s: Session}) -> Session [fulfils: broker]:
+  return {id: 0} Session.Closed
+
+fn main() -> int [fulfils: board]:
+  return run
+"""
+
+const Slots = """
+resources:
+  slot [cap: 2]
+
+fn take({fd: int}) -> ?SlotHandle [resource: slot]:
+  return acquire fd, slot
+
+fn use({h: SlotHandle}) -> int:
+  return 1
+"""
 
 proc run*(t: var T) =
   ## Registers every known bug as an assertion of the CORRECT behaviour, marked
@@ -8865,5 +8924,246 @@ fn mk() -> Stats:
 """
   t.quietly: t.hostRuns "A194: ...returned from an imported module", 1
   t.bugFixed "A194: ...returned from an imported module"
+
+  # --- A195-A202: values with a protocol, followed through `defer`, ---------
+  # collections and every path (2026-11-30). Found probing whether the
+  # system layer's per-value flow is sounder than the resource checks; each
+  # states the correct behaviour.
+
+  # A195: a `defer:` block runs at every exit, not where it is written. The
+  # part-protocol walk checks it in place, so a lamp switched off at exit
+  # reads as switched off before it was ever lit.
+  t.src """
+device Lamp:
+  serves lightOn, lightOff
+  protocol:
+    start: Dark
+    Dark -> Lit: lightOn
+    Lit -> Dark: lightOff
+
+device Board:
+
+system S:
+  lamp: Lamp
+  board: Board
+    phase: boot
+
+  board -> lamp: lightOff, lightOn
+
+fn lightOn() [fulfils: lamp]:
+  return
+
+fn lightOff() [fulfils: lamp]:
+  return
+
+fn main() -> int [fulfils: board]:
+  defer:
+    lightOff
+    enter lamp: Dark
+  lightOn
+  enter lamp: Lit
+  return 0
+"""
+  t.quietly: t.checkSilent "A195: a part's move in `defer:` happens at exit", "TK-SY15"
+  t.bugFixed "A195: a part's move in `defer:` happens at exit"
+
+  # A196: the same for one value of a handle type. (Since 2026-11-30 a
+  # session is a sum value moved by reassignment; `defer:` runs it at exit.)
+  t.src Broker & """
+fn run() -> int [fulfils: app]:
+  var a = {id: 1} connect
+  defer:
+    a = {s: a} close
+  {s: a, v: 5} publish
+  return 0
+"""
+  t.quietly: t.checkSilent "A196: a session closed in `defer:` is open until exit", "TK-SY15"
+  t.bugFixed "A196: a session closed in `defer:` is open until exit"
+
+  # A197: the same for a buffer lent back in `defer:`.
+  t.src OwnedPingPong.replace("""    take Ping from stream
+    phase = {phase: phase} fillPing
+    lend Ping to stream""", """    take Ping from stream
+    defer:
+      lend Ping to stream
+    phase = {phase: phase} fillPing""")
+  t.quietly: t.checkSilent "A197: a buffer lent back in `defer:` is the CPU's until exit", "TK-SY16"
+  t.bugFixed "A197: a buffer lent back in `defer:` is the CPU's until exit"
+
+  # A198: a session put in a collection was no longer followed, so one taken
+  # out was used in any state: here it is closed.
+  t.src "import seq\n\n" & Broker & """
+fn run() -> int [fulfils: app]:
+  var xs: Seq[Session] = []
+  var a = {id: 1} connect
+  a = {s: a} close
+  xs = {items: xs, value: a} push
+  for x in xs:
+    {s: x, v: 1} publish
+  return 0
+"""
+  t.quietly: t.checkSays "A198: an item taken out of a collection is checked against its protocol",
+    "TK-SY15.*publish"
+  t.bugFixed "A198: an item taken out of a collection is checked against its protocol"
+
+  # A199: a resource handle finished on one branch only (TK-RS12 looks for a
+  # handle whose only use is `.ok`, on no path).
+  t.src Slots & """
+fn oneBranch({fd: int, c: bool}) -> int [resource: slot]:
+  let h = {fd: fd} take
+  if h.ok:
+    if c:
+      finish h.value, slot
+    return 1
+  return 0
+
+fn main() -> int:
+  return {fd: 1, c: true} oneBranch
+"""
+  t.quietly: t.checkSays "A199: a handle finished on one branch only is reported", "TK-RS12"
+  t.bugFixed "A199: a handle finished on one branch only is reported"
+
+  # A200: ...and one left open by an early return.
+  t.src Slots & """
+fn early({fd: int, c: bool}) -> int [resource: slot]:
+  let h = {fd: fd} take
+  if h.ok:
+    if c:
+      return {h: h.value} use
+    finish h.value, slot
+  return 0
+
+fn main() -> int:
+  return {fd: 1, c: true} early
+"""
+  t.quietly: t.checkSays "A200: a handle left open by an early return is reported", "TK-RS12"
+  t.bugFixed "A200: a handle left open by an early return is reported"
+
+  # A201: a handle finished twice passes the check; the run stops with
+  # "TUCK RESOURCE [slot]: finish of slot 0, which nobody holds".
+  t.src Slots & """
+fn twice({fd: int}) -> int [resource: slot]:
+  let h = {fd: fd} take
+  if h.ok:
+    finish h.value, slot
+    finish h.value, slot
+  return 0
+
+fn main() -> int:
+  return {fd: 1} twice
+"""
+  t.quietly: t.badCheck "A201: a handle finished twice is refused", "TK-RS"
+  t.bugFixed "A201: a handle finished twice is refused"
+
+  # A202: a handle used after it is finished passes, and nothing at run
+  # time notices either.
+  t.src Slots & """
+fn after({fd: int}) -> int [resource: slot]:
+  let h = {fd: fd} take
+  if h.ok:
+    finish h.value, slot
+    return {h: h.value} use
+  return 0
+
+fn main() -> int:
+  return {fd: 1} after
+"""
+  t.quietly: t.badCheck "A202: a handle used after it is finished is refused", "TK-RS"
+  t.bugFixed "A202: a handle used after it is finished is refused"
+
+  # A203: a sum type's transitions are not followed around a loop's back
+  # edge: the second pass goes Locked -> Open, which no edge allows.
+  t.src """
+type Door:
+  | Closed
+  | Open
+  | Locked
+  transitions:
+    Closed -> Open
+    Open -> Closed
+    Closed -> Locked
+
+fn main() -> int:
+  var d = Door.Closed
+  var n = 0
+  for n < 3:
+    n += 1
+    d = Door.Open
+    d = Door.Closed
+    d = Door.Locked
+  return 0
+"""
+  t.quietly: t.badCheck "A203: a transition is checked around a loop's back edge", "Locked -> Open"
+  t.bugFixed "A203: a transition is checked around a loop's back edge"
+
+  # A204: ...and a reassignment in `defer:` is checked where it is written:
+  # the wrong edge is Open -> Locked at exit, reported as Locked -> Open on
+  # the line after the defer.
+  t.src """
+type Door:
+  | Closed
+  | Open
+  | Locked
+  transitions:
+    Closed -> Open
+    Open -> Closed
+    Closed -> Locked
+
+fn main() -> int:
+  var d = Door.Closed
+  defer:
+    d = Door.Locked
+  d = Door.Open
+  return 0
+"""
+  t.quietly: t.badCheck "A204: a transition in `defer:` happens at exit", "Open -> Locked"
+  t.bugFixed "A204: a transition in `defer:` happens at exit"
+
+  # A205: the system layer's statements leak into a program with no system:
+  # `lend B to x` compiles to a run-time handover, and `lock x:` to a
+  # critical section, though no buffer, part or share has those names.
+  t.src """
+fn main() -> int:
+  lend B to x
+  lock x:
+    return 1
+  return 0
+"""
+  t.quietly: t.badCheck "A205: `lend`/`take`/`lock` need a declared system", "declares no system"
+  t.bugFixed "A205: `lend`/`take`/`lock` need a declared system"
+
+  # A206: inside a system, `x is S` on a value that is not a part is only a
+  # warning, and compiles to a test of slot 0 (here the lamp's state).
+  t.src """
+type Door:
+  | Closed
+  | Open
+
+device Lamp:
+  serves lightOn
+  protocol:
+    start: Dark
+    Dark -> Lit: lightOn
+
+device Board:
+
+system S:
+  lamp: Lamp
+  board: Board
+    phase: boot
+
+  board -> lamp: lightOn
+
+fn lightOn() [fulfils: lamp]:
+  return
+
+fn main() -> int [fulfils: board]:
+  let d = Door.Closed
+  if d is Open:
+    return 1
+  return 0
+"""
+  t.quietly: t.badCheck "A206: `is` on a value that is not a part is refused", "TK-SY26.*use `match`"
+  t.bugFixed "A206: `is` on a value that is not a part is refused"
 
   t.finish()

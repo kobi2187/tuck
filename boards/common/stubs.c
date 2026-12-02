@@ -21,3 +21,24 @@ void _fini(void) { }
 
 /* Console and exit: boards/common/semihosting.c (tuck_board_puts,
    tuck_board_exit), or a real board's own file with the same two functions. */
+
+/* A C `assert` (and a D program's own array bounds and `assert` under
+   betterC, which LDC lowers to this) stops the way every runtime check does:
+   a PANIC line and a trap the fault recorder reports. picolibc's version
+   prints to stderr, which a board has none of. */
+void tuck_fatal(const char *msg) __attribute__((noreturn));
+void __assert_func(const char *file, int line, const char *func, const char *expr) {
+  (void)file; (void)line; (void)func; (void)expr;
+  tuck_fatal("assertion failed");
+}
+
+/* The ARM EHABI personality routines. LLVM's unwind tables (Odin and LDC
+   objects) name them, and libgcc's versions pull in its whole unwinder,
+   about 2.2 KB of flash. Nothing unwinds on a board: Odin and betterC D have
+   no exceptions, and a failed check traps. Defining them here keeps
+   libgcc's out of the link; reaching one would mean something tried to
+   unwind, and it stops the way every runtime check does
+   (docs/bare-metal/FOOTPRINT.md, F3). */
+void __aeabi_unwind_cpp_pr0(void) { tuck_fatal("unwind (no exceptions on a board)"); }
+void __aeabi_unwind_cpp_pr1(void) { tuck_fatal("unwind (no exceptions on a board)"); }
+void __aeabi_unwind_cpp_pr2(void) { tuck_fatal("unwind (no exceptions on a board)"); }

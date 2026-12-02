@@ -5,9 +5,20 @@
 // bytes for the same Tuck program.
 module print_shim;
 
-import std.stdio : write;
-
-void say(string text)
+version (TuckMetal)
 {
-    write(text);
+    // On a board (bare-metal roadmap Phase 8): the board's console, as the
+    // Nim shim's freestanding branch.
+    import tuck_rt : tuckPuts;
+
+    void say(string text) { tuckPuts(text); }
+}
+else
+{
+    import std.stdio : write;
+
+    void say(string text)
+    {
+        write(text);
+    }
 }

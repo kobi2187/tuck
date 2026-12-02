@@ -266,6 +266,7 @@ type
     dcSyShare = "TK-SY23"               ## a share touched outside its lock, by a part it is not shared with, ...
     dcSyShareUnused = "TK-SY24"         ## a share's sharer that never touches it
     dcSySupervise = "TK-SY25"           ## a supervisor that does not restart what it owns as declared
+    dcSySystemForm = "TK-SY26"          ## enter/is/lend/take/lock naming nothing a system declares
     dcReReadOnly = "TK-RE01"            ## writing a field declared [read]
     dcReWriteOnly = "TK-RE02"           ## reading a field declared [write]
     dcReBitRange = "TK-RE03"            ## a bit index outside the register's width
@@ -281,7 +282,9 @@ type
     dcRsCannotClose = "TK-RS09"         ## a state the closing one cannot be reached from
     dcRsBadStatesType = "TK-RS10"       ## `states:` names no sum type, or one with no edges
     dcRsIncoherent = "TK-RS11"          ## two knobs on one kind that cannot both mean anything
-    dcRsUnfinished = "TK-RS12"          ## a handle whose only use is `.ok`: never finished or handed on
+    dcRsUnfinished = "TK-RS12"          ## a handle that can reach an exit open: not finished or handed on, on some path
+    dcRsFinishedTwice = "TK-RS13"       ## `finish` of a handle that can be finished already
+    dcRsUsedAfterFinish = "TK-RS14"     ## a use of a handle that can be finished
     dcTmCriticalNest = "TK-TM01"        ## `critical:` blocks nested inside each other
     dcTmStackDepth = "TK-TM02"          ## approximate worst-case stack, reported not rejected
     dcCrDecoded = "TK-CR01"             ## a decoded crash fault, reported post-mortem
@@ -1351,7 +1354,7 @@ proc ruleExplanation(d: DiagCode): string =
   of dcSyLease:
     "A buffer lent to hardware may not be read or written until it is back. Within one part, `B.lend` gives an affine `Lease`, returned with `lease.release` on every path. Between parts, `lend B to X` passes the buffer to X and only its owner's `take B from X` gets it back, in the handler of the event X's device `borrows B until`; meanwhile no code but X's may touch it, and an address is only of a lent buffer. Fix: finish with the buffer before lending it, and take it back (or release the lease) once the transfer is done."
   of dcSyPin:
-    "A GPIO pin belongs to one instance (`pins:`). This access drives or reads a pin another instance owns, or one no instance owns. Fix: claim the pin in the instance that uses it, or ask the owner through an operation."
+    "A GPIO pin belongs to one instance (`pins:`), and does nothing useful until its mode is set: every pin starts as an input. This access drives or reads a pin another instance owns or none owns; or drives a pin not configured as an output (boot before configuring it, or anywhere when nothing does: the write has no effect); or a pin's declared direction (`[out]`, `[in]`, `[alt]`) is not how the code configures it. Fix: claim the pin in the instance that uses it, configure it (CRL/CRH, MODER) before driving it, or correct the declaration."
   of dcSyUnknownName:
     "A `fulfils`, an instance or an edge names a system, instance or device that is not declared. Fix: correct the name, or declare it."
   of dcSyBareEdge:
@@ -1366,6 +1369,8 @@ proc ruleExplanation(d: DiagCode): string =
     "A share lists a part whose code never touches it: the declaration says more is shared than is. Fix: remove the part from `between`, or use the share there."
   of dcSySupervise:
     "A supervisor (an actor part whose `owns:` names parts) restarts them when they fail: it handles every `fails on` event of every part it owns, resets what its strategy restarts (the failed part, or all with `restarts: one_for_all`) by the part's `reset` operation or `restart`, and enters each reset part's `start`. Parts that lend each other buffers or hold a share restart together. Only a part's supervisor resets it or sets it up after boot, and a reset must lead every protocol state back to `start`. Fix: handle the failure, restart what is coupled, or correct the declaration."
+  of dcSySystemForm:
+    "`enter x: S`, `x is S`, `lend B to X`, `take B from X` and `lock s:` are about hardware a `system` declares: a part (its protocol state, which the hardware can change behind the code), a `buffer`, a `share`. They are not ordinary Tuck: with no system, or naming something the system does not declare, they would name nothing, so they are refused whatever `[strict]` says. An ordinary value changes state by reassignment and is tested with `match`. Fix: name a declared part, buffer or share, or use `match` and reassignment."
   of dcSyPendingBuilt:
     "An edge marked `[pending]` is planned: the code does not make it yet, so no TK-SY08 is reported for it. This one the code now makes, so it is built. Fix: drop `[pending]` from the edge."
   of dcRgNameClash:
@@ -1439,14 +1444,25 @@ proc ruleExplanation(d: DiagCode): string =
     "declares the kind, since an app adding a cap is what makes a library's " &
     "`on_full` start to mean something."
   of dcRsUnfinished:
-    "A warning. A local holds a resource handle (from `acquire`, or from a " &
-    "call that returns one), and the fn only ever tests it with `.ok`: it is " &
-    "never finished, returned, passed on or stored. So it stays open until " &
-    "the program exits, where OPEN RESOURCES lists it. Fix: release it where " &
-    "the work with it ends, usually `defer: finish h.value, kind` right " &
-    "inside the `if h.ok:` guard, so every path out of the scope releases " &
-    "it. Any other use of the handle counts as handling it, so this never " &
-    "fires on a handle that goes somewhere."
+    "A warning. A local holds a resource handle (from `acquire`, from a call " &
+    "that returns one, or a parameter its fn takes over), and on some path " &
+    "the fn ends with it still open: not finished, returned, stored or passed " &
+    "to a fn that takes it over. So it stays open until the program exits, " &
+    "where OPEN RESOURCES lists it. Every path is followed: a handle finished " &
+    "on one branch only, or left open by an early return, is reported. Fix: " &
+    "release it where the work with it ends, usually `defer: finish h.value, " &
+    "kind` right inside the `if h.ok:` guard, so every path out of the scope " &
+    "releases it."
+  of dcRsFinishedTwice:
+    "`finish` of a handle that can be finished already on some path here. The " &
+    "second finish would release a slot that may already belong to another " &
+    "handle; at run time it stops the program (`finish of slot N, which nobody " &
+    "holds`). Fix: finish it once, on every path — a `defer:` right after the " &
+    "`if h.ok:` guard does."
+  of dcRsUsedAfterFinish:
+    "A handle that can be finished on some path here is read, passed or stored. " &
+    "Its slot may already belong to another handle, and nothing at run time " &
+    "notices. Fix: finish it after its last use."
   of dcRsBadStatesType:
     "`states: T` points a resource kind at its protocol: T must be a sum " &
     "type carrying a `transitions:` block. The kind NAMES it rather than " &

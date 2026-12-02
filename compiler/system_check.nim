@@ -77,7 +77,7 @@ const IsUses* = ". `x is S` tests a part's protocol state; a registry's most " &
   "recent event is `Registry.latest is Event`; to test which variant a sum value " &
   "holds, use `match`"
 
-const AlwaysErrors* = HardwareRules + {dcSyBareEdge, dcSyShare, dcSySupervise}
+const AlwaysErrors* = HardwareRules + {dcSyBareEdge, dcSyShare, dcSySupervise, dcSySystemForm}
   ## Errors whatever `[strict]` says: the hardware, and an edge that names
   ## nothing (owner, 2026-11-30: no bare edges).
 

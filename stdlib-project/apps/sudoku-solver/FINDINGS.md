@@ -38,7 +38,7 @@ candidates (edit distance, scope distance); see '--spellSuggest':
 Root cause, `compiler/typecheck.nim:2708-2717` (`indexCallee`): bracket
 indexing on a `Seq[T]` always resolves to a qualified call
 `exkQualified(modulePath: ["seq"], qualName: "at"/"setAt")`, regardless of
-whether the source file actually wrote `import seq`. `compiler/codegen.nim:60-71`
+whether the source file actually wrote `import seq`. `compiler/codegen/nim/nim_literals.nim`
 (`genQualified`) then does `modName & "." & qualName` if `modName` is a real
 imported module, else falls back to `modName & "_" & qualName` — the fallback
 meant for C-style prefix-mangled externs. Since `seq` was never imported,

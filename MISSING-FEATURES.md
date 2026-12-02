@@ -28,6 +28,43 @@ A bug here has a regression test written as the CORRECT behaviour, marked
 `bug_open`. Fixing one means flipping the marker to `bug_fixed`, which locks
 it in.
 
+**A195–A202 — values with a protocol (2026-11-30).** Found probing whether
+the system layer's per-value flow is sounder than the resource checks. Each is
+pinned in `known_bugs` as the correct behaviour ("A195: …" to "A202: …").
+- **A195–A197 — `defer:` was checked where it is written.** **Fixed:** the
+  four system-layer walks run on one flow walk (`compiler/flow_walk.nim`),
+  which runs a `defer:` when its block ends. The part-protocol,
+  session and buffer-ownership walks treat a `defer:` block as code at its
+  position, not at every exit: a lamp switched off in `defer:` reads as off
+  before it was lit (TK-SY15), a session closed there as closed at once, a
+  buffer lent back there as lent while the handler still fills it (TK-SY16).
+  Only the lease walk runs `defer:` at exits.
+- **A198 — a session in a collection was not followed.** **Fixed:** a session
+  is a sum value; an item taken out of a collection starts at every variant
+  and is `match`ed first. One taken out of a
+  `Seq` is used in any state; the pinned case publishes on a session that was
+  never opened.
+- **A199/A200 — TK-RS12 was not path-sensitive.** **Fixed:** resource handles
+  are followed on the one flow walk, every path:
+  a handle finished on one branch only, or left open by an early return, passes.
+- **A201 — a handle finished twice passed the check** (**fixed:** TK-RS13); the run stops with
+  `TUCK RESOURCE [slot]: finish of slot 0, which nobody holds`.
+- **A202 — a handle used after `finish` passed** (**fixed:** TK-RS14), and nothing at run time
+  notices.
+- **A203 — a sum type's transitions skipped a loop's back edge.** **Fixed:** the
+  body is checked to a fixpoint. A body that
+  ends `Locked` and starts `d = Door.Open` passes (§6's flow analysis), in
+  `for` and `loop:` alike.
+- **A204 — a reassignment in `defer:` was checked where it is written** (**fixed:**
+  replayed where it runs), as
+  A195–A197 are: the wrong edge is reported, on the wrong line.
+- **A205 — `lend`, `take` and `lock` leaked into a program with no system.** **Fixed:** TK-SY26, always an error.
+  `lend B to x` compiles to a run-time handover and `lock x:` to a critical
+  section, naming nothing; `enter` and `is` are refused there, these are not.
+- **A206 — inside a system, `d is Open` on a sum value was a warning and
+  miscompiled** (**fixed:** TK-SY26, an error) to a test of a part's state slot. It must be refused (use
+  `match`), as it is in a program with no system.
+
 - **A119 — a bare record literal in a returned list passes the checker.**
   `return [{a: 1}] ` from `-> Seq[P]` checks clean and the Nim build fails (an
   anonymous tuple where `seq[P]` is expected). Same class as A49, same ruling:

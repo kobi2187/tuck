@@ -39,7 +39,7 @@ would need one built from scratch, clearly outside a small dogfood slice.
 ## Compiler bugs / friction hit
 
 **Real, reproduced bug: `distinct` over a float base type cannot build on
-the Nim backend.** `compiler/codegen_decl.nim:275` unconditionally emits
+the Nim backend.** `compiler/codegen/nim/nim_types.nim` (`genAliasType`) unconditionally emits
 borrowed `div` and `mod` operators for every `distinct` type:
 
 ```nim

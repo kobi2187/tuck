@@ -75,7 +75,7 @@ Interfaces: emitted `import ../compiler/tuck_rt` — a source-tree path baked in
 Acceptance criteria:
 - [ ] `install.sh PREFIX` copies `tuck`, `std/`, `compiler/tuck_*.nim`, `compiler/tuckrt/` and writes a wrapper exporting the two vars
 - [ ] emitted `.nim` compiles from a directory with no relationship to the checkout
-- [ ] no changes outside `install.sh`, `compiler/codegen.nim`, `compiler/codegen_odin.nim`, `tests/suites/cli_smoke.nim`
+- [ ] no changes outside `install.sh`, `compiler/codegen/nim/`, `compiler/codegen/odin/`, `tests/suites/cli_smoke.nim`
 
 ## T-07: `tuck test` v0
 Status: pending

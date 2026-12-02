@@ -17,6 +17,7 @@ tuckˑfnˑdelay :: proc (ms: tuckˑtypeˑMilliseconds) -> TRec_done(bool) {
 
 tuckˑfnˑmain :: proc () {
   tuckˑvˑr := tuckˑfnˑdelay(tuckˑfnˑms(u32(5)))
+  _ = tuckˑvˑr
   return
 }
 

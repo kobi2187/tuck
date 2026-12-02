@@ -303,6 +303,7 @@ tuckˑfnˑSystemEvents_PlaybackStopped :: proc () {
 
 tuckˑfnˑSystemEvents_HardwareError :: proc (code: u8) {
   tuckˑvˑfailed := code
+  _ = tuckˑvˑfailed
   tuckˑregisterˑDAC_CR_EN_set(false)
 }
 

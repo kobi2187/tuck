@@ -1,0 +1,42 @@
+# std/bits on a board: every runtime bit operation links and answers as on a
+# host. The D metal runtime had none of them until a footprint measurement
+# tried to build the drone (tests/metal/devices/drone) on D. Prints BITS_OK on
+# metal (QEMU); the exit status is the number of wrong answers.
+import bits
+extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim"]:
+  fn say({text: str}) -> void
+
+fn wrong({got: int, want: int}) -> int:
+  if got == want:
+    return 0
+  return 1
+
+fn logicWrong() -> int:
+  let a = {a: 12, b: 10} andInt
+  let o = {a: 12, b: 10} orInt
+  let x = {a: 12, b: 10} xorInt
+  let l = {a: 1, by: 5} shiftLeftInt
+  let r = {a: 256, by: 4} shiftRightLogicalInt
+  let w1 = {got: a, want: 8} wrong
+  let w2 = {got: o, want: 14} wrong
+  let w3 = {got: x, want: 6} wrong
+  let w4 = {got: l, want: 32} wrong
+  let w5 = {got: r, want: 16} wrong
+  return w1 + w2 + w3 + w4 + w5
+
+# 64-bit counts: on a 32-bit core these are libgcc helpers (__popcountdi2),
+# which is how a Nim link that picked ARM-mode libgcc was caught.
+fn countWrong() -> int:
+  let p = {a: 255} popCount
+  let t = {a: 8} trailingZeros
+  let z = {a: 1} leadingZeros
+  let w1 = {got: p, want: 8} wrong
+  let w2 = {got: t, want: 3} wrong
+  let w3 = {got: z, want: 63} wrong
+  return w1 + w2 + w3
+
+fn main() -> int:
+  let bad = ({} logicWrong) + ({} countWrong)
+  if bad == 0:
+    {text: "BITS_OK\n"} say
+  return bad

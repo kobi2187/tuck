@@ -494,7 +494,7 @@ the call path. `value_semantics.nim:391` uses this exact shape and only
   registry in one module and a handler in another already works today —
   confirmed by reading `checkRegistry`'s signature and callers, not
   assumed.
-  `genRegistry`'s codegen (`compiler/codegen.nim`) ALREADY fans out to
+  `genRegistry`'s codegen (`compiler/codegen/nim/nim_registry.nim`) ALREADY fans out to
   every matching handler: `for decl in ctx.module.decls: if decl.kind ==
   dkFn and decl.name == handlerName: handlerCalls.add(...)` — a LOOP,
   not an assignment — so if two decls named `"Registry.Event"` could

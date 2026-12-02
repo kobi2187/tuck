@@ -10,37 +10,58 @@
 import std/[os, strutils]
 import ../harness
 
-proc metal(t: var T, name, stage, slot: string, wantRc: int,
-           wants: seq[string], extra: seq[string] = @[], board = "",
-           input = "") =
-  ## Boot `tests/metal/<stage>.tuck` under QEMU via `tuck sim` and
-  ## assert the exit status and every text in `wants`. `extra` is passed to
-  ## `tuck sim`; `board` picks a board other than the default; `input` is
-  ## typed on the board's serial port (printf `%b` escapes).
+const MetalBackends = ["nim", "odin", "d"]
+  ## Every QEMU stage runs on all three backends (bare-metal roadmap Phase 8):
+  ## a feature lands on all three or with a pinned, tracked gap.
+
+proc metalOne(t: var T, name, stage, slot: string, wantRc: int,
+              wants: seq[string], extra: seq[string], board, input, backend: string) =
+  ## Boot `tests/metal/<stage>.tuck` under QEMU via `tuck sim`, built by
+  ## `backend`, and assert the exit status and every text in `wants`.
   let exe = t.root / "tuck"
   let src = t.root / "tests" / "metal" / (stage & ".tuck")
-  var argv = @["env", "TUCK_OUT_DIR=" & getTempDir() / ("tuck-metal-" & slot),
+  var argv = @["env", "TUCK_OUT_DIR=" & getTempDir() / ("tuck-metal-" & slot & "-" & backend),
                "TUCK_SKIP_TUCK_BUILD=1"]
   if board != "": argv.add "TUCK_BOARD=" & board
   if input != "": argv.add "TUCK_SIM_INPUT=" & input
   argv.add @[exe, "sim", src, "--tick:4"] & extra
+  case backend
+  of "odin": argv.add "--odin"
+  of "d": argv.add "--dlang"
+  else: discard
   let idx = t.needCmd(argv, vRun)
+  let compilerReady = case backend
+                      of "odin": findExe("odin") != ""
+                      of "d": findExe("ldc2") != ""
+                      else: true
   let metalReady = findExe("qemu-system-arm") != "" and
-                   findExe("arm-none-eabi-gcc") != "" and
+                   findExe("arm-none-eabi-gcc") != "" and compilerReady and
                    dirExists(t.root / "build" / "picolibc" / "install")
+  let label = name & (if backend == "nim": "" else: " [" & backend & "]")
   if t.phase == pCollect:
     if not metalReady: t.work[idx].skipped = true
     return
-  if t.skippedCmd(idx): t.skip name; return
+  if t.skippedCmd(idx): t.skip label; return
   let (rc, text) = t.resultOf(idx)
   var missing: seq[string]
   for w in wants:
     if not text.contains(w): missing.add w
   if rc == wantRc and missing.len == 0:
-    t.ok name
+    t.ok label
   else:
-    t.no name, "expected rc=" & $wantRc & " and " & $missing & ", got rc=" &
+    t.no label, "expected rc=" & $wantRc & " and " & $missing & ", got rc=" &
       $rc & ": " & text
+
+proc metal(t: var T, name, stage, slot: string, wantRc: int,
+           wants: seq[string], extra: seq[string] = @[], board = "",
+           input = "", backends: openArray[string] = MetalBackends) =
+  ## Boot `tests/metal/<stage>.tuck` under QEMU via `tuck sim` on each of
+  ## `backends` (all three unless a stage says otherwise), asserting the exit
+  ## status and every text in `wants`. `extra` is passed to `tuck sim`;
+  ## `board` picks a board other than the default; `input` is typed on the
+  ## board's serial port (printf `%b` escapes).
+  for b in backends:
+    t.metalOne(name, stage, slot, wantRc, wants, extra, board, input, b)
 
 proc run*(t: var T) =
   # --- the lowering, as text: no toolchain ---------------------------------
@@ -79,6 +100,18 @@ fn main() -> int:
   # --- under QEMU --------------------------------------------------------
   t.metal "nested critical: keeps interrupts masked; an early return unmasks",
           "critical_nest", "nest", 0, @["NEST_OK"]
+  t.metal "std/bits on a board: every bit op links, 64-bit counts in Thumb libgcc",
+          "bit_ops", "bits", 0, @["BITS_OK"]
+  # `--release` on a board is the size-optimised build (Nim -Os, Odin
+  # -o:size, LDC -Oz; docs/bare-metal/FOOTPRINT.md). The optimiser must not
+  # change what a program does: tasks, ISR handoff, critical sections and
+  # the panics that name a failed check, optimised, on all three backends.
+  for (stage, rc, want) in [("task_await", 0, "TASK_OK"), ("two_tasks", 0, "STACKLESS_OK"),
+                            ("isr_handoff", 0, "ISR_SPSC_OK"), ("critical_nest", 0, "NEST_OK"),
+                            ("bit_ops", 0, "BITS_OK"),
+                            ("panic_bounds", 1, "PANIC: index out of bounds")]:
+    t.metal("size-optimised (--release): " & stage, stage, "rel-" & stage, rc, @[want],
+            extra = @["--release"])
   t.metal "a second ISR post to a full slot is dropped and counted",
           "isr_overrun", "overrun", 0, @["OVERRUN_OK"]
   t.metal "an out-of-bounds index panics and names the Tuck line",
@@ -169,8 +202,10 @@ fn main() -> int:
                                     ("bind_systick", "bp-systick", 0, "BEAT_OK"),
                                     ("actor_ring", "bp-ring", 0, "ACTOR_RING_OK"),
                                     ("pool_dma", "bp-pool", 0, "POOL_DMA_OK")]:
+      # Nim only so far: Renode is not in this repository's CI, so the Odin
+      # and D builds have not been run on it.
       t.metal("on Renode's STM32F103 (bluepill): " & stage, stage, slot, rc,
-              @[want], board = "bluepill")
+              @[want], board = "bluepill", backends = ["nim"])
   else:
     t.skip "Renode boards (no renode on PATH or in /opt/renode)"
   # The device programs build for a board and fail CLEANLY with no device on
@@ -182,6 +217,43 @@ fn main() -> int:
   t.metal("the MP3 recorder boots; no SD card is exit 1",
           "devices/recorder/recorder", "recorder", 1, @["qemu exit: 1"],
           board = "stm32vldiscovery")
+
+  # Footprint (docs/bare-metal/FOOTPRINT.md), size-optimised, measured by
+  # tools/metal/size-report.sh. The irrigation controller fits a 16 KB / 6 KB
+  # part on every backend, with the stack reserve. An empty `main` boots in
+  # under 3 KB of RAM on all three, because what the runtime reserves is sized
+  # from the program (board_build.metalSizing, F1) and the link drops what
+  # nothing references; on Odin it is under 6 KB of flash (F2).
+  block:
+    let script = t.root / "tools" / "metal" / "size-report.sh"
+    let idx = t.needCmd(@["env", "SIZE_OPT=1", "TMPDIR=" & getTempDir() / "tuck-size-guard",
+                          script, "tests/metal/devices/irrigation/irrigation.tuck",
+                          "tests/metal/boot_nop.tuck"], vRun)
+    let ready = findExe("arm-none-eabi-size") != "" and findExe("arm-none-eabi-gcc") != "" and
+                findExe("odin") != "" and findExe("ldc2") != "" and
+                dirExists(t.root / "build" / "picolibc" / "install")
+    if t.phase == pCollect:
+      createDir(getTempDir() / "tuck-size-guard")
+      if not ready: t.work[idx].skipped = true
+    elif t.skippedCmd(idx): t.skip "metal footprint guards"
+    else:
+      let (_, text) = t.resultOf(idx)
+      proc fits(t: var T, text, prog, backend, name: string, flash, ram: int) =
+        for line in text.splitLines:
+          let f = line.splitWhitespace
+          if f.len == 6 and f[0] == prog and f[2] == backend:
+            if parseInt(f[3]) <= flash and parseInt(f[5]) <= ram: t.ok name
+            else: t.no name, line
+            return
+        t.no name, text
+      for backend in MetalBackends:
+        t.fits(text, "irrigation", backend,
+               "the irrigation controller fits 16 KB flash / 6 KB RAM [" & backend & "]",
+               16384, 6144)
+        t.fits(text, "boot_nop", backend,
+               "an empty main boots in under 3 KB of RAM [" & backend & "]", high(int), 3072)
+      t.fits(text, "boot_nop", "odin", "an empty main on Odin is under 6 KB of flash",
+             6144, high(int))
 
   # `--board:NAME` (roadmap 0.1) is judged before anything is built.
   t.src "fn main() -> int:\n  return 0\n"

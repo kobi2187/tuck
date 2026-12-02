@@ -44,7 +44,7 @@ fn main() -> int:
   t.runs  "and the program runs",               1
 
   # Both backends, or it is not a feature. The parity commitment is explicit in
-  # codegen.nim's header: share the logic, never share the syntax.
+  # nim_expr.nim's header: share the logic, never share the syntax.
   t.emitsOdin "Odin: a tag enum",          "AnimalTag"
   t.emitsOdin "Odin: a variant struct",    "tag: AnimalTag"
   t.emitsOdin "Odin: dispatch switches",   "switch v\\.tag"

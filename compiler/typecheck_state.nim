@@ -246,6 +246,11 @@ type
                                       # [error: ...] enums of the fn that
                                       # produced them (match r.err typing)
     loopDepth*: int               # break/continue legality (innermost loop only)
+    deferFrames*: seq[seq[Expr]]  # each open block's `defer:` bodies (A204):
+                                  # their transitions happen when it ends
+    loopDeferBase*: seq[int]      # deferFrames.len where each open loop began
+    quietTransitions*: int        # > 0: a defer body checked where it is
+                                  # written, for types only
     bodyGenerics*: Table[string, Type]  # the enclosing generic fn's `T` ->
                                       # `<typeparam:T>`: a stated local type
                                       # `let xs: Seq[T]` is read through it, as a

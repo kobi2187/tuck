@@ -21,6 +21,7 @@ tuckˑfnˑmain :: proc () {
   tuckˑvˑserver.port = 8080
   tuckˑvˑserver.timeout = u32(60)
   tuckˑvˑok := tuckˑfnˑstart(tuckˑvˑserver)
+  _ = tuckˑvˑok
   return
 }
 

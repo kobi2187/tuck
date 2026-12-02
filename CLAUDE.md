@@ -80,6 +80,7 @@ reason the modes exist.
 ./tuck frames file.tuck    # stackless colouring (#216): frame fns, pause sites
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules instead of std/
 ./tuck b f.tuck --board:lm3s6965evb        # bare metal: a Cortex-M ELF for boards/NAME/
+./tuck b f.tuck --board:lm3s6965evb --odin # ...on Odin's freestanding target (or --dlang: LDC)
 ./tuck sim tests/metal/task_await.tuck     # bare metal: build freestanding, boot under QEMU
 ./tuck sim tests/metal/task_await.tuck --host   # ...or against host shims, on Nim, Odin and D
 ./tuck b f.tuck --target:linux-kmod        # a Linux kernel module (.ko), docs/kernel/
@@ -89,7 +90,8 @@ tools/kernel/linux-run.sh out/f.ko         # load a .ko under QEMU, print its lo
 
 Bare metal (Cortex-M, QEMU) has its own docs and queue in `docs/bare-metal/`
 (`README.md` first, then `ROADMAP.md`). It needs `qemu-system-arm`,
-`arm-none-eabi-gcc` and a one-time `boards/picolibc/build.sh`; its suites
+`arm-none-eabi-gcc` and a one-time `boards/picolibc/build.sh` (plus `odin` and
+LDC's `ldc2` for the Odin and D metal builds); its suites
 (`metal_runtime`, `sim_tick`, ...) SKIP when those are absent. A metal run's
 exit status is main's return value; 124 means it was still running, never a
 pass.
@@ -185,6 +187,13 @@ semantic side-table, so `semantics.nim` must run *after* it or its notes are
 wiped before codegen. Constraints like this are written on `checkOrDie` in
 `tuck.nim` — when you find a new one, write it down there.
 
+**A backend module is reached through its ctx hook, never by a cycle.**
+`genExpr` / `genDecl` (and Odin's, D's twins, plus D's `genDStmt`) live in
+the backend's `*_ctx.nim` as forwarders over a proc variable that the dispatch
+module installs at load. A concern module imports the ctx, never the dispatch.
+A new construct goes in the concern module its twins are in, in all three
+backends. Do not add `include`.
+
 ## Two kinds of example
 
 `examples/` holds two artifacts, told apart by whether the file has `fn main`:
@@ -218,6 +227,10 @@ lexer.nim          text -> tokens
 tuck.nim           the CLI driver; checkProgram is the whole pipeline
 compiler/          parser -> rewrite -> typecheck -> semantics -> lowering -> codegen
   optimize.nim     OPTIONAL passes, off unless -O names them
+  codegen/nim/     the Nim backend, one module per concern (nim_expr, nim_calls,
+  codegen/odin/      nim_fns, ...); odin_* and d_* use the same names, so a
+  codegen/d/         construct's three emitters are twins (COMPILER-TOUR Stage 8)
+  codegen_common   what the backends share: queries, never syntax
   tuckrt/          the Odin runtime
   tuckrt_d/        the D runtime (the Nim one is compiler/tuck_*.nim)
 std/               the standard library, in Tuck

@@ -337,3 +337,47 @@ proc renderJson*(r: CrashReport): string =
     "what": r.what, "why": r.why, "fix": r.fix,
     "findings": findings
   })
+
+# --- Odin and D builds: the Tuck line behind a generated one -----------------
+#
+# Nim writes Tuck positions into DWARF; Odin has no line directive, so a board
+# build's Odin and D emitters tag each statement's first generated line
+# `// @tuck N` and end the file `// @tuck-source PATH` (codegen_common
+# tagTuckLine). A runtime check's PANIC names the generated place it failed
+# at (`  at FILE:LINE`); this reads the Tuck line written there, or above it
+# for a line inside a statement.
+
+proc tuckLineOf*(genFile: string, line: int): string =
+  ## `PATH:N` for line `line` of generated file `genFile`, or "".
+  if not fileExists(genFile) or line <= 0: return ""
+  let lines = readFile(genFile).splitLines
+  var src = ""
+  for i in countdown(lines.high, 0):
+    let l = lines[i].strip
+    if l.startsWith("// @tuck-source "):
+      src = l["// @tuck-source ".len .. ^1]
+      break
+    if l != "": break
+  if src == "": return ""
+  var i = min(line, lines.len) - 1
+  while i >= 0:
+    let at = lines[i].rfind("// @tuck ")
+    if at >= 0:
+      let n = lines[i][at + "// @tuck ".len .. ^1].strip
+      return src & ":" & n
+    dec i
+  ""
+
+proc tuckPlaces*(log: string): seq[string] =
+  ## Each `  at FILE:LINE` a PANIC printed, as the Tuck line it stands for.
+  for raw in log.splitLines:
+    let l = raw.strip
+    if not l.startsWith("at "): continue
+    let spec = l[3 .. ^1]
+    let colon = spec.rfind(':')
+    if colon <= 0: continue
+    var n = 0
+    try: n = parseInt(spec[colon + 1 .. ^1])
+    except ValueError: continue
+    let t = tuckLineOf(spec[0 ..< colon], n)
+    if t != "": result.add t

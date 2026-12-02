@@ -172,6 +172,9 @@ proc run*(t: var T) =
 
   var argv = @[CC, "--gate", $CEILING, "--heavy", $HEAVY]
   for f in walkFiles("compiler/*.nim"): argv.add f
+  # The backends' modules sit one directory per backend (compiler/codegen/).
+  for f in walkDirRec("compiler/codegen"):
+    if f.endsWith(".nim"): argv.add f
   argv.add "lexer.nim"
   argv.add "tuck.nim"
   let i = t.needCmd(argv)

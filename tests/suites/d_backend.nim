@@ -1,5 +1,5 @@
 ## Unit tests for the D backend, grown one milestone at a time — each
-## milestone of compiler/codegen_d.nim lands with its assertions here.
+## milestone of the D backend (compiler/codegen/d/) lands with its assertions here.
 ##
 ## Three layers, mirroring odin_backend:
 ##   * emitsD/omitsD — the emitted text says what the backend decided
@@ -1003,8 +1003,8 @@ fn main() -> int [io]:
   #
   # 34-ffi-cstring: `zlibVersion` is `impl: nim "./shim/zlib_shim",
   # odin "./shim", d "./shim/zlib_shim"` — real `impl: d` support landed in
-  # codegen_d.nim (genDImplFwd + implMods, mirroring genImplForwarders in
-  # codegen_odin.nim) and examples/shim/zlib_shim.d, so this is no longer
+  # the D backend (genDImplFwd + implMods, mirroring genImplForwarders in
+  # odin_externs.nim) and examples/shim/zlib_shim.d, so this is no longer
   # the unimplemented-shim gap it used to be.
   const dRun = """26-actor-run:55 27-actor-select:55 31-fnsig-callback:42
 33-ffi-zlib:0 34-ffi-cstring:0 35-ffi-struct:0 36-ffi-enum-callback:0

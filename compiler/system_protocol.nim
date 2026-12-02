@@ -40,7 +40,7 @@
 # check never guesses: an unknown start only catches orders that are wrong
 # from anywhere.
 import std/[strutils, tables, sets, sequtils, algorithm]
-import ast, ast_ops, resolution, diagnostics, system_check, parser_stringify
+import ast, ast_ops, resolution, diagnostics, system_check, parser_stringify, flow_walk
 
 type
   States = HashSet[string]
@@ -65,10 +65,12 @@ type
     reported: HashSet[string]
     depth: int
     modByPath: Table[string, Module]
-    exits: St                ## the states at every `return` of the root body
-    calleeExits: seq[St]     ## the returns of each helper being followed
+    fs: FlowState[St]
 
 proc dead(x: St): bool = x.s.len == 0
+proc isDead(x: St): bool = x.dead
+proc deadOf(t: typedesc[St]): St = St()
+proc sameAs(a, b: St): bool = a.s == b.s and a.e == b.e
 
 proc join(a, b: St): St =
   if a.dead: return b
@@ -123,7 +125,9 @@ proc entersInto(p: Proto, state: string): seq[string] =
     if t.to == state and t.frm != state: result.add t.frm & " by " & t.label
   result.sort
 
-proc flow(f: var Flow, e: Expr, x: St): St
+# the walk's hooks (flow_walk.nim), declared before any `f.flow` instantiates it
+proc step(f: var Flow, e: Expr, x: St, handled: var bool): St
+proc narrowIf(f: var Flow, cond: Expr, c: St): (St, St)
 
 var currentFile {.threadvar.}: string   # the file of the body being walked
 
@@ -138,10 +142,8 @@ proc followHelper(f: var Flow, callee: Decl, x: St): St =
   let saved = currentFile
   currentFile = f.md.modOf[key(callee)][0]
   result = x
-  f.calleeExits.add St()
-  for body in callee.ownExprs:
-    if body != nil: result = f.flow(body, result)
-  result = result.join(f.calleeExits.pop)      # a helper's returns come back here
+  for body in callee.ownExprs:                 # a helper's returns come back here
+    if body != nil: result = f.walkBody(body, result)
   currentFile = saved
   dec f.depth
 
@@ -194,7 +196,7 @@ proc enterFlow(f: var Flow, e: Expr, x: St): St =
         toSeq(x.s).sorted.join(", "))
   St(s: [want].toHashSet, e: initHashSet[string]())
 
-proc stateTest(f: Flow, cond: Expr, c: St): (St, St) =
+proc narrowIf(f: var Flow, cond: Expr, c: St): (St, St) =
   ## `if x is S:` (or `if not x is S:`): the branch where the run-time test
   ## held knows the part is in S, checked against the async moves too.
   var g = cond
@@ -209,51 +211,15 @@ proc stateTest(f: Flow, cond: Expr, c: St): (St, St) =
   if yes.s.len == 0: yes = St()          # the test cannot hold here
   if negated: (no, yes) else: (yes, no)
 
-proc flowChildren(f: var Flow, e: Expr, x: St): St =
-  result = x
-  for ch in e.children:
-    result = f.flow(ch, result)
-
-proc flowLoop(f: var Flow, entry: St, cond, body: Expr): St =
-  ## Zero or more iterations: run the body until nothing changes.
-  result = if cond != nil: f.flow(cond, entry) else: entry
-  for _ in 0 ..< 16:
-    let again = f.flow(body, result)
-    let joined = result.join(if cond != nil: f.flow(cond, again) else: again)
-    if joined.s == result.s and joined.e == result.e: break
-    result = joined
-
-proc flow(f: var Flow, e: Expr, x: St): St =
-  if e == nil or x.dead: return x
+proc step(f: var Flow, e: Expr, x: St, handled: var bool): St =
+  ## `enter`, and a call: the protocol's operation or a helper to follow.
+  handled = true
   case e.kind
-  of exkBlock:
-    result = x
-    for st in e.stmts: result = f.flow(st, result)
-  of exkIf:
-    let c = f.flow(e.cond, x)
-    let (onThen, onElse) = f.stateTest(e.cond, c)
-    result = f.flow(e.thenBranch, onThen).join(
-      if e.elseBranch != nil: f.flow(e.elseBranch, onElse) else: onElse)
-  of exkMatch:
-    let c = f.flow(e.subject, x)
-    result = St()
-    for arm in e.arms: result = result.join(f.flow(arm.body, c))
-  of exkFor:
-    result = f.flowLoop(f.flow(e.iterable, x), nil, e.body)
-  of exkWhile:
-    result = f.flowLoop(x, e.whileCond, e.whileBody)
-  of exkReturn:
-    let at = f.flow(e.returnVal, x)
-    if f.depth == 0: f.exits = f.exits.join(at)
-    else: f.calleeExits[^1] = f.calleeExits[^1].join(at)
-    result = St()                      # this path ends here
-  of exkEnter:
-    result = f.enterFlow(e, x)
-  of exkCall, exkVar:
-    result = f.flowChildren(e, x)
-    result = f.callIn(e, result)
+  of exkEnter: result = f.enterFlow(e, x)
+  of exkCall, exkVar: result = f.callIn(e, f.flowChildren(e, x))
   else:
-    result = f.flowChildren(e, x)
+    handled = false
+    result = x
 
 proc bodyFlow(f: var Flow, d: Decl, start: States): States =
   ## The states the instance can be in when `d` ends, on any path.
@@ -261,12 +227,11 @@ proc bodyFlow(f: var Flow, d: Decl, start: States): States =
   let (path, _) = f.md.modOf[key(d)]
   let saved = currentFile
   currentFile = path
-  f.exits = St()
   var x = St(s: start)
   for body in d.ownExprs:
-    if body != nil: x = f.flow(body, x)
+    if body != nil: x = f.walkBody(body, x)
   currentFile = saved
-  x.join(f.exits).s
+  x.s
 
 proc checkHandlerEnd(f: var Flow, d: Decl, ev: string, ends: States) =
   ## A handler of the device's own event must leave the device where that
@@ -331,12 +296,13 @@ proc checkProtocolNames(md: var SysModel) =
 
 proc checkEnterNode(md: var SysModel, n: Expr, path: string) =
   ## One `enter x: S` / `x is S`: x a part with a protocol, S one of its
-  ## states (a session variable is the session check's).
+  ## states.
   if n.enterTarget notin md.instOf:
-    if n.kind == exkStateIs or not toSeq(md.devices.values).anyIt(it.handle != ""):
-      md.atCode(dcSyUnknownName, Site(file: path, line: n.span.line),
-        $n.toString & ", but " & n.enterTarget & " is not an instance of " & md.sys.name &
-        (if n.kind == exkStateIs: IsUses else: ""))
+    md.atCode(dcSySystemForm, Site(file: path, line: n.span.line),
+      $n.toString & ", but " & n.enterTarget & " is not an instance of " & md.sys.name &
+      (if n.kind == exkStateIs: IsUses
+       else: ". `enter` moves a part; a value (a session included) moves by " &
+             "reassignment: `s = {s: s} close`"))
     return
   let dev = md.devOf(n.enterTarget)
   var states: HashSet[string]
@@ -349,8 +315,25 @@ proc checkEnterNode(md: var SysModel, n: Expr, path: string) =
       (if states.len > 0: " (it has " & toSeq(states).sorted.join(", ") & ")"
        else: " (it declares no protocol)"))
 
+proc checkHandoverNames(md: var SysModel, n: Expr, path: string, buffers: HashSet[string]) =
+  ## `lend B to X` / `take B from X`: B a declared buffer, X a part.
+  let verb = if n.hoTake: "take " & n.hoBuffer & " from " else: "lend " & n.hoBuffer & " to "
+  if n.hoBuffer notin buffers:
+    md.atCode(dcSySystemForm, Site(file: path, line: n.span.line), verb & n.hoPart &
+      ", but " & n.hoBuffer & " is not a declared buffer")
+  if n.hoPart notin md.instOf:
+    md.atCode(dcSySystemForm, Site(file: path, line: n.span.line), verb & n.hoPart &
+      ", but " & n.hoPart & " is not an instance of " & md.sys.name)
+
+proc declaredBuffers(md: SysModel): HashSet[string] =
+  for id, (path, m) in md.modOf:
+    for d in m.allDecls:
+      if d != nil and d.kind == dkBuffer: result.incl d.name
+
 proc checkEnterNames(md: var SysModel) =
-  ## Every `enter` and `is` names a part and one of its protocol's states.
+  ## Every `enter` and `is` names a part and one of its protocol's states;
+  ## every `lend`/`take` a buffer and a part.
+  let buffers = md.declaredBuffers
   for id, d in md.declOf:
     if d.kind != dkFn or key(d) notin md.modOf: continue
     let path = md.modOf[key(d)][0]
@@ -358,6 +341,7 @@ proc checkEnterNames(md: var SysModel) =
       if body == nil: continue
       for n in body.nodes:
         if n.kind in {exkEnter, exkStateIs}: md.checkEnterNode(n, path)
+        elif n.kind == exkHandover: md.checkHandoverNames(n, path, buffers)
 
 proc checkProtocols*(res: Resolution, md: var SysModel) =
   ## Every body owned by another instance, against each instance's protocol.

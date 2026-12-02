@@ -23,6 +23,7 @@ tuckˑfnˑmain :: proc () {
   tuckˑvˑconfig := TRec_url_timeout(string, int){url = rt.tuckStrOwned("https://api.example.com"), timeout = 100}
   defer rt.tuckDrop(tuckˑvˑconfig.url)
   tuckˑvˑresult := tuckˑfnˑfetch(tuckˑvˑconfig.url)
+  _ = tuckˑvˑresult
   return
 }
 

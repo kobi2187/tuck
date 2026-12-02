@@ -3,7 +3,7 @@
 # Stackless transform, phase 2 (#216, docs/stackless-concurrency.md): split a
 # frame fn's body into STAGES at its pause points. Backend-neutral: it decides
 # where the cuts go and what each stage ends with; a backend prints the plan
-# (codegen_stages.nim for Nim), reusing its own statement emitter for the
+# (nim_stages.nim for Nim), reusing its own statement emitter for the
 # code between the cuts. Splitting is decided here, once, so the backends
 # cannot disagree about where a task pauses.
 #

@@ -22,6 +22,7 @@ type
     name*: string
     port*: char           ## 'A'
     num*: int             ## 4
+    dir*: string          ## "out", "in", "alt" from `[out]`; "" unstated
     line*: int
 
   SysBorrow* = object

@@ -824,11 +824,12 @@ if cond:
 
 A transition attempted against a set `@{A | B}` is legal only if the
 target is reachable from EVERY member of the set (the edge must exist
-from `A` and from `B`). Loops get no special treatment — the loop body is
-checked once against the entry set, same as any other block; there is no
-fixed-point iteration or loop simulation. A bogus edge inside a loop body
-fails at that transition site regardless of how many times the loop could
-run.
+from `A` and from `B`). A loop body runs zero or more times, so it is
+checked against the entry set and then against entry ∪ its own exit until
+that stops growing (owner, 2026-11-30: a single pass let a body ending in
+`Locked` start with `d = Door.Open` the second time round). A reassignment
+inside `defer:` is checked where it runs — the end of its block, a
+`return`, a `break` or `continue` — not where it is written.
 
 **Function boundaries carry the narrowing, not the signature.** A fn's
 declared param/return type stays the general `Type` (no `@Variant` in
@@ -2765,7 +2766,10 @@ The layer also checks:
   own events reach can be there at any time and needs that test (TK-SY15). `end:` names
   states where a part may be left.
 - **Sessions.** `handle T [exclusive]` with `protocol per T:` checks each value of T on its
-  own.
+  own. T is a sum type with `transitions:` whose variants are the protocol's states (owner,
+  2026-11-30): a value's state is its variant, moved by reassignment and narrowed by `match`
+  (§4.4b), and the check reads the variants the type checker tracked at each operation and
+  exit. `enter` and `is` name parts only (TK-SY26).
 - **Buffer ownership.** `owns:`, an edge `a -> b: lends B` and a device's
   `borrows B until Event` declare who holds a buffer. `lend B to X` and `take B from X` pass
   it, followed program-wide (TK-SY16, TK-SY22); within one part, `B.lend` gives an affine
@@ -2814,7 +2818,7 @@ Source File
   → Lowering — per backend (each gets its own copy of the checked tree):
     rewrites constructs that are pleasant to WRITE into ones that are easy
     to EMIT (e.g. a registry raise becomes an ordinary call)
-  → Emitter — codegen.nim (Nim) / codegen_odin.nim (Odin): walks the tree,
+  → Emitter — codegen/nim (Nim) / codegen/odin (Odin) / codegen/d (D): walks the tree,
     concatenates target-language source text directly, no separate IR
   → Nim or Odin compiler → Binary
 ```
@@ -2907,7 +2911,7 @@ rather than trusting stale data.
 
 ### 11.6 The Emitter
 
-Two emitters — `codegen.nim` (Nim) and `codegen_odin.nim` (Odin), sharing
+Three emitters — `compiler/codegen/nim/`, `codegen/odin/` and `codegen/d/`, sharing
 helpers via `codegen_common.nim` — each a `case` statement over the real AST's
 kind enums (§11.2) that concatenates target-language source strings directly.
 Neither builds a Nim or Odin AST of its own; by the time a tree reaches here,

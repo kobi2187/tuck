@@ -22,7 +22,7 @@
 # three would be under 40 lines, and the cluster's own history shows that
 # extracting by helper-kind rather than by feature is what produced its
 # shallowest modules. Marked instead.
-import ast, tables, sets, strutils
+import ast, ast_ops, tables, sets, strutils
 import typecheck_util
 import typecheck_state
 from ast_query import implicitTailValue
@@ -75,6 +75,7 @@ proc checkTransSet*(tc: var TypeChecker, typeName: string,
   ## checker cannot tell which one the value holds. Re-assigning the same
   ## variant (a payload refresh) is always legal.
   # legal iff every target is reachable from EVERY member of the current set
+  if tc.quietTransitions > 0: return   # a defer body where written (A204)
   for to in next:
     for frm in cur:
       if frm == to: continue  # same-variant reassignment: payload refresh
@@ -447,6 +448,25 @@ proc mergeVariants*(a, b: Table[string, seq[string]]): Table[string, seq[string]
       result[k] = merged
     else:
       result[k] = v
+
+proc sameVariants*(a, b: Table[string, seq[string]]): bool =
+  ## The same set per var, whatever the order: a loop's fixpoint test.
+  if a.len != b.len: return false
+  for k, v in a:
+    if k notin b or v.toHashSet != b[k].toHashSet: return false
+  true
+
+proc movesTracked*(tc: TypeChecker, body: Expr): bool =
+  ## Does `body` reassign a var whose variant set is tracked?
+  if body == nil or tc.varVariants.len == 0: return false
+  var stack = @[body]
+  while stack.len > 0:
+    let n = stack.pop
+    if n == nil: continue
+    if n.kind == exkAssign and n.target != nil and n.target.kind == exkVar and
+       tc.varVariants.hasKey(n.target.name): return true
+    for c in n.children: stack.add c
+  false
 
 # --- GROUP 3: control flow -------------------------------------------------
 

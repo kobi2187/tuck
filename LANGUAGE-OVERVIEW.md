@@ -621,6 +621,8 @@ flow analysis (`tests/suites/typecheck.nim`):
 | a **parameter** starts at the FULL variant set | error |
 | `match` narrowing unlocks the edge | ok |
 | a fn returning a construction narrows its caller | ok |
+| a loop body ending where its start has no edge from | error (the body is checked to a fixpoint) |
+| a reassignment in `defer:` | checked where it runs: its block's end, a `return`, a `break` |
 
 ### `[sealed]`
 
@@ -1564,13 +1566,25 @@ often than written, and the reader should not have to find the declaration of
 `sock` to learn which registry this touches. It costs nothing at runtime: the
 kind names the table directly.
 
-**A handle nobody releases is reported at build time** (TK-RS12, a warning).
-A local whose only use is `if h.ok:` — never finished, returned, passed on or
-stored — is named at its binding, the same leak OPEN RESOURCES lists at exit,
-found before the program runs. Any other use counts as handling it, so
-`defer: finish h.value, kind` inside the guard, returning `h`, or handing
-`h.value` to a fn all stay quiet. Not path-sensitive: a handle finished on one
-branch only is not caught, which is why `defer` is the idiom.
+**A handle is followed on every path** (since 2026-11-30, on the same flow
+walk as the system layer's checks). Each local holding a handle — from
+`acquire`, from a call returning one, or a parameter its fn takes over — is
+open, absent (`.ok` false), finished or handed on, path by path; `if h.ok:`
+narrows it.
+
+- **A handle that can reach an exit open** (its `defer:` blocks run) is
+  TK-RS12, a warning: the leak OPEN RESOURCES would list at exit, named at its
+  binding. A handle finished on one branch only, or left open by an early
+  return, is caught.
+- **Finishing a handle that can be finished already** is TK-RS13, an error:
+  the second finish would release a slot another handle may hold.
+- **Using one** — reading, passing or storing it — is TK-RS14, an error.
+- **Returning it, storing it, or passing it to a fn that takes it over**
+  (finishes, stores, returns or passes it on; a body-less one declaring
+  `[keeps: p]`) hands it on; passing it to any other fn lends it for the call.
+
+`defer: finish h.value, kind` right after the `if h.ok:` guard is the idiom:
+a `defer:` runs when its block ends, on every path out of it.
 
 **A kind may NAME its protocol** — a sealed sum type, declared separately:
 
@@ -1832,7 +1846,11 @@ fn main() -> int:
   - every edge lists what it carries, and the compiler suggests the list;
   - every protocol move is written, `enter rtc: Armed`, and `rtc is Armed` tests a run-time
     shadow of the state;
-  - `handle T` with `protocol per T:` gives each value its own state (sessions, `[exclusive]`);
+  - `handle T` with `protocol per T:` gives each value its own state (sessions, `[exclusive]`).
+    T is a sum type with `transitions:` and a value's state is its variant: it moves by
+    reassignment (`s = {s: s} close`) and is narrowed by `match`, as any sum value is. `enter`
+    and `is` are for parts only: hardware can change behind the code, a value cannot. A
+    value taken out of a collection can be in any variant, so it is `match`ed first;
   - buffers pass between parts explicitly, `lend Ping to stream` and `take Ping from stream`
     (`owns:`, `lends`, `borrows … until`);
   - parts share a value only through `share x … between a, b` and `lock x:`;

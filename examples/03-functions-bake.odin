@@ -36,6 +36,7 @@ tuckˑfnˑmain :: proc () {
   tuckˑvˑsmaller := TRec_a_b_op(int, int, tuckˑfnsigˑBinOp){a = tuckˑvˑwithOp.a, b = 2, op = tuckˑvˑwithOp.op}
   defer rt.tuckDrop(tuckˑvˑsmaller.op)
   tuckˑvˑr := tuckˑfnˑapplyOperation(tuckˑvˑsmaller.a, tuckˑvˑsmaller.b, tuckˑvˑsmaller.op)
+  _ = tuckˑvˑr
   return
 }
 

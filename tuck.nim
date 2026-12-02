@@ -44,6 +44,7 @@ import os, strutils, times, tables, std/json, osproc, std/sets
 import jsony
 import lexer
 import compiler/crash_decode
+import compiler/board_build   # --board: board objects, picolibc, linking (all backends)
 import compiler/ast
 import compiler/parser
 import compiler/describe
@@ -60,15 +61,15 @@ import compiler/codegen_common  # nimEntryStem: the ENTRY module's file stem
 import compiler/shape_pool
                                  # needs the same shadowing check an import
                                  # already gets — see the outName fix below
-import compiler/codegen_emit  # emitNim: genDecl/genExpr sit below this in
+import compiler/codegen/nim/nim_emit  # emitNim: genDecl/genExpr sit below this in
                               # the import order, so tuck.nim reaches the
                               # Nim backend's entry point from here, not
                               # compiler/codegen directly.
-import compiler/codegen_odin_emit  # emitOdin/emitOdinModule: same reasoning
-                                    # as codegen_emit above, for the Odin
+import compiler/codegen/odin/odin_emit  # emitOdin/emitOdinModule: same reasoning
+                                    # as nim_emit above, for the Odin
                                     # backend.
-import compiler/codegen_d_emit  # emitD/emitDModule: same reasoning as
-                                # codegen_emit above, for the D backend.
+import compiler/codegen/d/d_emit  # emitD/emitDModule: same reasoning as
+                                # nim_emit above, for the D backend.
 import compiler/ast_serializer
 import compiler/modules
 import compiler/type_identity   # a type name two modules declare (A88)
@@ -437,182 +438,6 @@ options:
   Functions over either budget are REPORTED worst-first, and only fail the
   build under --release."""
   quit(code)
-
-type BoardConf = object
-  ## A board under boards/<name>/ (docs/bare-metal/): board.ld is its memory
-  ## map, board.conf names the QEMU machine, the CPU and the console file in
-  ## boards/common/ that supplies tuck_board_puts / tuck_board_exit, and how
-  ## many NVIC priority bits the chip implements. interrupts.conf names its
-  ## interrupt lines.
-  name, dir, qemu, cpu, console: string
-  prioBits: int
-
-proc loadBoard(name: string): BoardConf =
-  ## `--board:NAME`: read boards/NAME/board.conf beside the compiler, or stop
-  ## naming the boards that exist.
-  let root = getAppDir() / "boards"
-  let conf = root / name / "board.conf"
-  if not fileExists(conf):
-    var have: seq[string]
-    for kind, d in walkDir(root):
-      if kind == pcDir and fileExists(d / "board.conf"): have.add d.extractFilename
-    have.sort
-    quit("tuck: no board '" & name & "' (no boards/" & name & "/board.conf)\n" &
-         "  available: " & have.join(", "), 1)
-  result = BoardConf(name: name, dir: root / name)
-  for raw in readFile(conf).splitLines:
-    let line = raw.strip
-    if line == "" or line.startsWith("#") or '=' notin line: continue
-    let key = line.split('=', 1)[0].strip
-    let val = line.split('=', 1)[1].strip
-    case key
-    of "qemu": result.qemu = val
-    of "cpu": result.cpu = val
-    of "console": result.console = val
-    of "prio_bits": result.prioBits = parseInt(val)
-    else: discard   # unknown keys are for later tools; this reader needs three
-  if result.cpu == "" or result.console == "":
-    quit("tuck: " & conf & " needs `cpu = ...` and `console = ...`", 1)
-
-proc boardLines(b: BoardConf): seq[(string, int)] =
-  ## boards/<board>/interrupts.conf: `NAME = IRQ number`, one per line.
-  let f = b.dir / "interrupts.conf"
-  if not fileExists(f): return
-  for raw in readFile(f).splitLines:
-    let line = raw.strip
-    if line == "" or line.startsWith("#") or '=' notin line: continue
-    result.add (line.split('=', 1)[0].strip, parseInt(line.split('=', 1)[1].strip))
-
-proc vectorSource(b: BoardConf, binds: seq[Decl], paths: seq[string]): string =
-  ## The interrupt half of the vector table, and tuck_bind_init. Every line
-  ## the board lists gets a weak `tuck_irq_<LINE>` aliased to the fault
-  ## recorder, so a line nobody bound reports itself instead of jumping to 0;
-  ## a `bind` defines the strong symbol (codegen genBind). The table goes in
-  ## `.isr_vector_irqs`, which board.ld places right after the 16 core
-  ## vectors. tuck_bind_init sets each bound line's priority and enables it.
-  let lines = boardLines(b)
-  var known = initTable[string, int]()
-  var count = 0
-  for (n, v) in lines:
-    known[n] = v
-    count = max(count, v + 1)     # a core exception (v < 0) adds no IRQ slot
-  for i, d in binds:
-    if d.bindLine notin known:
-      var names: seq[string]
-      for (n, _) in lines: names.add n
-      quit(paths[i] & ":" & $d.span.line & ":1: Bind Error [TK-BD06]: board '" &
-           b.name & "' has no interrupt line '" & d.bindLine & "' — it has: " &
-           names.join(", "), 1)
-  result = "/* generated by tuck for board " & b.name & ": interrupt vectors */\n" &
-           "void tuck_default_handler(void);\n"
-  # Weak NAKED stubs that branch (not call) to the recorder: a branch keeps
-  # `lr` as the exception's EXC_RETURN, which the recorder reads to find
-  # the stacked frame. (An `alias` would need the recorder in this file.)
-  for (n, v) in lines:
-    if v < 0: continue            # a core exception: its stub is in startup
-    result.add "__attribute__((weak, naked)) void tuck_irq_" & n &
-               "(void) { __asm volatile(\"b tuck_default_handler\"); }\n"
-  result.add "__attribute__((section(\".isr_vector_irqs\"), used))\n" &
-             "void (*const tuck_irq_vectors[" & $max(count, 1) & "])(void) = {\n" &
-             "  [0 ... " & $(max(count, 1) - 1) & "] = tuck_default_handler,\n"
-  for (n, v) in lines:
-    if v >= 0: result.add "  [" & $v & "] = tuck_irq_" & n & ",\n"
-  result.add "};\n\nint tuck_bind_count = " & $binds.len & ";\n\nvoid tuck_bind_init(void) {\n"
-  let shift = 8 - (if b.prioBits > 0: b.prioBits else: 8)
-  for d in binds:
-    let n = known[d.bindLine]
-    if n < 0:
-      # SysTick: priority in SHPR3's top byte; it enables itself (SYST_CSR).
-      if d.bindPriority >= 0:
-        result.add "  ((volatile unsigned char *)0xE000ED23u)[0] = (unsigned char)(" &
-                   $d.bindPriority & "u << " & $shift & ");   /* SysTick */\n"
-      continue
-    if d.bindPriority >= 0:
-      result.add "  ((volatile unsigned char *)0xE000E400u)[" & $n & "] = (unsigned char)(" &
-                 $d.bindPriority & "u << " & $shift & ");\n"
-    result.add "  ((volatile unsigned int *)0xE000E100u)[" & $(n div 32) & "] = 1u << " &
-               $(n mod 32) & ";   /* enable " & d.bindLine & " */\n"
-  result.add "}\n"
-
-proc atBufferLinkFlags(bufs: seq[Decl]): string =
-  ## `buffer ... at ADDR`: the lowest start and highest end of them all, for
-  ## board.ld to end the heap below them and to check them against the
-  ## program's data and the stack reserve.
-  if bufs.len == 0: return ""
-  var lo = high(uint64)
-  var hi = 0'u64
-  for d in bufs:
-    let t = d.bufAt.replace("_", "")
-    let start = if t.startsWith("0x") or t.startsWith("0X"): uint64(parseHexInt(t))
-                else: parseBiggestUInt(t)
-    let size = case d.bufElem.name
-               of "u8": 1'u64
-               of "u16": 2'u64
-               else: 4'u64
-    lo = min(lo, start)
-    hi = max(hi, start + size * uint64(d.bufCount))
-  " --passL:-Wl,--defsym=__tuck_at_low=0x" & toHex(lo).strip(trailing = false, chars = {'0'}) &
-    " --passL:-Wl,--defsym=__tuck_at_high=0x" & toHex(hi).strip(trailing = false, chars = {'0'})
-
-proc boardNimFlags(b: BoardConf, projectDir, outDir: string,
-                   binds: seq[Decl] = @[], bindPaths: seq[string] = @[]): string =
-  ## Everything a freestanding Nim build for `b` needs, which
-  ## tools/metal/qemu-run.sh used to assemble by hand: the board's objects
-  ## (shared Cortex-M startup, stubs, the console file),
-  ## picolibc, the linker script, and the panic override Nim's standalone
-  ## runtime includes from the project directory.
-  for tool in ["arm-none-eabi-gcc"]:
-    if findExe(tool) == "":
-      quit("tuck: --board:" & b.name & " needs " & tool & " on PATH " &
-           "(apt install gcc-arm-none-eabi)", 1)
-  let picolibc = getAppDir() / "build" / "picolibc" / "install"
-  if not fileExists(picolibc / "lib" / "libc.a"):
-    quit("tuck: --board:" & b.name & " needs picolibc: run boards/picolibc/build.sh once", 1)
-  let common = getAppDir() / "boards" / "common"
-  let objDir = outDir / "board-objs"
-  createDir(objDir)
-  writeFile(objDir / "vectors.c", vectorSource(b, binds, bindPaths))
-  var objs: seq[string]
-  for (src, obj, tool) in [
-      (common / "startup_cortex_m.c", "startup.o", "arm-none-eabi-gcc -c"),
-      (common / "stubs.c", "stubs.o", "arm-none-eabi-gcc -c"),
-      (common / (b.console & ".c"), "console.o", "arm-none-eabi-gcc -c"),
-      (objDir / "vectors.c", "vectors.o", "arm-none-eabi-gcc -c")]:
-    if not fileExists(src): quit("tuck: board file missing: " & src, 1)
-    let cmd = tool & " -mcpu=" & b.cpu & " -mthumb " & quoteShell(src) &
-              " -o " & quoteShell(objDir / obj)
-    if execShellCmd(cmd) != 0: quit("tuck: board object failed: " & cmd, 1)
-    objs.add objDir / obj
-  # Nim's standalone runtime routes every failed check through `panic`. It
-  # goes to the board's tuck_fatal (PANIC line, then a trap the fault
-  # recorder reports); rawoutput goes to the board console.
-  writeFile(projectDir / "panicoverride.nim",
-    "proc tuckBoardPuts(s: cstring) {.importc: \"tuck_board_puts\".}\n" &
-    "proc tuckFatal(msg: cstring) {.importc: \"tuck_fatal\", noreturn.}\n" &
-    "proc rawoutput(msg: string) {.nimcall.} =\n  tuckBoardPuts(msg.cstring)\n" &
-    "proc panic*(s: string) {.noreturn.} =\n  tuckFatal(s.cstring)\n")
-  # --os:any, not --os:standalone: standalone Nim has no seq or string
-  # support at all (`system module needs: newSeq`), and Tuck code uses `Seq`.
-  # Under --os:any with -d:useMalloc they live on picolibc's malloc, over the
-  # heap each board.ld defines (__heap_start..__heap_end). Found building the
-  # device programs (bare-metal roadmap 2.0).
-  # A `critical:` ceiling (2.4) is a BASEPRI level: the priority shifted
-  # into the bits the chip implements. ARMv6-M has no BASEPRI.
-  let prioFlags = " -d:tuckPrioBits=" & $(if b.prioBits > 0: b.prioBits else: 8) &
-    (if b.cpu in ["cortex-m0", "cortex-m0plus", "cortex-m1"]: " -d:tuckArmV6m" else: "")
-  result = prioFlags & " --os:any -d:noSignalHandler --cpu:arm --mm:none -d:freestanding --exceptions:goto" &
-    " --cc:gcc --gcc.exe:arm-none-eabi-gcc --gcc.linkerexe:arm-none-eabi-gcc" &
-    " --threads:off --tlsEmulation:off --passC:-mthumb --passC:-mcpu=" & b.cpu &
-    # The startup code sets CCR.UNALIGN_TRP so a misaligned access is a fault,
-    # not a silent slow path. GCC assumes ARMv7-M allows unaligned words and
-    # copied a 3-byte actor message with one (found by actor_mailbox, 2.0);
-    # -mno-unaligned-access makes the compiler agree with the trap.
-    " --passC:-mno-unaligned-access" &
-    " --passC:-g --passC:-I" & quoteShell(picolibc / "include") &
-    " --passL:-nostartfiles"
-  for o in objs: result.add " --passL:" & quoteShell(o)
-  result.add " --passL:" & quoteShell(picolibc / "lib" / "libc.a") &
-             " --passL:-T" & quoteShell(b.dir / "board.ld")
 
 proc isFreestandingBuild(opts: seq[string]): bool =
   ## A bare-metal build: `-d:freestanding` passed through to Nim (what
@@ -1146,6 +971,7 @@ proc systemModel(prog: seq[LoadedModule]): SysModel =
   result.checkConnections(mods)
   checkProtocols(semLayer, result)
   checkPins(semLayer, result)
+  checkPinModes(semLayer, result)
   checkSessions(semLayer, result)
   checkOwnership(semLayer, result)
   checkShares(semLayer, result, mods)
@@ -1170,15 +996,21 @@ proc lowerSystemForms(path: string, prog: seq[LoadedModule]) =
   if err == "": err = lowerRestarts(prog.mapIt(it.m))
   if err != "": die(path & ":" & err)
 
-proc refuseStrayEnter(prog: seq[LoadedModule]) =
-  ## `enter x: S` and `x is S` name a part of a declared system; with none
-  ## they name nothing.
+proc systemForm(n: Expr): bool =
+  ## A statement that names a part, buffer or share of a declared system.
+  n.kind in {exkEnter, exkStateIs, exkHandover} or
+    (n.kind == exkCritical and n.criticalLock != "")
+
+proc refuseStraySystemForms(prog: seq[LoadedModule]) =
+  ## `enter`, `is`, `lend`, `take` and `lock s:` name a part, buffer or share
+  ## of a declared system; with none they name nothing (TK-SY26, an error).
   for lm in prog:
     for body in lm.m.bodies:
       for n in body.nodes:
-        if n.kind in {exkEnter, exkStateIs}:
-          die(lm.path & ":" & $n.span.line & ":1: " & withSeverity(dcSyUnknownName, "Error",
-              n.toString & ", but the program declares no system" &
+        if n.systemForm:
+          die(lm.path & ":" & $n.span.line & ":1: " & withSeverity(dcSySystemForm, "Error",
+              (if n.kind == exkCritical: "lock " & n.criticalLock else: n.toString.splitLines[0]) &
+              ", but the program declares no system" &
               (if n.kind == exkStateIs: IsUses else: "")))
 
 proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
@@ -1189,7 +1021,7 @@ proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
   for lm in prog: mods.add (lm.name, lm.path, lm.m)
   if systemReport: return
   if not hasSystem(mods):
-    refuseStrayEnter(prog)
+    refuseStraySystemForms(prog)
     return
   let md = systemModel(prog)
   numberParts(md, mods)                      # the shadow's slots, for the backends
@@ -1209,7 +1041,7 @@ proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
     elif md.sys.strict: inc errors
   if hardware > 0:
     die("tuck: " & $hardware & " disagreement(s) with system " & md.sys.name &
-        " that are always errors (registers, pins, interrupt lines, bare edges)")
+        " that are always errors (the board, the declared connections and the system forms)")
   if errors > 0:
     die("tuck: " & $errors & " disagreement(s) with system " & md.sys.name & " [strict]")
 
@@ -1494,14 +1326,18 @@ when isMainModule:
   # mmap'd stack), actors on one thread (there are no threads), and Tuck line
   # numbers in DWARF so a fault decodes to the line that caused it.
   var board: BoardConf
+  var metalCObjs: seq[string]   ## `extern ... lib: "x.c"` objects a board build links
   for o in opts:
     if o.startsWith("--board:"): board = loadBoard(o["--board:".len .. ^1])
   if board.name != "" or "--freestanding" in opts:
     if "--concurrency:stackful" in opts:
       quit("tuck: bare metal is stackless: --concurrency:stackful needs mmap'd stacks", 1)
-    if opts.anyIt(it in ["--odin", "--dlang"]) and board.name != "":
-      quit("tuck: --board builds the Nim backend only so far " &
-           "(Odin and D on metal: docs/bare-metal/ROADMAP.md Phase 8)", 1)
+    # Odin and D build for a board too (bare-metal roadmap Phase 8): their
+    # emitters write the board entry and the driver copies the metal runtime.
+    metalBuild = board.name != ""
+    # A board build names Tuck lines in its PANICs (`--debug-lines`, which
+    # the board profile turns on): Odin and D tag each generated statement.
+    debugLineTags = board.name != ""
     opts.add "--concurrency:stackless"
     if not opts.anyIt(it.startsWith("--actors:")): opts.add "--actors:single"
     if board.name != "" and "--debug-lines" notin opts: opts.add "--debug-lines"
@@ -1810,6 +1646,15 @@ when isMainModule:
       if opts.anyIt(it == "--time:fast") or tickGiven:
         env = "TUCK_VIRTUAL_TIME=1 TUCK_ICOUNT_SHIFT=" & $tickShift & " "
       if opts.anyIt(it == "--fault:isr-drop"): env = env & "TUCK_FAULT_ISR_DROP=1 "
+      # `--release`: the size-optimised board build (FOOTPRINT.md). The
+      # function-size budget --release also enforces is a style gate, not a
+      # board concern, so a sim run lifts it.
+      if opts.anyIt(it == "--release"):
+        env = env & "TUCK_BUILD_FLAGS='--release --max-fn-lines:0 --max-complexity:0' "
+      # The backend the board build uses (bare-metal roadmap Phase 8): Nim
+      # unless `--odin` or `--dlang` says otherwise.
+      if "--odin" in opts: env = env & "TUCK_BACKEND=odin "
+      elif "--dlang" in opts: env = env & "TUCK_BACKEND=d "
     # `--backend:` picks one host compiler; absent means run all available
     # ones. Not to be confused with the global `--target:`, which selects
     # `when TARGET == ...` platform blocks, not a backend compiler.
@@ -1833,6 +1678,10 @@ when isMainModule:
     # A fault is the interesting outcome: decode it here rather than making
     # the developer copy a hex line into a second command. `qemu-run`
     # prints ELF=<path>, so the log is self-describing.
+    # An Odin or D build's PANIC names the generated place it failed at:
+    # say the Tuck line written there (Nim's is in DWARF, decoded below).
+    for place in tuckPlaces(simOut):
+      stdout.write "  Tuck line: " & place & "\n"
     let fl = faultLine(simOut)
     if fl != "" or simOut.contains("Lockup"):
       if fl != "":
@@ -2115,12 +1964,14 @@ when isMainModule:
           let modDir = outDir / ("mod_" & moduleSlug(lm.id))
           createDir(modDir)
           let modOdPath = modDir / (moduleSlug(lm.id) & ".odin")
-          writeFile(modOdPath, trimFeatures(emitOdinModule(lm.name, lm.m, semLayer, odReal, shapes)))
+          writeFile(modOdPath, trimFeatures(emitOdinModule(lm.name, lm.m, semLayer, odReal, shapes)) &
+                    tuckSourceTrailer(absolutePath(lm.path)))
           echo "wrote ", modOdPath
           vSub(lm.name, ts)
         let tsEntry = epochTime()
         let odPath = outDir / (base & ".odin")
-        writeFile(odPath, trimFeatures(emitOdin(odProg[^1].m, semLayer, odReal, base, shapes)))
+        writeFile(odPath, trimFeatures(emitOdin(odProg[^1].m, semLayer, odReal, base, shapes)) &
+                  tuckSourceTrailer(absolutePath(odProg[^1].path)))
         echo "wrote ", odPath
         let shapesOdin = emitOdinShapes(shapes)
         if shapesOdin != "":
@@ -2130,9 +1981,12 @@ when isMainModule:
         vSub(odProg[^1].name, tsEntry)
         vEnd(psEmitting, t0)
       # The emitted package imports `./tuckrt`, so the runtime rides along.
-      let rtSrc = getAppDir() / "compiler" / "tuckrt"
+      # On a board, the metal runtime instead (bare-metal roadmap Phase 8):
+      # the same package name and API, no OS underneath.
+      let rtSrc = getAppDir() / "compiler" / (if metalBuild: "tuckrt_metal" else: "tuckrt")
       if dirExists(rtSrc):
         let rtDst = outDir / "tuckrt"
+        removeDir(rtDst)       # a hosted build's files must not mix with the metal ones
         createDir(rtDst)
         # the WHOLE runtime package, not just tuck_rt.odin: tuck_coro.odin
         # defines tuckAsyncInit/tuckRun/tuckSpawn, which the emitted entry
@@ -2140,7 +1994,10 @@ when isMainModule:
         # archive it links against.
         for f in walkFiles(rtSrc / "*.odin"):
           copyFile(f, rtDst / extractFilename(f))
-        copyFile(ensureMinicoro(), rtDst / "minicoro.a")
+        if metalBuild:          # the value half is one file for both runtimes
+          copyFile(getAppDir() / "compiler" / "tuckrt" / "tuck_values.odin",
+                   rtDst / "tuck_values.odin")
+        else: copyFile(ensureMinicoro(), rtDst / "minicoro.a")
       # C sources an extern block binds with `lib: "path/to.c"`. Nim takes the
       # .c directly via {.compile.}; Odin cannot compile C, so it links the
       # object — build it here, next to where the emitted `foreign import`
@@ -2154,9 +2011,12 @@ when isMainModule:
           if not fileExists(cSrc): continue
           let obj = outDir / mem.externLib.changeFileExt("o")
           createDir(obj.parentDir())
-          if execShellCmd("cc -c -fPIC " & quoteShell(cSrc) & " -o " &
-                          quoteShell(obj)) != 0:
+          # On a board, for the board's core, and linked with the program.
+          let cc = if metalBuild: "arm-none-eabi-gcc -c -mthumb -mno-unaligned-access -mcpu=" & board.cpu
+                   else: "cc -c -fPIC"
+          if execShellCmd(cc & " " & quoteShell(cSrc) & " -o " & quoteShell(obj)) != 0:
             die("tuck: failed to compile C source " & cSrc)
+          if metalBuild and obj notin metalCObjs: metalCObjs.add obj
     of bkDlang:
       # Third backend, same discipline: its own deepCopy (lowering mutates),
       # one .d file per module (D modules are files, unlike Odin's package
@@ -2173,12 +2033,14 @@ when isMainModule:
         for lm in dProg[0 ..< dProg.high]:
           let ts = epochTime()
           let modDPath = outDir / ("mod_" & moduleSlug(lm.id) & ".d")
-          writeFile(modDPath, emitDModule(lm.name, lm.m, semLayer, dReal, shapes))
+          writeFile(modDPath, emitDModule(lm.name, lm.m, semLayer, dReal, shapes) &
+                    tuckSourceTrailer(absolutePath(lm.path)))
           echo "wrote ", modDPath
           vSub(lm.name, ts)
         let tsEntry = epochTime()
         let dPath = outDir / (base & ".d")
-        writeFile(dPath, emitD(dProg[^1].m, semLayer, dReal, base, shapes))
+        writeFile(dPath, emitD(dProg[^1].m, semLayer, dReal, base, shapes) &
+                  tuckSourceTrailer(absolutePath(dProg[^1].path)))
         echo "wrote ", dPath
         let shapesD = emitDShapes(shapes)
         if shapesD != "": writeFile(outDir / ("mod_" & shapes.module & ".d"), shapesD)
@@ -2196,11 +2058,17 @@ when isMainModule:
           if not fileExists(cSrc): continue
           let obj = outDir / mem.externLib.changeFileExt("o")
           createDir(obj.parentDir())
-          if execShellCmd("cc -c -fPIC " & quoteShell(cSrc) & " -o " &
-                          quoteShell(obj)) != 0:
+          # On a board, for the board's core, and linked with the program.
+          let cc = if metalBuild: "arm-none-eabi-gcc -c -mthumb -mno-unaligned-access -mcpu=" & board.cpu
+                   else: "cc -c -fPIC"
+          if execShellCmd(cc & " " & quoteShell(cSrc) & " -o " & quoteShell(obj)) != 0:
             die("tuck: failed to compile C source " & cSrc)
-      let rtSrcD = getAppDir() / "compiler" / "tuckrt_d"
+          if metalBuild and obj notin metalCObjs: metalCObjs.add obj
+      let rtSrcD = getAppDir() / "compiler" / (if metalBuild: "tuckrt_d_metal" else: "tuckrt_d")
       if dirExists(rtSrcD):
+        if metalBuild:         # a hosted build's runtime modules must not be picked up
+          for f in walkFiles(getAppDir() / "compiler" / "tuckrt_d" / "*.d"):
+            removeFile(outDir / extractFilename(f))
         for f in walkFiles(rtSrcD / "*.d"):
           copyFile(f, outDir / extractFilename(f))
       # The coroutine engine is the SAME vendored C library all three
@@ -2243,6 +2111,9 @@ when isMainModule:
             binds.add d
             bindPaths.add lm.path
           if d.kind == dkBuffer and d.bufAt != "": atBuffers.add d
+      var progMods: seq[Module]
+      for lm in prog: progMods.add lm.m
+      let metalSize = metalSizing(progMods, actorNames.len, binds.len)
       for d in m.decls:
         # `m` was mangled above, so `fn main` is now tuck_main here.
         if d != nil and d.kind == dkFn and d.name == mangleName("main", nkFn):
@@ -2421,10 +2292,10 @@ when isMainModule:
         # only writes them into C (`#line`) when lineDir is on. Without this
         # the pragma is dead text and DWARF still names the generated file.
         if "--debug-lines" in opts: nimFlags.add " --lineDir:on"
-        # The metal actor slot table holds exactly the program's actors (24 B
-        # each), not the runtime's default 16.
-        if freestanding and actorNames.len > 0:
-          nimFlags.add " -d:tuckMaxActors=" & $actorNames.len
+        # What the metal runtime reserves — frame heap, actor slots, event
+        # ring — is sized from the program (board_build.metalSizing). Put
+        # first, so a `--nim:-d:...` of the user's still overrides it.
+        if freestanding: nimFlags = metalSize.nimSizingFlags & " " & nimFlags
         # `binNim` is the file nim c actually COMPILES — needs the same
         # collision check as mainNim (dashes already forced binBase through
         # a rewrite for exactly this "the name on disk isn't always the
@@ -2465,7 +2336,10 @@ when isMainModule:
           # clang when installed (TUCK_CC=gcc keeps gcc): the same emitted C ran
           # scheduler 6x and richards 3x faster under clang than gcc -O3
           # -flto, which leaves by-value aggregates in memory (SCORES.md).
-          if freestandingBuild: " --opt:none -d:tuckFast "
+          # On a board, --release optimises for SIZE: flash is what a small
+          # part runs out of (docs/bare-metal/FOOTPRINT.md). Runtime checks
+          # stay on either way; only the C optimisation level changes.
+          if freestandingBuild: (if wantRelease: " --opt:size -d:tuckFast " else: " --opt:none -d:tuckFast ")
           elif wantRelease: (if findExe("clang") != "" and getEnv("TUCK_CC") != "gcc": " --cc:clang " else: "") &
                           " -d:release --passC:-flto --passL:-flto --passC:-U_FORTIFY_SOURCE --passC:-D_FORTIFY_SOURCE=0 --overflowChecks:off " &
                           (if "--native" in opts: " --passC:-march=native " else: "")
@@ -2550,6 +2424,14 @@ when isMainModule:
                       else: ""
         if odinExe == "":
           echo "tuck: odin not found on PATH — skipping Odin build"
+        elif board.name != "":
+          let elf = outDir / binBase
+          let odT0 = epochTime()
+          if not buildOdinForBoard(board, outDir, elf, odinExe, binds, bindPaths,
+                                   atBuffers, "--debug-lines" in opts, metalCObjs,
+                                   release = wantRelease, sizing = metalSize.odinSizingFlags):
+            die("tuck: odin compilation for --board:" & board.name & " failed")
+          echo "built ", elf, "  ", reportBuild(elf, (epochTime() - odT0) * 1000)
         else:
           # Odin builds a DIRECTORY (the package), not a single file, and
           # wants the entry file named after nothing in particular — the
@@ -2584,7 +2466,25 @@ when isMainModule:
         let dmdExe = if dcWanted != "": findExe(dcWanted)
                      elif findExe("ldmd2") != "": findExe("ldmd2")
                      else: findExe("dmd")
-        if dmdExe == "":
+        if board.name != "":
+          var implDirs: seq[string]
+          for lm in prog:
+            for d in lm.m.decls:
+              if d == nil or d.kind != dkExtern: continue
+              for mem in d.mixinMembers:
+                if mem.kind != dkFn or not mem.isExtern: continue
+                for (be, module) in mem.externImpl:
+                  if be == "d" and (parentDir(lm.path) / module.parentDir()) notin implDirs:
+                    implDirs.add parentDir(lm.path) / module.parentDir()
+          let elf = outDir / binBase
+          let dT0 = epochTime()
+          writeDSizing(metalSize, outDir)
+          if not buildDForBoard(board, outDir, outDir / (base & ".d"), elf, implDirs,
+                                binds, bindPaths, atBuffers, "--debug-lines" in opts,
+                                metalCObjs, release = wantRelease):
+            die("tuck: D compilation for --board:" & board.name & " failed")
+          echo "built ", elf, "  ", reportBuild(elf, (epochTime() - dT0) * 1000)
+        elif dmdExe == "":
           echo "tuck: no D compiler (ldmd2 or dmd) on PATH — skipping D build"
         else:
           let dBin = outDir / (binBase & "_d")
