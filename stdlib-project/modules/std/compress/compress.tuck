@@ -24,6 +24,8 @@ import bits
 import seq
 import str
 import encoding
+import iter
+import num
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
@@ -568,20 +570,10 @@ fn deflate({data: Seq[u8], level: Level}) -> Seq[u8]:
 fn byteOf({n: int}) -> u8:
   return {value: n % 256} u8
 
-fn pushWord({items: Seq[u8], word: u64, bigEndian: bool}) -> Seq[u8]:
-  var out = items
-  var w = {value: word} int
-  var four: Seq[int] = []
-  for i in 0 .. 3:
-    four = {items: four, value: w % 256} push
-    w = w /i 256
-  for i in 0 .. 3:
-    var k = i
-    if bigEndian:
-      k = 3 - i
-    let b = {n: four[k]} byteOf
-    out = {items: out, value: b} push
-  return out
+# zlib ends in a big-endian Adler-32; gzip in little-endian CRC-32 and size.
+fn pushWord({items: Seq[u8], word: u64, order: ByteOrder}) -> Seq[u8]:
+  let field = {value: word, width: 4, order: order} uintBytes
+  return {items: items, other: field} append
 
 fn packZlib({data: Seq[u8], level: Level}) -> Seq[u8]:
   var out: Seq[u8] = []
@@ -598,7 +590,7 @@ fn packZlib({data: Seq[u8], level: Level}) -> Seq[u8]:
   for i in 0 .. body.len - 1:
     out = {items: out, value: body[i]} push
   let sum = {data: data} adler32
-  return {items: out, word: sum, bigEndian: true} pushWord
+  return {items: out, word: sum, order: ByteOrder.Big} pushWord
 
 fn packGzip({data: Seq[u8], level: Level}) -> Seq[u8]:
   var xfl = 0
@@ -615,9 +607,9 @@ fn packGzip({data: Seq[u8], level: Level}) -> Seq[u8]:
   for i in 0 .. body.len - 1:
     out = {items: out, value: body[i]} push
   let sum = {data: data} crc32
-  out = {items: out, word: sum, bigEndian: false} pushWord
+  out = {items: out, word: sum, order: ByteOrder.Little} pushWord
   let size = {value: data.len} u64
-  return {items: out, word: size, bigEndian: false} pushWord
+  return {items: out, word: size, order: ByteOrder.Little} pushWord
 
 # `none` for Zstd, which this module does not implement.
 fn packTuck({data: Seq[u8], format: Method, level: Level}) -> Seq[u8]?:
@@ -636,18 +628,6 @@ fn bytesFrom({data: Seq[u8], start: int}) -> Seq[u8]:
     out = {items: out, value: data[i]} push
   return out
 
-# Four bytes at `at` as a number, or -1 when they are not all there.
-fn wordAt({data: Seq[u8], at: int, bigEndian: bool}) -> int:
-  if at < 0 or at + 4 > data.len:
-    return -1
-  var v = 0
-  for i in 0 .. 3:
-    var k = 3 - i
-    if bigEndian:
-      k = i
-    v = v * 256 + {value: data[at + k]} int
-  return v
-
 fn unzlib({data: Seq[u8]}) -> Seq[u8]?:
   if data.len < 6:
     return none
@@ -660,9 +640,10 @@ fn unzlib({data: Seq[u8]}) -> Seq[u8]?:
   if not r.ok:
     return none
   let tail = (r.value.pos + 7) /i 8
-  let want = {data: body, at: tail, bigEndian: true} wordAt
-  let got = {data: r.value.data} adler32
-  if want < 0 or {value: got} int != want:
+  let want = {bytes: body, at: tail, width: 4, order: ByteOrder.Big} uintAt
+  if not want.ok:
+    return none
+  if {data: r.value.data} adler32 != want.value:
     return none
   return r.value.data
 
@@ -690,6 +671,17 @@ fn gzipBodyStart({data: Seq[u8]}) -> int:
     at = at + 2
   return at
 
+# gzip's trailer: the CRC-32 of the output, then its size modulo 2^32.
+fn gzipTrailerMatches({data: Seq[u8], trailer: Seq[u8], at: int}) -> bool:
+  let crc = {bytes: trailer, at: at, width: 4, order: ByteOrder.Little} uintAt
+  let size = {bytes: trailer, at: at + 4, width: 4, order: ByteOrder.Little} uintAt
+  if not crc.ok:
+    return false
+  if not size.ok:
+    return false
+  let actualSize = {value: data.len % 4294967296} u64
+  return {data: data} crc32 == crc.value and actualSize == size.value
+
 fn ungzip({data: Seq[u8]}) -> Seq[u8]?:
   if data.len < 18:
     return none
@@ -703,12 +695,7 @@ fn ungzip({data: Seq[u8]}) -> Seq[u8]?:
   if not r.ok:
     return none
   let tail = (r.value.pos + 7) /i 8
-  let wantCrc = {data: body, at: tail, bigEndian: false} wordAt
-  let wantSize = {data: body, at: tail + 4, bigEndian: false} wordAt
-  let gotCrc = {data: r.value.data} crc32
-  if wantCrc < 0 or wantSize < 0:
-    return none
-  if {value: gotCrc} int != wantCrc or r.value.data.len % 4294967296 != wantSize:
+  if not {data: r.value.data, trailer: body, at: tail} gzipTrailerMatches:
     return none
   return r.value.data
 
@@ -809,14 +796,14 @@ fn checkInflate() -> int:
   let a = {data: stored} inflate
   if not a.ok:
     return 10
-  if {bytes: a.value.data} fromBytes != "abc":
+  if a.value.data != {t: "abc"} bytesOf:
     return 11
   # level 6 over "aaaaaaaaaabbbbbbbbbb" — fixed Huffman with matches
   let fixed = {t: "4b4c848124380000"} unhex
   let b = {data: fixed} inflate
   if not b.ok:
     return 12
-  if {bytes: b.value.data} fromBytes != "aaaaaaaaaabbbbbbbbbb":
+  if b.value.data != {t: "aaaaaaaaaabbbbbbbbbb"} bytesOf:
     return 13
   return checkDynamic
 
@@ -861,13 +848,13 @@ fn checkWrappers() -> int:
   let a = {data: z, format: Zlib} unpack
   if not a.ok:
     return 40
-  if {bytes: a.value} fromBytes != "hello hello hello":
+  if a.value != hello:
     return 41
   let g = {t: "1f8b08000000000002ffcb48cdc9c957c84090008088f9e511000000"} unhex
   let b = {data: g, format: Gzip} unpack
   if not b.ok:
     return 42
-  if {bytes: b.value} fromBytes != "hello hello hello":
+  if b.value != hello:
     return 43
   # a flipped checksum byte is refused
   var bad = z

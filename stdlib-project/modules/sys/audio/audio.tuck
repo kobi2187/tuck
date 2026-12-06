@@ -13,6 +13,9 @@
 # Samples are f64 in -1.0 .. 1.0 inside Tuck and int16 on the wire.
 import seq
 import math
+import encoding
+import iter
+import num
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
@@ -120,67 +123,37 @@ fn read({r: Ring, n: int}) -> Drained:
 # A device that always works: render to a .wav and any player can open it.
 # Little-endian fields, a 44-byte header, then the samples as int16.
 
-fn appendBytes({into: Seq[u8], more: Seq[u8]}) -> Seq[u8]:
-  var out = into
-  for i in 0 .. more.len - 1:
-    out = {items: out, value: more[i]} push
-  return out
-
-fn byteOf({v: int}) -> u8:
-  return (v % 256) ~u8
-
+# One sample on the wire: int16, little-endian. A negative sample wraps to
+# its two's-complement bit pattern, which is what the wire format means.
 fn le16({v: int}) -> Seq[u8]:
-  let w = v % 65536
-  let lo = {v: w % 256} byteOf
-  let hi = {v: w /i 256} byteOf
-  return [lo, hi]
+  return {value: v ~u64, width: 2, order: ByteOrder.Little} uintBytes
 
 fn le32({v: int}) -> Seq[u8]:
-  let lo = {v: v % 65536} le16
-  let hi = {v: v /i 65536} le16
-  return {into: lo, more: hi} appendBytes
+  return {value: v ~u64, width: 4, order: ByteOrder.Little} uintBytes
 
-fn tagBytes({a: int, b: int, c: int, d: int}) -> Seq[u8]:
-  let x = {v: a} byteOf
-  let y = {v: b} byteOf
-  let z = {v: c} byteOf
-  let w = {v: d} byteOf
-  return [x, y, z, w]
-
-fn wavBytes({f: Format, samples: Seq[f64]}) -> Seq[u8]:
-  let dataLen = samples.len * 2
+# Interleaved PCM16 bytes for samples already in channel order.
+fn pcmBytes({samples: Seq[f64]}) -> Seq[u8]:
   var out: Seq[u8] = []
-  let part1 = {a: 82, b: 73, c: 70, d: 70} tagBytes
-  out = {into: out, more: part1} appendBytes
-  let part2 = {v: 36 + dataLen} le32
-  out = {into: out, more: part2} appendBytes
-  let part3 = {a: 87, b: 65, c: 86, d: 69} tagBytes
-  out = {into: out, more: part3} appendBytes
-  let part4 = {a: 102, b: 109, c: 116, d: 32} tagBytes
-  out = {into: out, more: part4} appendBytes
-  let part5 = {v: 16} le32
-  out = {into: out, more: part5} appendBytes
-  let part6 = {v: 1} le16
-  out = {into: out, more: part6} appendBytes
-  let part7 = {v: f.channels} le16
-  out = {into: out, more: part7} appendBytes
-  let part8 = {v: f.sampleRate} le32
-  out = {into: out, more: part8} appendBytes
-  let part9 = {v: f.sampleRate * f.channels * 2} le32
-  out = {into: out, more: part9} appendBytes
-  let part10 = {v: f.channels * 2} le16
-  out = {into: out, more: part10} appendBytes
-  let part11 = {v: 16} le16
-  out = {into: out, more: part11} appendBytes
-  let part12 = {a: 100, b: 97, c: 116, d: 97} tagBytes
-  out = {into: out, more: part12} appendBytes
-  let part13 = {v: dataLen} le32
-  out = {into: out, more: part13} appendBytes
   for i in 0 .. samples.len - 1:
     let q = {x: samples[i]} toPcm16
-    let enc = {v: q} le16
-    out = {into: out, more: enc} appendBytes
+    let wire = {v: q} le16
+    out = {items: out, other: wire} append
   return out
+
+# The 44-byte RIFF header for `dataLen` bytes of PCM16 in format `f`.
+fn wavHeader({f: Format, dataLen: int}) -> Seq[u8]:
+  let byteRate = f.sampleRate * f.channels * 2
+  let fields: Seq[Seq[u8]] = [
+    {t: "RIFF"} bytesOf, {v: 36 + dataLen} le32, {t: "WAVE"} bytesOf,
+    {t: "fmt "} bytesOf, {v: 16} le32, {v: 1} le16, {v: f.channels} le16,
+    {v: f.sampleRate} le32, {v: byteRate} le32, {v: f.channels * 2} le16,
+    {v: 16} le16, {t: "data"} bytesOf, {v: dataLen} le32]
+  return {items: fields} concat
+
+fn wavBytes({f: Format, samples: Seq[f64]}) -> Seq[u8]:
+  let header = {f: f, dataLen: samples.len * 2} wavHeader
+  let body = {samples: samples} pcmBytes
+  return {items: header, other: body} append
 
 # --- self-check --------------------------------------------------------------
 
@@ -265,6 +238,17 @@ fn checkWav() -> int:
   # sample 6 is -0.5 -> -16384 = 0xC000
   if w[44 + 12] != 0 or w[44 + 13] != 192:
     return 45
+  return checkNegativeSamples
+
+# A negative sample is its two's-complement pattern, including one that is
+# not a multiple of 256: -32767 is 0x8001, and -1 is 0xFFFF.
+fn checkNegativeSamples() -> int:
+  let lowest = {v: 0 - 32767} le16
+  if lowest[0] != 1 or lowest[1] != 128:
+    return 46
+  let minusOne = {v: 0 - 1} le16
+  if minusOne[0] != 255 or minusOne[1] != 255:
+    return 47
   return 0
 
 fn main() -> int:

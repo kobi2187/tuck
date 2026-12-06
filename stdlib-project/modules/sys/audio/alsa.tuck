@@ -6,7 +6,7 @@
 # when ALSA has accepted them, which is how a producer thread feeds the ring
 # `audio` already defines. The `snd_pcm_t*` stays in the shim; Tuck holds a
 # handle. Frames cross as interleaved 16-bit little-endian bytes, the layout
-# `audio.wavBytes` already writes.
+# `audio.pcmBytes` writes (and `audio.wavBytes` stores).
 #
 # Device names are ALSA's: "default", "hw:0", or "null" (accepts and discards,
 # which is what lets this be checked on a machine with no sound card).
@@ -34,15 +34,6 @@ fn openPlayback({device: str, f: Format}) -> !Playback [io: sys, error: AudioFau
   if h < 0:
     err NoDevice
   return {handle: h, format: f} Playback
-
-# Interleaved PCM16 bytes for samples already in channel order.
-fn pcmBytes({samples: Seq[f64]}) -> Seq[u8]:
-  var out: Seq[u8] = []
-  for i in 0 .. samples.len - 1:
-    let q = {x: samples[i]} toPcm16
-    let enc = {v: q} le16
-    out = {into: out, more: enc} appendBytes
-  return out
 
 # Frames the device accepted for these samples.
 fn play({p: Playback, samples: Seq[f64]}) -> int [io: sys]:
