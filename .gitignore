@@ -77,4 +77,17 @@ stdlib-project/apps/*/tuckrt/
 stdlib-project/apps/diff-patch/diffpatch
 stdlib-project/apps/diff-patch/diffpatch_d
 stdlib-project/apps/diff-patch/diffpatch_odin
+
+# build output of `tuck b` beside each stdlib-project module (the
+# stdlib_project suite builds every module's own checks in place). A module's
+# sources are its .tuck, its API docs and its shim/ folder; everything else
+# there is output, binaries without an extension included.
+stdlib-project/modules/**/*
+!stdlib-project/modules/**/
+!stdlib-project/modules/**/*.tuck
+!stdlib-project/modules/**/*.md
+!stdlib-project/modules/**/shim/**
+stdlib-project/modules/**/mod_*/
+stdlib-project/modules/**/tuckrt/
+stdlib-project/modules/**/.nimcache/
 build/
