@@ -98,16 +98,16 @@ fn fixed({x: f64, places: int}) -> str:
   let all = {value: units} toStr
   let padded = {t: all, width: p + 1, fill: "0"} padLeft
   let n = {t: padded} byteCount
-  var text = padded
+  var digits = padded
   if p > 0:
     let head = {t: padded, start: 0, stop: n - p} text::slice
     let tail = {t: padded, start: n - p, stop: n} text::slice
     if head.ok:
       if tail.ok:
-        text = head.value + "." + tail.value
+        digits = head.value + "." + tail.value
   if negative:
-    return "-" + text
-  return text
+    return "-" + digits
+  return digits
 
 fn checkPad() -> int:
   let left = {width: 5, precision: 0, alignRight: false} Style
