@@ -19,6 +19,7 @@ import str
 import text
 import convert
 import fmt
+import string
 import sys
 import console
 import env
@@ -153,7 +154,7 @@ fn tryParse({c: Command, argv: Seq[str]}) -> Args?:
     i = i + 1
     if {t: arg, prefix: "--"} startsWith:
       let argLen = {t: arg} byteCount
-      let body = {t: arg, start: 2, stop: argLen} slice
+      let body = {t: arg, start: 2, stop: argLen} text::slice
       if not body.ok:
         return none
       var name = body.value
@@ -161,9 +162,9 @@ fn tryParse({c: Command, argv: Seq[str]}) -> Args?:
       var hasAttached = false
       let eq = {t: body.value, what: "="} text::find
       if eq.ok:
-        let n = {t: body.value, start: 0, stop: eq.value} slice
+        let n = {t: body.value, start: 0, stop: eq.value} text::slice
         let bodyLen = {t: body.value} byteCount
-        let v = {t: body.value, start: eq.value + 1, stop: bodyLen} slice
+        let v = {t: body.value, start: eq.value + 1, stop: bodyLen} text::slice
         if not n.ok:
           return none
         if not v.ok:
@@ -244,14 +245,14 @@ fn usageOf({c: Command}) -> str:
   for i in 0 .. c.args.len - 1:
     let spec = c.args[i]
     let flag = {spec: spec} flagText
-    let left = {body: flag, width: 18, alignRight: false} pad
+    let left = {t: flag, width: 18, fill: " "} padRight
     var line = "  " + left + spec.help
     if spec.required:
       line = line + " (required)"
     lines = {items: lines, value: line} push
   for i in 0 .. c.subcommands.len - 1:
     let sub = c.subcommands[i]
-    let left = {body: sub.name, width: 18, alignRight: false} pad
+    let left = {t: sub.name, width: 18, fill: " "} padRight
     lines = {items: lines, value: "  " + left + sub.help} push
   return {parts: lines, sep: "\n"} joinStr
 
@@ -264,19 +265,13 @@ fn widthOf({column: int, headers: Seq[str], rows: Seq[Seq[str]]}) -> int:
       w = n
   return w
 
-fn dashes({count: int}) -> str:
-  var out = ""
-  for i in 0 .. count - 1:
-    out = out + "-"
-  return out
-
 # The last cell is not padded: a line never ends in spaces.
 fn renderRow({cells: Seq[str], widths: Seq[int]}) -> str:
   var parts: Seq[str] = []
   for i in 0 .. cells.len - 1:
     var cell = cells[i]
     if i < cells.len - 1:
-      cell = {body: cells[i], width: widths[i], alignRight: false} pad
+      cell = {t: cells[i], width: widths[i], fill: " "} padRight
     parts = {items: parts, value: cell} push
   return {parts: parts, sep: " | "} joinStr
 
@@ -290,7 +285,7 @@ fn renderTable({headers: Seq[str], rows: Seq[Seq[str]]}) -> str:
   lines = {items: lines, value: head} push
   var rule: Seq[str] = []
   for c in 0 .. widths.len - 1:
-    let run = {count: widths[c]} dashes
+    let run = {t: "-", times: widths[c]} repeat
     rule = {items: rule, value: run} push
   let ruleLine = {parts: rule, sep: " | "} joinStr
   lines = {items: lines, value: ruleLine} push
@@ -327,17 +322,15 @@ fn styled({body: str, colour: Colour, bold: bool}) -> str:
 
 
 # --- reading an answer (pure) ----------------------------------------------------------
-# yes/no: y, yes, n, no in any case; an empty answer means `fallback` when the
-# prompt has one. Absent when it is anything else (the prompt asks again).
-fn parseYesNo({t: str, fallback: bool, hasFallback: bool}) -> bool?:
+# yes/no: y, yes, n, no in any case, around spaces. Absent for anything else,
+# an empty answer included: what an empty answer means is the prompt's call.
+fn parseYesNo({t: str}) -> bool?:
   let trimmed = {t: t} trim
   let a = {t: trimmed} toLowerAscii
   if a == "y" or a == "yes":
     return true
   if a == "n" or a == "no":
     return false
-  if a == "" and hasFallback:
-    return fallback
   return none
 
 # A 1-based number, or a name (any case, or a unique prefix) from `options`;
@@ -430,7 +423,10 @@ fn confirm({question: str, fallback: bool}) -> bool [io: console]:
     let l = lineIn
     if not l.ok:
       return fallback
-    let v = {t: l.value, fallback: fallback, hasFallback: true} parseYesNo
+    let answer = {t: l.value} trim
+    if answer == "":
+      return fallback
+    let v = {t: answer} parseYesNo
     if v.ok:
       return v.value
   return fallback
@@ -581,25 +577,20 @@ fn checkOutput() -> int:
   return 0
 
 fn checkAnswers() -> int:
-  let yes = {t: " YES ", fallback: false, hasFallback: false} parseYesNo
+  let yes = {t: " YES "} parseYesNo
   if not yes.ok:
     return 30
   if not yes.value:
     return 30
-  let n = {t: "n", fallback: true, hasFallback: false} parseYesNo
+  let n = {t: "n"} parseYesNo
   if not n.ok:
     return 31
   if n.value:
     return 31
-  let blank = {t: "", fallback: true, hasFallback: true} parseYesNo
-  if not blank.ok:
+  let blank = {t: "  "} parseYesNo
+  if blank.ok:
     return 32
-  if not blank.value:
-    return 32
-  let nofb = {t: "", fallback: true, hasFallback: false} parseYesNo
-  if nofb.ok:
-    return 33
-  let junk = {t: "maybe", fallback: true, hasFallback: true} parseYesNo
+  let junk = {t: "maybe"} parseYesNo
   if junk.ok:
     return 34
   let opts: Seq[str] = ["red", "green", "grey"]
@@ -671,6 +662,10 @@ fn checkInteractive() -> int [io, io: console, io: sys]:
   let b = {flag: "--demo-confirm", feed: ""} childRun
   if b != "Proceed? [y/N] DECLINED\n":
     return 61
+  # an empty line is the fallback at once, not a reason to ask again
+  let blank = {flag: "--demo-confirm", feed: "  \nyes\n"} childRun
+  if blank != "Proceed? [y/N] DECLINED\n":
+    return 65
   let c = {flag: "--demo-choose", feed: "nope\nbl\n"} childRun
   if c != "Pick\n  1) red\n  2) blue\n> > CHOSE 1\n":
     return 62
