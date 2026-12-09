@@ -17,7 +17,6 @@ interface Inspectable:
 
 pending:
   fn styled({text: str, style: Style}) -> str
-  fn pad({text: str, width: int, alignRight: bool}) -> str
   fn render({v: Showable}) -> str
   fn renderDebug({v: Inspectable}) -> str
 ```

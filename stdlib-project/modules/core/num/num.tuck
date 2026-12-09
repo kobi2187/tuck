@@ -176,37 +176,53 @@ fn setBits({x: u64}) -> Seq[int]:
   return acc
 
 # --- binary formats --------------------------------------------------------
-# One place decides where byte `index` lives, so `toBytes` and `fromBytes`
-# cannot disagree about an endianness.
-fn shiftFor({order: ByteOrder, index: int}) -> int:
+# One place decides where byte `index` of a `width`-byte field lives, so the
+# writers and readers below cannot disagree about an endianness.
+fn shiftFor({order: ByteOrder, index: int, width: int}) -> int:
   match order:
-    Big: return 56 - index * 8
+    Big: return (width - 1 - index) * 8
     Little: return index * 8
 
+# A shift past the word reads as zero, so a field wider than 8 bytes is the
+# value zero-extended rather than a shift the C compiler may do anything with.
 fn byteAt({value: u64, shift: int}) -> u8:
+  if shift < 0 or shift > 56:
+    return {value: 0} u8
   let moved = {a: value, by: shift} shiftRight
   let low = {a: moved, b: 255} bitAnd
   return {value: low} u8
 
-fn toBytes({value: u64, order: ByteOrder}) -> Seq[u8]:
+# `value` as a `width`-byte field: 2 for a u16 slot, 4 for a u32, 8 for the
+# whole word. Bytes above `width` are dropped.
+fn uintBytes({value: u64, width: int, order: ByteOrder}) -> Seq[u8]:
   var acc: Seq[u8] = []
-  for i in 0 .. 7:
-    let shift = {order: order, index: i} shiftFor
+  for i in 0 .. width - 1:
+    let shift = {order: order, index: i, width: width} shiftFor
     let b = {value: value, shift: shift} byteAt
     acc = {items: acc, value: b} push
   return acc
+
+# The `width`-byte field starting at `at`. Absent when it runs past either end
+# of `bytes`, or when `width` is not 1 to 8 (it would not fit a u64).
+fn uintAt({bytes: Seq[u8], at: int, width: int, order: ByteOrder}) -> u64?:
+  if width < 1 or width > 8 or at < 0 or at + width > bytes.len:
+    return
+  var acc: u64 = 0
+  for i in 0 .. width - 1:
+    let octet = {value: bytes[at + i]} u64
+    let shift = {order: order, index: i, width: width} shiftFor
+    let placed = {a: octet, by: shift} shiftLeft
+    acc = {a: acc, b: placed} bitOr
+  return acc
+
+fn toBytes({value: u64, order: ByteOrder}) -> Seq[u8]:
+  return {value: value, width: 8, order: order} uintBytes
 
 # Absent on the wrong length — eight bytes or no answer.
 fn fromBytes({bytes: Seq[u8], order: ByteOrder}) -> u64?:
   if bytes.len != 8:
     return
-  var acc: u64 = 0
-  for i in 0 .. 7:
-    let octet = {value: bytes[i]} u64
-    let shift = {order: order, index: i} shiftFor
-    let placed = {a: octet, by: shift} shiftLeft
-    acc = {a: acc, b: placed} bitOr
-  return acc
+  return {bytes: bytes, at: 0, width: 8, order: order} uintAt
 
 # --- the module's own checks ----------------------------------------------
 # Three groups, because Tuck's SIZE report holds a fn to cc 6 / 8 lines and
@@ -338,6 +354,40 @@ fn checkRoundTrip({v: u64, big: Seq[u8]}) -> int:
   let short = {bytes: oneByte, order: ByteOrder.Big} fromBytes
   if short.ok:
     return 31
+  return checkFields
+
+# 0x0102_0304 as a 4-byte field: the order decides which end 01 lands on, a
+# 2-byte field keeps only the low half, and a read past the end is absent.
+fn checkFields() -> int:
+  let v = {value: 16909060} u64
+  let big = {value: v, width: 4, order: ByteOrder.Big} uintBytes
+  if big.len != 4 or big[0] != {value: 1} u8 or big[3] != {value: 4} u8:
+    return 32
+  let little = {value: v, width: 2, order: ByteOrder.Little} uintBytes
+  if little != [{value: 4} u8, {value: 3} u8]:
+    return 33
+  return {v: v, big: big} checkFieldReads
+
+fn checkFieldReads({v: u64, big: Seq[u8]}) -> int:
+  let back = {bytes: big, at: 0, width: 4, order: ByteOrder.Big} uintAt
+  if not back.ok:
+    return 34
+  if back.value != v:
+    return 34
+  let tail = {bytes: big, at: 2, width: 2, order: ByteOrder.Little} uintAt
+  if not tail.ok:
+    return 35
+  if tail.value != {value: 1027} u64:
+    return 35
+  return {big: big} checkFieldMisses
+
+fn checkFieldMisses({big: Seq[u8]}) -> int:
+  let past = {bytes: big, at: 1, width: 4, order: ByteOrder.Big} uintAt
+  if past.ok:
+    return 36
+  let wide = {bytes: big, at: 0, width: 9, order: ByteOrder.Big} uintAt
+  if wide.ok:
+    return 37
   return 0
 
 fn checkSignAndMid() -> int:

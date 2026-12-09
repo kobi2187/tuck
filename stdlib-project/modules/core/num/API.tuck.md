@@ -73,6 +73,8 @@ pending:
 
   fn toBytes({value: u64, order: ByteOrder}) -> Seq[u8]
   fn fromBytes({bytes: Seq[u8], order: ByteOrder}) -> u64?
+  fn uintBytes({value: u64, width: int, order: ByteOrder}) -> Seq[u8]
+  fn uintAt({bytes: Seq[u8], at: int, width: int, order: ByteOrder}) -> u64?
 
   fn hasBit({x: u64, at: int}) -> bool
   fn withBit({x: u64, at: int}) -> u64
@@ -97,6 +99,13 @@ pending:
 - **`setBits` returns `Seq[int]` rather than being an iterator.** Per the
   "no *hidden* allocation" ruling, the cost is visible in the return type.
 - `View[byte]` → `Seq[u8]` in `toBytes`/`fromBytes`, per `core.slice`.
+- **`uintBytes`/`uintAt` are the field-sized pair; `toBytes`/`fromBytes` are
+  their 8-byte case.** Binary formats are mostly 2- and 4-byte fields (WAV's
+  header, zlib's Adler-32, gzip's CRC-32 and size, SHA-256's block words), and
+  each module that wrote its own shifts chose its own endianness switch — one
+  a `bigEndian: bool`, one a truncating `/i` that mis-encoded negative PCM
+  samples. `uintAt` reads at an offset, so a trailer is read where it sits; it
+  is absent past either end or for a width outside 1..8.
 - **`Whole` (the int-type union) is dropped.** Tuck has no type-union
   constraint verified in this pass; these are written against the widest
   concrete types, and a generic spelling waits on the same question as the

@@ -25,6 +25,8 @@ import seq
 import str
 import encoding
 import text
+import iter
+import num
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
@@ -127,23 +129,16 @@ fn padded({data: Seq[u8]}) -> Seq[u8]:
   for out.len % 64 != 56:
     out = {items: out, value: 0} push
   let bitLen = {value: data.len} u64 * 8
-  for i in 0 .. 7:
-    let shifted = {a: bitLen, by: (7 - i) * 8} shiftRight
-    let low = {a: shifted, b: 255} bitAnd
-    let b = {value: low} u8
-    out = {items: out, value: b} push
-  return out
+  let lengthField = {value: bitLen, order: ByteOrder.Big} toBytes
+  return {items: out, other: lengthField} append
 
-# Word `i` of a block starting at `at`: 4 big-endian bytes.
+# Word `i` of a block starting at `at`: 4 big-endian bytes. `padded` makes
+# every block whole, so the word is always there; 0 is unreachable.
 fn wordAt({bytes: Seq[u8], at: int}) -> u64:
-  let b0 = {value: bytes[at]} u64
-  let b1 = {value: bytes[at + 1]} u64
-  let b2 = {value: bytes[at + 2]} u64
-  let b3 = {value: bytes[at + 3]} u64
-  let hi = {a: b0, by: 24} shiftLeft
-  let mid = {a: b1, by: 16} shiftLeft
-  let lo = {a: b2, by: 8} shiftLeft
-  return hi + mid + lo + b3
+  let word = {bytes: bytes, at: at, width: 4, order: ByteOrder.Big} uintAt
+  if not word.ok:
+    return 0
+  return word.value
 
 # The 64-word message schedule for the block at `at`.
 fn schedule({bytes: Seq[u8], at: int}) -> Seq[u64]:
@@ -253,17 +248,6 @@ fn sameSecretTuck({a: Seq[u8], b: Seq[u8]}) -> bool:
     let d = {a: x, b: y} bitXor
     diff = {a: diff, b: d} bitOr
   return diff == 0
-
-# Lower-case hex of a byte string, for printing digests.
-fn toHex({bytes: Seq[u8]}) -> str:
-  var parts: Seq[str] = []
-  for i in 0 .. bytes.len - 1:
-    let v = {value: bytes[i]} int
-    let hi = {s: "0123456789abcdef", index: v /i 16} charAt
-    let lo = {s: "0123456789abcdef", index: v % 16} charAt
-    parts = {items: parts, value: hi} push
-    parts = {items: parts, value: lo} push
-  return {parts: parts, sep: ""} joinStr
 
 fn hexOf({t: str, kind: HashKind}) -> str:
   let bytes = {t: t} bytesOf

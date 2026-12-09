@@ -145,7 +145,7 @@ fn answer({root: str, req: Request}) -> Response [io: fs]:
     let headers = {items: refused.headers, value: allow} push
     return {status: 405, reason: refused.reason, headers: headers, body: refused.body} Response
   let raw = {target: req.target} pathPart
-  let shown = {t: raw, plusIsSpace: false} percentDecode
+  let shown = {t: raw} percentDecode
   if {p: shown} climbsOut:
     return {status: 403} problem
   let full = {base: root, rel: "." + shown} join

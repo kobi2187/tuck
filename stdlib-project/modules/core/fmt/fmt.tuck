@@ -8,6 +8,7 @@
 import seq
 import str
 import text
+import string
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
@@ -22,30 +23,17 @@ interface Showable:
 interface Inspectable:
   fn inspect({self: Self}) -> str
 
-fn spaces({count: int}) -> str:
-  var parts: Seq[str] = []
-  for i in 0 .. count - 1:
-    parts = {items: parts, value: " "} push
-  return {parts: parts, sep: ""} joinStr
-
-# `body` made at least `width` bytes wide with spaces, on the left or right.
-fn pad({body: str, width: int, alignRight: bool}) -> str:
-  let missing = width - {t: body} byteCount
-  if missing <= 0:
-    return body
-  let fill = {count: missing} spaces
-  if alignRight:
-    return fill + body
-  return body + fill
-
-# At most `precision` bytes (0 = all of it), then padded to `width`.
+# At most `precision` bytes (0 = all of it), then padded with spaces to
+# `width`, on the left when `alignRight`.
 fn styled({body: str, style: Style}) -> str:
   var shown = body
   if style.precision > 0 and {t: body} byteCount > style.precision:
-    let cut = {t: body, start: 0, stop: style.precision} slice
+    let cut = {t: body, start: 0, stop: style.precision} text::slice
     if cut.ok:
       shown = cut.value
-  return {body: shown, width: style.width, alignRight: style.alignRight} pad
+  if style.alignRight:
+    return {t: shown, width: style.width, fill: " "} padLeft
+  return {t: shown, width: style.width, fill: " "} padRight
 
 fn render({v: Showable}) -> str:
   return v.show
@@ -80,12 +68,6 @@ fn tenPow({places: int}) -> f64:
     scale = scale * 10.0
   return scale
 
-fn zeroPadded({digits: str, width: int}) -> str:
-  var out = digits
-  for {t: out} byteCount < width:
-    out = "0" + out
-  return out
-
 fn fixed({x: f64, places: int}) -> str:
   if x != x:
     return "nan"
@@ -114,27 +96,30 @@ fn fixed({x: f64, places: int}) -> str:
   if frac > 0.5 or (frac == 0.5 and odd):
     units = whole + 1
   let all = {value: units} toStr
-  let padded = {digits: all, width: p + 1} zeroPadded
+  let padded = {t: all, width: p + 1, fill: "0"} padLeft
   let n = {t: padded} byteCount
-  var text = padded
+  var digits = padded
   if p > 0:
-    let head = {t: padded, start: 0, stop: n - p} slice
-    let tail = {t: padded, start: n - p, stop: n} slice
+    let head = {t: padded, start: 0, stop: n - p} text::slice
+    let tail = {t: padded, start: n - p, stop: n} text::slice
     if head.ok:
       if tail.ok:
-        text = head.value + "." + tail.value
+        digits = head.value + "." + tail.value
   if negative:
-    return "-" + text
-  return text
+    return "-" + digits
+  return digits
 
 fn checkPad() -> int:
-  if {body: "ab", width: 5, alignRight: false} pad != "ab   ":
+  let left = {width: 5, precision: 0, alignRight: false} Style
+  let right = {width: 5, precision: 0, alignRight: true} Style
+  if {body: "ab", style: left} styled != "ab   ":
     return 1
-  if {body: "ab", width: 5, alignRight: true} pad != "   ab":
+  if {body: "ab", style: right} styled != "   ab":
     return 2
-  if {body: "abcdef", width: 3, alignRight: true} pad != "abcdef":
+  let narrow = {width: 3, precision: 0, alignRight: true} Style
+  if {body: "abcdef", style: narrow} styled != "abcdef":
     return 3
-  if {body: "", width: 2, alignRight: false} pad != "  ":
+  if {body: "", style: left} styled != "     ":
     return 4
   return 0
 
