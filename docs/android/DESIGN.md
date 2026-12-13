@@ -6,7 +6,9 @@ TK-LB01/LB02; suite `lib_iface`), step 2 (`tuck b --lib`, Nim backend; suite
 suites `lib_iface`, `mustache_spec`), step 4 (`tuck h2tuck`,
 `templates/tuck-extern`; suite `h2tuck`), step 5 (`templates/kotlin-jni`;
 suites `lib_jvm`, `lib_iface`), step 6 (TuckHost, TK-LB03; suites
-`lib_build`, `lib_jvm`, `lib_iface`). Each later step's exit test is a
+`lib_build`, `lib_jvm`, `lib_iface`), step 7 (`--target:android-*`,
+`tuck droid doctor`; suites `android_build`, `droid_doctor`). Each later
+step's exit test is a
 `featureMissing` marker in `tests/suites/roadmap.nim` until it lands.
 
 `tuck droid` builds an Android app whose logic is a Tuck library. The model is
@@ -382,6 +384,30 @@ tuck b app.tuck --lib --target:android-x86_64  # ... for the emulator
 - `--target:android-*` also selects `when target: android` blocks.
 
 ---
+
+*As built (step 7):* `compiler/android_target.nim` finds the NDK
+(`ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT`, `ANDROID_NDK_LATEST_HOME`, then the
+newest `<sdk>/ndk/<version>`) and gives Nim `--os:android --cpu:arm64|amd64`
+with the NDK's `<triple>26-clang` as compiler and linker. Without `--lib` the
+same flag builds an executable for `adb shell`. An Android build never shares
+the Nim cache (`TUCK_NIMCACHE`): its objects are another machine's. The
+runtime's output (`print`, `printLine`, `printError`, its own diagnostics and
+a library panic) goes to logcat through `__android_log_write`, tagged with
+the module's name; `print` gathers a line until `printLine` ends it.
+`android_build` checks both ABIs with the NDK's `llvm-readelf` (machine,
+Android note, Bionic and liblog, every export, `__android_log_write`) and
+builds the Android variant of the JNI glue against the NDK's `jni.h`, which
+caught a real difference from OpenJDK's (`AttachCurrentThreadAsDaemon` takes
+`JNIEnv**` there, `void**` in OpenJDK). The doctor is
+`compiler/droid_doctor.nim`; `droid_doctor` runs it against SDK trees built
+by the suite.
+
+Not done, for the owner: `when TARGET == "android"` does not match
+`--target:android-arm64` (a `when` matches its target exactly; matching a
+family is a language change, so the decision is yours), and the doctor's
+`--json` is its own small shape rather than `report_format.nim`'s, whose
+findings carry diagnostic codes a check does not have. A panic is not yet
+logged with its Tuck file and line.
 
 ## 9. `tuck droid`
 

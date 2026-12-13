@@ -86,6 +86,8 @@ import compiler/lib_target     # `tuck build --lib`: that interface as a shared 
 import compiler/gen_bindings, compiler/mustache  # `tuck gen`: that interface through Mustache templates
 import compiler/h2tuck         # `tuck h2tuck`: a C header as Tuck externs, through clang
 import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
+import compiler/android_target # `--target:android-arm64 | android-x86_64`
+import compiler/droid_doctor   # `tuck droid doctor`
 import compiler/kernel_rules   # what a kernel module may not contain
 import compiler/system_check   # the system layer: device / system / fulfils
 import compiler/system_protocol, compiler/system_lease, compiler/system_pins, compiler/system_manifest, compiler/system_session, compiler/system_owner, compiler/system_share, compiler/system_super  # ...and its protocol order (TK-SY15)
@@ -170,6 +172,11 @@ Takes every `tuck compile` flag, plus:
                lists them). No fn main needed; the host calls
                tuck_<module>_init first. Nim backend only for now
                (docs/android/DESIGN.md)
+  --target:android-arm64, --target:android-x86_64
+               build for Android with the NDK's clang (API 26): with
+               --lib, the app's lib<module>.so; without, an executable for
+               `adb shell`. Output goes to logcat. `tuck droid doctor
+               --for:android` says what is missing
 
 Run `tuck help compile` for the rest of the shared flags.""",
   "dump": """tuck dump file.tuck [--stage:X] [--format:X] [options]
@@ -242,6 +249,19 @@ partial; `types.json` maps each boundary kind to what the templates print.
   -o:DIR       where the files go
   --flag:NAME  set NAME true for the templates (kotlin-jni: `host` leaves
                out the Android-only annotations, for a desktop JVM)""",
+  "droid": """tuck droid doctor [--for:lib|android|apk|run] [--json]
+
+What an Android build needs, grouped by what it is needed for, each check
+OK, WARN (optional, or not the pinned version) or MISSING with the command
+or setting that fixes it (docs/android/DESIGN.md §9). Nothing is installed.
+
+  --for:SCOPE  lib (a host --lib build and its bindings), android
+               (--target:android-*: the NDK), apk (an app: SDK, build-tools,
+               Gradle, a JDK; the default), run (adb and a device). Shows
+               the checks of that scope and those below it
+  --json       the same checks as JSON
+
+Exit status: 0 when nothing the scope needs is MISSING, 1 otherwise.""",
   "h2tuck": """tuck h2tuck file.h [-o:FILE] [--json] [--lib:L] [--header:H] [--pure] [-I:DIR] [--clang:ARG]
 
 Read a C header through clang (`-ast-dump=json`) and print its functions as
@@ -397,6 +417,7 @@ commands:
   iface         a library's C interface: its exports, imports and skips
   gen           render that interface through templates (C header, ...)
   h2tuck        a C header as Tuck extern declarations (needs clang)
+  droid doctor  what an Android build needs, what is missing, and the fix
   dump, d       run the pipeline up to --stage=X and print the tree
   explain CODE  what a diagnostic code means, e.g. `tuck explain TK-TY05`
   help, -h, --help [command]  this message, or one command's own usage
@@ -1398,6 +1419,19 @@ when isMainModule:
     of "text": stdout.write renderText(report)
     else: die("tuck decode-crash: unknown --format:" & fmt)
     quit(0)
+  if cmd == "droid" and paramStr(2) == "doctor":
+    var scope = scApk
+    var json = false
+    for i in 3 .. paramCount():
+      let a = paramStr(i)
+      if a.startsWith("--for:"):
+        try: scope = parseScope(a["--for:".len .. ^1])
+        except ValueError as e: die("tuck droid doctor: " & e.msg)
+      elif a == "--json": json = true
+      else: die("tuck droid doctor: unexpected argument: " & a)
+    let checks = doctorChecks(scope)
+    stdout.write(if json: doctorJson(checks, scope) & "\n" else: doctorText(checks, scope))
+    quit(if healthy(checks): 0 else: 1)
   let path = paramStr(2)
   if not fileExists(path) and not (cmd == "test" and dirExists(path)):
     die("tuck: no such file: " & path)
@@ -2256,6 +2290,13 @@ when isMainModule:
       if libBuild and backend != bkNim:
         die("tuck: --lib builds on the Nim backend only for now " &
             "(docs/android/DESIGN.md, step 9)")
+      let android = androidTargetOf(opts)
+      if android != aaNone:
+        if backend != bkNim:
+          die("tuck: --target:" & $android & " builds on the Nim backend only " &
+              "for now (docs/android/DESIGN.md, step 9)")
+        let missing = androidToolsMissing(android)
+        if missing != "": die("tuck: --target:" & $android & " needs " & missing)
       if not hasMain and not libBuild:
         echo "library (no fn main): emitted code only, no binary"
         echo "OK (", elapsedMs(t0), ")"
@@ -2509,7 +2550,8 @@ when isMainModule:
         let sharedCache = getEnv("TUCK_NIMCACHE")
         # A kernel module links EVERY object in its cache, so it never shares
         # one, and starts from an empty one.
-        let nimCache = if sharedCache != "" and kernel == ktNone: sharedCache
+        # Nor does an Android build: its objects are another machine's.
+        let nimCache = if sharedCache != "" and kernel == ktNone and android == aaNone: sharedCache
                        else: outDir / ".nimcache" / binBase
         if kernel != ktNone: removeDir(nimCache)
         # `--actors:MODE` reaches the runtime as a define: tuck_async and
@@ -2550,7 +2592,9 @@ when isMainModule:
         let nimCmd = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & nimFlags & asyncFlags &
                      systemSlotFlags &
                      nimDefinesFor(actorPolicy) & invFlag &
-                     speedFlags & " --nimcache:" & quoteShell(nimCache) &
+                     speedFlags &
+                     (if android != aaNone: androidNimFlags(android, binBase) else: "") &
+                     " --nimcache:" & quoteShell(nimCache) &
                      " -o:" & quoteShell(binPath) & " " &
                      quoteShell(binNim)
         let nimT0 = epochTime()

@@ -20,7 +20,9 @@
 #ifdef __ANDROID__
 #define TUCK_CRIT_HEAD
 #define TUCK_CRIT_NONE void
+#define TUCK_ATTACH_ENV(e) (e)          /* Android's jni.h: JNIEnv** */
 #else
+#define TUCK_ATTACH_ENV(e) ((void**)(e)) /* OpenJDK's: void** */
 #define TUCK_CRIT_HEAD JNIEnv* env TUCK_UNUSED, jclass cls TUCK_UNUSED,
 #define TUCK_CRIT_NONE JNIEnv* env TUCK_UNUSED, jclass cls TUCK_UNUSED
 #endif
@@ -107,7 +109,7 @@ static jmethodID tuckHostM_{{name}};
 static TUCK_UNUSED JNIEnv* tuckJniEnv(void) {
   JNIEnv* env;
   if ((*tuckVm)->GetEnv(tuckVm, (void**)&env, JNI_VERSION_1_6) == JNI_OK) return env;
-  if ((*tuckVm)->AttachCurrentThreadAsDaemon(tuckVm, (void**)&env, NULL) != JNI_OK) abort();
+  if ((*tuckVm)->AttachCurrentThreadAsDaemon(tuckVm, TUCK_ATTACH_ENV(&env), NULL) != JNI_OK) abort();
   return env;
 }
 

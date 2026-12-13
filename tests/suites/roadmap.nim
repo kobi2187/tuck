@@ -546,7 +546,7 @@ fn helper({n: int}) -> int:
   t.cmdItem(n7, @["./tuck", "droid", "doctor", "--for:lib"], vCheck,
     proc (rc: int, text: string): bool =
       rc in [0, 1] and "C compiler" in text)
-  t.featureMissing n7
+  t.featureDone n7
 
 proc run*(t: var T) =
   ## Registers every ROADMAP claim as an assertion of the built behaviour,

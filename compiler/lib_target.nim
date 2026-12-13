@@ -129,7 +129,7 @@ proc tuckLibCFree(p: pointer) {.importc: "free", header: "<stdlib.h>".}
 proc tuckLibAbort() {.importc: "abort", header: "<stdlib.h>", noreturn.}
 
 proc tuckLibPanic(fn, msg: string) {.noreturn.} =
-  stderr.writeLine("tuck: unhandled error in " & fn & ": " & msg)
+  tuckSay("tuck: unhandled error in " & fn & ": " & msg)
   tuckLibAbort()
 
 proc tuckLibStrIn(s: TuckStr): string =

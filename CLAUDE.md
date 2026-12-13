@@ -82,6 +82,8 @@ reason the modes exist.
 ./tuck gen f.tuck --with:c-header   # that interface through templates/NAME (Mustache)
 ./tuck h2tuck x.h --lib:L -o:x.tuck  # a C header as Tuck externs (clang), docs/android/
 ./tuck b f.tuck --lib      # a shared library, lib<module>.so, whose C fns are public:
+./tuck b f.tuck --lib --target:android-arm64   # ...for Android, by the NDK (docs/android/)
+./tuck droid doctor --for:android   # what an Android build lacks, and the fix
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules instead of std/
 ./tuck b f.tuck --board:lm3s6965evb        # bare metal: a Cortex-M ELF for boards/NAME/
 ./tuck b f.tuck --board:lm3s6965evb --odin # ...on Odin's freestanding target (or --dlang: LDC)
