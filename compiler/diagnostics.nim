@@ -291,6 +291,7 @@ type
     dcCrDecoded = "TK-CR01"             ## a decoded crash fault, reported post-mortem
     dcLbNotExportable = "TK-LB01"       ## a callable listed in `public:` cannot cross the C boundary
     dcLbSkipped = "TK-LB02"             ## an implicitly public name left out of the C interface
+    dcLbHost = "TK-LB03"                ## a host function (TuckHost) the C interface cannot carry
 
 const UncodedNote* = """
 UNCODED DIAGNOSTICS. `dcNone` exists because codes are being adopted site by
@@ -1319,6 +1320,15 @@ proc ruleExplanation(d: DiagCode): string =
     "iface` exports what it can and leaves out what cannot be a C function, " &
     "listing each under `skipped` with the reason. Fix, if the interface is " &
     "meant: write a `public:` block naming exactly what the library offers."
+  of dcLbHost:
+    "A body-less `extern:` function with no C binding is one the app " &
+    "supplies (TuckHost, docs/android/DESIGN.md §7): a library calls it " &
+    "through a table the app installs. It must be declared in the root " &
+    "module (for now), be marked `[io]` (it runs the app's code, so a pure " &
+    "export must not reach it: Android forbids calling Java from the " &
+    "cheapest native call), and take and return only what the boundary " &
+    "carries (integers, floats, `bool`, `str`, `Seq[u8]`; not `!T` yet). " &
+    "Fix: the signature, or move the extern into the root module."
   of dcKnFloat:
     "A kernel does not save the FPU's state when it enters kernel code, so " &
     "a module that touches it corrupts the user program it interrupted. A " &

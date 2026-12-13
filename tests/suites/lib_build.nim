@@ -34,6 +34,54 @@ int main(void) {
 }
 """
 
+const HostC = """
+#include <stdlib.h>
+#include <string.h>
+#include "out/t.h"
+static TuckStr userName(int64_t id) {
+  const char* n = id == 7 ? "ada" : "?";
+  char* p = malloc(strlen(n));
+  memcpy(p, n, strlen(n));
+  return (TuckStr){p, (int64_t)strlen(n)};
+}
+static int64_t addHost(int64_t a, int64_t b) { return a * 10 + b; }
+int main(void) {
+  tuck_t_init();
+  tuck_t_Host h = {.addHost = addHost, .userName = userName};
+  tuck_t_install(&h);
+  TuckStr r = tuck_t_greetUser(7);
+  if (r.len != 6 || memcmp(r.data, "hi ada", 6) != 0) return 1;
+  tuck_t_free((void*)r.data);
+  if (tuck_t_sum3(1, 2, 3) != 15) return 2;
+  return 0;
+}
+"""
+
+proc buildAndCall(t: var T, name, callerC: string) =
+  ## Build the current snippet as libt.so, generate its header, compile
+  ## `callerC` against both with every warning an error, and run it: it
+  ## exits with the number of its first failed check.
+  let dir = t.curDir
+  writeFile(dir / "main.c", callerC)
+  let script = "set -e; cd " & quoteShell(dir) & "; " &
+    quoteShell(t.root / "tuck") & " b t.tuck --lib -o:out --root:" &
+    quoteShell(t.root) & " >build.log 2>&1 || { cat build.log; exit 90; }; " &
+    "test -f out/libt.so || exit 91; " &
+    quoteShell(t.root / "tuck") & " gen t.tuck --with:c-header -o:out --root:" &
+    quoteShell(t.root) & " >gen.log 2>&1 || { cat gen.log; exit 93; }; " &
+    "cc -std=c11 -Wall -Wextra -Werror -o caller main.c -Lout -lt " &
+    "-Wl,-rpath,\"$PWD/out\" || exit 92; " &
+    "./caller"
+  let idx = t.needCmd(@["sh", "-c", script], vRun)
+  if t.phase != pCollect:
+    if t.skippedCmd(idx): t.skip name
+    elif findExe("cc") == "": t.skip name & " (no C compiler)"
+    else:
+      let (rc, text) = t.resultOf(idx)
+      if rc == 0: t.ok name
+      else: t.no name, "exit " & $rc & " (90 build, 91 no .so, 92 compile/link, 93 gen, " &
+                       "else the caller's failed check)\n" & text
+
 proc run*(t: var T) =
   t.src """
 public:
@@ -74,25 +122,25 @@ fn isEven({n: int}) -> bool:
 fn touch():
   return
 """
-  let name = "--lib: a C program calls every boundary kind through lib<module>.so"
-  let dir = t.curDir
-  writeFile(dir / "main.c", CallerC)
-  let script = "set -e; cd " & quoteShell(dir) & "; " &
-    quoteShell(t.root / "tuck") & " b t.tuck --lib -o:out --root:" &
-    quoteShell(t.root) & " >build.log 2>&1 || { cat build.log; exit 90; }; " &
-    "test -f out/libt.so || exit 91; " &
-    quoteShell(t.root / "tuck") & " gen t.tuck --with:c-header -o:out --root:" &
-    quoteShell(t.root) & " >gen.log 2>&1 || { cat gen.log; exit 93; }; " &
-    "cc -std=c11 -Wall -Wextra -Werror -o caller main.c -Lout -lt " &
-    "-Wl,-rpath,\"$PWD/out\" || exit 92; " &
-    "./caller"
-  let idx = t.needCmd(@["sh", "-c", script], vRun)
-  if t.phase != pCollect:
-    if t.skippedCmd(idx): t.skip name
-    elif findExe("cc") == "": t.skip name & " (no C compiler)"
-    else:
-      let (rc, text) = t.resultOf(idx)
-      if rc == 0: t.ok name
-      else: t.no name, "exit " & $rc & " (90 build, 91 no .so, 92 compile/link, 93 gen, " &
-                       "else the caller's failed check)\n" & text
+  t.buildAndCall "--lib: a C program calls every boundary kind through lib<module>.so", CallerC
+
+  # TuckHost from C: the app fills the library's table of the fns it
+  # supplies; a returned str is the app's malloc'd block, which the library
+  # frees (run under valgrind by hand: nothing in use at exit).
+  t.src """
+public:
+  greetUser
+  sum3
+
+extern:
+  fn userName({id: int}) -> str [io]
+  fn addHost({a: int, b: int}) -> int [io]
+
+fn greetUser({id: int}) -> str [io]:
+  return "hi " + ({id: id} userName)
+
+fn sum3({a: int, b: int, c: int}) -> int [io]:
+  return ({a: a, b: b} addHost) + c
+"""
+  t.buildAndCall "--lib: Tuck calls the C app's TuckHost functions", HostC
   t.finish()

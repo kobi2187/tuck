@@ -211,6 +211,37 @@ fn scale({v: f64}) -> f64:
     proc (rc: int, text, dir: string): string =
       if rc != 0 and "float64" in text and "scale" in text: "" else: "want an error naming float64"
 
+  # TK-LB03: a host fn the library cannot bind is an error, naming why.
+  for (label, src, why) in [
+      ("not [io]",
+       "extern:\n  fn ask({q: int}) -> int\n\nfn go({n: int}) -> int:\n  return {q: n} ask\n",
+       "not marked [io]"),
+      ("a type the boundary does not carry",
+       "type Pt = {x: int}\n\nextern:\n  fn ask({q: Pt}) -> int [io]\n\n" &
+       "fn go({n: int}) -> int [io]:\n  return {q: {x: n}} ask\n",
+       "parameter `q`"),
+      ("a !T result",
+       "extern:\n  fn ask({q: int}) -> !int [io]\n\nfn go({n: int}) -> !int [io]:\n  return {q: n} ask\n",
+       "returns !T")]:
+    t.src "public:\n  go\n\n" & src
+    let want = why
+    t.iface "iface: a host fn that is " & label & " is TK-LB03", false,
+      proc (rc: int, text: string): string =
+        if rc != 0 and "TK-LB03" in text and want in text: "" else: "want TK-LB03: " & want
+  t.src """
+import side
+
+public:
+  go
+
+fn go({n: int}) -> int [io]:
+  return {q: n} ask
+"""
+  t.addFile "side.tuck", "extern:\n  fn ask({q: int}) -> int [io]\n"
+  t.iface "iface: a host fn outside the root module is TK-LB03", false,
+    proc (rc: int, text: string): string =
+      if rc != 0 and "TK-LB03" in text and "root module" in text: "" else: "want TK-LB03 root"
+
   t.src """
 public:
   ident

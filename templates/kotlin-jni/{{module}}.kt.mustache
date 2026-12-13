@@ -24,6 +24,26 @@ class TuckException(val code: Int) : RuntimeException(Tuck.errorName(code)) {
     val name: String get() = Tuck.errorName(code)
 }
 
+{{#hasHost}}
+/** What the app supplies: the Tuck library calls these (its body-less
+ *  `extern:` fns). Hand one to [Tuck.install] before calling an export that
+ *  uses one. A call may come on any thread, including one Tuck started. */
+interface TuckHost {
+{{#hostImports}}
+    fun {{safeName}}({{#params}}{{safeName}}: {{type.kt}}{{^last}}, {{/last}}{{/params}}): {{result.kt}}
+{{/hostImports}}
+}
+
+/** A [TuckHost] as the JNI glue calls it: byte arrays for strings, the
+ *  signed type of the same width for an unsigned one. */
+class TuckHostBridge internal constructor(private val host: TuckHost) {
+{{#hostImports}}
+    fun {{safeName}}({{#params}}{{safeName}}: {{type.jvm}}{{^last}}, {{/last}}{{/params}}): {{result.jvm}} =
+        host.{{safeName}}({{#params}}{{safeName}}{{type.fromJvm}}{{^last}}, {{/last}}{{/params}}){{result.toJvm}}
+{{/hostImports}}
+}
+
+{{/hasHost}}
 object Tuck {
     init {
         System.loadLibrary("{{module}}_jni")  // links lib{{module}}.so
@@ -36,6 +56,13 @@ object Tuck {
 {{/errors}}
         else -> "error $code"
     }
+{{#hasHost}}
+
+    /** Gives the library the app's [TuckHost]; once, before an export that
+     *  calls one of its functions. */
+    fun install(host: TuckHost) = n_install(TuckHostBridge(host))
+    @JvmStatic private external fun n_install(bridge: TuckHostBridge)
+{{/hasHost}}
 {{#exports}}
 
     /** `{{name}}`{{#effects}} [{{.}}]{{/effects}}{{#fails}}; throws [TuckException]{{/fails}} */

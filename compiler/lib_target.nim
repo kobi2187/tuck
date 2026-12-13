@@ -25,6 +25,15 @@
 # A Tuck panic or an exception nobody handled inside an export prints its
 # message and aborts: it cannot cross a C frame.
 #
+# A host import (TuckHost: an `extern:` fn with no C binding, the report's
+# provider "host") is a slot in `tuck_<m>_Host`, a table of C function
+# pointers the app fills and hands to `tuck_<m>_install`. The Tuck call
+# site already names the extern bare, so each becomes a Nim proc of that
+# name calling through its slot. Arguments are LENT for the call (a `str` is
+# a view of Tuck's own bytes); a returned `str` / `Seq[u8]` block is malloc'd
+# by the host and freed here once copied. A slot still empty when it is
+# called is a panic naming the fn.
+#
 # Nim backend only; Odin and D are DESIGN.md step 9.
 import std/[json, strutils]
 
@@ -138,6 +147,13 @@ proc tuckLibStrOut(s: var string): TuckStr =
   result = TuckStr(data: p, len: int64(s.len))
   tuckDrop(s)
 
+proc tuckLibStrView(s: string): TuckStr =
+  TuckStr(data: cast[ptr UncheckedArray[char]](cstring(s)), len: int64(s.len))
+
+proc tuckLibBytesView(s: seq[uint8]): TuckBytes =
+  TuckBytes(data: (if s.len > 0: cast[ptr UncheckedArray[uint8]](unsafeAddr s[0]) else: nil),
+            len: int64(s.len))
+
 proc tuckLibBytesOut(s: var seq[uint8]): TuckBytes =
   let p = cast[ptr UncheckedArray[uint8]](tuckLibMalloc(csize_t(max(s.len, 1))))
   if s.len > 0: copyMem(p, addr s[0], s.len)
@@ -145,6 +161,59 @@ proc tuckLibBytesOut(s: var seq[uint8]): TuckBytes =
   tuckDrop(s)
 
 """
+
+proc hostArg(name: string, t: JsonNode): string =
+  ## A Tuck argument as the host's C function receives it: lent.
+  case t["kind"].getStr
+  of "str": "tuckLibStrView(" & name & ")"
+  of "bytes": "tuckLibBytesView(" & name & ")"
+  of "bool": name
+  else: cSideType(t) & "(" & name & ")"
+
+proc hostResult(call: string, res: JsonNode): string =
+  ## The body after the slot check: the call, and its result as Tuck's.
+  case res["kind"].getStr
+  of "void", "bool": "  " & call & "\n"
+  of "str", "bytes":
+    let conv = if res["kind"].getStr == "str": "tuckLibStrIn" else: "tuckLibBytesIn"
+    "  let tuckR = " & call & "\n  result = " & conv &
+      "(tuckR)\n  tuckLibCFree(tuckR.data)\n"
+  else: "  " & nimType(res["spelled"].getStr) & "(" & call & ")\n"
+
+proc hostProc(i: JsonNode, install: string): string =
+  ## One host import: the Nim proc the Tuck call site names, over its slot.
+  let n = i["name"].getStr
+  let res = i["result"]
+  var params, args: seq[string]
+  for p in i["params"]:
+    let pn = p["name"].getStr
+    params.add pn & ": " & nimType(p["type"]["spelled"].getStr)
+    args.add hostArg(pn, p["type"])
+  let ret = if res["kind"].getStr == "void": "" else: ": " & nimType(res["spelled"].getStr)
+  "proc " & n & "(" & params.join(", ") & ")" & ret & " =\n" &
+    "  if tuckLibHost." & n & " == nil:\n" &
+    "    tuckLibPanic(\"" & n & "\", \"called before the app installed it (" &
+    install & ")\")\n" &
+    hostResult("tuckLibHost." & n & "(" & args.join(", ") & ")", res) & "\n"
+
+proc hostSection(report: JsonNode): string =
+  ## `tuck_<m>_Host`, `tuck_<m>_install` and the host procs; "" with no host
+  ## import. The table's fields are in report order, as the header's are.
+  let install = report["lifecycle"]{"install"}.getStr
+  if install == "": return ""
+  result = "type tuckLibHostTable {.bycopy.} = object\n"
+  for i in report["imports"]:
+    if i["provider"].getStr != "host": continue
+    var ps: seq[string]
+    for p in i["params"]: ps.add p["name"].getStr & ": " & cSideType(p["type"])
+    let ret = if i["result"]["kind"].getStr == "void": "" else: ": " & cSideType(i["result"])
+    result.add "  " & i["name"].getStr & ": proc (" & ps.join(", ") & ")" & ret &
+      " {.cdecl, gcsafe.}\n"
+  result.add "var tuckLibHost: tuckLibHostTable\n" &
+    "proc " & install & "*(h: ptr tuckLibHostTable) {.exportc: \"" & install &
+    "\", dynlib, cdecl.} =\n  tuckLibHost = h[]\n\n"
+  for i in report["imports"]:
+    if i["provider"].getStr == "host": result.add hostProc(i, install)
 
 proc libNimMainPrefix*(module: string): string =
   ## Nim's `--nimMainPrefix`: NimMain becomes `tuck_<m>_NimMain`, so two Tuck
@@ -173,6 +242,7 @@ proc libEntry*(report: JsonNode, mangledOf: proc (name: string): string,
              "\", dynlib, cdecl.} =\n  tuckLibCFree(p)\n\n"
   for e in report["exports"]:
     result.add exportWrapper(e, mangledOf(e["name"].getStr))
+  result.add hostSection(report)
 
 proc libFileName*(module: string): string =
   ## The library's file name: what `-l<module>` and `System.loadLibrary`

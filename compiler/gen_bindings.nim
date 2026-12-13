@@ -113,6 +113,14 @@ proc prepare*(report, typeMap: JsonNode, folder: string, flags: seq[string] = @[
     if not skip: prepareEntry(i, typeMap, folder, names)
   result["hasExports"] = %(result["exports"].len > 0)
   result["hasImports"] = %(result["imports"].len > 0)
+  # TuckHost: the imports the app supplies, in report order (the order of
+  # the library's table, tuck_<m>_Host).
+  var host = newJArray()
+  for i in result["imports"]:
+    if i["provider"].getStr == "host": host.add i
+  result["hostImports"] = host
+  result["hasHost"] = %(host.len > 0)
+  result["hasNatives"] = %(host.len > 0 or result["exports"].len > 0)
   result["errors"] = moduleErrors(result["exports"])
   var anySlow = false
   for e in result["exports"]:

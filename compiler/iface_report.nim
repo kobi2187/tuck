@@ -133,6 +133,25 @@ proc importOf(e: MockEntry): JsonNode =
   if d.externHeader != "": result["header"] = %d.externHeader
   if d.externLib != "": result["lib"] = %d.externLib
 
+proc fail(code: DiagCode, msg: string, sp: Span)
+
+proc hostProblem(i: JsonNode, d: Decl, root: string): string =
+  ## Why a host import cannot be bound (TK-LB03), or "".
+  if i["module"].getStr != root:
+    return "it is declared in module `" & i["module"].getStr & "`; a host " &
+      "function goes in the root module, `" & root & "`, for now"
+  if "io" notin effectNames(d):
+    return "it is not marked [io]: it runs the app's code"
+  if isFallible(d.fnReturnType): return "it returns !T, which a host function cannot yet"
+  for p in i["params"]:
+    if p["type"]["kind"].getStr == "unsupported":
+      return "parameter `" & p["name"].getStr & "` is a `" &
+        p["type"]["spelled"].getStr & "`, which the boundary does not carry"
+  if i["result"]["kind"].getStr == "unsupported":
+    return "its result is a `" & i["result"]["spelled"].getStr &
+      "`, which the boundary does not carry"
+  ""
+
 proc fail(code: DiagCode, msg: string, sp: Span) =
   var err = newException(SemanticError, withCode(code, msg))
   err.line = sp.line
@@ -207,11 +226,22 @@ proc ifaceReport*(prog: seq[LoadedModule], entryPath: string): JsonNode =
       " (`tuck iface` lists why). Fix: a `public:` block naming the interface",
       s.firstSkip.line, s.firstSkip.col)
   var imports = newJArray()
+  var host = false
   for e in mockSurface(prog, entryPath, ""):
-    if e.own: imports.add importOf(e)
+    if not e.own: continue
+    let i = importOf(e)
+    if i["provider"].getStr == "host":
+      let why = hostProblem(i, e.decl, entry.name)
+      if why != "":
+        fail(dcLbHost, "`" & i["name"].getStr & "` is supplied by the app " &
+          "(an extern with no C binding), but " & why, e.decl.span)
+      host = true
+    imports.add i
+  var lifecycle = %*{"init": "tuck_" & entry.name & "_init"}
+  if host: lifecycle["install"] = %("tuck_" & entry.name & "_install")
   %*{"schema": IfaceSchema, "module": entry.name, "exports": s.exports,
      "imports": imports, "types": newJArray(), "skipped": s.skipped,
-     "lifecycle": {"init": "tuck_" & entry.name & "_init"}}
+     "lifecycle": lifecycle}
 
 proc typeText(t: JsonNode): string =
   case t["kind"].getStr

@@ -528,6 +528,18 @@ fn helper({n: int}) -> int:
         "RegisterNatives" in readFile(outDir / "t_jni.c"))
   t.featureDone n5
 
+  # Step 6: TuckHost — an extern the app supplies, through a table it installs.
+  t.addFile "h.tuck", "public:\n  go\n\nextern:\n  fn ask({q: int}) -> int [io]\n\n" &
+    "fn go({n: int}) -> int [io]:\n  return {q: n} ask\n"
+  let n6 = "Android step 6: TuckHost — the app supplies extern fns through an installed table"
+  t.cmdItem(n6, @["./tuck", "gen", t.curDir / "h.tuck", "--with:c-header,kotlin-jni",
+                  "-o:" & outDir, "--root:" & t.root], vEmit,
+    proc (rc: int, text: string): bool =
+      rc == 0 and fileExists(outDir / "h.kt") and
+        "interface TuckHost" in readFile(outDir / "h.kt") and
+        "void tuck_h_install(const tuck_h_Host* host);" in readFile(outDir / "h.h"))
+  t.featureDone n6
+
   # Step 7: doctor reports each tool a --lib build needs, never failing on
   # what is merely absent (exit 0 or 1, not a usage error).
   let n7 = "Android step 7: tuck droid doctor checks the toolchain"

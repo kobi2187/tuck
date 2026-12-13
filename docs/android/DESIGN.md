@@ -5,7 +5,8 @@ TK-LB01/LB02; suite `lib_iface`), step 2 (`tuck b --lib`, Nim backend; suite
 `lib_build`), step 3 (`tuck gen`, `templates/c-header`, the Mustache renderer;
 suites `lib_iface`, `mustache_spec`), step 4 (`tuck h2tuck`,
 `templates/tuck-extern`; suite `h2tuck`), step 5 (`templates/kotlin-jni`;
-suites `lib_jvm`, `lib_iface`). Each later step's exit test is a
+suites `lib_jvm`, `lib_iface`), step 6 (TuckHost, TK-LB03; suites
+`lib_build`, `lib_jvm`, `lib_iface`). Each later step's exit test is a
 `featureMissing` marker in `tests/suites/roadmap.nim` until it lands.
 
 `tuck droid` builds an Android app whose logic is a Tuck library. The model is
@@ -331,6 +332,24 @@ TuckException`) and `app_jni.c`.
 generated `interface TuckHost`. The app passes its implementation once
 (`Tuck.install(host)`); the glue caches the `jmethodID`s then. Calling a host
 fn before `install` is a Tuck panic naming the fn.
+
+*As built (step 6):* a host import is a slot in the library's table,
+`tuck_app_Host` (one C function pointer per fn, in report order), which the
+app fills and hands to `tuck_app_install`; the library copies it. Each
+host fn is a Nim proc of the extern's own name calling through its slot, so
+the Tuck call site is unchanged. Arguments are lent for the call; a
+returned `str` / `Seq[u8]` is the app's `malloc`'d block, which the library
+frees. Calling an empty slot is a panic naming the fn and `tuck_app_install`.
+On the JVM, `Tuck.install(host)` wraps the app's `TuckHost` in a generated
+`TuckHostBridge` (JVM-level types, as for the exports) and the glue fills
+the table with trampolines: a thread the JVM has not seen is attached on its
+first call (`AttachCurrentThreadAsDaemon`; not yet exercised by a test,
+since nothing in a `--lib` build starts a thread of its own there), and an
+exception thrown by the app's function is printed and aborts, since a host
+fn cannot fail. TK-LB03 refuses a host fn that is not `[io]` (a pure export
+reaching it could be `@CriticalNative`, which may not call Java), is outside
+the root module (for now), returns `!T`, or takes a type the boundary does
+not carry.
 
 **Tuck calls Android's C APIs** directly through `extern [c]`: windows,
 input, looper, AAudio, sensors, camera, media, assets, Vulkan/GLES, log.

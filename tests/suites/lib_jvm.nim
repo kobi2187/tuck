@@ -10,7 +10,8 @@
 ## checks every boundary kind, a UTF-8 string both ways, a `!T` that throws
 ## TuckException with the error's Tuck name, unsigned conversions at their
 ## top values, a `[may_block]` export called as a `suspend fun`, and calls
-## from eight JVM threads at once. Then the
+## from eight JVM threads at once; then Tuck calls the program's own TuckHost
+## (strings, an unsigned value, a bool, bytes back and forth). Then the
 ## Android variant of the same bindings is compiled against stand-ins for
 ## the two annotations, so a template change that breaks it fails here.
 ##
@@ -29,6 +30,14 @@ public:
   isEven
   touch
   slowSquare
+  greetUser
+  mix
+  echoBytes
+
+extern:
+  fn userName({id: int}) -> str [io]
+  fn hostMix({x: u32, flag: bool}) -> u32 [io]
+  fn hostBytes({b: Seq[u8]}) -> Seq[u8] [io]
 
 type ParseError:
   | Empty
@@ -61,13 +70,29 @@ fn touch():
 
 fn slowSquare({val: u16}) -> u32 [may_block]:
   return val ^u32 * val ^u32
+
+fn greetUser({id: int}) -> str [io]:
+  return "hi " + ({id: id} userName)
+
+fn mix({x: u32}) -> u32 [io]:
+  return ({x: x, flag: true} hostMix) + 1
+
+fn echoBytes({b: Seq[u8]}) -> Seq[u8] [io]:
+  return {b: b} hostBytes
 """
 
 const MainKt = """
 import tuck.t.Tuck
 import tuck.t.TuckException
+import tuck.t.TuckHost
 import kotlin.system.exitProcess
 import kotlinx.coroutines.runBlocking
+
+class App : TuckHost {
+    override fun userName(id: Long): String = if (id == 7L) "שרה" else "?"
+    override fun hostMix(x: UInt, flag: Boolean): UInt = if (flag) x - 1u else 0u
+    override fun hostBytes(b: ByteArray): ByteArray = b.reversedArray()
+}
 
 fun check(n: Int, ok: Boolean) { if (!ok) { println("check $n failed"); exitProcess(n) } }
 
@@ -95,6 +120,11 @@ fun main() {
     ts.forEach { it.start() }
     ts.forEach { it.join() }
     check(11, !bad)
+    // Tuck calls Kotlin: the app's TuckHost, through the library's table.
+    Tuck.install(App())
+    check(12, Tuck.greetUser(7) == "hi שרה")
+    check(13, Tuck.mix(4294967295u) == 4294967295u)
+    check(14, Tuck.echoBytes(byteArrayOf(1, 2, 3)).contentEquals(byteArrayOf(3, 2, 1)))
     println("ok")
 }
 """

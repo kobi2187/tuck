@@ -24,6 +24,20 @@ void tuck_{{module}}_free(void* p);
 
 {{> signature}};
 {{/exports}}
+{{#hasHost}}
+
+/* What the app supplies (TuckHost): the library calls these. Fill every
+ * field, then call {{lifecycle.install}} once, before an export that calls
+ * one runs; the table is copied. Arguments are lent for the call; a returned
+ * TuckStr or TuckBytes block is malloc'd by the app and freed by the library. */
+typedef struct {
+{{#hostImports}}
+  {{result.c}} (*{{name}})({{#params}}{{type.c}} {{name}}{{^last}}, {{/last}}{{/params}}{{^hasParams}}void{{/hasParams}});
+{{/hostImports}}
+} tuck_{{module}}_Host;
+
+void {{lifecycle.install}}(const tuck_{{module}}_Host* host);
+{{/hasHost}}
 
 #ifdef __cplusplus
 }

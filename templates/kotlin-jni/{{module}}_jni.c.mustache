@@ -10,6 +10,8 @@
 #include <jni.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include "{{module}}.h"
 
 /* @CriticalNative functions get no JNIEnv or class on Android; a desktop
@@ -23,33 +25,34 @@
 #define TUCK_CRIT_NONE JNIEnv* env TUCK_UNUSED, jclass cls TUCK_UNUSED
 #endif
 
+static JavaVM* tuckVm;            /* for a thread the JVM has not seen */
 static jclass tuckException;      /* tuck.{{module}}.TuckException */
 static jmethodID tuckExceptionNew; /* its (int code) constructor */
 
-static TuckBytes tuckJniBytes(JNIEnv* env, jbyteArray a, jbyte** hold) {
+static TUCK_UNUSED TuckBytes tuckJniBytes(JNIEnv* env, jbyteArray a, jbyte** hold) {
   *hold = (*env)->GetByteArrayElements(env, a, NULL);
   return (TuckBytes){(const uint8_t*)*hold, (*env)->GetArrayLength(env, a)};
 }
 
-static TuckStr tuckJniStr(JNIEnv* env, jbyteArray a, jbyte** hold) {
+static TUCK_UNUSED TuckStr tuckJniStr(JNIEnv* env, jbyteArray a, jbyte** hold) {
   *hold = (*env)->GetByteArrayElements(env, a, NULL);
   return (TuckStr){(const char*)*hold, (*env)->GetArrayLength(env, a)};
 }
 
-static void tuckJniDone(JNIEnv* env, jbyteArray a, jbyte* hold) {
+static TUCK_UNUSED void tuckJniDone(JNIEnv* env, jbyteArray a, jbyte* hold) {
   (*env)->ReleaseByteArrayElements(env, a, hold, JNI_ABORT);
 }
 
 /* A returned str or bytes, copied into a new array; the library's copy is
  * freed here. */
-static jbyteArray tuckJniOut(JNIEnv* env, const void* data, int64_t len) {
+static TUCK_UNUSED jbyteArray tuckJniOut(JNIEnv* env, const void* data, int64_t len) {
   jbyteArray r = (*env)->NewByteArray(env, (jsize)len);
   if (r != NULL) (*env)->SetByteArrayRegion(env, r, 0, (jsize)len, (const jbyte*)data);
   tuck_{{module}}_free((void*)data);
   return r;
 }
 
-static void tuckJniThrow(JNIEnv* env, int32_t code) {
+static TUCK_UNUSED void tuckJniThrow(JNIEnv* env, int32_t code) {
   jobject e = (*env)->NewObject(env, tuckException, tuckExceptionNew, (jint)code);
   if (e != NULL) (*env)->Throw(env, (jthrowable)e);
 }
@@ -90,30 +93,119 @@ static {{result.jni}} tuckJni_{{name}}({{#critical}}{{#hasParams}}TUCK_CRIT_HEAD
 {{/fails}}
 }
 {{/exports}}
-{{#hasExports}}
+{{#hasHost}}
+
+/* TuckHost: the library's host table, filled with trampolines that call
+ * the app's TuckHostBridge. A Tuck thread the JVM does not know yet is
+ * attached on its first call. A host function that throws cannot return
+ * into Tuck: the exception is printed and the process aborts. */
+static jobject tuckBridge;
+{{#hostImports}}
+static jmethodID tuckHostM_{{name}};
+{{/hostImports}}
+
+static TUCK_UNUSED JNIEnv* tuckJniEnv(void) {
+  JNIEnv* env;
+  if ((*tuckVm)->GetEnv(tuckVm, (void**)&env, JNI_VERSION_1_6) == JNI_OK) return env;
+  if ((*tuckVm)->AttachCurrentThreadAsDaemon(tuckVm, (void**)&env, NULL) != JNI_OK) abort();
+  return env;
+}
+
+static TUCK_UNUSED void tuckJniHostDone(JNIEnv* env, const char* fn) {
+  if (!(*env)->ExceptionCheck(env)) return;
+  (*env)->ExceptionDescribe(env);
+  fprintf(stderr, "tuck: the app's TuckHost.%s threw; a host function cannot fail\n", fn);
+  abort();
+}
+
+/* A lent str or bytes argument, as a new Java array. */
+static TUCK_UNUSED jbyteArray tuckJniArray(JNIEnv* env, const void* data, int64_t len) {
+  jbyteArray a = (*env)->NewByteArray(env, (jsize)len);
+  if (a != NULL && len > 0) (*env)->SetByteArrayRegion(env, a, 0, (jsize)len, (const jbyte*)data);
+  return a;
+}
+
+/* A returned Java array as a malloc'd block, which the library frees. */
+static TUCK_UNUSED void* tuckJniCopy(JNIEnv* env, jbyteArray a, int64_t* len) {
+  *len = a == NULL ? 0 : (*env)->GetArrayLength(env, a);
+  void* p = malloc(*len > 0 ? (size_t)*len : 1);
+  if (p == NULL) abort();
+  if (*len > 0) (*env)->GetByteArrayRegion(env, a, 0, (jsize)*len, (jbyte*)p);
+  return p;
+}
+{{#hostImports}}
+
+static {{result.c}} tuckHost_{{name}}({{#params}}{{type.c}} {{name}}{{^last}}, {{/last}}{{/params}}{{^hasParams}}void{{/hasParams}}) {
+  JNIEnv* env = tuckJniEnv();
+{{#params}}
+{{#type.array}}
+  jbyteArray j_{{name}} = tuckJniArray(env, {{name}}.data, {{name}}.len);
+{{/type.array}}
+{{/params}}
+  {{^result.isVoid}}{{result.jni}} r = ({{result.jni}}){{/result.isVoid}}(*env)->Call{{result.call}}Method(env, tuckBridge, tuckHostM_{{name}}{{#params}}, {{#type.array}}j_{{name}}{{/type.array}}{{^type.array}}({{type.jni}}){{name}}{{/type.array}}{{/params}});
+  tuckJniHostDone(env, "{{name}}");
+{{#params}}
+{{#type.array}}
+  (*env)->DeleteLocalRef(env, j_{{name}});
+{{/type.array}}
+{{/params}}
+{{#result.array}}
+  {{result.c}} out;
+  out.data = tuckJniCopy(env, r, &out.len);
+  (*env)->DeleteLocalRef(env, r);
+  return out;
+{{/result.array}}
+{{^result.array}}
+{{^result.isVoid}}
+  return ({{result.c}})r;
+{{/result.isVoid}}
+{{/result.array}}
+}
+{{/hostImports}}
+
+static void tuckJni_install(JNIEnv* env, jclass cls TUCK_UNUSED, jobject bridge) {
+  if (tuckBridge != NULL) (*env)->DeleteGlobalRef(env, tuckBridge);
+  tuckBridge = (*env)->NewGlobalRef(env, bridge);
+  jclass c = (*env)->GetObjectClass(env, bridge);
+{{#hostImports}}
+  tuckHostM_{{name}} = (*env)->GetMethodID(env, c, "{{name}}", "({{#params}}{{type.sig}}{{/params}}){{result.sig}}");
+{{/hostImports}}
+  tuck_{{module}}_Host host = {
+{{#hostImports}}
+    .{{name}} = tuckHost_{{name}},
+{{/hostImports}}
+  };
+  tuck_{{module}}_install(&host);
+}
+{{/hasHost}}
+{{#hasNatives}}
 
 static const JNINativeMethod tuckMethods[] = {
 {{#exports}}
   {"n_{{name}}", "({{#params}}{{type.sig}}{{/params}}){{result.sig}}", (void*)tuckJni_{{name}}},
 {{/exports}}
+{{#hasHost}}
+  {"n_install", "(Ltuck/{{module}}/TuckHostBridge;)V", (void*)tuckJni_install},
+{{/hasHost}}
 };
-{{/hasExports}}
+{{/hasNatives}}
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
   (void)reserved;
   JNIEnv* env;
   if ((*vm)->GetEnv(vm, (void**)&env, JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
+  tuckVm = vm;
   jclass e = (*env)->FindClass(env, "tuck/{{module}}/TuckException");
   if (e == NULL) return JNI_ERR;
   tuckException = (jclass)(*env)->NewGlobalRef(env, e);
   tuckExceptionNew = (*env)->GetMethodID(env, e, "<init>", "(I)V");
   if (tuckExceptionNew == NULL) return JNI_ERR;
-{{#hasExports}}
+{{#hasNatives}}
   jclass c = (*env)->FindClass(env, "tuck/{{module}}/Tuck");
   if (c == NULL) return JNI_ERR;
   if ((*env)->RegisterNatives(env, c, tuckMethods,
                               sizeof tuckMethods / sizeof tuckMethods[0]) != 0) return JNI_ERR;
-{{/hasExports}}
+{{/hasNatives}}
   tuck_{{module}}_init();
   return JNI_VERSION_1_6;
 }
