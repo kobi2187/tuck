@@ -1,0 +1,19 @@
+package {{package}}
+
+import android.app.Activity
+import android.os.Bundle
+import android.widget.TextView
+import tuck.{{module}}.Tuck
+
+// The envelope: Android owns the process and main; the logic is Tuck's,
+// called through the generated `Tuck` object (src/main/java/tuck/{{module}}/).
+class MainActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val text = TextView(this)
+        text.textSize = 24f
+        text.setPadding(48, 96, 48, 48)
+        text.text = Tuck.greet("Android") + "\n2 + 3 = " + Tuck.add(2, 3)
+        setContentView(text)
+    }
+}

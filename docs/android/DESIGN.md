@@ -7,7 +7,10 @@ suites `lib_iface`, `mustache_spec`), step 4 (`tuck h2tuck`,
 `templates/tuck-extern`; suite `h2tuck`), step 5 (`templates/kotlin-jni`;
 suites `lib_jvm`, `lib_iface`), step 6 (TuckHost, TK-LB03; suites
 `lib_build`, `lib_jvm`, `lib_iface`), step 7 (`--target:android-*`,
-`tuck droid doctor`; suites `android_build`, `droid_doctor`). Each later
+`tuck droid doctor`; suites `android_build`, `droid_doctor`), step 8 up to
+Gradle (`tuck droid new`, `tuck droid app.tuck --prepare`; suite `droid_app`;
+the APK and `--run` are written but not yet run, see "As built (step 8)").
+Each later
 step's exit test is a
 `featureMissing` marker in `tests/suites/roadmap.nim` until it lands.
 
@@ -470,6 +473,41 @@ install an emulator:
 - `tuck droid` and `tuck b --target:android-*` run the relevant subset of
   doctor's checks before they start, and on a miss print doctor's line for
   it instead of a toolchain's raw error.
+
+*As built (step 8):* `compiler/droid_app.nim`. `tuck droid new DIR
+[--package:ID] [--module:NAME]` renders `platforms/android/envelope/` through
+the same Mustache engine as `tuck gen` (`{{packagePath}}` in a folder name
+becomes the package's folders; `gitignore.mustache` is `.gitignore`) and
+refuses a folder that is not empty. The envelope is a plain `Activity` (no
+AndroidX, so no dependency beyond kotlinx-coroutines for `suspend` exports),
+AGP 8.7 and Kotlin 2.0, `compileSdk` 35, `minSdk` 26, ABIs arm64-v8a and
+x86_64. Its `app/build.gradle.kts` registers `tuckPrepare`, an `Exec` task
+that `preBuild` depends on, running `tuck droid <module>.tuck --prepare`
+with the tuck recorded in `gradle.properties` (`tuck.exe`).
+
+`tuck droid app.tuck` runs at the project root: per ABI `tuck b --lib
+--target:android-<abi>` into `app/build/tuck/<abi>/`, copied to
+`app/src/main/jniLibs/<abi>/`; `tuck gen --with:c-header,kotlin-jni` into
+`app/build/tuck/gen/`, the `.kt` moved to `app/src/main/java/tuck/<module>/`
+and the glue built per ABI by the NDK's clang as `lib<module>_jni.so` beside
+the library. `--prepare` stops there; otherwise Gradle `assembleDebug
+-PtuckPrepared` (so the preBuild task does not build the Tuck side twice),
+writing `local.properties` with the SDK found if there is none, then with
+`--run`: `adb install -r`, `am start -W -n <applicationId>/.MainActivity`,
+`pidof`, and `adb logcat --pid`. Each stage runs doctor's checks for its
+scope first (`android`, `apk`, `run`) and on a miss prints them instead of
+starting. `--abi:` narrows the ABIs. The generated directories are in the
+envelope's `.gitignore`.
+
+`droid_app` proves `new` (every file, no unrendered tag, the starter
+checks, the refusals) and `--prepare` (both libraries in jniLibs, the glue
+linked to the library, and the generated Kotlin compiled together with the
+envelope's Activity by kotlinc, against stubs of the four Android classes it
+uses). **Not yet run:** Gradle against a real SDK (the AGP build, the APK)
+and `--run` on an emulator. Installing the SDK platform, build-tools and
+platform-tools needs `sdkmanager` and accepting Google's SDK licence, which
+was not done in the build container; those are this step's remaining exit
+test.
 
 ---
 

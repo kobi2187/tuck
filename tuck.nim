@@ -88,6 +88,7 @@ import compiler/h2tuck         # `tuck h2tuck`: a C header as Tuck externs, thro
 import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
 import compiler/android_target # `--target:android-arm64 | android-x86_64`
 import compiler/droid_doctor   # `tuck droid doctor`
+import compiler/droid_app      # `tuck droid new | app.tuck`: the Gradle envelope
 import compiler/kernel_rules   # what a kernel module may not contain
 import compiler/system_check   # the system layer: device / system / fulfils
 import compiler/system_protocol, compiler/system_lease, compiler/system_pins, compiler/system_manifest, compiler/system_session, compiler/system_owner, compiler/system_share, compiler/system_super  # ...and its protocol order (TK-SY15)
@@ -249,9 +250,25 @@ partial; `types.json` maps each boundary kind to what the templates print.
   -o:DIR       where the files go
   --flag:NAME  set NAME true for the templates (kotlin-jni: `host` leaves
                out the Android-only annotations, for a desktop JVM)""",
-  "droid": """tuck droid doctor [--for:lib|android|apk|run] [--json]
+  "droid": """tuck droid new DIR [--package:ID] [--module:NAME]
+tuck droid app.tuck [--prepare] [--run] [--abi:arm64|x86_64]
+tuck droid doctor [--for:lib|android|apk|run] [--json]
 
-What an Android build needs, grouped by what it is needed for, each check
+An Android app whose logic is a Tuck module (docs/android/DESIGN.md §9).
+
+`new` makes the project in DIR: Gradle files, an Activity, the manifest and
+a starter NAME.tuck, all yours to edit.
+  --package:ID  the application id (default com.example.NAME)
+  --module:NAME the Tuck module (default DIR's name)
+
+`tuck droid app.tuck`, at the project's root, builds the debug APK: the
+library per ABI and its JNI glue into app/src/main/jniLibs/, the Kotlin
+bindings into app/src/main/java/tuck/, then Gradle assembleDebug.
+  --prepare     stop before Gradle (what the project's preBuild task runs)
+  --run         then install it with adb, start it, and follow its logcat
+  --abi:A       only this ABI (repeatable; default arm64 and x86_64)
+
+`doctor`: what an Android build needs, grouped by what it is needed for, each check
 OK, WARN (optional, or not the pinned version) or MISSING with the command
 or setting that fixes it (docs/android/DESIGN.md §9). Nothing is installed.
 
@@ -417,7 +434,7 @@ commands:
   iface         a library's C interface: its exports, imports and skips
   gen           render that interface through templates (C header, ...)
   h2tuck        a C header as Tuck extern declarations (needs clang)
-  droid doctor  what an Android build needs, what is missing, and the fix
+  droid         an Android app: new DIR, app.tuck [--run], doctor
   dump, d       run the pipeline up to --stage=X and print the tree
   explain CODE  what a diagnostic code means, e.g. `tuck explain TK-TY05`
   help, -h, --help [command]  this message, or one command's own usage
@@ -582,6 +599,61 @@ proc dieSyntax(err: ref SyntaxError) {.noreturn.} =
     stderr.writeLine "  " & explainCode(err.code)
   stderr.writeLine ""
   quit(1)
+
+proc droidNewVerb() =
+  if paramCount() < 3: die("tuck droid new: name the project's folder, tuck droid new DIR")
+  let dir = paramStr(3)
+  var module = moduleFromDir(dir)
+  var pkg = ""
+  for i in 4 .. paramCount():
+    let a = paramStr(i)
+    if a.startsWith("--module:"): module = a["--module:".len .. ^1]
+    elif a.startsWith("--package:"): pkg = a["--package:".len .. ^1]
+    else: die("tuck droid new: unexpected argument: " & a)
+  if not validModule(module):
+    die("tuck droid new: `" & module & "` is not a module name (a-z, 0-9, _): pass --module:NAME")
+  if pkg == "": pkg = "com.example." & module
+  if not validPackage(pkg): die("tuck droid new: `" & pkg & "` is not an application id")
+  let data = envelopeData(dir.absolutePath.lastPathPart, module, pkg, getAppFilename())
+  try:
+    for f in droidNew(getAppDir() / "platforms" / "android" / "envelope", dir, data):
+      echo "wrote ", f
+  except DroidError as e: die("tuck droid new: " & e.msg)
+  echo "next: cd " & dir & " && tuck droid " & module & ".tuck --run"
+  quit(0)
+
+proc droidBuildOf(source: string, opts: seq[string]): DroidBuild =
+  result = DroidBuild(root: droidRoot(source), module: source.splitFile.name,
+                      tuckExe: getAppFilename())
+  result.source = result.root / source.extractFilename
+  for a in opts:
+    if a.startsWith("--abi:"):
+      let abi = androidTargetOf(@["--target:android-" & a["--abi:".len .. ^1]])
+      if abi == aaNone: die("tuck droid: unknown " & a & " (arm64, x86_64)")
+      result.abis.add abi
+    elif a.startsWith("--root:"): result.extra.add a
+    elif a notin ["--prepare", "--run"]: die("tuck droid: unexpected argument: " & a)
+  if result.abis.len == 0: result.abis = @[aaArm64, aaX86_64]
+
+proc droidVerb() =
+  ## `tuck droid new DIR` | `tuck droid app.tuck [--prepare] [--run]`.
+  if paramCount() < 2: die("tuck droid: new DIR, app.tuck, or doctor (tuck help droid)")
+  if paramStr(2) == "new": droidNewVerb()
+  let source = paramStr(2)
+  if not fileExists(source): die("tuck droid: no such file: " & source)
+  var opts: seq[string]
+  for i in 3 .. paramCount(): opts.add paramStr(i)
+  try:
+    let b = droidBuildOf(source, opts)
+    if not validModule(b.module):
+      die("tuck droid: `" & b.module & "` is not a module name (a-z, 0-9, _)")
+    b.prepare()
+    if "--prepare" notin opts:
+      let apk = b.assemble()
+      echo apk
+      if "--run" in opts: b.runApk(apk)
+  except DroidError as e: die("tuck droid: " & e.msg)
+  quit(0)
 
 proc h2tuckVerb(path: string, opts: seq[string]) =
   ## `tuck h2tuck file.h`: the header's report (--json) or its Tuck module.
@@ -1432,6 +1504,8 @@ when isMainModule:
     let checks = doctorChecks(scope)
     stdout.write(if json: doctorJson(checks, scope) & "\n" else: doctorText(checks, scope))
     quit(if healthy(checks): 0 else: 1)
+  if cmd == "droid":
+    droidVerb()
   let path = paramStr(2)
   if not fileExists(path) and not (cmd == "test" and dirExists(path)):
     die("tuck: no such file: " & path)

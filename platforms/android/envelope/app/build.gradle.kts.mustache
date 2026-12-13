@@ -1,0 +1,43 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "{{package}}"
+    compileSdk = {{compileSdk}}
+
+    defaultConfig {
+        applicationId = "{{package}}"
+        minSdk = {{minSdk}}
+        targetSdk = {{compileSdk}}
+        versionCode = 1
+        versionName = "0.1"
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+}
+
+dependencies {
+    // A [may_block] Tuck fn is a suspend fun on Dispatchers.IO.
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+}
+
+// Before anything compiles, tuck builds {{module}}.tuck for each ABI into
+// src/main/jniLibs/ and writes its Kotlin bindings into src/main/java/tuck/:
+// so Run in Android Studio, and `gradle assembleDebug`, just work.
+// (`tuck droid` does this itself first and passes -PtuckPrepared.)
+val tuckPrepare by tasks.registering(Exec::class) {
+    val tuck = providers.gradleProperty("tuck.exe").getOrElse("tuck")
+    workingDir = rootDir
+    commandLine(tuck, "droid", "{{source}}", "--prepare")
+    inputs.files(fileTree(rootDir) { include("**/*.tuck") })
+    outputs.dirs("src/main/jniLibs", "src/main/java/tuck")
+    onlyIf { !project.hasProperty("tuckPrepared") }
+}
+tasks.named("preBuild") { dependsOn(tuckPrepare) }

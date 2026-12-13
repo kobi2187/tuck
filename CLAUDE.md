@@ -84,6 +84,8 @@ reason the modes exist.
 ./tuck b f.tuck --lib      # a shared library, lib<module>.so, whose C fns are public:
 ./tuck b f.tuck --lib --target:android-arm64   # ...for Android, by the NDK (docs/android/)
 ./tuck droid doctor --for:android   # what an Android build lacks, and the fix
+./tuck droid new myapp              # an Android project: Gradle envelope + starter .tuck
+./tuck droid myapp.tuck --run       # ...its libs, Kotlin, APK; install, start, logcat
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules instead of std/
 ./tuck b f.tuck --board:lm3s6965evb        # bare metal: a Cortex-M ELF for boards/NAME/
 ./tuck b f.tuck --board:lm3s6965evb --odin # ...on Odin's freestanding target (or --dlang: LDC)
@@ -242,6 +244,7 @@ compiler/          parser -> rewrite -> typecheck -> semantics -> lowering -> co
 std/               the standard library, in Tuck
 tests/suites/      one .nim per suite; harness.nim holds the assertions
 tools/             cyc.nim (complexity), emit_examples.sh, svd2tuck/ (SVD -> registers)
+platforms/android/envelope/  what `tuck droid new` renders (Gradle, Activity)
 tools/metal/       qemu-run.sh / host-run.sh / gdb-run.sh: what `tuck sim` drives
 boards/            Cortex-M startup, linker scripts, picolibc build (bare metal)
 tests/metal/       the bare-metal programs, with their host shims

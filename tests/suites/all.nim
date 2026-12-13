@@ -24,6 +24,7 @@ import declarations
 import device_programs
 import diagnostics
 import doc_snippets
+import droid_app
 import droid_doctor
 import duplicates
 import effect_fix
@@ -120,6 +121,7 @@ let registry: seq[Entry] = @[
   ("device_programs",     SuiteProc(device_programs.run),     false),
   ("diagnostics",         SuiteProc(diagnostics.run),         false),
   ("doc_snippets",        SuiteProc(doc_snippets.run),        false),
+  ("droid_app",           SuiteProc(droid_app.run),           false),
   ("droid_doctor",        SuiteProc(droid_doctor.run),        false),
   ("duplicates",          SuiteProc(duplicates.run),          true),
   ("effect_fix",          SuiteProc(effect_fix.run),          false),

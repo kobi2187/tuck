@@ -468,7 +468,8 @@ proc cmdItem(t: var T, name: string, argv: seq[string], verb: Verb,
 
 proc androidItems(t: var T) =
   ## docs/android/DESIGN.md, one claim per implementation step that can be
-  ## asserted without Android (steps 1-3) plus `tuck droid doctor` (step 7).
+  ## asserted without Android (steps 1-6), `tuck droid doctor` (step 7) and
+  ## `tuck droid new` (step 8).
   ## The deep coverage goes in each step's own suite as it lands.
   t.src """
 public:
@@ -547,6 +548,18 @@ fn helper({n: int}) -> int:
     proc (rc: int, text: string): bool =
       rc in [0, 1] and "C compiler" in text)
   t.featureDone n7
+
+  # Step 8, the half that needs no SDK: `new` writes a project whose Gradle
+  # build calls tuck before compiling. (The APK and `--run` are by hand:
+  # suite droid_app proves `--prepare`, DESIGN.md §10 the rest.)
+  let proj = t.curDir / "droidproj"
+  let n8 = "Android step 8: tuck droid new writes the Gradle envelope"
+  t.cmdItem(n8, @["sh", "-c", "rm -rf " & quoteShell(proj) & " && ./tuck droid new " &
+                  quoteShell(proj)], vCheck,
+    proc (rc: int, text: string): bool =
+      rc == 0 and fileExists(proj / "droidproj.tuck") and
+        "--prepare" in readFile(proj / "app" / "build.gradle.kts"))
+  t.featureDone n8
 
 proc run*(t: var T) =
   ## Registers every ROADMAP claim as an assertion of the built behaviour,
