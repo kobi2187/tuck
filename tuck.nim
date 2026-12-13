@@ -81,6 +81,9 @@ import compiler/iface_hoist   # hoistSatisfierData: A27
 import compiler/optimize
 import compiler/frames   # `tuck frames`: the stackless colouring (#216)
 import compiler/isr_access  # `tuck audit --isr`: shared-state inventory
+import compiler/iface_report   # `tuck iface`: a library's C interface as data
+import compiler/lib_target     # `tuck build --lib`: that interface as a shared library
+import compiler/gen_bindings, compiler/mustache  # `tuck gen`: that interface through Mustache templates
 import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
 import compiler/kernel_rules   # what a kernel module may not contain
 import compiler/system_check   # the system layer: device / system / fulfils
@@ -161,6 +164,11 @@ Takes every `tuck compile` flag, plus:
   --release    promote the size-budget report to a build failure
   --no-invariants  drop the runtime `invariant:` checks (they survive
                --release otherwise), on every backend
+  --lib        a shared library instead: DIR/lib<module>.so, whose C
+               functions are the module's `public:` fns (`tuck iface`
+               lists them). No fn main needed; the host calls
+               tuck_<module>_init first. Nim backend only for now
+               (docs/android/DESIGN.md)
 
 Run `tuck help compile` for the rest of the shared flags.""",
   "dump": """tuck dump file.tuck [--stage:X] [--format:X] [options]
@@ -203,6 +211,32 @@ the signature to make it a promise. Unknown callees give no fact.
   --check:PATH    compare against a committed manifest: print each line that
                   changed (`- old`, `+ new`) and exit 1 if any did, so a fn
                   that gained an effect is a failed CI step, not a surprise""",
+  "iface": """tuck iface file.tuck [--json]
+
+Print the library interface of the file (docs/android/DESIGN.md): the C
+functions a `--lib` build exports, which are the module's `public:` names
+(every top-level name when there is no `public:` block), with their C
+symbols, parameter and result types, effects, and whether each one blocks,
+is pure, or can fail. Also the externs the program needs from outside, with
+who provides them (`c`: a header or library; `host`: the app), and the
+public names left out, with the reason.
+
+A function listed in `public:` that cannot be a C function is an error
+(TK-LB01); one left out only because it is public by default is a warning
+(TK-LB02).
+
+  --json   the report as JSON (schema 0), the input of `tuck gen`""",
+  "gen": """tuck gen file.tuck --with:NAME|DIR [-o:DIR]
+
+Render the file's library interface (`tuck iface --json`) through a
+template folder: bindings for the `--lib` build's C functions
+(docs/android/DESIGN.md §5). Each NAME.mustache in the folder becomes the
+file NAME in DIR (default: beside the source); `_NAME.mustache` is a
+partial; `types.json` maps each boundary kind to what the templates print.
+
+  --with:NAME  a built-in folder, templates/NAME: c-header (the C header
+               of lib<module>.so); or the path of a folder of your own
+  -o:DIR       where the files go""",
   "mock": """tuck mock file.tuck [--from:FN]
 
 Print the mock surface (issue #70): every extern reachable on the call
@@ -339,6 +373,8 @@ commands:
   build, b      compile + nim c to a binary (fn main runs at start)
   sim           build for a simulated board + run under QEMU (embedded loop)
   timing        static report: critical-section nesting + worst-case stack
+  iface         a library's C interface: its exports, imports and skips
+  gen           render that interface through templates (C header, ...)
   dump, d       run the pipeline up to --stage=X and print the tree
   explain CODE  what a diagnostic code means, e.g. `tuck explain TK-TY05`
   help, -h, --help [command]  this message, or one command's own usage
@@ -1550,6 +1586,40 @@ when isMainModule:
     let prog = checkProgram(path, needBodies = wantsManifest,
                             verifyStages = verifyStages)
     effectsVerb(prog, opts)
+  of "iface":
+    let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
+    var report: JsonNode
+    try:
+      report = ifaceReport(prog, path)
+    except SemanticError as err:
+      dieSemanticError(path, err)
+    for w in takeWarnings():
+      stderr.writeLine(path & ":" & $w.line & ":" & $w.col & ": " & w.msg)
+    if "--json" in opts: echo pretty(report)
+    else: stdout.write ifaceText(report)
+  of "gen":
+    let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
+    var report: JsonNode
+    try:
+      report = ifaceReport(prog, path)
+    except SemanticError as err:
+      dieSemanticError(path, err)
+    for w in takeWarnings():
+      stderr.writeLine(path & ":" & $w.line & ":" & $w.col & ": " & w.msg)
+    var with = ""
+    var outDir = parentDir(path)
+    for o in opts:
+      if o.startsWith("--with:"): with = o["--with:".len .. ^1]
+      elif o.startsWith("-o:"): outDir = o[3 .. ^1]
+    if with == "": die("tuck gen: name a template folder, --with:NAME (e.g. c-header)")
+    if outDir == "": outDir = "."
+    try:
+      for f in genBindings(report, templateDir(with, getAppDir()), outDir):
+        echo "wrote ", f
+    except GenError as err:
+      die("tuck gen: " & err.msg)
+    except MustacheError as err:
+      die("tuck gen: a template in `" & with & "`: " & err.msg)
   of "mock":
     let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
     var root = ""
@@ -1846,6 +1916,17 @@ when isMainModule:
       semLayer = newResolution()   # the second check builds its own, whole
       prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
       stderr.writeLine "tuck: --mock stubbed " & $mockedExterns.len & " extern(s)"
+    # `--lib` (docs/android/DESIGN.md step 2): the interface is decided on
+    # the checked program, before mangling and lowering touch it.
+    let libBuild = "--lib" in opts and cmd in ["build", "b"]
+    var libReport: JsonNode = nil
+    if libBuild:
+      try:
+        libReport = ifaceReport(prog, path)
+      except SemanticError as err:
+        dieSemanticError(path, err)
+      for w in takeWarnings():
+        stderr.writeLine(path & ":" & $w.line & ":" & $w.col & ": " & w.msg)
     var outDir = parentDir(path)
     for o in opts:
       if o.startsWith("-o:"): outDir = o[3 .. ^1]
@@ -2120,7 +2201,10 @@ when isMainModule:
           hasMain = true
           mainReturns = d.fnReturnType != nil and
             not (d.fnReturnType.kind == tkNamed and d.fnReturnType.name in ["void", "unit"])
-      if not hasMain:
+      if libBuild and backend != bkNim:
+        die("tuck: --lib builds on the Nim backend only for now " &
+            "(docs/android/DESIGN.md, step 9)")
+      if not hasMain and not libBuild:
         echo "library (no fn main): emitted code only, no binary"
         echo "OK (", elapsedMs(t0), ")"
         quit(0)
@@ -2242,7 +2326,13 @@ when isMainModule:
           guarded.add(if ln.len > 0: "  " & ln & "\n" else: "\n")
         let freestanding = isFreestandingBuild(opts)
         let kernel = kernelTargetOf(opts)
-        if kernel != ktNone:
+        if libBuild:
+          # A shared library: no main runs; the host calls tuck_<m>_init,
+          # then the exports (compiler/lib_target.nim).
+          writeFile(mainNim, readFile(mainNim) &
+            libEntry(libReport, proc (n: string): string = mangleName(n, nkFn),
+                     registerCalls & asyncInit & boot))
+        elif kernel != ktNone:
           # A kernel module: main is the init, `unload` (when declared) the
           # exit; the platform glue calls both (compiler/kernel_target.nim).
           let missing = kernelToolsMissing(kernel)
@@ -2315,7 +2405,11 @@ when isMainModule:
           nimFlags.add atBufferLinkFlags(atBuffers)
         let freestandingBuild = isFreestandingBuild(opts)
         if binNim != mainNim: copyFile(mainNim, binNim)
-        let binPath = outDir / binBase
+        let binPath = if libBuild: outDir / libFileName(libReport["module"].getStr)
+                      else: outDir / binBase
+        if libBuild:
+          nimFlags.add " --app:lib --noMain:on --nimMainPrefix:" &
+                       libNimMainPrefix(libReport["module"].getStr)
         # Async programs need Nim's stack-walker OFF (it corrupts the
         # switched coroutine stack — mandatory, see tuck_async). tuck_rt is
         # the single facade and imports tuck_async, so EVERY build needs

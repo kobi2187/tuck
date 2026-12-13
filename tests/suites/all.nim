@@ -45,6 +45,8 @@ import invariants
 import isr_discipline
 import kernel_targets
 import known_bugs
+import lib_build
+import lib_iface
 import loop_var_type
 import mailbox_full
 import mangle
@@ -52,6 +54,7 @@ import member_names
 import memory
 import memory_rules
 import metal_runtime
+import mustache_spec
 import numeric_cast
 import object_composition
 import odin_backend
@@ -134,6 +137,8 @@ let registry: seq[Entry] = @[
   ("isr_discipline",      SuiteProc(isr_discipline.run),      true),
   ("kernel_targets",      SuiteProc(kernel_targets.run),      false),
   ("known_bugs",          SuiteProc(known_bugs.run),          false),
+  ("lib_build",           SuiteProc(lib_build.run),           false),
+  ("lib_iface",           SuiteProc(lib_iface.run),           false),
   ("loop_var_type",       SuiteProc(loop_var_type.run),       false),
   ("mailbox_full",        SuiteProc(mailbox_full.run),        false),
   ("mangle",              SuiteProc(mangle.run),              true),
@@ -141,6 +146,7 @@ let registry: seq[Entry] = @[
   ("memory",              SuiteProc(memory.run),              false),
   ("memory_rules",        SuiteProc(memory_rules.run),        false),
   ("metal_runtime",       SuiteProc(metal_runtime.run),       false),
+  ("mustache_spec",       SuiteProc(mustache_spec.run),       false),
   ("numeric_cast",        SuiteProc(numeric_cast.run),        false),
   ("object_composition",  SuiteProc(object_composition.run),  false),
   ("odin_backend",        SuiteProc(odin_backend.run),        false),

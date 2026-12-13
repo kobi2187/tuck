@@ -488,7 +488,7 @@ fn helper({n: int}) -> int:
   t.cmdItem(n1, @["./tuck", "iface", tuckFile, "--json", "--root:" & t.root], vCheck,
     proc (rc: int, text: string): bool =
       rc == 0 and "\"tuck_t_onTap\"" in text and "tuck_t_helper" notin text)
-  t.featureMissing n1
+  t.featureDone n1
 
   # Step 2: a host shared library carrying the public fns as C symbols.
   let n2 = "Android step 2: tuck b --lib builds a host shared library"
@@ -496,7 +496,7 @@ fn helper({n: int}) -> int:
                   "--root:" & t.root], vBuild,
     proc (rc: int, text: string): bool =
       rc == 0 and fileExists(outDir / "libt.so"))
-  t.featureMissing n2
+  t.featureDone n2
 
   # Step 3: the c-header template renders the report into a header.
   let n3 = "Android step 3: tuck gen --with:c-header writes the C header"
@@ -505,7 +505,7 @@ fn helper({n: int}) -> int:
     proc (rc: int, text: string): bool =
       rc == 0 and fileExists(outDir / "t.h") and
         "tuck_t_onTap" in readFile(outDir / "t.h"))
-  t.featureMissing n3
+  t.featureDone n3
 
   # Step 7: doctor reports each tool a --lib build needs, never failing on
   # what is merely absent (exit 0 or 1, not a usage error).

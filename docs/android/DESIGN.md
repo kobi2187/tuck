@@ -1,8 +1,10 @@
 # Tuck on Android — design
 
-Status: **design, owner-approved 2026-12-13. Nothing below is built yet.**
-Each step's exit test is a `featureMissing` marker in
-`tests/suites/roadmap.nim` until it lands.
+Status: **design, owner-approved 2026-12-13.** Built: step 1 (`tuck iface`,
+TK-LB01/LB02; suite `lib_iface`), step 2 (`tuck b --lib`, Nim backend; suite
+`lib_build`), step 3 (`tuck gen`, `templates/c-header`, the Mustache renderer;
+suites `lib_iface`, `mustache_spec`). Each later step's exit test is a
+`featureMissing` marker in `tests/suites/roadmap.nim` until it lands.
 
 `tuck droid` builds an Android app whose logic is a Tuck library. The model is
 the NDK's, the way Flutter splits engine from embedder: Android owns the
@@ -53,6 +55,9 @@ Google changes Gradle, a template changes, not the compiler.
   (new `TK-` diagnostic), and **skipped** when exported only implicitly:
   the report lists it under `skipped` with the reason, and the build prints
   one warning naming them.
+- A public **non-callable** (a type, a const, a `fnsig`) is skipped without
+  an error or warning: `public:` is also the module's Tuck interface, so
+  listing a type there is normal, and schema 0 carries no records.
 - C symbols are `tuck_<module>_<name>`. Generated bindings use the plain
   name (`Tuck.onTap`).
 
@@ -92,6 +97,11 @@ awkward is the signal that a decision belongs in the report. The Nim
 Mustache package is vetted, pinned in CI with the other three packages, and
 run against the official Mustache spec tests; if it fails them, a small
 renderer of our own (the spec is short) replaces it.
+*Outcome (step 3):* the fallback. The package's own tests could not be run
+in the build environment to vet it, so `compiler/mustache.nim` (~200 lines)
+implements the spec's required modules and passes all 136 official cases
+(`tests/mustache/spec/`, vendored, MIT). No dependency was added. Lambdas and
+inheritance (optional modules) are not implemented.
 
 **D8 — the report is versioned and documented, `schema: 0` (unstable).**
 Golden tests pin it. It becomes `schema: 1` — a contract user-written
@@ -169,6 +179,35 @@ adds target flags and an envelope, not special cases.
 - Order is deterministic, so the report diffs cleanly and is goldened.
 
 ---
+
+## 4a. The C ABI of a `--lib` build
+
+What `tuck b app.tuck --lib` puts in `libapp.so` (`compiler/lib_target.nim`),
+and so what every generated binding calls:
+
+| Tuck | C |
+|---|---|
+| `int`, `i8`…`i64`, `u8`…`u64` | `int64_t`, `int8_t`…`int64_t`, `uint8_t`…`uint64_t` |
+| `f32`, `f64` | `float`, `double` |
+| `bool` | `bool` |
+| `str` | `TuckStr { const char* data; int64_t len; }` |
+| `Seq[u8]` | `TuckBytes { const uint8_t* data; int64_t len; }` |
+| `-> !T` | returns `int32_t`: 0 = a value, written through a last `T* out` (none when `T` is void); otherwise the error's code |
+
+- **Ownership never crosses.** A `str` or `Seq[u8]` argument is copied in
+  and the copy is freed after the call; the caller keeps its own buffer. A
+  returned one is a fresh `malloc` block (a `str` is NUL-terminated too) that
+  the caller frees with `tuck_app_free`. Checked under valgrind: nothing in
+  use at exit.
+- **`tuck_app_init()` first**, once; later calls do nothing. It runs Nim's
+  module initialisers (Nim's `NimMain`, renamed `tuck_app_NimMain` so two
+  Tuck libraries can share a process), then what a hosted `main` runs first
+  (registry hand-over, actor registration). On Android `JNI_OnLoad` calls it.
+- **A panic does not cross a C frame:** an error nobody handled inside an
+  export prints its message and aborts.
+- `int` is 64 bits; 32-bit Android (`armeabi-v7a`) is later.
+- Nim backend only; Odin and D are step 9 (a `--lib` build on them stops
+  with that message).
 
 ## 5. Templates and type maps (`tuck gen`)
 
@@ -259,7 +298,7 @@ tuck b app.tuck --lib --target:android-arm64   # NDK .so for arm64-v8a
 tuck b app.tuck --lib --target:android-x86_64  # ... for the emulator
 ```
 
-- `compiler/android_target.nim`, modelled on `kernel_target.nim`: parses the
+- A new compiler module, `android_target`, modelled on `kernel_target.nim`: parses the
   target, locates the NDK, and gives Nim
   `--os:android --cpu:arm64 --app:lib --noMain` with the NDK's clang for
   `aarch64-linux-android26` (resp. `x86_64-linux-android26`).

@@ -1,0 +1,98 @@
+## `tuck build --lib`: a Tuck module as a shared library with a C interface
+## (docs/android/DESIGN.md step 2, compiler/lib_target.nim).
+##
+## The proof is a C program: it links `lib<module>.so`, starts the runtime
+## with `tuck_<m>_init` (twice: it must be idempotent), calls every export
+## kind the boundary carries — integers, floats, bool, `str` both ways,
+## `Seq[u8]`, `!T` both outcomes — and exits with the number of the first
+## check that failed. Its declarations are the header `tuck gen --with:c-header`
+## writes (step 3), compiled with every warning an error, so a header that
+## disagrees with the library's ABI fails here too.
+
+import std/[os, strutils]
+import ../harness
+
+const CallerC = """
+#include <string.h>
+#include "out/t.h"
+int main(void) {
+  tuck_t_init();
+  tuck_t_init();
+  if (tuck_t_onTap(2, 3) != 5) return 1;
+  TuckStr r = tuck_t_greet((TuckStr){"bob", 3});
+  if (r.len != 9 || memcmp(r.data, "hello bob", 9) != 0 || r.data[9] != 0) return 2;
+  tuck_t_free((void*)r.data);
+  int64_t v = 0;
+  if (tuck_t_parse((TuckStr){"7", 1}, &v) != 0 || v != 42) return 3;
+  if (tuck_t_parse((TuckStr){"", 0}, &v) == 0) return 4;
+  uint8_t b[] = {1, 2, 250};
+  if (tuck_t_total((TuckBytes){b, 3}) != 253) return 5;
+  if (tuck_t_scale(1.5, 4) != 6.0) return 6;
+  if (!tuck_t_isEven(4) || tuck_t_isEven(5)) return 7;
+  tuck_t_touch();
+  return 0;
+}
+"""
+
+proc run*(t: var T) =
+  t.src """
+public:
+  onTap
+  greet
+  parse
+  total
+  scale
+  isEven
+  touch
+
+type ParseError:
+  | Empty
+
+fn onTap({x: int, y: int}) -> int:
+  return x + y
+
+fn greet({name: str}) -> str:
+  return "hello " + name
+
+fn parse({s: str}) -> !int [io, error: ParseError]:
+  if s == "":
+    err Empty
+  return 42
+
+fn total({b: Seq[u8]}) -> u32:
+  var sum: u32 = 0
+  for x in b:
+    sum = sum + x ^u32
+  return sum
+
+fn scale({v: f64, k: i32}) -> f64:
+  return v * k ^f64
+
+fn isEven({n: int}) -> bool:
+  return n % 2 == 0
+
+fn touch():
+  return
+"""
+  let name = "--lib: a C program calls every boundary kind through lib<module>.so"
+  let dir = t.curDir
+  writeFile(dir / "main.c", CallerC)
+  let script = "set -e; cd " & quoteShell(dir) & "; " &
+    quoteShell(t.root / "tuck") & " b t.tuck --lib -o:out --root:" &
+    quoteShell(t.root) & " >build.log 2>&1 || { cat build.log; exit 90; }; " &
+    "test -f out/libt.so || exit 91; " &
+    quoteShell(t.root / "tuck") & " gen t.tuck --with:c-header -o:out --root:" &
+    quoteShell(t.root) & " >gen.log 2>&1 || { cat gen.log; exit 93; }; " &
+    "cc -std=c11 -Wall -Wextra -Werror -o caller main.c -Lout -lt " &
+    "-Wl,-rpath,\"$PWD/out\" || exit 92; " &
+    "./caller"
+  let idx = t.needCmd(@["sh", "-c", script], vRun)
+  if t.phase != pCollect:
+    if t.skippedCmd(idx): t.skip name
+    elif findExe("cc") == "": t.skip name & " (no C compiler)"
+    else:
+      let (rc, text) = t.resultOf(idx)
+      if rc == 0: t.ok name
+      else: t.no name, "exit " & $rc & " (90 build, 91 no .so, 92 compile/link, 93 gen, " &
+                       "else the caller's failed check)\n" & text
+  t.finish()

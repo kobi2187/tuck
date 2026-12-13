@@ -28,6 +28,7 @@
 #   RE  register     a memory-mapped register's layout or access mode (8.1)
 #   TM  timing       a static timing/space budget report, not a rejection
 #   CR  crash        a decoded post-mortem fault report, not a rejection
+#   LB  library      a library's C interface (`tuck iface`, docs/android/DESIGN.md)
 #
 # NUMBERS ARE PERMANENT. Once a code appears in a release it names that
 # diagnostic forever. A diagnostic that is deleted RETIRES its number — the
@@ -288,6 +289,8 @@ type
     dcTmCriticalNest = "TK-TM01"        ## `critical:` blocks nested inside each other
     dcTmStackDepth = "TK-TM02"          ## approximate worst-case stack, reported not rejected
     dcCrDecoded = "TK-CR01"             ## a decoded crash fault, reported post-mortem
+    dcLbNotExportable = "TK-LB01"       ## a callable listed in `public:` cannot cross the C boundary
+    dcLbSkipped = "TK-LB02"             ## an implicitly public name left out of the C interface
 
 const UncodedNote* = """
 UNCODED DIAGNOSTICS. `dcNone` exists because codes are being adopted site by
@@ -331,11 +334,12 @@ proc categoryName*(d: DiagCode): string =
   of "RE": "Register"
   of "TM": "Timing"
   of "CR": "Crash"
+  of "LB": "Library"
   else: "Semantic"   # SM, and a category added without a word here
 
 const WarningCodes* = {dcTyMemberShadowsFn, dcMeArenaInert,  # ME02 retired
                        dcTmCriticalNest, dcTmStackDepth,     # reports, never gates
-                       dcCrDecoded}
+                       dcCrDecoded, dcLbSkipped}
   ## Codes that REPORT without stopping the build. Kept beside the registry
   ## rather than inferred from the category letters, because severity is a
   ## property of the individual diagnostic and not of its category — TY holds
@@ -1302,6 +1306,19 @@ proc ruleExplanation(d: DiagCode): string =
   of dcBfCount:
     "A buffer of no elements has nothing for a DMA stream to move. Fix: " &
     "give `Array[N, T]` an N of at least 1."
+  of dcLbNotExportable:
+    "A library's C interface is its root module's `public:` list. A name " &
+    "listed there explicitly must be a function C can call: not generic " &
+    "(C has no type parameters), not a task or an actor, with a body, and " &
+    "with parameters and a result the boundary carries (integers, floats, " &
+    "`bool`, `str`, `Seq[u8]`, and `!T` of those; more later, " &
+    "docs/android/DESIGN.md). Fix: export a plain function that wraps it, " &
+    "or take the name out of `public:`."
+  of dcLbSkipped:
+    "With no `public:` block every top-level name is public, so `tuck " &
+    "iface` exports what it can and leaves out what cannot be a C function, " &
+    "listing each under `skipped` with the reason. Fix, if the interface is " &
+    "meant: write a `public:` block naming exactly what the library offers."
   of dcKnFloat:
     "A kernel does not save the FPU's state when it enters kernel code, so " &
     "a module that touches it corrupts the user program it interrupted. A " &
