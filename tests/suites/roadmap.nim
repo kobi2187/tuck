@@ -14,7 +14,7 @@
 ## coverage lives in each feature's own suite; this one answers "is the
 ## roadmap telling the truth" in a single run.
 
-import std/os
+import std/[os, strutils]
 import ../harness
 
 proc doneItems(t: var T) =
@@ -455,6 +455,66 @@ fn main() -> int [io]:
       if rc == 0: t.ok name13 else: t.no name13, text
   t.featureMissing name13
 
+proc cmdItem(t: var T, name: string, argv: seq[string], verb: Verb,
+             check: proc (rc: int, text: string): bool) =
+  ## One raw-command roadmap claim: run `argv`, judge it with `check`.
+  let idx = t.needCmd(argv, verb)
+  t.quietly:
+    if t.phase != pCollect:
+      if t.skippedCmd(idx): t.skip name
+      else:
+        let (rc, text) = t.resultOf(idx)
+        if check(rc, text): t.ok name else: t.no name, text
+
+proc androidItems(t: var T) =
+  ## docs/android/DESIGN.md, one claim per implementation step that can be
+  ## asserted without Android (steps 1-3) plus `tuck droid doctor` (step 7).
+  ## The deep coverage goes in each step's own suite as it lands.
+  t.src """
+public:
+  onTap
+
+fn onTap({x: int, y: int}) -> int:
+  return x + y
+
+fn helper({n: int}) -> int:
+  return n
+"""
+  let tuckFile = t.curDir / "t.tuck"
+  let outDir = t.curDir / "android-out"
+
+  # Step 1: the interface report names each public fn's C symbol, and only those.
+  let n1 = "Android step 1: tuck iface --json reports the public: surface"
+  t.cmdItem(n1, @["./tuck", "iface", tuckFile, "--json", "--root:" & t.root], vCheck,
+    proc (rc: int, text: string): bool =
+      rc == 0 and "\"tuck_t_onTap\"" in text and "tuck_t_helper" notin text)
+  t.featureMissing n1
+
+  # Step 2: a host shared library carrying the public fns as C symbols.
+  let n2 = "Android step 2: tuck b --lib builds a host shared library"
+  t.cmdItem(n2, @["./tuck", "b", tuckFile, "--lib", "-o:" & outDir,
+                  "--root:" & t.root], vBuild,
+    proc (rc: int, text: string): bool =
+      rc == 0 and fileExists(outDir / "libt.so"))
+  t.featureMissing n2
+
+  # Step 3: the c-header template renders the report into a header.
+  let n3 = "Android step 3: tuck gen --with:c-header writes the C header"
+  t.cmdItem(n3, @["./tuck", "gen", tuckFile, "--with:c-header", "-o:" & outDir,
+                  "--root:" & t.root], vEmit,
+    proc (rc: int, text: string): bool =
+      rc == 0 and fileExists(outDir / "t.h") and
+        "tuck_t_onTap" in readFile(outDir / "t.h"))
+  t.featureMissing n3
+
+  # Step 7: doctor reports each tool a --lib build needs, never failing on
+  # what is merely absent (exit 0 or 1, not a usage error).
+  let n7 = "Android step 7: tuck droid doctor checks the toolchain"
+  t.cmdItem(n7, @["./tuck", "droid", "doctor", "--for:lib"], vCheck,
+    proc (rc: int, text: string): bool =
+      rc in [0, 1] and "C compiler" in text)
+  t.featureMissing n7
+
 proc run*(t: var T) =
   ## Registers every ROADMAP claim as an assertion of the built behaviour,
   ## marked `featureDone` (a guard) or `featureMissing` (expected to fail).
@@ -463,4 +523,5 @@ proc run*(t: var T) =
   t.missingItems()
   t.registryItems()
   t.metalItems()
+  t.androidItems()
   t.finish()

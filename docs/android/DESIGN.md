@@ -1,0 +1,378 @@
+# Tuck on Android — design
+
+Status: **design, owner-approved 2026-12-13. Nothing below is built yet.**
+Each step's exit test is a `featureMissing` marker in
+`tests/suites/roadmap.nim` until it lands.
+
+`tuck droid` builds an Android app whose logic is a Tuck library. The model is
+the NDK's, the way Flutter splits engine from embedder: Android owns the
+process and `main`; Tuck is a `.so` that a thin, **generated** Kotlin layer
+loads and calls. The app author writes Tuck and their UI; nobody hand-writes
+JNI.
+
+The Android work is the last consumer of something more general, and is built
+in that order: a Tuck library with a **C interface**, described by the
+compiler as **data**, turned into bindings by **templates**. Steps 1–6 below
+need no Android at all and serve every C-interop use (a C header, a Python
+module, a Swift wrapper later).
+
+---
+
+## 1. Why a compiler target, not a library
+
+Nim reaches Java through `jnim`, whose macros resolve classes and methods
+by name through JNI at run time. Tuck has no macros, and we do not want
+reflection on the call path. But Tuck does not need either: the compiler
+already knows every exported signature, its types and its **effects**, so it
+can write the glue itself — for the C side and for the Kotlin side, from one
+declaration. The "macro" is the compiler's own report, rendered by templates.
+
+The repo already treats platforms as targets: `--board:NAME` (Cortex-M) and
+`--target:linux-kmod | windows-kmd` (`compiler/kernel_target.nim`,
+`platforms/<target>/`). Android is the same shape — target flags, one glue C
+file under `platforms/android/` that alone touches the OS, entry points the
+glue calls — with a library instead of a kernel module.
+
+What stays **out** of the compiler: the Kotlin envelope, the Gradle project
+and the manifest. Those are template files under `platforms/android/`; when
+Google changes Gradle, a template changes, not the compiler.
+
+---
+
+## 2. Decisions (owner, 2026-12-13)
+
+**D1 — the `.so`'s C interface is the root module's `public:` surface**
+(spec §2.3c). No new keyword.
+- Only the module being built is exported; an imported module's names are
+  not, unless the root module re-exports them through its own functions.
+- No `public:` block means everything is exported (as the spec already says
+  for importers).
+- A name that cannot be a C function — a generic fn, a generic actor
+  template `Box[T]`, a type with no fixed C layout, a type the boundary does
+  not carry yet (§6) — is an **error** when listed explicitly in `public:`
+  (new `TK-` diagnostic), and **skipped** when exported only implicitly:
+  the report lists it under `skipped` with the reason, and the build prints
+  one warning naming them.
+- C symbols are `tuck_<module>_<name>`. Generated bindings use the plain
+  name (`Tuck.onTap`).
+
+**D2 — Android owns `main`; Tuck is the library.**
+- No `fn main` is required. If present it is an ordinary function.
+- The runtime starts in `JNI_OnLoad`, which Android runs when the library is
+  loaded: module initialisers, then the scheduler thread that runs actors and
+  tasks.
+- The Java side is minimal and generated: a Kotlin `object Tuck` that loads
+  the library and forwards each call to its C function. An Activity just
+  calls `Tuck.onTap(x, y)`.
+- No unload hook: Android never unloads a native library.
+
+**D3 — first release: library + stock envelope.** Kotlin draws the UI, Tuck
+is the logic. A no-Java `NativeActivity` mode (Tuck draws its own surface)
+is later.
+
+**D4 — this work goes ahead of the queue.** An owner override of ROADMAP's
+"features completely missing leave for later", recorded in ROADMAP.md.
+
+**D5 — `TuckHost` (Tuck calling Java-only APIs) is in the first release.**
+An `extern` with no body and no `lib:` is provided by the host app. It
+appears in the report as `provider: "host"`. The generator writes a Kotlin
+`interface TuckHost` for the app to implement, and C glue that resolves the
+method handles **once, at load**. A missing method fails at load, never at
+the call. No new syntax.
+
+**D6 — `h2tuck` is its own tool** (`tools/h2tuck/`): it reads
+`clang -Xclang -ast-dump=json`, converts to the same report format, and a
+template prints Tuck `extern` declarations. No C parser of our own.
+
+**D7 — templates are Mustache (logic-less).** Every decision — type
+spelling, annotation choice, conversion — is made in the report or in a
+per-template `types.json`; templates only print. This is the owner's
+"decide once, print three times" applied to bindings: a template that gets
+awkward is the signal that a decision belongs in the report. The Nim
+Mustache package is vetted, pinned in CI with the other three packages, and
+run against the official Mustache spec tests; if it fails them, a small
+renderer of our own (the spec is short) replaces it.
+
+**D8 — the report is versioned and documented, `schema: 0` (unstable).**
+Golden tests pin it. It becomes `schema: 1` — a contract user-written
+templates may rely on — once the C-header and Kotlin templates have both
+used it in practice.
+
+### Defaults that follow
+
+| Topic | Default |
+|---|---|
+| Types across the boundary (v1) | integers, floats, `bool`, `str`, byte sequences. Records, callbacks, actors later; anything else is a `TK-` diagnostic. |
+| Strings | copied at the boundary, both directions. No Tuck memory is ever owned by Java. |
+| Failure | a Tuck fn that can fail makes the Kotlin call throw `TuckException`. |
+| Annotation | pure + non-blocking + numbers only → `@CriticalNative`; other exports → `@FastNative`. |
+| Blocking fns | a Kotlin `suspend fun` on `Dispatchers.IO`, so it cannot freeze the UI thread (ANR). |
+| Threads | any exported fn may be called from any thread. |
+| Android | `minSdk 26` (Android 8.0, required by `@CriticalNative`). |
+| ABIs (v1) | `arm64-v8a`, `x86_64` (emulator). `armeabi-v7a` later. |
+| Backends | Nim first; Odin and D as pinned, tracked gaps in `known_bugs`/`roadmap`, closed in step 9. |
+| Toolchain | NDK version pinned in CI. Suites needing it SKIP when absent; host-JVM tests run wherever Java does. |
+
+---
+
+## 3. The pipeline
+
+```
+ app.tuck ──tuck iface──┐                         ┌─> app.h            (C header)
+                        ├─> interface report ─────┼─> jni.c + Tuck.kt + TuckHost.kt
+ foo.h ───h2tuck────────┘    (JSON, schema 0)     ├─> Tuck.swift       (iOS, later)
+   (clang -ast-dump=json)         +               ├─> foo.tuck         (externs, h2tuck)
+                              types.json          └─> any template folder
+                                  │
+                          tuck gen --with:NAME
+                          (templates/NAME/*.mustache)
+```
+
+One data format, two producers (the compiler, from `.tuck`; `h2tuck`, from
+`.h`), many consumers. A new binding language is a template folder, not a
+compiler change. `tuck droid` is the general tools run in sequence: Android
+adds target flags and an envelope, not special cases.
+
+---
+
+## 4. The interface report (`schema: 0`)
+
+`tuck iface app.tuck --json` (human-readable without `--json`). Written by
+`compiler/report_format.nim`'s JSON writer, like the other reports.
+
+```json
+{ "schema": 0, "module": "app",
+  "exports": [
+    { "name": "onTap", "symbol": "tuck_app_onTap",
+      "params": [ {"name": "x", "type": {"kind": "int", "bits": 64, "signed": true}},
+                  {"name": "y", "type": {"kind": "int", "bits": 64, "signed": true}} ],
+      "result": {"kind": "void"},
+      "effects": ["io"], "blocking": false, "pure": false, "fails": false } ],
+  "imports": [
+    { "name": "requestCamera", "provider": "host", "params": [], "result": {"kind": "bool"} },
+    { "name": "AAudio_createStreamBuilder", "provider": "c", "lib": "aaudio", "...": "..." } ],
+  "types": [
+    { "name": "Point", "kind": "record", "size": 16, "align": 8,
+      "fields": [ {"name": "x", "offset": 0, "type": {"kind": "int", "bits": 64}} ] } ],
+  "skipped": [ {"name": "mapAll", "reason": "generic"} ],
+  "lifecycle": { "init": "tuck_app_init" } }
+```
+
+- `exports` — the root module's `public:` surface (D1), in declaration order.
+- `imports` — the program's reachable externs with no Tuck body (the set
+  `tuck mock` already computes), with their provider: `c` (a `lib:` or a
+  system library) or `host` (D5).
+- `types` — every type a signature above mentions, with its C layout.
+- `effects`, `blocking`, `pure`, `fails` — read from the checker, never
+  re-derived. These are what let the Kotlin templates choose annotations and
+  `suspend` (§7) without logic.
+- Order is deterministic, so the report diffs cleanly and is goldened.
+
+---
+
+## 5. Templates and type maps (`tuck gen`)
+
+```sh
+tuck gen app.tuck --with:c-header          # templates/c-header/  -> out/app.h
+tuck gen app.tuck --with:kotlin-jni        # jni.c, Tuck.kt, TuckHost.kt
+tuck gen app.tuck --with:DIR               # a user's own template folder
+```
+
+A template folder holds `*.mustache` files (each renders to the file of the
+same name without the suffix, with `{{module}}` allowed in the file name),
+optional partials (`_name.mustache`) and a `types.json`:
+
+```json
+{ "int64": { "kotlin": "Long", "jni": "jlong", "c": "int64_t", "critical": true },
+  "str":   { "kotlin": "String", "jni": "jstring", "c": "TuckStr",
+             "toC": "_str_in", "fromC": "_str_out", "critical": false } }
+```
+
+`tuck gen` joins report + type map before rendering, so templates read
+`{{kotlinType}}`, `{{jniType}}`, `{{#critical}}@CriticalNative{{/critical}}`
+and never branch on a kind. Conversion code lives in the partials the type
+map names. A boundary type missing from the type map is an error from
+`tuck gen`, naming the type and the template.
+
+Built-in template folders live in `templates/` at the repo root and ship
+with the compiler.
+
+---
+
+## 6. `h2tuck`
+
+```sh
+h2tuck aaudio.h [-I...] -o std/android/aaudio.tuck
+```
+
+Runs `clang -Xclang -ast-dump=json -fsyntax-only` (any real-world header:
+macros, includes, `#ifdef`), converts the function and record declarations
+into the report format (`imports`, `provider: "c"`), and renders
+`templates/tuck-extern/`. What it cannot express (variadics, bitfields,
+unions in v1) is listed as skipped, never guessed.
+
+**Round trip**, the strongest test in the design, needs no device and no
+NDK:
+
+```
+app.tuck → report → c-header template → app.h → h2tuck → report′
+```
+
+`report′` must equal `report` (exports become imports; everything else
+identical). It checks the compiler's export, the header template and
+`h2tuck` against each other.
+
+---
+
+## 7. Kotlin ↔ Tuck (`templates/kotlin-jni/`)
+
+**Kotlin calls Tuck.** For each export:
+- a C JNI wrapper with a plain signature, bound in `JNI_OnLoad` through a
+  static `RegisterNatives` table — a function-pointer table, not a name
+  lookup at call time; a mismatch fails at load;
+- a line in a generated Kotlin `object Tuck { init { System.loadLibrary("app") } ... }`;
+- `@CriticalNative` when the fn is pure, non-blocking and numbers-only
+  (no `JNIEnv`, close to a direct C call); `@FastNative` otherwise;
+- a blocking fn is wrapped as `suspend fun` running on `Dispatchers.IO`;
+- a failing fn throws `TuckException` with the Tuck error's text.
+
+**Tuck calls Java (`TuckHost`, D5).** Host-provided externs become a
+generated `interface TuckHost`. The app passes its implementation once
+(`Tuck.install(host)`); the glue caches the `jmethodID`s then. Calling a host
+fn before `install` is a Tuck panic naming the fn.
+
+**Tuck calls Android's C APIs** directly through `extern [c]`: windows,
+input, looper, AAudio, sensors, camera, media, assets, Vulkan/GLES, log.
+`h2tuck` generates those declarations from the NDK headers.
+
+Later: a shared ring buffer (direct `ByteBuffer`) between Kotlin and an
+actor's mailbox for event streams (touch, sensors, frames), so a burst costs
+one JNI call, not one per event.
+
+---
+
+## 8. The Android target
+
+```sh
+tuck b app.tuck --lib                          # host .so + .h (steps 2-3)
+tuck b app.tuck --lib --target:android-arm64   # NDK .so for arm64-v8a
+tuck b app.tuck --lib --target:android-x86_64  # ... for the emulator
+```
+
+- `compiler/android_target.nim`, modelled on `kernel_target.nim`: parses the
+  target, locates the NDK, and gives Nim
+  `--os:android --cpu:arm64 --app:lib --noMain` with the NDK's clang for
+  `aarch64-linux-android26` (resp. `x86_64-linux-android26`).
+- `platforms/android/tuck_jglue.c` implements `platforms/tuck_platform.h`
+  (allocation, printing, panics) for Android, holds `JNI_OnLoad`, starts the
+  runtime and the scheduler thread.
+- `console::printLine` writes to logcat (`__android_log_print`, tag = the
+  module name). A panic is logged with its Tuck file and line
+  (`--debug-lines`), then aborts.
+- `--target:android-*` also selects `when target: android` blocks.
+
+---
+
+## 9. `tuck droid`
+
+```sh
+tuck droid new myapp          # a project that builds and runs as created
+tuck droid app.tuck           # every ABI's .so + generated Kotlin + envelope -> .apk
+tuck droid app.tuck --run     # install, launch, stream logcat filtered to the app
+tuck droid doctor             # what is installed, what is missing, how to fix it
+```
+
+- `new` copies `platforms/android/envelope/` (an Activity, the manifest,
+  `build.gradle.kts`, `settings.gradle.kts`) and a starter `.tuck`.
+- The envelope's Gradle build has a task that runs `tuck` before Kotlin
+  compiles, so **Run** in Android Studio just works; the generated Kotlin
+  lands in a source set the IDE indexes (autocomplete on `Tuck.`).
+- `--run` uses `adb install`, `adb shell am start`, then `adb logcat` with
+  the app's pid filter.
+- No hot reload: Android does not reliably unload a `.so`. A fast rebuild
+  and reinstall is the substitute.
+
+### `tuck droid doctor`
+
+Tells the user, before a build fails halfway, what a droid build needs and
+which of it is missing — with the exact command or setting that fixes each.
+It never downloads or installs anything itself.
+
+Each check reports **OK**, **WARN** (optional, or a version other than the
+pinned one) or **MISSING**, with what was found and where, and is grouped by
+what it is needed for, so a user who only wants `--lib` is not told to
+install an emulator:
+
+| Needed for | Check | How it is found |
+|---|---|---|
+| everything | Nim (the backend) | `nim` on PATH, version |
+| `--lib` / bindings | a C compiler | `TUCK_CC`, else `clang` / `gcc` |
+| `h2tuck` | clang with `-ast-dump=json` | `clang --version` |
+| bindings tests | JDK ≥ 17 | `JAVA_HOME`, else `java` / `javac` on PATH; version |
+| `--target:android-*` | Android SDK | `ANDROID_HOME`, else `ANDROID_SDK_ROOT`, else `~/Android/Sdk` |
+| | NDK | `ANDROID_NDK_HOME`, else `<sdk>/ndk/<newest>`; version vs the pin |
+| | NDK clang per ABI | `<ndk>/toolchains/llvm/prebuilt/<host>/bin/aarch64-linux-android26-clang` (and x86_64) |
+| | NDK system libs | `liblog.so`, `libandroid.so` in the sysroot for API 26 |
+| `tuck droid` (apk) | SDK platform | `<sdk>/platforms/android-<compileSdk>` |
+| | build-tools | `<sdk>/build-tools/<v>/` with `aapt2`, `zipalign`, `apksigner` |
+| | Gradle | the project's `gradlew`, else `gradle` on PATH; version |
+| | Kotlin | supplied by the Gradle plugin (WARN only if Gradle cannot resolve it offline) |
+| | debug keystore | `~/.android/debug.keystore` (WARN: created on first build) |
+| `--run` | `adb` | `<sdk>/platform-tools/adb`, else PATH |
+| | a device | `adb devices`: at least one in state `device` (WARN if none; names an `unauthorized` one) |
+| | emulator (optional) | `<sdk>/emulator/emulator` and at least one AVD (`emulator -list-avds`) |
+| `--odin` / `--dlang` | Odin's / LDC's Android support | per step 9; WARN until built |
+
+- A fix is printed for every non-OK line — the `sdkmanager` package to
+  install (`sdkmanager "ndk;<pinned>"`, `"platform-tools"`, `"build-tools;<v>"`,
+  `"platforms;android-<n>"`), or the variable to set and the path doctor
+  would have expected.
+- Exit status: 0 when everything needed for the **requested scope** is
+  present (`tuck droid doctor --for:lib | android | apk | run`, default
+  `apk`), 1 otherwise — so CI and the Gradle task can call it first.
+- `--json` writes the same checks through `report_format.nim` for tools.
+- `tuck droid` and `tuck b --target:android-*` run the relevant subset of
+  doctor's checks before they start, and on a miss print doctor's line for
+  it instead of a toolchain's raw error.
+
+---
+
+## 10. Testing
+
+| Layer | Where it runs | What it proves |
+|---|---|---|
+| `emits` / `omits` / `frozen` on reports and generated files | always | the report and every template's output |
+| host `.so` + C caller (`hostRuns`) | wherever Nim + a C compiler are | C symbols, runtime start, values across the boundary |
+| round trip through `h2tuck` | wherever clang is | compiler export ≡ header ≡ `h2tuck` |
+| host JVM + generated JNI | wherever a JDK is | Kotlin/Java → Tuck → Java (`TuckHost`), strings, exceptions |
+| NDK link + `readelf` | NDK present, else SKIP | the Android `.so`: ABI, `JNI_OnLoad`, exported symbols, `liblog` dependency |
+| doctor | always (with a fake SDK tree built in the suite) | each check's OK / MISSING verdict and fix line |
+| `tuck droid --run` on an emulator | by hand | the whole app |
+
+The host-JVM tests compile the generated sources with a `host` flag in the
+type map that leaves out the Android-only annotations
+(`dalvik.annotation.optimization.*`); everything else is the same file.
+
+---
+
+## 11. Implementation order
+
+| # | Step | Done when |
+|---|---|---|
+| 0 | This document, the ROADMAP entry, `featureMissing` markers | suite green, each new item TODO |
+| 1 | `tuck iface [--json]`; the D1 diagnostics | goldened reports; explicit-unexportable is an error, implicit is skipped + warned |
+| 2 | `tuck b --lib`: host `.so`, C symbols, `tuck_<module>_init` | a C program links it, calls in, checks results |
+| 3 | `tuck gen` + Mustache + type maps; `templates/c-header/` | the generated `.h` replaces step 2's hand-written one |
+| 4 | `h2tuck` | round trip equal; one real system header imports |
+| 5 | `templates/kotlin-jni/` | host JVM calls the generated bindings: values, strings, `TuckException` |
+| 6 | `TuckHost` | host JVM test where Tuck calls back into Java |
+| 7 | `--target:android-arm64/-x86_64`, `platforms/android/`, logcat; `tuck droid doctor` | NDK link + `readelf` (SKIP without NDK); doctor's fake-SDK test |
+| 8 | `tuck droid` build / `new` / `--run`, envelope, Gradle task | `.apk` builds; manual run on an emulator |
+| 9 | Odin and D | steps 2, 5, 6 pass on all three, or each remaining gap pinned |
+
+Doctor's core (the table above, minus the Android rows) lands with step 2,
+because `--lib` already benefits from it; the Android rows land with step 7.
+
+**Later:** event ring buffer · `NativeActivity` mode · `armeabi-v7a` ·
+records and callbacks across the boundary · Swift/iOS templates
+(`--target:ios-arm64`, `.xcframework`; needs macOS) · `schema: 1`.
