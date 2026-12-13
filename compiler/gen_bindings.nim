@@ -7,13 +7,22 @@
 #   _NAME.mustache   a partial, `{{> NAME}}` (its final newline dropped)
 #   types.json       the folder's type map: for each boundary kind, the
 #                    fields its templates read (`{"int64": {"c": "int64_t"}}`)
+#   names.json       optional: the target language's reserved words and how
+#                    one is escaped (`{"reserved": ["fun"], "escape": "`%s`"}`);
+#                    every name gains `safeName`, itself or escaped
 #
 # Before rendering, the report is joined with the type map — every type node
 # gets its kind's fields — and given the few facts a logic-less template
 # cannot compute itself: which parameter is the last (for separators),
 # whether a list is empty, whether a result is void, and `outParam` (the C
 # ABI's out pointer of a fallible fn with a value, docs/android/DESIGN.md
-# §4a). That is the whole of the logic; the templates only print, and render
+# §4a). For an export, how to call it, decided here once for every binding
+# language: `critical` (pure, never blocks, cannot fail, numbers only: the
+# cheapest call a VM offers, JNI's @CriticalNative), `slow` (may block: off
+# the UI thread, a Kotlin `suspend fun`), else `fast`. The module's `errors`
+# are every failing export's, once each, for a code-to-name table. `tuck gen
+# --flag:NAME` sets a top-level `NAME` true (kotlin-jni's `host`). That is
+# the whole of the logic; the templates only print, and render
 # with no HTML escaping, since they write code.
 import std/[json, os, strutils, tables, algorithm]
 import mustache
@@ -38,15 +47,26 @@ proc joinType(t: JsonNode, typeMap: JsonNode, where, folder: string) =
   for k, v in typeMap[key]: t[k] = v
   t["isVoid"] = %(key == "void")
 
-proc prepareEntry(e: JsonNode, typeMap: JsonNode, folder: string) =
+type Names = object
+  reserved: seq[string]
+  escape: string
+
+proc safe(n: Names, name: string): string =
+  if name in n.reserved: n.escape.replace("%s", name) else: name
+
+proc prepareEntry(e: JsonNode, typeMap: JsonNode, folder: string, names: Names) =
   ## One export or import, joined and given its derived facts.
   let n = e["params"].len
+  var scalars = true
   for i in 0 ..< n:
     let p = e["params"][i]
     joinType(p["type"], typeMap, e["name"].getStr & "." & p["name"].getStr, folder)
     p["first"] = %(i == 0)
     p["last"] = %(i == n - 1)
+    p["safeName"] = %names.safe(p["name"].getStr)
+    if p["type"]["kind"].getStr in ["str", "bytes"]: scalars = false
   joinType(e["result"], typeMap, e["name"].getStr & " result", folder)
+  e["safeName"] = %names.safe(e["name"].getStr)
   e["hasParams"] = %(n > 0)
   let fails = e{"fails"} != nil and e["fails"].getBool
   e["outParam"] = %(fails and not e["result"]["isVoid"].getBool)
@@ -55,19 +75,50 @@ proc prepareEntry(e: JsonNode, typeMap: JsonNode, folder: string) =
   var effects: seq[string]
   for x in e{"effects"}.getElems: effects.add x.getStr
   e["effectList"] = %effects.join(",")
+  if e{"pure"} != nil:  # an export: how to call it
+    if e["result"]["kind"].getStr in ["str", "bytes"]: scalars = false
+    let slow = e["blocking"].getBool
+    let critical = e["pure"].getBool and not slow and not fails and scalars
+    e["slow"] = %slow
+    e["critical"] = %critical
+    e["fast"] = %(not slow and not critical)
 
-proc prepare*(report, typeMap: JsonNode, folder: string): JsonNode =
+proc readNames(folder: string): Names =
+  let path = folder / "names.json"
+  if not fileExists(path): return Names(escape: "%s")
+  let j = parseFile(path)
+  for w in j{"reserved"}.getElems: result.reserved.add w.getStr
+  result.escape = j{"escape"}.getStr("%s")
+
+proc moduleErrors(exports: JsonNode): JsonNode =
+  ## Every failing export's errors, once each, in first-seen order.
+  result = newJArray()
+  var seen: seq[int]
+  for e in exports:
+    for x in e{"errors"}.getElems:
+      if x["code"].getInt notin seen:
+        seen.add x["code"].getInt
+        result.add x
+
+proc prepare*(report, typeMap: JsonNode, folder: string, flags: seq[string] = @[],
+              names = Names(escape: "%s")): JsonNode =
   ## The data a template folder renders: the report, joined and annotated.
   result = report.copy
-  for e in result["exports"]: prepareEntry(e, typeMap, folder)
+  for e in result["exports"]: prepareEntry(e, typeMap, folder, names)
   for i in result["imports"]:
     var skip = false
     for p in i["params"]:
       if p["type"]["kind"].getStr == "unsupported": skip = true
     if i["result"]["kind"].getStr == "unsupported": skip = true
-    if not skip: prepareEntry(i, typeMap, folder)
+    if not skip: prepareEntry(i, typeMap, folder, names)
   result["hasExports"] = %(result["exports"].len > 0)
   result["hasImports"] = %(result["imports"].len > 0)
+  result["errors"] = moduleErrors(result["exports"])
+  var anySlow = false
+  for e in result["exports"]:
+    if e{"slow"}.getBool: anySlow = true
+  result["anySlow"] = %anySlow
+  for f in flags: result[f] = %true
 
 proc templateDir*(name, appDir: string): string =
   ## `--with:NAME`: a built-in folder under templates/, else a path.
@@ -76,7 +127,8 @@ proc templateDir*(name, appDir: string): string =
   else: raise newException(GenError, "no template folder `" & name &
     "` (built in: templates/<name> beside tuck; or a directory path)")
 
-proc genBindings*(report: JsonNode, folder, outDir: string): seq[string] =
+proc genBindings*(report: JsonNode, folder, outDir: string,
+                  flags: seq[string] = @[]): seq[string] =
   ## Render every template in `folder` into `outDir`; the paths written.
   let mapPath = folder / "types.json"
   let typeMap = if fileExists(mapPath): parseFile(mapPath) else: newJObject()
@@ -92,10 +144,12 @@ proc genBindings*(report: JsonNode, folder, outDir: string): seq[string] =
       partials[base[1 ..< base.len - ".mustache".len]] = text
     else: mains.add f
   mains.sort()
-  let data = prepare(report, typeMap, folder.extractFilename)
+  let data = prepare(report, typeMap, folder.extractFilename, flags,
+                     readNames(folder))
   createDir(outDir)
   for f in mains:
     let stem = f.extractFilename[0 ..< f.extractFilename.len - ".mustache".len]
     let target = outDir / renderMustache(stem, data, partials, noEscape)
+    createDir(target.parentDir)
     writeFile(target, renderMustache(readFile(f), data, partials, noEscape))
     result.add target

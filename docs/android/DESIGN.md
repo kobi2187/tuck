@@ -4,7 +4,8 @@ Status: **design, owner-approved 2026-12-13.** Built: step 1 (`tuck iface`,
 TK-LB01/LB02; suite `lib_iface`), step 2 (`tuck b --lib`, Nim backend; suite
 `lib_build`), step 3 (`tuck gen`, `templates/c-header`, the Mustache renderer;
 suites `lib_iface`, `mustache_spec`), step 4 (`tuck h2tuck`,
-`templates/tuck-extern`; suite `h2tuck`). Each later step's exit test is a
+`templates/tuck-extern`; suite `h2tuck`), step 5 (`templates/kotlin-jni`;
+suites `lib_jvm`, `lib_iface`). Each later step's exit test is a
 `featureMissing` marker in `tests/suites/roadmap.nim` until it lands.
 
 `tuck droid` builds an Android app whose logic is a Tuck library. The model is
@@ -298,6 +299,33 @@ and effects. It checks the compiler's export, the header template and
   (no `JNIEnv`, close to a direct C call); `@FastNative` otherwise;
 - a blocking fn is wrapped as `suspend fun` running on `Dispatchers.IO`;
 - a failing fn throws `TuckException` with the Tuck error's text.
+
+*As built (step 5):* `tuck gen app.tuck --with:c-header,kotlin-jni` writes
+`app.h`, `app.kt` (package `tuck.app`, `object Tuck`, `class
+TuckException`) and `app_jni.c`.
+- **The glue is its own library**, `libapp_jni.so`, linked against
+  `libapp.so`; Kotlin loads the glue and the dynamic linker loads the Tuck
+  library. `libapp.so` stays free of JNI, so the same build serves C,
+  Kotlin and later Swift.
+- **Strings cross as UTF-8 byte arrays.** Kotlin encodes and decodes
+  (`encodeToByteArray` / `decodeToString`); the glue never meets JNI's
+  modified UTF-8. Bytes are `ByteArray`. Unsigned integers are Kotlin's
+  `UByte`..`ULong` on the public function and the same-width signed type
+  on the `external` one.
+- **Which call**: the report's facts decide it in `tuck gen`, once for every
+  binding language — `critical` (pure, never blocks, cannot fail, numbers
+  only), `slow` (`[may_block]`), else `fast`. A `critical` fn's C wrapper
+  takes no `JNIEnv`/class on Android and both on a desktop JVM
+  (`TUCK_CRIT_HEAD`).
+- **Errors**: the report lists each failing export's errors with their codes
+  (`errors: [{name, code}]`, the runtime's own hash), so
+  `TuckException(code)` carries the Tuck name (`ParseError.Empty`) as its
+  message.
+- `--flag:host` leaves out the `dalvik.annotation.optimization` imports, for
+  the desktop-JVM test; the Android variant is compiled there against
+  stand-ins for the two annotations.
+- Calls from many threads at once (eight JVM threads, allocating) are
+  tested; the runtime needs no per-thread attach for a `--lib` call.
 
 **Tuck calls Java (`TuckHost`, D5).** Host-provided externs become a
 generated `interface TuckHost`. The app passes its implementation once

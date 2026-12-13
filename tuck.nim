@@ -227,7 +227,7 @@ A function listed in `public:` that cannot be a C function is an error
 (TK-LB02).
 
   --json   the report as JSON (schema 0), the input of `tuck gen`""",
-  "gen": """tuck gen file.tuck --with:NAME|DIR [-o:DIR]
+  "gen": """tuck gen file.tuck --with:NAME|DIR[,...] [-o:DIR] [--flag:NAME]
 
 Render the file's library interface (`tuck iface --json`) through a
 template folder: bindings for the `--lib` build's C functions
@@ -236,8 +236,12 @@ file NAME in DIR (default: beside the source); `_NAME.mustache` is a
 partial; `types.json` maps each boundary kind to what the templates print.
 
   --with:NAME  a built-in folder, templates/NAME: c-header (the C header
-               of lib<module>.so); or the path of a folder of your own
-  -o:DIR       where the files go""",
+               of lib<module>.so), kotlin-jni (Kotlin bindings and their
+               JNI glue, which includes the c-header's header); or the path
+               of a folder of your own. Several, comma-separated
+  -o:DIR       where the files go
+  --flag:NAME  set NAME true for the templates (kotlin-jni: `host` leaves
+               out the Android-only annotations, for a desktop JVM)""",
   "h2tuck": """tuck h2tuck file.h [-o:FILE] [--json] [--lib:L] [--header:H] [--pure] [-I:DIR] [--clang:ARG]
 
 Read a C header through clang (`-ast-dump=json`) and print its functions as
@@ -1651,14 +1655,17 @@ when isMainModule:
       stderr.writeLine(path & ":" & $w.line & ":" & $w.col & ": " & w.msg)
     var with = ""
     var outDir = parentDir(path)
+    var flags: seq[string]
     for o in opts:
       if o.startsWith("--with:"): with = o["--with:".len .. ^1]
       elif o.startsWith("-o:"): outDir = o[3 .. ^1]
+      elif o.startsWith("--flag:"): flags.add o["--flag:".len .. ^1]
     if with == "": die("tuck gen: name a template folder, --with:NAME (e.g. c-header)")
     if outDir == "": outDir = "."
     try:
-      for f in genBindings(report, templateDir(with, getAppDir()), outDir):
-        echo "wrote ", f
+      for folder in with.split(','):
+        for f in genBindings(report, templateDir(folder, getAppDir()), outDir, flags):
+          echo "wrote ", f
     except GenError as err:
       die("tuck gen: " & err.msg)
     except MustacheError as err:

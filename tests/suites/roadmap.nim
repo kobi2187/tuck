@@ -518,6 +518,16 @@ fn helper({n: int}) -> int:
         rc == 0 and "fn takesPoint({p: Point}) -> i32" in text)
     t.featureDone n4
 
+  # Step 5: Kotlin bindings and their JNI glue (run on a JVM in lib_jvm).
+  let n5 = "Android step 5: tuck gen --with:kotlin-jni writes Kotlin bindings and JNI glue"
+  t.cmdItem(n5, @["./tuck", "gen", tuckFile, "--with:c-header,kotlin-jni",
+                  "-o:" & outDir, "--root:" & t.root], vEmit,
+    proc (rc: int, text: string): bool =
+      rc == 0 and fileExists(outDir / "t.kt") and
+        "fun onTap(x: Long, y: Long): Long" in readFile(outDir / "t.kt") and
+        "RegisterNatives" in readFile(outDir / "t_jni.c"))
+  t.featureDone n5
+
   # Step 7: doctor reports each tool a --lib build needs, never failing on
   # what is merely absent (exit 0 or 1, not a usage error).
   let n7 = "Android step 7: tuck droid doctor checks the toolchain"

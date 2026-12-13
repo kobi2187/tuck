@@ -28,6 +28,7 @@
 import std/[algorithm, json, strutils]
 import ast, ast_ops, modules, diagnostics, semantics, typecheck_util
 import mock_surface
+import ast_query, codegen_common
 
 const IfaceSchema* = 0
   ## The report's version. 0 = unstable (D8): golden tests pin it; it becomes
@@ -159,11 +160,25 @@ proc isPublicDecl(d: Decl, explicit: bool, listed: seq[string]): bool =
   if writtenName(d) == "": return false
   not explicit or writtenName(d) in listed or d.name in listed
 
-proc classify(s: var Surface, module: string, d: Decl, explicit: bool) =
+proc errorsOf(m: Module, module: string, d: Decl): JsonNode =
+  ## The errors a failing export can return, by name with the status code the
+  ## C function returns for each (`ast_query.errIdCode`, the runtime's hash),
+  ## so a binding can turn a code back into the error's name.
+  result = newJArray()
+  for enumName in d.fnErrorTypes:
+    for t in m.decls:
+      if t == nil or t.kind != dkType or t.writtenName != enumName or
+         t.typeBody == nil or t.typeBody.kind != tkSum: continue
+      for v in t.typeBody.variants:
+        let id = errNameFor(m, module, t.name, v.name)
+        result.add %*{"name": enumName & "." & v.name, "code": errIdCode(id).int}
+
+proc classify(s: var Surface, m: Module, module: string, d: Decl, explicit: bool) =
   ## `d`, a public name, into the exports or the skips; TK-LB01 when it is a
   ## listed callable that cannot cross.
   let e = exportOf(module, d)
   if e.node != nil:
+    if e.node["fails"].getBool: e.node["errors"] = errorsOf(m, module, d)
     s.exports.add e.node
     return
   let name = writtenName(d)
@@ -185,7 +200,7 @@ proc ifaceReport*(prog: seq[LoadedModule], entryPath: string): JsonNode =
   let (explicit, listed) = publicList(entry.m)
   var s = Surface(exports: newJArray(), skipped: newJArray())
   for d in entry.m.decls:
-    if isPublicDecl(d, explicit, listed): s.classify(entry.name, d, explicit)
+    if isPublicDecl(d, explicit, listed): s.classify(entry.m, entry.name, d, explicit)
   if s.implicitSkips.len > 0:
     warn(dcLbSkipped, "no `public:` block, so every name is public; left out " &
       "of the C interface: " & s.implicitSkips.join(", ") &

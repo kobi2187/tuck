@@ -48,6 +48,7 @@ import kernel_targets
 import known_bugs
 import lib_build
 import lib_iface
+import lib_jvm
 import loop_var_type
 import mailbox_full
 import mangle
@@ -141,6 +142,7 @@ let registry: seq[Entry] = @[
   ("known_bugs",          SuiteProc(known_bugs.run),          false),
   ("lib_build",           SuiteProc(lib_build.run),           false),
   ("lib_iface",           SuiteProc(lib_iface.run),           false),
+  ("lib_jvm",             SuiteProc(lib_jvm.run),             false),
   ("loop_var_type",       SuiteProc(loop_var_type.run),       false),
   ("mailbox_full",        SuiteProc(mailbox_full.run),        false),
   ("mangle",              SuiteProc(mangle.run),              true),

@@ -152,6 +152,52 @@ fn helper({n: int}) -> int:
 
   t.src """
 public:
+  add
+  shout
+  wait
+  check
+
+type CheckError:
+  | Bad
+
+fn add({a: i32, b: i32}) -> i32:
+  return a + b
+
+fn shout({s: str}) -> str:
+  return s
+
+fn wait({val: u16}) -> u16 [may_block]:
+  return val
+
+fn check({n: int}) -> !int [io, error: CheckError]:
+  if n < 0:
+    err Bad
+  return n
+"""
+  t.gen "gen: kotlin-jni picks each export's call by its report facts", "kotlin-jni",
+    proc (dir: string) = discard,
+    proc (rc: int, text, dir: string): string =
+      let f = dir / "gen" / "t.kt"
+      if rc != 0 or not fileExists(f) or not fileExists(dir / "gen" / "t_jni.c"):
+        return "no t.kt / t_jni.c"
+      let kt = readFile(f)
+      # pure, numbers only: critical; a str or a failure needs the JNIEnv:
+      # fast; may block: neither, and a suspend fun on Dispatchers.IO.
+      for want in ["    @CriticalNative\n    @JvmStatic private external fun n_add(a: Int, b: Int): Int",
+                   "    @FastNative\n    @JvmStatic private external fun n_shout(s: ByteArray): ByteArray",
+                   "    @FastNative\n    @JvmStatic private external fun n_check(n: Long): Long",
+                   "    suspend fun wait(`val`: UShort): UShort =\n        withContext(Dispatchers.IO) { n_wait(`val`.toShort()).toUShort() }\n    @JvmStatic private external fun n_wait",
+                   "\"CheckError.Bad\""]:
+        if want notin kt: return "missing: " & want
+      let c = readFile(dir / "gen" / "t_jni.c")
+      for want in ["{\"n_add\", \"(II)I\", (void*)tuckJni_add}",
+                   "{\"n_shout\", \"([B)[B\", (void*)tuckJni_shout}",
+                   "static jint tuckJni_add(TUCK_CRIT_HEAD jint a_a, jint a_b)"]:
+        if want notin c: return "missing in glue: " & want
+      ""
+
+  t.src """
+public:
   scale
 
 fn scale({v: f64}) -> f64:
