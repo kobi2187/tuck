@@ -466,6 +466,15 @@ proc cmdItem(t: var T, name: string, argv: seq[string], verb: Verb,
         let (rc, text) = t.resultOf(idx)
         if check(rc, text): t.ok name else: t.no name, text
 
+proc otherBackendLib(t: var T, tuckFile, flag, libDir: string) =
+  ## Android step 9 for one backend: `tuck b --lib FLAG` writes libt.so.
+  let n9 = "Android step 9: tuck b --lib " & flag & " builds the same library"
+  t.cmdItem(n9, @["./tuck", "b", tuckFile, "--lib", flag, "-o:" & libDir,
+                  "--root:" & t.root], vBuild,
+    proc (rc: int, text: string): bool =
+      rc == 0 and fileExists(libDir / "libt.so"))
+  t.featureMissing n9
+
 proc androidItems(t: var T) =
   ## docs/android/DESIGN.md, one claim per implementation step that can be
   ## asserted without Android (steps 1-6), `tuck droid doctor` (step 7) and
@@ -560,6 +569,13 @@ fn helper({n: int}) -> int:
       rc == 0 and fileExists(proj / "droidproj.tuck") and
         "--prepare" in readFile(proj / "app" / "build.gradle.kts"))
   t.featureDone n8
+
+  # Step 9: the same library from the Odin and D backends. Today `--lib`
+  # stops on both with a message naming this step; each flips to
+  # featureDone when its backend builds libt.so with the same C functions
+  # (then lib_build, lib_jvm and android_build gain an Odin and a D run).
+  t.otherBackendLib(tuckFile, "--odin", t.curDir / "android-odin")
+  t.otherBackendLib(tuckFile, "--dlang", t.curDir / "android-d")
 
 proc run*(t: var T) =
   ## Registers every ROADMAP claim as an assertion of the built behaviour,

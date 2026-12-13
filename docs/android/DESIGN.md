@@ -10,6 +10,14 @@ suites `lib_jvm`, `lib_iface`), step 6 (TuckHost, TK-LB03; suites
 `tuck droid doctor`; suites `android_build`, `droid_doctor`), step 8 up to
 Gradle (`tuck droid new`, `tuck droid app.tuck --prepare`; suite `droid_app`;
 the APK and `--run` are written but not yet run, see "As built (step 8)").
+Step 9 is pinned, not built: `tuck b --lib --odin` and `--dlang` stop with a
+message naming it, and two `featureMissing` markers in `roadmap.nim` hold
+the exit test (the same `libt.so`). The templates, the C header and the
+Kotlin bindings depend only on the C ABI (§4a), so a backend that meets it
+needs nothing further from them; what each backend lacks is `lib_target`'s
+wrappers (the exports, `_init`, `_free`, the TuckHost table) and, for
+Android, an NDK cross-compile (Odin's `-target:linux_arm64` with the NDK's
+sysroot; LDC's `-mtriple=aarch64-linux-android`).
 Each later
 step's exit test is a
 `featureMissing` marker in `tests/suites/roadmap.nim` until it lands.
