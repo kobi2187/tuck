@@ -351,6 +351,19 @@ proc callableOrigin*(m: Module, real: ModuleMap, name: string): ModuleId =
   for id, im in real:
     if im.declaresCallable(name): return id
   NoModule
+
+iterator cCallbackSigs*(m: Module, real: ModuleMap): tuple[sig: Decl, origin: ModuleId] =
+  ## Every C-callback fnsig `m` can hand a fn to: its own extern blocks' first,
+  ## then those of each module it IMPORTS, in import order. `origin` is
+  ## NoModule for `m`'s own. Looking in `m` alone missed a binding module
+  ## generated apart from its user (h2tuck's output): `:fn` passed to an
+  ## imported extern took no C convention, on all three backends.
+  for mem in m.externMembers():
+    if mem.kind == dkFnSig and mem.sigIsCCallback: yield (mem, NoModule)
+  for d in m.decls(dkImport):
+    if d.importTarget notin real or d.importTarget == m.id: continue
+    for mem in real[d.importTarget].externMembers():
+      if mem.kind == dkFnSig and mem.sigIsCCallback: yield (mem, d.importTarget)
 proc params*(d: Decl): seq[Param] =
   ## A callable's parameters, in order. Tasks keep theirs in a separate field
   ## from fns; callers asking "what does this take" should not have to care.

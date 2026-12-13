@@ -84,6 +84,7 @@ import compiler/isr_access  # `tuck audit --isr`: shared-state inventory
 import compiler/iface_report   # `tuck iface`: a library's C interface as data
 import compiler/lib_target     # `tuck build --lib`: that interface as a shared library
 import compiler/gen_bindings, compiler/mustache  # `tuck gen`: that interface through Mustache templates
+import compiler/h2tuck         # `tuck h2tuck`: a C header as Tuck externs, through clang
 import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
 import compiler/kernel_rules   # what a kernel module may not contain
 import compiler/system_check   # the system layer: device / system / fulfils
@@ -237,6 +238,22 @@ partial; `types.json` maps each boundary kind to what the templates print.
   --with:NAME  a built-in folder, templates/NAME: c-header (the C header
                of lib<module>.so); or the path of a folder of your own
   -o:DIR       where the files go""",
+  "h2tuck": """tuck h2tuck file.h [-o:FILE] [--json] [--lib:L] [--header:H] [--pure] [-I:DIR] [--clang:ARG]
+
+Read a C header through clang (`-ast-dump=json`) and print its functions as
+a Tuck module: one `extern [c, header: ...]` block with the structs, enums,
+callbacks and opaque handles they use (docs/android/DESIGN.md §6). What the
+FFI cannot carry yet (variadics, out-pointers, unions, a returned char*) is
+listed at the end, with the reason. Needs clang.
+
+  -o:FILE     write the module to FILE instead of printing it
+  --json      print the interface report instead (what `tuck gen` reads)
+  --lib:L     the extern block's `lib:` (a library name, or a .c file)
+  --header:H  how the block names the header (default: its file name)
+  --pure      declare the functions without `[io]`. By default a C
+              function is assumed to do I/O, since its prototype cannot say
+  -I:DIR      an include directory for clang (repeatable)
+  --clang:ARG one more argument for clang, e.g. --clang:--target=aarch64-linux-android26""",
   "mock": """tuck mock file.tuck [--from:FN]
 
 Print the mock surface (issue #70): every extern reachable on the call
@@ -375,6 +392,7 @@ commands:
   timing        static report: critical-section nesting + worst-case stack
   iface         a library's C interface: its exports, imports and skips
   gen           render that interface through templates (C header, ...)
+  h2tuck        a C header as Tuck extern declarations (needs clang)
   dump, d       run the pipeline up to --stage=X and print the tree
   explain CODE  what a diagnostic code means, e.g. `tuck explain TK-TY05`
   help, -h, --help [command]  this message, or one command's own usage
@@ -539,6 +557,31 @@ proc dieSyntax(err: ref SyntaxError) {.noreturn.} =
     stderr.writeLine "  " & explainCode(err.code)
   stderr.writeLine ""
   quit(1)
+
+proc h2tuckVerb(path: string, opts: seq[string]) =
+  ## `tuck h2tuck file.h`: the header's report (--json) or its Tuck module.
+  var o = H2Options(header: absolutePath(path))
+  var outFile = ""
+  for a in opts:
+    if a.startsWith("-o:"): outFile = a[3 .. ^1]
+    elif a.startsWith("--lib:"): o.lib = a["--lib:".len .. ^1]
+    elif a.startsWith("--header:"): o.headerSpelling = a["--header:".len .. ^1]
+    elif a.startsWith("-I:"): o.clangArgs.add "-I" & a[3 .. ^1]
+    elif a.startsWith("--clang:"): o.clangArgs.add a["--clang:".len .. ^1]
+    elif a == "--pure": o.pure = true
+  var text = ""
+  try:
+    let report = h2report(clangAst(o), o)
+    text = if "--json" in opts: pretty(report) & "\n"
+           else: tuckText(report, o, getAppDir() / "templates" / "tuck-extern",
+                          proc (tpl: string, data: JsonNode): string =
+                            renderMustache(tpl, data, esc = noEscape))
+  except H2Error as err:
+    die("tuck h2tuck: " & err.msg)
+  if outFile == "": stdout.write text
+  else:
+    writeFile(outFile, text)
+    echo "wrote ", outFile
 
 proc effectsVerb(prog: seq[LoadedModule], opts: seq[string]) =
   ## `tuck effects`: the per-fn report, or the manifest (#63) printed,
@@ -1620,6 +1663,8 @@ when isMainModule:
       die("tuck gen: " & err.msg)
     except MustacheError as err:
       die("tuck gen: a template in `" & with & "`: " & err.msg)
+  of "h2tuck":
+    h2tuckVerb(path, opts)
   of "mock":
     let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
     var root = ""

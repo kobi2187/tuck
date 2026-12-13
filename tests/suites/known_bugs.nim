@@ -9166,4 +9166,73 @@ fn main() -> int [fulfils: board]:
   t.quietly: t.badCheck "A206: `is` on a value that is not a part is refused", "TK-SY26.*use `match`"
   t.bugFixed "A206: `is` on a value that is not a part is refused"
 
+  # A207: a C enum declared in an imported module's `extern [c]` block has no
+  # name in the importer. Its record and opaque siblings work unqualified
+  # (`let p = {x: 1, y: 2} makesPoint`), but `Op.OP_MUL` is TK-TY03 "'Op' is
+  # not declared", so a header `tuck h2tuck` turned into a module cannot be
+  # called with its own enums (found 2026-12-13, docs/android/DESIGN.md step 4).
+  t.src """
+import cops
+
+fn main() -> int [io]:
+  return {op: Op.OP_MUL, a: 6, b: 7} applyOp ^int
+"""
+  t.addFile "cops.tuck", """
+extern [c, header: "cops.h", lib: "cops.c"]:
+  type Op = {OP_ADD = 10, OP_MUL = 20}
+  fn applyOp({op: Op, a: i32, b: i32}) -> i32
+"""
+  t.quietly: t.okCheck "A207: an imported extern enum's tags can be named"
+  t.bugOpen "A207: an imported extern enum's tags can be named"
+
+  # A208: `mod::T` in a type position does not see a type declared inside an
+  # imported module's `extern` block ("no imported module 'm' declares a
+  # public type 'Point'"), though the bare `Point` resolves to it. With no
+  # `public:` block every name is public (spec §2.3c), the extern's types
+  # included.
+  t.src """
+import cpts
+
+fn main() -> int [io]:
+  let p: cpts::Point = {x: 1, y: 2} makesPoint
+  return p.x ^int
+"""
+  t.addFile "cpts.tuck", """
+extern [c, header: "cpts.h", lib: "cpts.c"]:
+  type Point = {x: i32, y: i32}
+  fn makesPoint({x: i32, y: i32}) -> Point
+"""
+  t.quietly: t.okCheck "A208: `mod::T` names a type from an imported extern block"
+  t.bugOpen "A208: `mod::T` names a type from an imported extern block"
+
+  # A209: `:fn` handed to a C function declared in an IMPORTED module's extern
+  # block took no C calling convention — every backend looked for the C
+  # callback fnsig in the module being emitted only. Nim refused the build
+  # ("Calling convention mismatch: got '{.nimcall.}', but expected
+  # '{.cdecl.}'"); Odin and D defined the fn without "c" / extern (C). Fixed
+  # by `ast_query.cCallbackSigs`, which also walks the module's imports
+  # (found 2026-12-13, building against `tuck h2tuck` output).
+  t.src """
+import ccb
+
+fn addTwo({a: i32, b: i32}) -> i32:
+  return a + b
+
+fn main() -> int [io]:
+  return {cb: :addTwo, a: 40, b: 2} callBack ^int
+"""
+  t.addFile "ccb.tuck", """
+extern [c, header: "ccb.h", lib: "ccb.c"]:
+  fnsig BinOp = {a: i32, b: i32} -> i32
+  fn callBack({cb: BinOp, a: i32, b: i32}) -> i32
+"""
+  t.addFile "ccb.h", "typedef int (*BinOp)(int, int);\nint callBack(BinOp cb, int a, int b);\n"
+  t.addFile "ccb.c", "#include \"ccb.h\"\nint callBack(BinOp cb, int a, int b) { return cb(a, b) + 1000; }\n"
+  t.quietly: t.emits "A209: `:fn` to an imported C fn is cast to its callback type",
+    "cast\\[tuckˑmodˑccb\\.tuckˑfnsigˑBinOp\\]\\(tuckˑfnˑaddTwo\\)"
+  t.bugFixed "A209: `:fn` to an imported C fn is cast to its callback type"
+  t.emitsOdin "A209: Odin gives the fn the C convention", "addTwo :: proc \"c\" "
+  t.emitsD "A209: D gives the fn the C convention", "extern \\(C\\) int tuckˑfnˑaddTwo"
+  t.runs "A209: the imported-callback program runs (1042 mod 256)", 18
+
   t.finish()

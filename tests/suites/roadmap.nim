@@ -507,6 +507,17 @@ fn helper({n: int}) -> int:
         "tuck_t_onTap" in readFile(outDir / "t.h"))
   t.featureDone n3
 
+  # Step 4: h2tuck reads a header back as extern declarations. It drives
+  # clang, so the claim is asserted only where clang is (the h2tuck suite
+  # SKIPs the same way).
+  if findExe("clang") != "":
+    let n4 = "Android step 4: tuck h2tuck turns a C header into Tuck externs"
+    t.cmdItem(n4, @["./tuck", "h2tuck", t.root / "examples" / "cffi" / "point.h"],
+      vCheck,
+      proc (rc: int, text: string): bool =
+        rc == 0 and "fn takesPoint({p: Point}) -> i32" in text)
+    t.featureDone n4
+
   # Step 7: doctor reports each tool a --lib build needs, never failing on
   # what is merely absent (exit 0 or 1, not a usage error).
   let n7 = "Android step 7: tuck droid doctor checks the toolchain"

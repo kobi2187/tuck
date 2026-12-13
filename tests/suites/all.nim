@@ -36,6 +36,7 @@ import frontend
 import fuzz_corpus
 import generics
 import groups
+import h2tuck
 import interface_call
 import interface_dispatch
 import interface_seq
@@ -128,6 +129,7 @@ let registry: seq[Entry] = @[
   ("fuzz_corpus",         SuiteProc(fuzz_corpus.run),         true),
   ("generics",            SuiteProc(generics.run),            false),
   ("groups",              SuiteProc(groups.run),              false),
+  ("h2tuck",              SuiteProc(h2tuck.run),              false),
   ("interface_call",      SuiteProc(interface_call.run),      true),
   ("interface_dispatch",  SuiteProc(interface_dispatch.run),  false),
   ("interface_seq",       SuiteProc(interface_seq.run),       false),

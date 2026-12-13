@@ -3,7 +3,8 @@
 Status: **design, owner-approved 2026-12-13.** Built: step 1 (`tuck iface`,
 TK-LB01/LB02; suite `lib_iface`), step 2 (`tuck b --lib`, Nim backend; suite
 `lib_build`), step 3 (`tuck gen`, `templates/c-header`, the Mustache renderer;
-suites `lib_iface`, `mustache_spec`). Each later step's exit test is a
+suites `lib_iface`, `mustache_spec`), step 4 (`tuck h2tuck`,
+`templates/tuck-extern`; suite `h2tuck`). Each later step's exit test is a
 `featureMissing` marker in `tests/suites/roadmap.nim` until it lands.
 
 `tuck droid` builds an Android app whose logic is a Tuck library. The model is
@@ -85,7 +86,8 @@ appears in the report as `provider: "host"`. The generator writes a Kotlin
 method handles **once, at load**. A missing method fails at load, never at
 the call. No new syntax.
 
-**D6 — `h2tuck` is its own tool** (`tools/h2tuck/`): it reads
+**D6 — `h2tuck` is its own tool** (built as the verb `tuck h2tuck`, so it
+ships with the compiler and finds its template beside it): it reads
 `clang -Xclang -ast-dump=json`, converts to the same report format, and a
 template prints Tuck `extern` declarations. No C parser of our own.
 
@@ -241,14 +243,35 @@ with the compiler.
 ## 6. `h2tuck`
 
 ```sh
-h2tuck aaudio.h [-I...] -o std/android/aaudio.tuck
+tuck h2tuck aaudio.h [-I:DIR] [--lib:L] [--header:H] [--pure] [-o:FILE | --json]
 ```
 
 Runs `clang -Xclang -ast-dump=json -fsyntax-only` (any real-world header:
-macros, includes, `#ifdef`), converts the function and record declarations
-into the report format (`imports`, `provider: "c"`), and renders
-`templates/tuck-extern/`. What it cannot express (variadics, bitfields,
-unions in v1) is listed as skipped, never guessed.
+macros, includes, `#ifdef`), converts the function, record, enum, callback
+and opaque declarations into the report format (`imports`, `provider: "c"`),
+and renders `templates/tuck-extern/`. `--json` prints that report instead.
+What it cannot express is listed under `# Not bound:` with its reason, never
+guessed: variadics, a returned `char*` (its lifetime is C's), a pointer that
+is not to an opaque handle, `long double`, and anything that needs one of
+those.
+
+Decisions taken while building it (owner to confirm):
+- **Effects default to `[io]`.** A C function can do anything, and Tuck's
+  effect check is only as good as what an extern claims. `--pure` drops the
+  default for a header known to be pure (examples/cffi/point.h is).
+- **A header `tuck gen --with:c-header` wrote carries its own effects.** Each
+  function's doc comment ends `tuck-sig: [fails] effects=a,b`; h2tuck reads
+  that instead of defaulting, and with `fails` takes the last `out` pointer's
+  target as the `!T`'s value. Such functions (and `str` / `bytes` ones) are
+  in the `--json` report, but not in the `.tuck`: a Tuck caller imports the
+  Tuck module itself.
+- **A callback typedef's parameters are named `p0, p1, ...`.** clang's JSON
+  keeps no names inside a function-pointer type; Tuck does not need them.
+
+Found on the way, pinned in `tests/suites/known_bugs.nim`: an imported
+extern enum's tags cannot be named (A207), and `mod::T` does not reach an
+imported extern's type (A208). A209 — `:fn` handed to an imported C
+function took no C calling convention, on all three backends — is fixed.
 
 **Round trip**, the strongest test in the design, needs no device and no
 NDK:
@@ -258,7 +281,8 @@ app.tuck → report → c-header template → app.h → h2tuck → report′
 ```
 
 `report′` must equal `report` (exports become imports; everything else
-identical). It checks the compiler's export, the header template and
+identical), compared on symbol, parameter names, kinds, result, `fails`
+and effects. It checks the compiler's export, the header template and
 `h2tuck` against each other.
 
 ---

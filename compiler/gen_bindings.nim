@@ -50,6 +50,11 @@ proc prepareEntry(e: JsonNode, typeMap: JsonNode, folder: string) =
   e["hasParams"] = %(n > 0)
   let fails = e{"fails"} != nil and e["fails"].getBool
   e["outParam"] = %(fails and not e["result"]["isVoid"].getBool)
+  # `a,b` for a one-line note (the c-header's `tuck-sig:`, which h2tuck reads
+  # back); a list has no separator syntax of its own in Mustache.
+  var effects: seq[string]
+  for x in e{"effects"}.getElems: effects.add x.getStr
+  e["effectList"] = %effects.join(",")
 
 proc prepare*(report, typeMap: JsonNode, folder: string): JsonNode =
   ## The data a template folder renders: the report, joined and annotated.

@@ -22,11 +22,23 @@ open bugs and the measured async/concurrency gaps.
 
 ---
 
-## A. Open bugs (4)
+## A. Open bugs (6)
 
 A bug here has a regression test written as the CORRECT behaviour, marked
 `bug_open`. Fixing one means flipping the marker to `bug_fixed`, which locks
 it in.
+
+**A207–A208 — an imported module's extern types (2026-12-13).** Found by
+`tuck h2tuck` (docs/android/DESIGN.md step 4), whose output is a module of
+`extern [c]` declarations other modules import. Pinned in `known_bugs` as the
+correct behaviour.
+- **A207 — an imported extern enum's tags have no name.** `Op.OP_MUL` in the
+  importer is TK-TY03 ("'Op' is not declared"); the same enum declared in the
+  importing file works (examples/36). Records and opaque handles from the same
+  block work unqualified.
+- **A208 — `mod::T` misses a type from an imported extern block.** `let p:
+  cpts::Point = ...` is TK-TY03 ("no imported module declares a public type"),
+  while bare `Point` resolves to it.
 
 **A195–A202 — values with a protocol (2026-11-30).** Found probing whether
 the system layer's per-value flow is sounder than the resource checks. Each is
