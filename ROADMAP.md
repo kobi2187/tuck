@@ -27,6 +27,19 @@ Tuck code), `--target:windows-kmd` a Windows `.sys` (built and inspected; not
 loaded, no Windows here). What is built, what is proven, what is not, and four
 provisional decisions for the owner: `docs/kernel/README.md`.
 
+**Android and C-ABI libraries (owner, 2026-12-13): ahead of the queue.** An
+owner override of the ordering rule below: this is a completely missing
+feature, scheduled now. Tuck builds a library (`tuck b --lib`) whose C
+interface is the root module's `public:` surface; `tuck iface` describes it as
+data; `tuck gen` renders bindings from Mustache templates (C header,
+Kotlin/JNI); `h2tuck` turns C headers into Tuck externs; `tuck droid` builds an
+Android app around it, and `tuck droid doctor` says which tools are missing.
+Decisions D1–D8, the report schema and the implementation order (steps 0–9):
+`docs/android/DESIGN.md`. Steps 0–9 are built (2026-12-14), on all three
+backends; each step's exit test is a `featureDone` marker in
+`tests/suites/roadmap.nim` (`androidItems`). Left: `tuck droid --run` on a
+device, and what DESIGN.md lists under each step's "Not done".
+
 Ordering rule, set by the user:
 
 > priority to finish features, and higher priority for the SSA fixing mem

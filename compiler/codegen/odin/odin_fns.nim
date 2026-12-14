@@ -92,9 +92,8 @@ proc cCallbackConvention*(ctx: var OdinCodegenCtx, d: Decl): string =
   ##
   ## ponytail: shape match, not reference tracking. A same-shape fn that never
   ## crosses the boundary gets "c" harmlessly; tighten if that ever matters.
-  for mem in ctx.module.externMembers():
-    if mem.kind != dkFnSig or not mem.sigIsCCallback or
-       mem.sigParams.len != d.fnParams.len: continue
+  for (mem, _) in ctx.module.cCallbackSigs(ctx.realModules):
+    if mem.sigParams.len != d.fnParams.len: continue
     var same = true
     for i, sp in mem.sigParams:
       if ctx.odinType(sp.typ) != ctx.odinType(d.fnParams[i].typ): same = false

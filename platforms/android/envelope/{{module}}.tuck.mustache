@@ -1,0 +1,15 @@
+# {{module}}.tuck: the logic of {{app}}. Every name in `public:` is callable
+# from Kotlin as Tuck.<name> (docs/android/DESIGN.md). Build and run:
+#   tuck droid {{module}}.tuck --run
+import console
+
+public:
+  greet
+  add
+
+fn greet({name: str}) -> str [io]:
+  "greet called" console::printLine
+  return "Hello from Tuck, " + name
+
+fn add({a: int, b: int}) -> int:
+  return a + b

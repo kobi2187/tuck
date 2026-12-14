@@ -1031,6 +1031,13 @@ proc fillElemType*(res: Resolution, e: Expr): Type =
   if t != nil and t.kind == tkApp and t.args.len == 2: t.args[1] else: nil
 
 
+var libHostImports*: seq[string]
+  ## `tuck b --lib`: the entry module's externs the app supplies through the
+  ## TuckHost table (iface_report's provider "host"). The library entry
+  ## defines each under its bare name (lib_target*.nim), so the Odin and D
+  ## emitters give them no runtime forwarder, which would name a runtime
+  ## proc that does not exist. Empty in every other build.
+
 var hostChecks*: bool
   ## Let the host compiler verify what the effect pass was told. ON by default
   ## (`--no-host-checks` opts out): a disagreement is a bug in our analysis or

@@ -1,0 +1,16 @@
+{
+  "int8":    {"call": "Byte", "c": "int8_t",   "jni": "jbyte",    "sig": "B", "kt": "Byte",   "jvm": "Byte",   "toJvm": "",            "fromJvm": "",              "jniZero": "0"},
+  "int16":   {"call": "Short", "c": "int16_t",  "jni": "jshort",   "sig": "S", "kt": "Short",  "jvm": "Short",  "toJvm": "",            "fromJvm": "",              "jniZero": "0"},
+  "int32":   {"call": "Int", "c": "int32_t",  "jni": "jint",     "sig": "I", "kt": "Int",    "jvm": "Int",    "toJvm": "",            "fromJvm": "",              "jniZero": "0"},
+  "int64":   {"call": "Long", "c": "int64_t",  "jni": "jlong",    "sig": "J", "kt": "Long",   "jvm": "Long",   "toJvm": "",            "fromJvm": "",              "jniZero": "0"},
+  "uint8":   {"call": "Byte", "c": "uint8_t",  "jni": "jbyte",    "sig": "B", "kt": "UByte",  "jvm": "Byte",   "toJvm": ".toByte()",   "fromJvm": ".toUByte()",    "jniZero": "0"},
+  "uint16":  {"call": "Short", "c": "uint16_t", "jni": "jshort",   "sig": "S", "kt": "UShort", "jvm": "Short",  "toJvm": ".toShort()",  "fromJvm": ".toUShort()",   "jniZero": "0"},
+  "uint32":  {"call": "Int", "c": "uint32_t", "jni": "jint",     "sig": "I", "kt": "UInt",   "jvm": "Int",    "toJvm": ".toInt()",    "fromJvm": ".toUInt()",     "jniZero": "0"},
+  "uint64":  {"call": "Long", "c": "uint64_t", "jni": "jlong",    "sig": "J", "kt": "ULong",  "jvm": "Long",   "toJvm": ".toLong()",   "fromJvm": ".toULong()",    "jniZero": "0"},
+  "float32": {"call": "Float", "c": "float",    "jni": "jfloat",   "sig": "F", "kt": "Float",  "jvm": "Float",  "toJvm": "",            "fromJvm": "",              "jniZero": "0"},
+  "float64": {"call": "Double", "c": "double",   "jni": "jdouble",  "sig": "D", "kt": "Double", "jvm": "Double", "toJvm": "",            "fromJvm": "",              "jniZero": "0"},
+  "bool":    {"call": "Boolean", "c": "bool",     "jni": "jboolean", "sig": "Z", "kt": "Boolean","jvm": "Boolean","toJvm": "",            "fromJvm": "",              "jniZero": "JNI_FALSE"},
+  "str":     {"call": "Object", "c": "TuckStr",  "jni": "jbyteArray", "sig": "[B", "kt": "String", "jvm": "ByteArray", "toJvm": ".encodeToByteArray()", "fromJvm": ".decodeToString()", "jniZero": "NULL", "array": true, "jniIn": "tuckJniStr"},
+  "bytes":   {"call": "Object", "c": "TuckBytes","jni": "jbyteArray", "sig": "[B", "kt": "ByteArray", "jvm": "ByteArray", "toJvm": "", "fromJvm": "", "jniZero": "NULL", "array": true, "jniIn": "tuckJniBytes"},
+  "void":    {"call": "Void", "c": "void",     "jni": "void",     "sig": "V", "kt": "Unit",   "jvm": "Unit",   "toJvm": "",            "fromJvm": "",              "jniZero": ""}
+}

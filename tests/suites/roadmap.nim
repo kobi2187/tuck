@@ -14,7 +14,7 @@
 ## coverage lives in each feature's own suite; this one answers "is the
 ## roadmap telling the truth" in a single run.
 
-import std/os
+import std/[os, strutils]
 import ../harness
 
 proc doneItems(t: var T) =
@@ -455,6 +455,133 @@ fn main() -> int [io]:
       if rc == 0: t.ok name13 else: t.no name13, text
   t.featureMissing name13
 
+proc cmdItem(t: var T, name: string, argv: seq[string], verb: Verb,
+             check: proc (rc: int, text: string): bool) =
+  ## One raw-command roadmap claim: run `argv`, judge it with `check`.
+  let idx = t.needCmd(argv, verb)
+  t.quietly:
+    if t.phase != pCollect:
+      if t.skippedCmd(idx): t.skip name
+      else:
+        let (rc, text) = t.resultOf(idx)
+        if check(rc, text): t.ok name else: t.no name, text
+
+proc otherBackendLib(t: var T, tuckFile, flag, libDir: string) =
+  ## Android step 9 for one backend: `tuck b --lib FLAG` writes libt.so.
+  ## SKIPs where that backend's compiler is not installed.
+  let n9 = "Android step 9: tuck b --lib " & flag & " builds the same library"
+  for b in libBackends():
+    if b.flag != flag: continue
+    if b.missing != "":
+      if t.phase != pCollect: t.skipBackend(b, n9)
+      return
+    t.cmdItem(n9, @["sh", "-c", (if b.pathDir != "": "PATH=" & quoteShell(b.pathDir) &
+                    ":$PATH " else: "") & "./tuck b " & quoteShell(tuckFile) & " --lib " &
+                    flag & " -o:" & quoteShell(libDir) & " --root:" & quoteShell(t.root)], vBuild,
+      proc (rc: int, text: string): bool =
+        rc == 0 and fileExists(libDir / "libt.so"))
+    t.featureDone n9
+
+proc androidItems(t: var T) =
+  ## docs/android/DESIGN.md, one claim per implementation step that can be
+  ## asserted without Android (steps 1-6), `tuck droid doctor` (step 7) and
+  ## `tuck droid new` (step 8).
+  ## The deep coverage goes in each step's own suite as it lands.
+  t.src """
+public:
+  onTap
+
+fn onTap({x: int, y: int}) -> int:
+  return x + y
+
+fn helper({n: int}) -> int:
+  return n
+"""
+  let tuckFile = t.curDir / "t.tuck"
+  let outDir = t.curDir / "android-out"
+
+  # Step 1: the interface report names each public fn's C symbol, and only those.
+  let n1 = "Android step 1: tuck iface --json reports the public: surface"
+  t.cmdItem(n1, @["./tuck", "iface", tuckFile, "--json", "--root:" & t.root], vCheck,
+    proc (rc: int, text: string): bool =
+      rc == 0 and "\"tuck_t_onTap\"" in text and "tuck_t_helper" notin text)
+  t.featureDone n1
+
+  # Step 2: a host shared library carrying the public fns as C symbols.
+  let n2 = "Android step 2: tuck b --lib builds a host shared library"
+  t.cmdItem(n2, @["./tuck", "b", tuckFile, "--lib", "-o:" & outDir,
+                  "--root:" & t.root], vBuild,
+    proc (rc: int, text: string): bool =
+      rc == 0 and fileExists(outDir / "libt.so"))
+  t.featureDone n2
+
+  # Step 3: the c-header template renders the report into a header.
+  let n3 = "Android step 3: tuck gen --with:c-header writes the C header"
+  t.cmdItem(n3, @["./tuck", "gen", tuckFile, "--with:c-header", "-o:" & outDir,
+                  "--root:" & t.root], vEmit,
+    proc (rc: int, text: string): bool =
+      rc == 0 and fileExists(outDir / "t.h") and
+        "tuck_t_onTap" in readFile(outDir / "t.h"))
+  t.featureDone n3
+
+  # Step 4: h2tuck reads a header back as extern declarations. It drives
+  # clang, so the claim is asserted only where clang is (the h2tuck suite
+  # SKIPs the same way).
+  if findExe("clang") != "":
+    let n4 = "Android step 4: tuck h2tuck turns a C header into Tuck externs"
+    t.cmdItem(n4, @["./tuck", "h2tuck", t.root / "examples" / "cffi" / "point.h"],
+      vCheck,
+      proc (rc: int, text: string): bool =
+        rc == 0 and "fn takesPoint({p: Point}) -> i32" in text)
+    t.featureDone n4
+
+  # Step 5: Kotlin bindings and their JNI glue (run on a JVM in lib_jvm).
+  let n5 = "Android step 5: tuck gen --with:kotlin-jni writes Kotlin bindings and JNI glue"
+  t.cmdItem(n5, @["./tuck", "gen", tuckFile, "--with:c-header,kotlin-jni",
+                  "-o:" & outDir, "--root:" & t.root], vEmit,
+    proc (rc: int, text: string): bool =
+      rc == 0 and fileExists(outDir / "t.kt") and
+        "fun onTap(x: Long, y: Long): Long" in readFile(outDir / "t.kt") and
+        "RegisterNatives" in readFile(outDir / "t_jni.c"))
+  t.featureDone n5
+
+  # Step 6: TuckHost — an extern the app supplies, through a table it installs.
+  t.addFile "h.tuck", "public:\n  go\n\nextern:\n  fn ask({q: int}) -> int [io]\n\n" &
+    "fn go({n: int}) -> int [io]:\n  return {q: n} ask\n"
+  let n6 = "Android step 6: TuckHost — the app supplies extern fns through an installed table"
+  t.cmdItem(n6, @["./tuck", "gen", t.curDir / "h.tuck", "--with:c-header,kotlin-jni",
+                  "-o:" & outDir, "--root:" & t.root], vEmit,
+    proc (rc: int, text: string): bool =
+      rc == 0 and fileExists(outDir / "h.kt") and
+        "interface TuckHost" in readFile(outDir / "h.kt") and
+        "void tuck_h_install(const tuck_h_Host* host);" in readFile(outDir / "h.h"))
+  t.featureDone n6
+
+  # Step 7: doctor reports each tool a --lib build needs, never failing on
+  # what is merely absent (exit 0 or 1, not a usage error).
+  let n7 = "Android step 7: tuck droid doctor checks the toolchain"
+  t.cmdItem(n7, @["./tuck", "droid", "doctor", "--for:lib"], vCheck,
+    proc (rc: int, text: string): bool =
+      rc in [0, 1] and "C compiler" in text)
+  t.featureDone n7
+
+  # Step 8, the half that needs no SDK: `new` writes a project whose Gradle
+  # build calls tuck before compiling. (The APK and `--run` are by hand:
+  # suite droid_app proves `--prepare`, DESIGN.md §10 the rest.)
+  let proj = t.curDir / "droidproj"
+  let n8 = "Android step 8: tuck droid new writes the Gradle envelope"
+  t.cmdItem(n8, @["sh", "-c", "rm -rf " & quoteShell(proj) & " && ./tuck droid new " &
+                  quoteShell(proj)], vCheck,
+    proc (rc: int, text: string): bool =
+      rc == 0 and fileExists(proj / "droidproj.tuck") and
+        "--prepare" in readFile(proj / "app" / "build.gradle.kts"))
+  t.featureDone n8
+
+  # Step 9: the same library from the Odin and D backends (lib_odin.nim,
+  # lib_d.nim); lib_build and lib_jvm call it on all three.
+  t.otherBackendLib(tuckFile, "--odin", t.curDir / "android-odin")
+  t.otherBackendLib(tuckFile, "--dlang", t.curDir / "android-d")
+
 proc run*(t: var T) =
   ## Registers every ROADMAP claim as an assertion of the built behaviour,
   ## marked `featureDone` (a guard) or `featureMissing` (expected to fail).
@@ -463,4 +590,5 @@ proc run*(t: var T) =
   t.missingItems()
   t.registryItems()
   t.metalItems()
+  t.androidItems()
   t.finish()

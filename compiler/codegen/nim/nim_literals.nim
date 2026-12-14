@@ -18,7 +18,7 @@ proc genQualified*(ctx: CodegenCtx, e: Expr): string =
     # the C calling convention; a cast is enough, so ordinary Tuck fns stay
     # ordinary Nim procs instead of every fn carrying a {.cdecl.} it rarely
     # needs. Non-capturing is guaranteed: Tuck fns are top-level.
-    let cb = cCallbackSig(ctx.module)
+    let cb = cCallbackSig(ctx.module, ctx.realModules)
     if cb != "": return "cast[" & cb & "](" & e.qualName & ")"
     return e.qualName
   elif e.qualModule in ctx.realModules: moduleAlias(e.qualModule) & "." & e.qualName

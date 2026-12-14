@@ -1,0 +1,16 @@
+{
+  "int8":    {"c": "int8_t"},
+  "int16":   {"c": "int16_t"},
+  "int32":   {"c": "int32_t"},
+  "int64":   {"c": "int64_t"},
+  "uint8":   {"c": "uint8_t"},
+  "uint16":  {"c": "uint16_t"},
+  "uint32":  {"c": "uint32_t"},
+  "uint64":  {"c": "uint64_t"},
+  "float32": {"c": "float"},
+  "float64": {"c": "double"},
+  "bool":    {"c": "bool"},
+  "str":     {"c": "TuckStr"},
+  "bytes":   {"c": "TuckBytes"},
+  "void":    {"c": "void"}
+}

@@ -839,6 +839,32 @@ proc findOdin*(): string =
     if fileExists(c): return c
   return ""
 
+type LibBackend* = tuple
+  label, flag: string  ## "Nim" / "" (the default), "Odin" / "--odin", "D" / "--dlang"
+  pathDir: string      ## where its compiler is, for the script's PATH ("" for Nim)
+  missing: string      ## why it cannot run here, "" when it can
+
+proc libBackends*(): seq[LibBackend] =
+  ## The three backends a `--lib` build runs on (docs/android/DESIGN.md
+  ## step 9), each with the directory of its compiler, so a suite runs one
+  ## script per backend and `tuck` finds the same compiler the harness did.
+  result.add (label: "Nim", flag: "", pathDir: "", missing: "")
+  let odin = findOdin()
+  result.add (label: "Odin", flag: "--odin",
+              pathDir: (if odin == "": "" else: odin.parentDir),
+              missing: (if odin == "": "no odin" else: ""))
+  let dc = if findExe("ldmd2") != "": findExe("ldmd2") else: findDmd()
+  result.add (label: "D", flag: "--dlang",
+              pathDir: (if dc == "": "" else: dc.parentDir),
+              missing: (if dc == "": "no ldmd2 or dmd" else: ""))
+
+proc skipBackend*(t: var T, b: LibBackend, name: string) =
+  ## A backend that cannot run here: SKIP, except Odin under
+  ## TUCK_REQUIRE_ODIN=1 (CI), where its absence is a failure.
+  if b.label == "Odin" and getEnv("TUCK_REQUIRE_ODIN") == "1":
+    t.no name, "odin not found and TUCK_REQUIRE_ODIN=1"
+  else: t.skip name & " (" & b.missing & ")"
+
 proc stageOdinPkg*(dir, odinSrc: string) =
   ## Assemble a self-contained Odin package: the emitted .odin as main, plus
   ## the Tuck runtime beside it. `odin build` takes a DIRECTORY, and the

@@ -18,10 +18,10 @@
 // Linux only, like the Odin runtime.
 module tuck_coro;
 
+import tuck_say : tuckSay;
 import tuck_arena;
 import tuck_sl;   // stackless frames are ready work too (#216)
 import core.stdc.stdlib : abort;
-import std.stdio : stderr;
 import core.sys.posix.unistd : read, write, close, pipe2, pipe;
 import core.sys.posix.fcntl : fcntl, F_SETFL, O_NONBLOCK;
 import core.thread : Thread;
@@ -118,7 +118,7 @@ bool isFinished(Coroutine* c)
 
 private void tuckCoroFail(string what)
 {
-    stderr.writeln("tuck: ", what);
+    tuckSay("tuck: ", what);
     abort();
 }
 
@@ -755,7 +755,7 @@ T tuckSlAwaitMain(T)(TuckSlot!T* s)
         if (readyCount > 0) { stepOne(); continue; }
         if (gLoop.waiters.count == 0)
         {
-            stderr.writeln("tuck: deadlock — an awaited task can never finish (stackless)");
+            tuckSay("tuck: deadlock — an awaited task can never finish (stackless)");
             abort();
         }
         runOnce(1);
@@ -1322,7 +1322,7 @@ void tuckNotifySend(void* handle)
 void tuckMailboxFull(string actor, string why)
 {
     import core.stdc.stdlib : exit;
-    stderr.writeln("TUCK ACTOR [", actor, "]: mailbox full — ", why);
+    tuckSay("TUCK ACTOR [", actor, "]: mailbox full — ", why);
     exit(1);
 }
 

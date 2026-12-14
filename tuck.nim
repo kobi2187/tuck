@@ -81,7 +81,15 @@ import compiler/iface_hoist   # hoistSatisfierData: A27
 import compiler/optimize
 import compiler/frames   # `tuck frames`: the stackless colouring (#216)
 import compiler/isr_access  # `tuck audit --isr`: shared-state inventory
+import compiler/iface_report   # `tuck iface`: a library's C interface as data
+import compiler/lib_target     # `tuck build --lib`: that interface as a shared library
+import compiler/lib_odin, compiler/lib_d  # ...on the Odin and D backends
+import compiler/gen_bindings, compiler/mustache  # `tuck gen`: that interface through Mustache templates
+import compiler/h2tuck         # `tuck h2tuck`: a C header as Tuck externs, through clang
 import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
+import compiler/android_target # `--target:android-arm64 | android-x86_64`
+import compiler/droid_doctor   # `tuck droid doctor`
+import compiler/droid_app      # `tuck droid new | app.tuck`: the Gradle envelope
 import compiler/kernel_rules   # what a kernel module may not contain
 import compiler/system_check   # the system layer: device / system / fulfils
 import compiler/system_protocol, compiler/system_lease, compiler/system_pins, compiler/system_manifest, compiler/system_session, compiler/system_owner, compiler/system_share, compiler/system_super  # ...and its protocol order (TK-SY15)
@@ -161,6 +169,16 @@ Takes every `tuck compile` flag, plus:
   --release    promote the size-budget report to a build failure
   --no-invariants  drop the runtime `invariant:` checks (they survive
                --release otherwise), on every backend
+  --lib        a shared library instead: DIR/lib<module>.so, whose C
+               functions are the module's `public:` fns (`tuck iface`
+               lists them). No fn main needed; the host calls
+               tuck_<module>_init first. Nim backend only for now
+               (docs/android/DESIGN.md)
+  --target:android-arm64, --target:android-x86_64
+               build for Android with the NDK's clang (API 26): with
+               --lib, the app's lib<module>.so; without, an executable for
+               `adb shell`. Output goes to logcat. `tuck droid doctor
+               --for:android` says what is missing
 
 Run `tuck help compile` for the rest of the shared flags.""",
   "dump": """tuck dump file.tuck [--stage:X] [--format:X] [options]
@@ -203,6 +221,84 @@ the signature to make it a promise. Unknown callees give no fact.
   --check:PATH    compare against a committed manifest: print each line that
                   changed (`- old`, `+ new`) and exit 1 if any did, so a fn
                   that gained an effect is a failed CI step, not a surprise""",
+  "iface": """tuck iface file.tuck [--json]
+
+Print the library interface of the file (docs/android/DESIGN.md): the C
+functions a `--lib` build exports, which are the module's `public:` names
+(every top-level name when there is no `public:` block), with their C
+symbols, parameter and result types, effects, and whether each one blocks,
+is pure, or can fail. Also the externs the program needs from outside, with
+who provides them (`c`: a header or library; `host`: the app), and the
+public names left out, with the reason.
+
+A function listed in `public:` that cannot be a C function is an error
+(TK-LB01); one left out only because it is public by default is a warning
+(TK-LB02).
+
+  --json   the report as JSON (schema 0), the input of `tuck gen`""",
+  "gen": """tuck gen file.tuck --with:NAME|DIR[,...] [-o:DIR] [--flag:NAME]
+
+Render the file's library interface (`tuck iface --json`) through a
+template folder: bindings for the `--lib` build's C functions
+(docs/android/DESIGN.md §5). Each NAME.mustache in the folder becomes the
+file NAME in DIR (default: beside the source); `_NAME.mustache` is a
+partial; `types.json` maps each boundary kind to what the templates print.
+
+  --with:NAME  a built-in folder, templates/NAME: c-header (the C header
+               of lib<module>.so), kotlin-jni (Kotlin bindings and their
+               JNI glue, which includes the c-header's header); or the path
+               of a folder of your own. Several, comma-separated
+  -o:DIR       where the files go
+  --flag:NAME  set NAME true for the templates (kotlin-jni: `host` leaves
+               out the Android-only annotations, for a desktop JVM)""",
+  "droid": """tuck droid new DIR [--package:ID] [--module:NAME] [--odin|--dlang]
+tuck droid app.tuck [--prepare] [--run] [--abi:arm64|x86_64] [--odin|--dlang]
+tuck droid doctor [--for:lib|android|apk|run] [--json]
+
+An Android app whose logic is a Tuck module (docs/android/DESIGN.md §9).
+
+`new` makes the project in DIR: Gradle files, an Activity, the manifest and
+a starter NAME.tuck, all yours to edit.
+  --package:ID  the application id (default com.example.NAME)
+  --module:NAME the Tuck module (default DIR's name)
+  --odin, --dlang  build the libraries on that backend (default Nim); kept in
+                gradle.properties (tuck.backend) for the IDE's builds
+
+`tuck droid app.tuck`, at the project's root, builds the debug APK: the
+library per ABI and its JNI glue into app/src/main/jniLibs/, the Kotlin
+bindings into app/src/main/java/tuck/, then Gradle assembleDebug.
+  --prepare     stop before Gradle (what the project's preBuild task runs)
+  --run         then install it with adb, start it, and follow its logcat
+  --abi:A       only this ABI (repeatable; default arm64 and x86_64)
+  --odin, --dlang  the libraries' backend (D needs LDC and its Android runtime)
+
+`doctor`: what an Android build needs, grouped by what it is needed for, each check
+OK, WARN (optional, or not the pinned version) or MISSING with the command
+or setting that fixes it (docs/android/DESIGN.md §9). Nothing is installed.
+
+  --for:SCOPE  lib (a host --lib build and its bindings), android
+               (--target:android-*: the NDK), apk (an app: SDK, build-tools,
+               Gradle, a JDK; the default), run (adb and a device). Shows
+               the checks of that scope and those below it
+  --json       the same checks as JSON
+
+Exit status: 0 when nothing the scope needs is MISSING, 1 otherwise.""",
+  "h2tuck": """tuck h2tuck file.h [-o:FILE] [--json] [--lib:L] [--header:H] [--pure] [-I:DIR] [--clang:ARG]
+
+Read a C header through clang (`-ast-dump=json`) and print its functions as
+a Tuck module: one `extern [c, header: ...]` block with the structs, enums,
+callbacks and opaque handles they use (docs/android/DESIGN.md §6). What the
+FFI cannot carry yet (variadics, out-pointers, unions, a returned char*) is
+listed at the end, with the reason. Needs clang.
+
+  -o:FILE     write the module to FILE instead of printing it
+  --json      print the interface report instead (what `tuck gen` reads)
+  --lib:L     the extern block's `lib:` (a library name, or a .c file)
+  --header:H  how the block names the header (default: its file name)
+  --pure      declare the functions without `[io]`. By default a C
+              function is assumed to do I/O, since its prototype cannot say
+  -I:DIR      an include directory for clang (repeatable)
+  --clang:ARG one more argument for clang, e.g. --clang:--target=aarch64-linux-android26""",
   "mock": """tuck mock file.tuck [--from:FN]
 
 Print the mock surface (issue #70): every extern reachable on the call
@@ -339,6 +435,10 @@ commands:
   build, b      compile + nim c to a binary (fn main runs at start)
   sim           build for a simulated board + run under QEMU (embedded loop)
   timing        static report: critical-section nesting + worst-case stack
+  iface         a library's C interface: its exports, imports and skips
+  gen           render that interface through templates (C header, ...)
+  h2tuck        a C header as Tuck extern declarations (needs clang)
+  droid         an Android app: new DIR, app.tuck [--run], doctor
   dump, d       run the pipeline up to --stage=X and print the tree
   explain CODE  what a diagnostic code means, e.g. `tuck explain TK-TY05`
   help, -h, --help [command]  this message, or one command's own usage
@@ -503,6 +603,90 @@ proc dieSyntax(err: ref SyntaxError) {.noreturn.} =
     stderr.writeLine "  " & explainCode(err.code)
   stderr.writeLine ""
   quit(1)
+
+proc droidNewVerb() =
+  if paramCount() < 3: die("tuck droid new: name the project's folder, tuck droid new DIR")
+  let dir = paramStr(3)
+  var module = moduleFromDir(dir)
+  var pkg = ""
+  var backend = ""
+  for i in 4 .. paramCount():
+    let a = paramStr(i)
+    if a.startsWith("--module:"): module = a["--module:".len .. ^1]
+    elif a.startsWith("--package:"): pkg = a["--package:".len .. ^1]
+    elif a in ["--odin", "--dlang"]: backend = a
+    else: die("tuck droid new: unexpected argument: " & a)
+  if not validModule(module):
+    die("tuck droid new: `" & module & "` is not a module name (a-z, 0-9, _): pass --module:NAME")
+  if pkg == "": pkg = "com.example." & module
+  if not validPackage(pkg): die("tuck droid new: `" & pkg & "` is not an application id")
+  let data = envelopeData(dir.absolutePath.lastPathPart, module, pkg, getAppFilename(),
+                          backend)
+  try:
+    for f in droidNew(getAppDir() / "platforms" / "android" / "envelope", dir, data):
+      echo "wrote ", f
+  except DroidError as e: die("tuck droid new: " & e.msg)
+  echo "next: cd " & dir & " && tuck droid " & module & ".tuck --run"
+  quit(0)
+
+proc droidBuildOf(source: string, opts: seq[string]): DroidBuild =
+  result = DroidBuild(root: droidRoot(source), module: source.splitFile.name,
+                      tuckExe: getAppFilename())
+  result.source = result.root / source.extractFilename
+  for a in opts:
+    if a.startsWith("--abi:"):
+      let abi = androidTargetOf(@["--target:android-" & a["--abi:".len .. ^1]])
+      if abi == aaNone: die("tuck droid: unknown " & a & " (arm64, x86_64)")
+      result.abis.add abi
+    elif a.startsWith("--root:"): result.extra.add a
+    elif a in ["--odin", "--dlang"]: result.backend = a
+    elif a notin ["--prepare", "--run"]: die("tuck droid: unexpected argument: " & a)
+  if result.abis.len == 0: result.abis = @[aaArm64, aaX86_64]
+
+proc droidVerb() =
+  ## `tuck droid new DIR` | `tuck droid app.tuck [--prepare] [--run]`.
+  if paramCount() < 2: die("tuck droid: new DIR, app.tuck, or doctor (tuck help droid)")
+  if paramStr(2) == "new": droidNewVerb()
+  let source = paramStr(2)
+  if not fileExists(source): die("tuck droid: no such file: " & source)
+  var opts: seq[string]
+  for i in 3 .. paramCount(): opts.add paramStr(i)
+  try:
+    let b = droidBuildOf(source, opts)
+    if not validModule(b.module):
+      die("tuck droid: `" & b.module & "` is not a module name (a-z, 0-9, _)")
+    b.prepare()
+    if "--prepare" notin opts:
+      let apk = b.assemble()
+      echo apk
+      if "--run" in opts: b.runApk(apk)
+  except DroidError as e: die("tuck droid: " & e.msg)
+  quit(0)
+
+proc h2tuckVerb(path: string, opts: seq[string]) =
+  ## `tuck h2tuck file.h`: the header's report (--json) or its Tuck module.
+  var o = H2Options(header: absolutePath(path))
+  var outFile = ""
+  for a in opts:
+    if a.startsWith("-o:"): outFile = a[3 .. ^1]
+    elif a.startsWith("--lib:"): o.lib = a["--lib:".len .. ^1]
+    elif a.startsWith("--header:"): o.headerSpelling = a["--header:".len .. ^1]
+    elif a.startsWith("-I:"): o.clangArgs.add "-I" & a[3 .. ^1]
+    elif a.startsWith("--clang:"): o.clangArgs.add a["--clang:".len .. ^1]
+    elif a == "--pure": o.pure = true
+  var text = ""
+  try:
+    let report = h2report(clangAst(o), o)
+    text = if "--json" in opts: pretty(report) & "\n"
+           else: tuckText(report, o, getAppDir() / "templates" / "tuck-extern",
+                          proc (tpl: string, data: JsonNode): string =
+                            renderMustache(tpl, data, esc = noEscape))
+  except H2Error as err:
+    die("tuck h2tuck: " & err.msg)
+  if outFile == "": stdout.write text
+  else:
+    writeFile(outFile, text)
+    echo "wrote ", outFile
 
 proc effectsVerb(prog: seq[LoadedModule], opts: seq[string]) =
   ## `tuck effects`: the per-fn report, or the manifest (#63) printed,
@@ -1315,6 +1499,21 @@ when isMainModule:
     of "text": stdout.write renderText(report)
     else: die("tuck decode-crash: unknown --format:" & fmt)
     quit(0)
+  if cmd == "droid" and paramStr(2) == "doctor":
+    var scope = scApk
+    var json = false
+    for i in 3 .. paramCount():
+      let a = paramStr(i)
+      if a.startsWith("--for:"):
+        try: scope = parseScope(a["--for:".len .. ^1])
+        except ValueError as e: die("tuck droid doctor: " & e.msg)
+      elif a == "--json": json = true
+      else: die("tuck droid doctor: unexpected argument: " & a)
+    let checks = doctorChecks(scope)
+    stdout.write(if json: doctorJson(checks, scope) & "\n" else: doctorText(checks, scope))
+    quit(if healthy(checks): 0 else: 1)
+  if cmd == "droid":
+    droidVerb()
   let path = paramStr(2)
   if not fileExists(path) and not (cmd == "test" and dirExists(path)):
     die("tuck: no such file: " & path)
@@ -1550,6 +1749,45 @@ when isMainModule:
     let prog = checkProgram(path, needBodies = wantsManifest,
                             verifyStages = verifyStages)
     effectsVerb(prog, opts)
+  of "iface":
+    let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
+    var report: JsonNode
+    try:
+      report = ifaceReport(prog, path)
+    except SemanticError as err:
+      dieSemanticError(path, err)
+    for w in takeWarnings():
+      stderr.writeLine(path & ":" & $w.line & ":" & $w.col & ": " & w.msg)
+    if "--json" in opts: echo pretty(report)
+    else: stdout.write ifaceText(report)
+  of "gen":
+    let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
+    var report: JsonNode
+    try:
+      report = ifaceReport(prog, path)
+    except SemanticError as err:
+      dieSemanticError(path, err)
+    for w in takeWarnings():
+      stderr.writeLine(path & ":" & $w.line & ":" & $w.col & ": " & w.msg)
+    var with = ""
+    var outDir = parentDir(path)
+    var flags: seq[string]
+    for o in opts:
+      if o.startsWith("--with:"): with = o["--with:".len .. ^1]
+      elif o.startsWith("-o:"): outDir = o[3 .. ^1]
+      elif o.startsWith("--flag:"): flags.add o["--flag:".len .. ^1]
+    if with == "": die("tuck gen: name a template folder, --with:NAME (e.g. c-header)")
+    if outDir == "": outDir = "."
+    try:
+      for folder in with.split(','):
+        for f in genBindings(report, templateDir(folder, getAppDir()), outDir, flags):
+          echo "wrote ", f
+    except GenError as err:
+      die("tuck gen: " & err.msg)
+    except MustacheError as err:
+      die("tuck gen: a template in `" & with & "`: " & err.msg)
+  of "h2tuck":
+    h2tuckVerb(path, opts)
   of "mock":
     let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
     var root = ""
@@ -1846,6 +2084,19 @@ when isMainModule:
       semLayer = newResolution()   # the second check builds its own, whole
       prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
       stderr.writeLine "tuck: --mock stubbed " & $mockedExterns.len & " extern(s)"
+    # `--lib` (docs/android/DESIGN.md step 2): the interface is decided on
+    # the checked program, before mangling and lowering touch it.
+    let libBuild = "--lib" in opts and cmd in ["build", "b"]
+    var libReport: JsonNode = nil
+    if libBuild:
+      try:
+        libReport = ifaceReport(prog, path)
+      except SemanticError as err:
+        dieSemanticError(path, err)
+      for w in takeWarnings():
+        stderr.writeLine(path & ":" & $w.line & ":" & $w.col & ": " & w.msg)
+      for i in libReport["imports"]:
+        if i["provider"].getStr == "host": libHostImports.add i["name"].getStr
     var outDir = parentDir(path)
     for o in opts:
       if o.startsWith("-o:"): outDir = o[3 .. ^1]
@@ -1973,6 +2224,12 @@ when isMainModule:
         writeFile(odPath, trimFeatures(emitOdin(odProg[^1].m, semLayer, odReal, base, shapes)) &
                   tuckSourceTrailer(absolutePath(odProg[^1].path)))
         echo "wrote ", odPath
+        if libBuild:
+          # A second file of the package: the C interface (lib_odin.nim).
+          let libPath = outDir / (base & "_lib.odin")
+          writeFile(libPath, libOdinFile(libReport,
+            proc (n: string): string = mangleName(n, nkFn)))
+          echo "wrote ", libPath
         let shapesOdin = emitOdinShapes(shapes)
         if shapesOdin != "":
           createDir(outDir / ("mod_" & shapes.module))
@@ -1997,6 +2254,12 @@ when isMainModule:
         if metalBuild:          # the value half is one file for both runtimes
           copyFile(getAppDir() / "compiler" / "tuckrt" / "tuck_values.odin",
                    rtDst / "tuck_values.odin")
+        elif androidTargetOf(opts) != aaNone:
+          # The runtime's one C archive, for the Android ABI (android_target).
+          if not androidMinicoro(androidTargetOf(opts),
+                                 getAppDir() / "compiler" / "vendor" / "minicoro",
+                                 rtDst / "minicoro.a"):
+            die("tuck: building minicoro.a for " & $androidTargetOf(opts) & " failed")
         else: copyFile(ensureMinicoro(), rtDst / "minicoro.a")
       # C sources an extern block binds with `lib: "path/to.c"`. Nim takes the
       # .c directly via {.compile.}; Odin cannot compile C, so it links the
@@ -2040,6 +2303,8 @@ when isMainModule:
         let tsEntry = epochTime()
         let dPath = outDir / (base & ".d")
         writeFile(dPath, emitD(dProg[^1].m, semLayer, dReal, base, shapes) &
+                  (if libBuild: libDEntry(libReport,
+                     proc (n: string): string = mangleName(n, nkFn)) else: "") &
                   tuckSourceTrailer(absolutePath(dProg[^1].path)))
         echo "wrote ", dPath
         let shapesD = emitDShapes(shapes)
@@ -2075,7 +2340,16 @@ when isMainModule:
       # backends drive (compiler/vendor/minicoro), prebuilt as minicoro.a —
       # that is what keeps concurrency semantics and performance shape from
       # depending on which backend built the program.
-      copyFile(ensureMinicoro(), outDir / "minicoro.a")
+      let dAndroid = androidTargetOf(opts)
+      if dAndroid != aaNone:
+        # For the ABI (android_target): the runtime's C archive, and
+        # logcat's tag for tuck_rt.d.
+        if not androidMinicoro(dAndroid, getAppDir() / "compiler" / "vendor" / "minicoro",
+                               outDir / "minicoro.a"):
+          die("tuck: building minicoro.a for " & $dAndroid & " failed")
+        writeFile(outDir / "tuck_logtag.d", tuckLogTagModule(base.replace("-", "_")))
+        writeFile(outDir / "ldc-android.conf", ldcAndroidConf(dAndroid))
+      else: copyFile(ensureMinicoro(), outDir / "minicoro.a")
     let m = prog[^1].m
     if cmd in ["build", "b"]:
       # entry point: `fn main` runs when the binary starts. No main =
@@ -2120,7 +2394,17 @@ when isMainModule:
           hasMain = true
           mainReturns = d.fnReturnType != nil and
             not (d.fnReturnType.kind == tkNamed and d.fnReturnType.name in ["void", "unit"])
-      if not hasMain:
+      let android = androidTargetOf(opts)
+      if android != aaNone:
+        if backend in {bkOdin, bkDlang} and not libBuild:
+          die("tuck: --target:" & $android & " builds a library only (--lib) on " &
+              "Odin and D: Android starts no Odin or D executable")
+        if backend == bkDlang:
+          let dMissing = androidDMissing(android)
+          if dMissing != "": die("tuck: --target:" & $android & " --dlang needs " & dMissing)
+        let missing = androidToolsMissing(android)
+        if missing != "": die("tuck: --target:" & $android & " needs " & missing)
+      if not hasMain and not libBuild:
         echo "library (no fn main): emitted code only, no binary"
         echo "OK (", elapsedMs(t0), ")"
         quit(0)
@@ -2242,7 +2526,13 @@ when isMainModule:
           guarded.add(if ln.len > 0: "  " & ln & "\n" else: "\n")
         let freestanding = isFreestandingBuild(opts)
         let kernel = kernelTargetOf(opts)
-        if kernel != ktNone:
+        if libBuild:
+          # A shared library: no main runs; the host calls tuck_<m>_init,
+          # then the exports (compiler/lib_target.nim).
+          writeFile(mainNim, readFile(mainNim) &
+            libEntry(libReport, proc (n: string): string = mangleName(n, nkFn),
+                     registerCalls & asyncInit & boot))
+        elif kernel != ktNone:
           # A kernel module: main is the init, `unload` (when declared) the
           # exit; the platform glue calls both (compiler/kernel_target.nim).
           let missing = kernelToolsMissing(kernel)
@@ -2315,7 +2605,11 @@ when isMainModule:
           nimFlags.add atBufferLinkFlags(atBuffers)
         let freestandingBuild = isFreestandingBuild(opts)
         if binNim != mainNim: copyFile(mainNim, binNim)
-        let binPath = outDir / binBase
+        let binPath = if libBuild: outDir / libFileName(libReport["module"].getStr)
+                      else: outDir / binBase
+        if libBuild:
+          nimFlags.add " --app:lib --noMain:on --nimMainPrefix:" &
+                       libNimMainPrefix(libReport["module"].getStr)
         # Async programs need Nim's stack-walker OFF (it corrupts the
         # switched coroutine stack — mandatory, see tuck_async). tuck_rt is
         # the single facade and imports tuck_async, so EVERY build needs
@@ -2363,7 +2657,8 @@ when isMainModule:
         let sharedCache = getEnv("TUCK_NIMCACHE")
         # A kernel module links EVERY object in its cache, so it never shares
         # one, and starts from an empty one.
-        let nimCache = if sharedCache != "" and kernel == ktNone: sharedCache
+        # Nor does an Android build: its objects are another machine's.
+        let nimCache = if sharedCache != "" and kernel == ktNone and android == aaNone: sharedCache
                        else: outDir / ".nimcache" / binBase
         if kernel != ktNone: removeDir(nimCache)
         # `--actors:MODE` reaches the runtime as a define: tuck_async and
@@ -2404,7 +2699,9 @@ when isMainModule:
         let nimCmd = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & nimFlags & asyncFlags &
                      systemSlotFlags &
                      nimDefinesFor(actorPolicy) & invFlag &
-                     speedFlags & " --nimcache:" & quoteShell(nimCache) &
+                     speedFlags &
+                     (if android != aaNone: androidNimFlags(android, binBase) else: "") &
+                     " --nimcache:" & quoteShell(nimCache) &
                      " -o:" & quoteShell(binPath) & " " &
                      quoteShell(binNim)
         let nimT0 = epochTime()
@@ -2436,15 +2733,28 @@ when isMainModule:
           # Odin builds a DIRECTORY (the package), not a single file, and
           # wants the entry file named after nothing in particular — the
           # emitted <base>.odin plus tuckrt/ and mod_*/ are already there.
-          let odinBin = outDir / (binBase & "_odin")
+          let odinBin = if libBuild: outDir / libFileName(libReport["module"].getStr)
+                        else: outDir / (binBase & "_odin")
           # -o:none is Odin's fastest path; -o:speed is the release build.
           let odinOpt = (if wantRelease: "-o:speed" else: "-o:none") &
                         (if "--native" in opts: " -microarch:native" else: "")
           # TUCK_ODIN_EXTRA: flags appended verbatim. The test suite sets
           # `-thread-count:1` — Odin's threaded checker crashes itself now
           # and then (tests/harness.nim, OdinThreads).
-          let odinCmd = quoteShell(odinExe) & " build " & quoteShell(outDir) &
-                        " " & odinOpt & " -out:" & quoteShell(odinBin) &
+          # Android: objects, linked below by the NDK (androidOdinLink).
+          let odinObjDir = outDir / "odin-obj"
+          if android != aaNone:
+            removeDir(odinObjDir)
+            createDir(odinObjDir)
+          let odinCmd = (if android != aaNone: androidOdinCmdPrefix() else: "") &
+                        quoteShell(odinExe) & " build " & quoteShell(outDir) &
+                        " " & odinOpt &
+                        (if android != aaNone:
+                           " -out:" & quoteShell(odinObjDir / "lib.o") &
+                           " -build-mode:object -reloc-mode:pic" &
+                           androidOdinFlags(android, binBase)
+                         elif libBuild: " -out:" & quoteShell(odinBin) & " -build-mode:shared"
+                         else: " -out:" & quoteShell(odinBin)) &
                         (if noInvariants: " -define:tuckNoInvariants=true" else: "") &
                         odinDefinesFor(actorPolicy) &
                         " " & getEnv("TUCK_ODIN_EXTRA")
@@ -2457,13 +2767,17 @@ when isMainModule:
             # that reads the exit code was blind to it — the Nim arm has always
             # used `die`. See the D arm below for what that cost.
             die("tuck: odin compilation failed")
+          elif android != aaNone and execShellCmd(androidOdinLink(android, odinObjDir,
+                                       outDir / "tuckrt" / "minicoro.a", odinBin)) != 0:
+            die("tuck: linking the Odin objects for " & $android & " failed")
           else:
             echo "built ", odinBin, "  ", reportBuild(odinBin, odMs)
       of bkDlang:
         # ldmd2 (LDC, an LLVM backend) when installed, else dmd; TUCK_DC names
         # one. Same flags: ldmd2 is dmd's command line over LLVM's optimiser.
         let dcWanted = getEnv("TUCK_DC")
-        let dmdExe = if dcWanted != "": findExe(dcWanted)
+        let dmdExe = if android != aaNone: findExe("ldmd2")   # LDC: the only Android D
+                     elif dcWanted != "": findExe(dcWanted)
                      elif findExe("ldmd2") != "": findExe("ldmd2")
                      else: findExe("dmd")
         if board.name != "":
@@ -2487,7 +2801,8 @@ when isMainModule:
         elif dmdExe == "":
           echo "tuck: no D compiler (ldmd2 or dmd) on PATH — skipping D build"
         else:
-          let dBin = outDir / (binBase & "_d")
+          let dBin = if libBuild: outDir / libFileName(libReport["module"].getStr)
+                     else: outDir / (binBase & "_d")
           # -i compiles imported modules (mod_*.d, tuck_rt.d) automatically;
           # -O -release is the fast-code build, default is the fast build.
           # -inline: dmd inlines nothing across modules without it, and every
@@ -2554,6 +2869,13 @@ when isMainModule:
                      dDefinesFor(actorPolicy) &
                      " " & getEnv("TUCK_DMD_EXTRA")
           let dCmd = quoteShell(dmdExe) & " -i" & dOpt & dInv &
+                     (if libBuild: " -shared -fPIC" else: "") &
+                     # LDC links its runtime shared into a -shared build, tying the
+                     # library to that LDC's install; static, it stands alone (as dmd's).
+                     (if libBuild and extractFilename(dmdExe).startsWith("ldmd"):
+                        " -link-defaultlib-shared=false" else: "") &
+                     (if android != aaNone:
+                        androidDFlags(android, outDir / "ldc-android.conf") else: "") &
                      " -I" & quoteShell(outDir) & implIArgs &
                      " -of=" & quoteShell(dBin) & " " &
                      quoteShell(outDir / (base & ".d")) & cObjs & mcoArg

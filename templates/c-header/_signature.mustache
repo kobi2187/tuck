@@ -1,0 +1,2 @@
+/** {{name}}{{#fails}}: returns 0, or the error's code{{/fails}}. tuck-sig:{{#fails}} fails{{/fails}} effects={{effectList}} */
+{{#fails}}int32_t{{/fails}}{{^fails}}{{result.c}}{{/fails}} {{symbol}}({{#params}}{{type.c}} {{name}}{{^last}}, {{/last}}{{/params}}{{#outParam}}{{#hasParams}}, {{/hasParams}}{{result.c}}* out{{/outParam}}{{^hasParams}}{{^outParam}}void{{/outParam}}{{/hasParams}})

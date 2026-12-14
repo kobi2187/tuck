@@ -9,6 +9,7 @@ import ../harness
 import actor_heartbeat
 import actor_mode
 import actor_result
+import android_build
 import apps
 import auto_alias
 import bare_variant
@@ -23,6 +24,8 @@ import declarations
 import device_programs
 import diagnostics
 import doc_snippets
+import droid_app
+import droid_doctor
 import duplicates
 import effect_fix
 import end_to_end
@@ -36,6 +39,7 @@ import frontend
 import fuzz_corpus
 import generics
 import groups
+import h2tuck
 import interface_call
 import interface_dispatch
 import interface_seq
@@ -45,6 +49,9 @@ import invariants
 import isr_discipline
 import kernel_targets
 import known_bugs
+import lib_build
+import lib_iface
+import lib_jvm
 import loop_var_type
 import mailbox_full
 import mangle
@@ -52,6 +59,7 @@ import member_names
 import memory
 import memory_rules
 import metal_runtime
+import mustache_spec
 import numeric_cast
 import object_composition
 import odin_backend
@@ -98,6 +106,7 @@ let registry: seq[Entry] = @[
   ("actor_heartbeat",     SuiteProc(actor_heartbeat.run),     false),
   ("actor_mode",          SuiteProc(actor_mode.run),          true),
   ("actor_result",        SuiteProc(actor_result.run),        true),
+  ("android_build",       SuiteProc(android_build.run),       false),
   ("apps",                SuiteProc(apps.run),                false),
   ("auto_alias",          SuiteProc(auto_alias.run),          false),
   ("bare_variant",        SuiteProc(bare_variant.run),        true),
@@ -112,6 +121,8 @@ let registry: seq[Entry] = @[
   ("device_programs",     SuiteProc(device_programs.run),     false),
   ("diagnostics",         SuiteProc(diagnostics.run),         false),
   ("doc_snippets",        SuiteProc(doc_snippets.run),        false),
+  ("droid_app",           SuiteProc(droid_app.run),           false),
+  ("droid_doctor",        SuiteProc(droid_doctor.run),        false),
   ("duplicates",          SuiteProc(duplicates.run),          true),
   ("effect_fix",          SuiteProc(effect_fix.run),          false),
   ("end_to_end",          SuiteProc(end_to_end.run),          false),
@@ -125,6 +136,7 @@ let registry: seq[Entry] = @[
   ("fuzz_corpus",         SuiteProc(fuzz_corpus.run),         true),
   ("generics",            SuiteProc(generics.run),            false),
   ("groups",              SuiteProc(groups.run),              false),
+  ("h2tuck",              SuiteProc(h2tuck.run),              false),
   ("interface_call",      SuiteProc(interface_call.run),      true),
   ("interface_dispatch",  SuiteProc(interface_dispatch.run),  false),
   ("interface_seq",       SuiteProc(interface_seq.run),       false),
@@ -134,6 +146,9 @@ let registry: seq[Entry] = @[
   ("isr_discipline",      SuiteProc(isr_discipline.run),      true),
   ("kernel_targets",      SuiteProc(kernel_targets.run),      false),
   ("known_bugs",          SuiteProc(known_bugs.run),          false),
+  ("lib_build",           SuiteProc(lib_build.run),           false),
+  ("lib_iface",           SuiteProc(lib_iface.run),           false),
+  ("lib_jvm",             SuiteProc(lib_jvm.run),             false),
   ("loop_var_type",       SuiteProc(loop_var_type.run),       false),
   ("mailbox_full",        SuiteProc(mailbox_full.run),        false),
   ("mangle",              SuiteProc(mangle.run),              true),
@@ -141,6 +156,7 @@ let registry: seq[Entry] = @[
   ("memory",              SuiteProc(memory.run),              false),
   ("memory_rules",        SuiteProc(memory_rules.run),        false),
   ("metal_runtime",       SuiteProc(metal_runtime.run),       false),
+  ("mustache_spec",       SuiteProc(mustache_spec.run),       false),
   ("numeric_cast",        SuiteProc(numeric_cast.run),        false),
   ("object_composition",  SuiteProc(object_composition.run),  false),
   ("odin_backend",        SuiteProc(odin_backend.run),        false),

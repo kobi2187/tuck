@@ -18,6 +18,7 @@
 import ../../[ast, ast_query, resolution, decl_index]
 import std/[tables, sets, strutils]
 import ./nim_type
+import ../../name_prefix
 export decl_index
 
 type
@@ -81,12 +82,13 @@ type
                                             # `v.field` inside the arm reads
                                             # the MATCHED variant's storage
 
-proc cCallbackSig*(m: Module): string =
-  ## The name of a C-callback fnsig declared in an extern block, or "".
+proc cCallbackSig*(m: Module, real: ModuleMap): string =
+  ## The name of the C-callback fnsig a `:fn` reference in `m` is cast to, or
+  ## "": `m`'s own first, then an imported module's, qualified by its alias.
   ## ponytail: first one wins — one C callback type per module covers every
   ## real header so far; key by param types when a second one shows up.
-  for mem in m.externMembers():
-    if mem.kind == dkFnSig and mem.sigIsCCallback: return mem.name
+  for (sig, origin) in m.cCallbackSigs(real):
+    return (if origin == NoModule: "" else: moduleAlias(origin) & ".") & sig.name
   ""
 
 proc hasImplFor(mem: Decl, backend: string): bool =

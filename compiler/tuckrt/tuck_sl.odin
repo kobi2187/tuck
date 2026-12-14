@@ -9,7 +9,6 @@
 // is phase 4: until then a frame that would wait stops with exit 70.
 package tuckrt
 
-import "core:fmt"
 import "core:os"
 
 TuckStageFn :: #type proc(env: rawptr) -> TuckHop
@@ -40,7 +39,7 @@ slHead, slTail: ^TuckFrameHdr // per thread, as tuck_sl.nim says
 @(thread_local) tuckSlDriving: int
 
 tuckSlCannotPark :: proc() -> ! {
-	fmt.eprintln("tuck: a stackless stage waited inside the runtime outside a helper stack (#216); build with --concurrency:stackful and report it")
+	tuckErrln("tuck: a stackless stage waited inside the runtime outside a helper stack (#216); build with --concurrency:stackful and report it")
 	os.exit(70)
 }
 
@@ -124,7 +123,7 @@ tuckSlAwaitMain :: proc(s: ^TuckSlot($T)) -> T {
 	for !s.done {
 		if runNext() do continue
 		if len(gLoop.waiters) == 0 {
-			fmt.eprintln("tuck: deadlock — an awaited task can never finish (stackless)")
+			tuckErrln("tuck: deadlock — an awaited task can never finish (stackless)")
 			os.exit(1)
 		}
 		runOnce(1)

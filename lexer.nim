@@ -185,6 +185,11 @@ const keywords = {
   "error": tkAttr, "stack": tkAttr, "no_recursion": tkAttr, "recursion": tkAttr, "align": tkAttr, "priority": tkAttr, "urgent": tkAttr, "pure": tkAttr
 }.toTable()
 
+proc isReservedWord*(word: string): bool =
+  ## A keyword or attribute name, which no Tuck name may be (TK-PA08): what a
+  ## generator renaming a foreign name (`tuck h2tuck`) has to avoid.
+  word in keywords
+
 proc getLineContext*(source: string, targetLine: int): string =
   ## The text of source line `targetLine` (1-based), without its newline — the
   ## line an error message quotes under its caret. "" past the end. Shared

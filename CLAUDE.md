@@ -78,6 +78,15 @@ reason the modes exist.
 ./tuck b  file.tuck        # build   — emit and link a binary
 ./tuck explain TK-TY15     # what a diagnostic means, and how to fix it
 ./tuck frames file.tuck    # stackless colouring (#216): frame fns, pause sites
+./tuck iface file.tuck     # a library's C interface (--json: the bindings' input), docs/android/
+./tuck gen f.tuck --with:c-header   # that interface through templates/NAME (Mustache)
+./tuck h2tuck x.h --lib:L -o:x.tuck  # a C header as Tuck externs (clang), docs/android/
+./tuck b f.tuck --lib      # a shared library, lib<module>.so, whose C fns are public:
+./tuck b f.tuck --lib --target:android-arm64   # ...for Android, by the NDK (docs/android/)
+./tuck b f.tuck --lib --odin                   # ...on Odin (or --dlang; on Android D needs LDC)
+./tuck droid doctor --for:android   # what an Android build lacks, and the fix
+./tuck droid new myapp              # an Android project: Gradle envelope + starter .tuck
+./tuck droid myapp.tuck --run       # ...its libs, Kotlin, APK; install, start, logcat
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules instead of std/
 ./tuck b f.tuck --board:lm3s6965evb        # bare metal: a Cortex-M ELF for boards/NAME/
 ./tuck b f.tuck --board:lm3s6965evb --odin # ...on Odin's freestanding target (or --dlang: LDC)
@@ -236,6 +245,7 @@ compiler/          parser -> rewrite -> typecheck -> semantics -> lowering -> co
 std/               the standard library, in Tuck
 tests/suites/      one .nim per suite; harness.nim holds the assertions
 tools/             cyc.nim (complexity), emit_examples.sh, svd2tuck/ (SVD -> registers)
+platforms/android/envelope/  what `tuck droid new` renders (Gradle, Activity)
 tools/metal/       qemu-run.sh / host-run.sh / gdb-run.sh: what `tuck sim` drives
 boards/            Cortex-M startup, linker scripts, picolibc build (bare metal)
 tests/metal/       the bare-metal programs, with their host shims

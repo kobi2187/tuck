@@ -593,20 +593,31 @@ proc makeDir*(path: string): TuckResult[tuple[]] =
     if e.errorCode == 13: fsErr[tuple[]](iosAccessDenied)
     else: fsErr[tuple[]](iosIoFailed)
 
+when defined(android):
+  # Logcat takes whole lines: `print` gathers a line until `printLine` ends it.
+  var tuckLogPending {.threadvar.}: string
+
 proc print*(text: string) =
   ## Writes `text` to stdout with no newline.
-  stdout.write(text)
+  when defined(android): tuckLogPending.add text
+  else: stdout.write(text)
 proc printLine*(text: string) =
   ## Writes `text` and a newline to stdout. Two plain writes: `writeLine` takes
   ## a varargs of `$` conversions, which copies every string it is given.
-  stdout.write(text)
-  stdout.write("\n")
+  when defined(android):
+    tuckLog(tuckLogInfo, tuckLogPending & text)
+    tuckLogPending.setLen(0)
+  else:
+    stdout.write(text)
+    stdout.write("\n")
 
 proc printError*(text: string) =
   ## Writes `text` and a newline to stderr, at once.
-  stderr.write(text)
-  stderr.write("\n")
-  stderr.flushFile()
+  when defined(android): tuckLog(tuckLogError, text)
+  else:
+    stderr.write(text)
+    stderr.write("\n")
+    stderr.flushFile()
 
 type
   ReadLineReq = object

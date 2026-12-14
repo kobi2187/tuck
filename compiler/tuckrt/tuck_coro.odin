@@ -545,6 +545,7 @@ gReqPipe: [2]linux.Fd
 
 @(private)
 blockingWorker :: proc(t: ^thread.Thread) {
+	when ODIN_PLATFORM_SUBTARGET == .Android { context.assertion_failure_proc = tuckAssertionFailure }
 	for {
 		req: BlockingReq
 		n, rerr := linux.read(gReqPipe[0], ([^]u8)(&req)[:size_of(BlockingReq)])
@@ -745,6 +746,7 @@ actorMain :: proc(t: ^thread.Thread) {
 	// not reach it. In an actor program the handlers are where almost every
 	// allocation happens, so without this line the tracking build reports a
 	// clean run over the code that allocates most.
+	when ODIN_PLATFORM_SUBTARGET == .Android { context.assertion_failure_proc = tuckAssertionFailure }
 	context.allocator = tuckTrackAllocator()
 	slot := (^ActorSlot)(t.data)
 	tuckAsyncInit()          // this thread's own scheduler and reactor
