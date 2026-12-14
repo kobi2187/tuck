@@ -171,7 +171,7 @@ fn sum3({a: int, b: int, c: int}) -> int [io]:
   # A stop inside an export says why through the runtime's one diagnostics
   # line (tuckSay / tuckErrln / tuck_say.d), which is logcat on Android and
   # stderr here: the library's own panic, and a runtime check's.
-  t.src """
+  const PanicLib = """
 public:
   greetUser
   pick
@@ -186,8 +186,11 @@ fn pick({i: int}) -> int:
   let xs = [10, 20, 30]
   return xs[i]
 """
+  # A snippet each: one directory per build, or two pool jobs write one .so.
+  t.src PanicLib
   t.buildAndCall "--lib: an empty TuckHost slot stops with the library's panic", PanicC,
     "host", "tuck: unhandled error in userName: called before the app installed it"
+  t.src PanicLib
   t.buildAndCall "--lib: a runtime check inside an export stops and says why", PanicC,
     "", "index 5 out of bounds for seq of length 3"
   t.finish()
