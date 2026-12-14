@@ -4,7 +4,7 @@
 # library blocks and `mixin` blocks.
 
 import std/[strutils, sets, tables]
-import ../../[ast, ast_query]
+import ../../[ast, ast_query, codegen_common]
 import ./odin_ctx, ./odin_expr
 import ./odin_fns
 
@@ -172,6 +172,8 @@ proc genMixinMember*(ctx: var OdinCodegenCtx, m: Decl, cBindings: var seq[string
     if m.externLib != "": cLib = m.externLib
     return ""
   if m.externImpl.len > 0: return ctx.genImplForwarders(m)
+  # The app supplies it (`--lib`): the library entry defines it.
+  if m.name in libHostImports: return ""
   # rt-implemented (no header, no impl): forward to the runtime. Used to be
   # gated on modPrefix != "" — a library module needs the forwarder so a
   # CROSS-module caller has something to qualify (`console.printLine`

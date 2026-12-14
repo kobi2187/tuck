@@ -120,3 +120,109 @@ proc androidNimFlags*(abi: AndroidAbi, module: string): string =
   " --os:android --cpu:" & nimCpu(abi) & " --cc:clang" &
     " --clang.exe:" & quoteShell(clang) & " --clang.linkerexe:" & quoteShell(clang) &
     " -d:tuckLogTag=" & module & " --passL:-llog "
+
+# --- Odin (docs/android/DESIGN.md step 9) ----------------------------------
+# Odin targets Android itself (`-subtarget:android`, shared libraries only),
+# finding the NDK through ODIN_ANDROID_NDK. Its runtime links one C archive,
+# minicoro.a, which is built for the ABI by the NDK's clang
+# (`androidMinicoro`) in place of the host one.
+
+proc odinTarget(abi: AndroidAbi): string =
+  case abi
+  of aaArm64: "linux_arm64"
+  of aaX86_64: "linux_amd64"
+  of aaNone: ""
+
+proc androidOdinCmdPrefix*(): string =
+  ## The environment `odin build` reads the NDK from.
+  "ODIN_ANDROID_NDK=" & quoteShell(androidNdk() & "/") & " "
+
+proc androidOdinFlags*(abi: AndroidAbi, module: string): string =
+  ## Odin's flags for the target: the ABI, the Android subtarget at
+  ## `AndroidApi`, and logcat's tag (tuck_rt.odin's TUCK_LOG_TAG).
+  " -target:" & odinTarget(abi) & " -subtarget:android -minimum-os-version:" &
+    $AndroidApi & " " & quoteShell("-define:TUCK_LOG_TAG=\"" & module & "\"")
+
+proc androidMinicoro*(abi: AndroidAbi, vendor, dest: string): bool =
+  ## minicoro.a for the ABI at `dest`, from the vendored header; false when
+  ## the NDK's clang or llvm-ar fails.
+  let ndk = androidNdk()
+  let work = dest.parentDir.parentDir / "minicoro-" & $abi
+  createDir(work)
+  writeFile(work / "minicoro.c", "#define MCO_USE_VMEM_ALLOCATOR\n" &
+            "#define MINICORO_IMPL\n#include \"minicoro.h\"\n")
+  removeFile(dest)   # llvm-ar adds to an archive that exists
+  let obj = work / "minicoro.o"
+  execShellCmd(quoteShell(ndkClang(ndk, abi)) & " -O2 -fPIC -c -I" & quoteShell(vendor) &
+               " " & quoteShell(work / "minicoro.c") & " -o " & quoteShell(obj)) == 0 and
+    execShellCmd(quoteShell(ndkBin(ndk) / "llvm-ar") & " rcs " & quoteShell(dest) & " " &
+                 quoteShell(obj)) == 0
+
+# --- D (docs/android/DESIGN.md step 9) -------------------------------------
+# D reaches Android through LDC alone (dmd has no ARM or Android target).
+# LDC's own runtime must be built for the ABI: tuck looks for it beside the
+# compiler, in `<ldc>/lib-android-aarch64` or `<ldc>/lib-android-x86_64`
+# (LDC's release `ldc2-<v>-android-aarch64.tar.xz` has the arm64 one; for
+# x86_64 `ldc-build-runtime` builds it, see `tuck droid doctor`), or in
+# TUCK_LDC_ANDROID_LIB. Rather than editing LDC's own ldc2.conf, each build
+# writes a config of its own beside its output (`ldcAndroidConf`).
+
+proc ldcArch(abi: AndroidAbi): string =
+  case abi
+  of aaArm64: "aarch64"
+  of aaX86_64: "x86_64"
+  of aaNone: ""
+
+proc androidLdc*(): string =
+  ## LDC's `ldc2`, or "".
+  findExe("ldc2")
+
+proc ldcAndroidLib*(abi: AndroidAbi): string =
+  ## The directory holding LDC's runtime (libdruntime-ldc.a) for the ABI,
+  ## or "".
+  let env = getEnv("TUCK_LDC_ANDROID_LIB")
+  if env != "" and fileExists(env / "libdruntime-ldc.a"): return env
+  let ldc = androidLdc()
+  if ldc == "": return ""
+  let dir = ldc.parentDir.parentDir / ("lib-android-" & ldcArch(abi))
+  if fileExists(dir / "libdruntime-ldc.a"): dir else: ""
+
+proc androidDMissing*(abi: AndroidAbi): string =
+  ## What a D build for the ABI lacks beyond the NDK, with the fix, or "".
+  if androidLdc() == "":
+    return "LDC (`ldc2` on PATH): dmd has no Android target"
+  if ldcAndroidLib(abi) == "":
+    return "LDC's runtime built for " & $abi & " (looked in " &
+      androidLdc().parentDir.parentDir / ("lib-android-" & ldcArch(abi)) &
+      " and TUCK_LDC_ANDROID_LIB; `tuck droid doctor --for:android` says how)"
+  ""
+
+proc ldcAndroidConf*(abi: AndroidAbi): string =
+  ## An ldc2.conf for the ABI: the Android runtime, statically linked, and
+  ## the NDK's clang as the linker driver.
+  let ldc = androidLdc().parentDir.parentDir
+  "\"default\": {\n" &
+    "    switches = [\"-defaultlib=phobos2-ldc,druntime-ldc\", " &
+    "\"-link-defaultlib-shared=false\", \"-gcc=" & ndkClang(androidNdk(), abi) & "\"];\n" &
+    "    post-switches = [\"-I" & ldc / "import" & "\"];\n" &
+    "    lib-dirs = [\"" & ldcAndroidLib(abi) & "\"];\n};\n"
+
+proc androidDFlags*(abi: AndroidAbi, conf: string): string =
+  ## ldc2's flags for the target, with the config `ldcAndroidConf` wrote.
+  " -conf=" & quoteShell(conf) & " -mtriple=" & triple(abi) & $AndroidApi &
+    " -relocation-model=pic -L-llog"
+
+proc tuckLogTagModule*(module: string): string =
+  ## tuck_logtag.d: logcat's tag for tuck_rt.d on Android.
+  "module tuck_logtag;\nenum tuckLogTag = \"" & module & "\";\n"
+
+proc androidOdinLink*(abi: AndroidAbi, objDir, archive, lib: string): string =
+  ## The NDK link of an Odin `-build-mode:object` build into `lib`.
+  ##
+  ## Odin links an Android library itself only when it is cross-compiling,
+  ## which an x86_64 host targeting x86_64 is not: it then links against the
+  ## host's glibc with the host's linker and the result is no Android
+  ## library at all (observed with Odin dev-2026-09). So Odin compiles, one
+  ## object per package, and the NDK's clang links, for both ABIs alike.
+  quoteShell(ndkClang(androidNdk(), abi)) & " -shared -o " & quoteShell(lib) & " " &
+    quoteShell(objDir) & "/*.o " & quoteShell(archive) & " -llog -landroid -lm"

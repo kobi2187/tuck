@@ -152,6 +152,8 @@ proc genDExternFwd*(ctx: var DCodegenCtx, mem: Decl): string =
   if todo != "": return todo
   # A C-header extern binds a real symbol rather than forwarding to tuck_rt.
   if mem.externHeader != "": return ctx.genDCBinding(mem)
+  # The app supplies it (`--lib`): the library entry defines it.
+  if mem.name in libHostImports: return ""
   let ret = mem.fnReturnType
   let retStr = ctx.dType(ret)
   let emitName = if mem.externEmit != "": mem.externEmit else: mem.name

@@ -468,12 +468,19 @@ proc cmdItem(t: var T, name: string, argv: seq[string], verb: Verb,
 
 proc otherBackendLib(t: var T, tuckFile, flag, libDir: string) =
   ## Android step 9 for one backend: `tuck b --lib FLAG` writes libt.so.
+  ## SKIPs where that backend's compiler is not installed.
   let n9 = "Android step 9: tuck b --lib " & flag & " builds the same library"
-  t.cmdItem(n9, @["./tuck", "b", tuckFile, "--lib", flag, "-o:" & libDir,
-                  "--root:" & t.root], vBuild,
-    proc (rc: int, text: string): bool =
-      rc == 0 and fileExists(libDir / "libt.so"))
-  t.featureMissing n9
+  for b in libBackends():
+    if b.flag != flag: continue
+    if b.missing != "":
+      if t.phase != pCollect: t.skipBackend(b, n9)
+      return
+    t.cmdItem(n9, @["sh", "-c", (if b.pathDir != "": "PATH=" & quoteShell(b.pathDir) &
+                    ":$PATH " else: "") & "./tuck b " & quoteShell(tuckFile) & " --lib " &
+                    flag & " -o:" & quoteShell(libDir) & " --root:" & quoteShell(t.root)], vBuild,
+      proc (rc: int, text: string): bool =
+        rc == 0 and fileExists(libDir / "libt.so"))
+    t.featureDone n9
 
 proc androidItems(t: var T) =
   ## docs/android/DESIGN.md, one claim per implementation step that can be
@@ -570,10 +577,8 @@ fn helper({n: int}) -> int:
         "--prepare" in readFile(proj / "app" / "build.gradle.kts"))
   t.featureDone n8
 
-  # Step 9: the same library from the Odin and D backends. Today `--lib`
-  # stops on both with a message naming this step; each flips to
-  # featureDone when its backend builds libt.so with the same C functions
-  # (then lib_build, lib_jvm and android_build gain an Odin and a D run).
+  # Step 9: the same library from the Odin and D backends (lib_odin.nim,
+  # lib_d.nim); lib_build and lib_jvm call it on all three.
   t.otherBackendLib(tuckFile, "--odin", t.curDir / "android-odin")
   t.otherBackendLib(tuckFile, "--dlang", t.curDir / "android-d")
 

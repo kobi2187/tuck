@@ -14,7 +14,7 @@ import ../harness
 
 const CallerC = """
 #include <string.h>
-#include "out/t.h"
+#include "t.h"
 int main(void) {
   tuck_t_init();
   tuck_t_init();
@@ -37,7 +37,7 @@ int main(void) {
 const HostC = """
 #include <stdlib.h>
 #include <string.h>
-#include "out/t.h"
+#include "t.h"
 static TuckStr userName(int64_t id) {
   const char* n = id == 7 ? "ada" : "?";
   char* p = malloc(strlen(n));
@@ -58,29 +58,36 @@ int main(void) {
 """
 
 proc buildAndCall(t: var T, name, callerC: string) =
-  ## Build the current snippet as libt.so, generate its header, compile
-  ## `callerC` against both with every warning an error, and run it: it
-  ## exits with the number of its first failed check.
+  ## Build the current snippet as libt.so on each backend, generate its
+  ## header, compile `callerC` against both with every warning an error,
+  ## and run it: it exits with the number of its first failed check.
   let dir = t.curDir
   writeFile(dir / "main.c", callerC)
-  let script = "set -e; cd " & quoteShell(dir) & "; " &
-    quoteShell(t.root / "tuck") & " b t.tuck --lib -o:out --root:" &
-    quoteShell(t.root) & " >build.log 2>&1 || { cat build.log; exit 90; }; " &
-    "test -f out/libt.so || exit 91; " &
-    quoteShell(t.root / "tuck") & " gen t.tuck --with:c-header -o:out --root:" &
-    quoteShell(t.root) & " >gen.log 2>&1 || { cat gen.log; exit 93; }; " &
-    "cc -std=c11 -Wall -Wextra -Werror -o caller main.c -Lout -lt " &
-    "-Wl,-rpath,\"$PWD/out\" || exit 92; " &
-    "./caller"
-  let idx = t.needCmd(@["sh", "-c", script], vRun)
-  if t.phase != pCollect:
-    if t.skippedCmd(idx): t.skip name
-    elif findExe("cc") == "": t.skip name & " (no C compiler)"
-    else:
-      let (rc, text) = t.resultOf(idx)
-      if rc == 0: t.ok name
-      else: t.no name, "exit " & $rc & " (90 build, 91 no .so, 92 compile/link, 93 gen, " &
-                       "else the caller's failed check)\n" & text
+  for b in libBackends():
+    let bname = name & " [" & b.label & "]"
+    if b.missing != "":
+      if t.phase != pCollect: t.skipBackend(b, bname)
+      continue
+    let o = "out" & b.flag.replace("-", "_")
+    let script = "set -e; cd " & quoteShell(dir) & "; " &
+      (if b.pathDir != "": "PATH=" & quoteShell(b.pathDir) & ":$PATH; " else: "") &
+      quoteShell(t.root / "tuck") & " b t.tuck --lib " & b.flag & " -o:" & o & " --root:" &
+      quoteShell(t.root) & " >build" & o & ".log 2>&1 || { cat build" & o & ".log; exit 90; }; " &
+      "test -f " & o & "/libt.so || { cat build" & o & ".log; exit 91; }; " &
+      quoteShell(t.root / "tuck") & " gen t.tuck --with:c-header -o:" & o & " --root:" &
+      quoteShell(t.root) & " >gen.log 2>&1 || { cat gen.log; exit 93; }; " &
+      "cc -std=c11 -Wall -Wextra -Werror -I" & o & " -o caller" & o & " main.c -L" & o & " -lt " &
+      "-Wl,-rpath,\"$PWD/" & o & "\" || exit 92; " &
+      "./caller" & o
+    let idx = t.needCmd(@["sh", "-c", script], vRun)
+    if t.phase != pCollect:
+      if t.skippedCmd(idx): t.skip bname
+      elif findExe("cc") == "": t.skip bname & " (no C compiler)"
+      else:
+        let (rc, text) = t.resultOf(idx)
+        if rc == 0: t.ok bname
+        else: t.no bname, "exit " & $rc & " (90 build, 91 no .so, 92 compile/link, 93 gen, " &
+                          "else the caller's failed check)\n" & text
 
 proc run*(t: var T) =
   t.src """

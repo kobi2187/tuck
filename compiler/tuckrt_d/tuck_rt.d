@@ -270,12 +270,35 @@ T tuckCopy(T)(T v) {
 }
 
 // std/console — terminal I/O (rt-implemented externs).
-void print(string s) { stdout.write(s); stdout.flush(); }
-void printLine(string s) { stdout.writeln(s); }
-void printError(string s) {
-    import std.stdio : stderr;
-    stderr.writeln(s);
-    stderr.flush();
+version (Android) {
+    // An app's stdout goes nowhere on Android: output is logcat's, tagged
+    // with the module's name (tuck_logtag.d, written by `tuck build
+    // --target:android-*`), as the Nim and Odin runtimes do. `print`
+    // gathers a line until `printLine` ends it.
+    import tuck_logtag : tuckLogTag;
+    extern (C) int __android_log_write(int prio, const(char)* tag, const(char)* text) nothrow @nogc;
+    private char[] tuckLogPending;   // per thread, as module variables are in D
+
+    private void tuckLog(int prio, const(char)[] text) {
+        import std.string : toStringz;
+        __android_log_write(prio, tuckLogTag.ptr, toStringz(text));
+    }
+    void print(string s) { tuckLogPending ~= s; }
+    void printLine(string s) {
+        if (tuckLogPending.length == 0) { tuckLog(4, s); return; }   // ANDROID_LOG_INFO
+        tuckLogPending ~= s;
+        tuckLog(4, tuckLogPending);
+        tuckLogPending.length = 0;
+    }
+    void printError(string s) { tuckLog(6, s); }   // ANDROID_LOG_ERROR
+} else {
+    void print(string s) { stdout.write(s); stdout.flush(); }
+    void printLine(string s) { stdout.writeln(s); }
+    void printError(string s) {
+        import std.stdio : stderr;
+        stderr.writeln(s);
+        stderr.flush();
+    }
 }
 
 // `toStr` — the universal stringifier. tuck_rt.nim spells it `$value`; D's

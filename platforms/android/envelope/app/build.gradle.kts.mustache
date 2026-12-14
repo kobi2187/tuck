@@ -34,8 +34,10 @@ dependencies {
 // (`tuck droid` does this itself first and passes -PtuckPrepared.)
 val tuckPrepare by tasks.registering(Exec::class) {
     val tuck = providers.gradleProperty("tuck.exe").getOrElse("tuck")
+    val backend = providers.gradleProperty("tuck.backend").getOrElse("")
     workingDir = rootDir
-    commandLine(tuck, "droid", "{{source}}", "--prepare")
+    commandLine(listOf(tuck, "droid", "{{source}}", "--prepare") +
+                (if (backend.isEmpty()) listOf() else listOf(backend)))
     inputs.files(fileTree(rootDir) { include("**/*.tuck") })
     outputs.dirs("src/main/jniLibs", "src/main/java/tuck")
     onlyIf { !project.hasProperty("tuckPrepared") }

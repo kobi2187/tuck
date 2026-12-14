@@ -153,19 +153,30 @@ kotlinc -cp "$CP" android/t.kt Stubs.kt -d android-classes >akt.log 2>&1 || { ca
 
 proc run*(t: var T) =
   t.src Library
-  let name = "kotlin-jni: Kotlin on a JVM calls every boundary kind of lib<module>.so"
   let dir = t.curDir
   writeFile(dir / "Main.kt", MainKt)
   writeFile(dir / "Stubs.kt", AndroidStubs)
-  let script = "set -e; cd " & quoteShell(dir) & "; TUCK=" & quoteShell(t.root / "tuck") &
-    "; ROOT=" & quoteShell(t.root) & "\n" & Script.replace("set -e; ", "")
-  let idx = t.needCmd(@["bash", "-c", script], vRun)
-  if t.phase != pCollect:
-    let (rc, text) = t.resultOf(idx)
-    if t.skippedCmd(idx): t.skip name
-    elif rc == 77: t.skip name & " (no JDK or kotlinc)"
-    elif rc == 0: t.ok name
-    else: t.no name, "exit " & $rc & " (90 lib build, 91 gen, 92 glue compile, " &
-                     "93 kotlinc, 94 the program's checks, 95 gen android, " &
-                     "96 kotlinc android)\n" & text
+  for b in libBackends():
+    let name = "kotlin-jni: Kotlin on a JVM calls every boundary kind of lib<module>.so [" &
+               b.label & "]"
+    if b.missing != "":
+      if t.phase != pCollect: t.skipBackend(b, name)
+      continue
+    # Each backend in its own folder: the library, the glue and the classes.
+    let sub = dir / ("jvm" & b.flag.replace("-", "_"))
+    createDir(sub)
+    for f in ["t.tuck", "Main.kt", "Stubs.kt"]: copyFile(dir / f, sub / f)
+    let script = "set -e; cd " & quoteShell(sub) & "; TUCK=" & quoteShell(t.root / "tuck") &
+      "; ROOT=" & quoteShell(t.root) &
+      (if b.pathDir != "": "; PATH=" & quoteShell(b.pathDir) & ":$PATH" else: "") & "\n" &
+      Script.replace("set -e; ", "").replace("$TUCK b t.tuck --lib", "$TUCK b t.tuck --lib " & b.flag)
+    let idx = t.needCmd(@["bash", "-c", script], vRun)
+    if t.phase != pCollect:
+      let (rc, text) = t.resultOf(idx)
+      if t.skippedCmd(idx): t.skip name
+      elif rc == 77: t.skip name & " (no JDK or kotlinc)"
+      elif rc == 0: t.ok name
+      else: t.no name, "exit " & $rc & " (90 lib build, 91 gen, 92 glue compile, " &
+                       "93 kotlinc, 94 the program's checks, 95 gen android, " &
+                       "96 kotlinc android)\n" & text
   t.finish()

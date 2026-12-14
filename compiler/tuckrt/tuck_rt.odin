@@ -1291,16 +1291,53 @@ makeDir :: proc(path: string) -> TuckResult(TuckUnit) {
 
 // --- std/io ---
 
+// On Android an app's stdout goes nowhere: output is logcat's, tagged with
+// the module's name (`-define:TUCK_LOG_TAG=<module>`, set by `tuck build
+// --target:android-*`), as the Nim runtime's tuckLog does. `print` gathers a
+// line until `printLine` ends it.
+when ODIN_PLATFORM_SUBTARGET == .Android {
+	foreign import tuck_android_log "system:log"
+	@(default_calling_convention = "c")
+	foreign tuck_android_log {
+		__android_log_write :: proc(prio: i32, tag: cstring, text: cstring) -> i32 ---
+	}
+	TUCK_LOG_TAG :: #config(TUCK_LOG_TAG, "tuck")
+	@(private, thread_local) tuckLogPending: strings.Builder
+
+	tuckLog :: proc(prio: i32, text: string) {
+		cs := strings.clone_to_cstring(text, context.temp_allocator)
+		__android_log_write(prio, TUCK_LOG_TAG, cs)
+	}
+}
+
 print :: proc(text: string) {
-	fmt.print(text)
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		strings.write_string(&tuckLogPending, text)
+	} else {
+		fmt.print(text)
+	}
 }
 
 printLine :: proc(text: string) {
-	fmt.println(text)
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		if strings.builder_len(tuckLogPending) > 0 {
+			strings.write_string(&tuckLogPending, text)
+			tuckLog(4, strings.to_string(tuckLogPending)) // ANDROID_LOG_INFO
+			strings.builder_reset(&tuckLogPending)
+		} else {
+			tuckLog(4, text)
+		}
+	} else {
+		fmt.println(text)
+	}
 }
 
 printError :: proc(text: string) {
-	fmt.eprintln(text)
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		tuckLog(6, text) // ANDROID_LOG_ERROR
+	} else {
+		fmt.eprintln(text)
+	}
 }
 
 @(private)

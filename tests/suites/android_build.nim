@@ -45,13 +45,24 @@ fn ask({id: int}) -> str [io]:
   return {id: id} userName
 """
 
+proc backendMissing(b: LibBackend, abi: AndroidAbi): string =
+  ## Why `b` cannot build for `abi` here, or "". D on Android is LDC's
+  ## alone, with LDC's runtime built for the ABI (android_target).
+  if b.label == "D": androidDMissing(abi) else: b.missing
+
 proc run*(t: var T) =
   let ndk = androidNdk()
-  for abi in [aaArm64, aaX86_64]:
+  for b in libBackends():
+   for abi in [aaArm64, aaX86_64]:
     t.src Library
-    let name = "--target:" & $abi & ": an NDK library and its JNI glue"
+    let name = "--target:" & $abi & ": an NDK library and its JNI glue [" & b.label & "]"
     if ndk == "":
       if t.phase != pCollect: t.skip name & " (no Android NDK)"
+      continue
+    let missing = backendMissing(b, abi)
+    if missing != "":
+      if t.phase != pCollect:
+        if b.label == "Odin": t.skipBackend(b, name) else: t.skip name & " (" & missing & ")"
       continue
     let bin = ndkBin(ndk)
     let clang = ndkClang(ndk, abi)
@@ -59,7 +70,8 @@ proc run*(t: var T) =
     let machine = if abi == aaArm64: "AArch64" else: "X86-64"
     let tuck = quoteShell(t.root / "tuck")
     let script = "set -e; cd " & quoteShell(t.curDir) & "\n" &
-      tuck & " b t.tuck --lib --target:" & $abi & " -o:out --root:" & quoteShell(t.root) &
+      (if b.pathDir != "" and b.label != "D": "PATH=" & quoteShell(b.pathDir) & ":$PATH\n" else: "") &
+      tuck & " b t.tuck --lib " & b.flag & " --target:" & $abi & " -o:out --root:" & quoteShell(t.root) &
       " >build.log 2>&1 || { cat build.log; exit 90; }\n" &
       tuck & " gen t.tuck --with:c-header,kotlin-jni -o:out --root:" & quoteShell(t.root) &
       " >gen.log 2>&1 || { cat gen.log; exit 91; }\n" &

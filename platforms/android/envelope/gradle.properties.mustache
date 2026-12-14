@@ -4,3 +4,6 @@ kotlin.code.style=official
 # The tuck that `tuck droid new` ran as; the build calls it to compile
 # {{module}}.tuck. Change it if tuck moves.
 tuck.exe={{tuckExe}}
+# The backend the Tuck libraries are built on: empty for Nim, or --odin or
+# --dlang (D needs LDC; `tuck droid doctor --for:android` checks it).
+tuck.backend={{backend}}

@@ -34,7 +34,8 @@
 # by the host and freed here once copied. A slot still empty when it is
 # called is a panic naming the fn.
 #
-# Nim backend only; Odin and D are DESIGN.md step 9.
+# The Nim backend's; the Odin and D twins (DESIGN.md step 9) are
+# compiler/lib_odin.nim and compiler/lib_d.nim, over the same report and ABI.
 import std/[json, strutils]
 
 proc nimType(spelled: string): string =

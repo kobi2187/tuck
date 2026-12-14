@@ -35,8 +35,10 @@ data; `tuck gen` renders bindings from Mustache templates (C header,
 Kotlin/JNI); `h2tuck` turns C headers into Tuck externs; `tuck droid` builds an
 Android app around it, and `tuck droid doctor` says which tools are missing.
 Decisions D1–D8, the report schema and the implementation order (steps 0–9):
-`docs/android/DESIGN.md`. Each step's exit test is a `featureMissing` marker
-in `tests/suites/roadmap.nim` (`androidItems`).
+`docs/android/DESIGN.md`. Steps 0–9 are built (2026-12-14), on all three
+backends; each step's exit test is a `featureDone` marker in
+`tests/suites/roadmap.nim` (`androidItems`). Left: `tuck droid --run` on a
+device, and what DESIGN.md lists under each step's "Not done".
 
 Ordering rule, set by the user:
 

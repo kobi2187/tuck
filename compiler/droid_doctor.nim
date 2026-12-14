@@ -159,6 +159,33 @@ proc androidChecks(cs: var seq[Check], scope: Scope) =
            (if missing.len == 0: dir else: "no " & missing.join(", ") & " in " & dir),
            need(scAndroid, scope), "the NDK at " & ndk & " is incomplete: reinstall it, " & PinnedNdkPkg)
 
+proc otherBackendChecks(cs: var seq[Check], scope: Scope) =
+  ## Odin and D for `--lib` and Android (DESIGN.md step 9): optional, as Nim
+  ## is the default backend, so never MISSING.
+  if scope < scAndroid: return
+  let odin = findExe("odin")
+  cs.add("--odin / --dlang (optional)", "Odin", odin != "",
+         (if odin != "": odin else: "no `odin` on PATH"), vWarn,
+         "only for --odin: build Odin (https://odin-lang.org/docs/install/) " &
+         "and put it on PATH; its Android target needs nothing else")
+  let ldc = androidLdc()
+  cs.add("--odin / --dlang (optional)", "LDC", ldc != "",
+         (if ldc != "": ldc else: "no `ldc2` on PATH (dmd has no Android target)"), vWarn,
+         "only for --dlang on Android: install LDC (https://github.com/ldc-developers/ldc/releases)")
+  if ldc == "": return
+  for abi in [aaArm64, aaX86_64]:
+    let lib = ldcAndroidLib(abi)
+    let fix = if abi == aaArm64:
+                "unpack LDC's ldc2-<version>-android-aarch64.tar.xz and copy its lib/ to " &
+                ldc.parentDir.parentDir / "lib-android-aarch64"
+              else:
+                "CC=" & ndkClang(androidNdk(), abi) & " ldc-build-runtime --ninja " &
+                "--dFlags=-mtriple=x86_64-linux-android" & $AndroidApi &
+                " --targetSystem='Android;Linux;UNIX' BUILD_SHARED_LIBS=OFF, then copy " &
+                "ldc-build-runtime.tmp/lib/*.a to " & ldc.parentDir.parentDir / "lib-android-x86_64"
+    cs.add("--odin / --dlang (optional)", "LDC runtime, " & $abi, lib != "",
+           (if lib != "": lib else: "none (or set TUCK_LDC_ANDROID_LIB)"), vWarn, fix)
+
 # --- apk -------------------------------------------------------------------
 
 proc newestDir(dir: string): string =
@@ -250,7 +277,9 @@ proc doctorChecks*(scope: Scope): seq[Check] =
   result.nimCheck()
   result.libChecks(scope)
   result.jdkCheck(scope)
-  if scope >= scAndroid: result.androidChecks(scope)
+  if scope >= scAndroid:
+    result.androidChecks(scope)
+    result.otherBackendChecks(scope)
   if scope >= scApk: result.apkChecks(scope)
   if scope >= scRun: result.runChecks(scope)
 

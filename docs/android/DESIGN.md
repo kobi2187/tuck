@@ -11,14 +11,9 @@ suites `lib_jvm`, `lib_iface`), step 6 (TuckHost, TK-LB03; suites
 Gradle (`tuck droid new`, `tuck droid app.tuck --prepare`; suite `droid_app`),
 and the APK built by hand against the real SDK (2026-12-14); `--run` on a
 device or emulator is not yet run, see "As built (step 8)").
-Step 9 is pinned, not built: `tuck b --lib --odin` and `--dlang` stop with a
-message naming it, and two `featureMissing` markers in `roadmap.nim` hold
-the exit test (the same `libt.so`). The templates, the C header and the
-Kotlin bindings depend only on the C ABI (§4a), so a backend that meets it
-needs nothing further from them; what each backend lacks is `lib_target`'s
-wrappers (the exports, `_init`, `_free`, the TuckHost table) and, for
-Android, an NDK cross-compile (Odin's `-target:linux_arm64` with the NDK's
-sysroot; LDC's `-mtriple=aarch64-linux-android`).
+Step 9 (Odin and D: `--lib`, TuckHost, `--target:android-*`, `tuck droid
+--odin|--dlang`; suites `lib_build`, `lib_jvm`, `android_build` run on all
+three backends) is built, see "As built (step 9)".
 Each later
 step's exit test is a
 `featureMissing` marker in `tests/suites/roadmap.nim` until it lands.
@@ -138,7 +133,7 @@ used it in practice.
 | Threads | any exported fn may be called from any thread. |
 | Android | `minSdk 26` (Android 8.0, required by `@CriticalNative`). |
 | ABIs (v1) | `arm64-v8a`, `x86_64` (emulator). `armeabi-v7a` later. |
-| Backends | Nim first; Odin and D as pinned, tracked gaps in `known_bugs`/`roadmap`, closed in step 9. |
+| Backends | Nim first; Odin and D in step 9 (built: same ABI, same bindings). |
 | Toolchain | NDK version pinned in CI. Suites needing it SKIP when absent; host-JVM tests run wherever Java does. |
 
 ---
@@ -224,8 +219,8 @@ and so what every generated binding calls:
 - **A panic does not cross a C frame:** an error nobody handled inside an
   export prints its message and aborts.
 - `int` is 64 bits; 32-bit Android (`armeabi-v7a`) is later.
-- Nim backend only; Odin and D are step 9 (a `--lib` build on them stops
-  with that message).
+- On all three backends (`--odin`, `--dlang`; step 9): the same symbols,
+  types and ownership, so the header and bindings do not change.
 
 ## 5. Templates and type maps (`tuck gen`)
 
@@ -469,7 +464,7 @@ install an emulator:
 | `--run` | `adb` | `<sdk>/platform-tools/adb`, else PATH |
 | | a device | `adb devices`: at least one in state `device` (WARN if none; names an `unauthorized` one) |
 | | emulator (optional) | `<sdk>/emulator/emulator` and at least one AVD (`emulator -list-avds`) |
-| `--odin` / `--dlang` | Odin's / LDC's Android support | per step 9; WARN until built |
+| `--odin` / `--dlang` (optional, WARN only) | Odin; LDC and its runtime per ABI | `odin` / `ldc2` on PATH; `<ldc>/lib-android-<arch>` or `TUCK_LDC_ANDROID_LIB` |
 
 - A fix is printed for every non-OK line — the `sdkmanager` package to
   install (`sdkmanager "ndk;<pinned>"`, `"platform-tools"`, `"build-tools;<v>"`,
@@ -525,6 +520,56 @@ The suite does not run Gradle: the first build downloads the Android
 Gradle plugin and its dependencies, so it needs the network (Maven Central
 answered 429 once and a retry passed). **Not yet run:** `--run`, which needs
 a device or an emulator (an emulator also needs a system image and KVM).
+
+---
+
+### As built (step 9): Odin and D
+
+Each backend meets the same C ABI (§4a), so the header, the Kotlin and the
+JNI glue are unchanged; only the library's own entry differs:
+
+- **Odin** (`compiler/lib_odin.nim`): a second file of the package,
+  `<m>_lib.odin`: an `@(export) proc "c"` per export that first sets up an
+  Odin `context` (a C caller brings none) with the allocator the emitted
+  `main` installs, `_init` / `_free`, and the TuckHost table. Built with
+  `-build-mode:shared`.
+- **D** (`compiler/lib_d.nim`): appended to the entry module, as Nim's is:
+  `extern(C) export` functions, each catching what would otherwise unwind
+  into C; `_init` runs `rt_init` (the runtime's constructor turns the
+  collector off). Built `-shared`; under LDC with its runtime linked
+  statically, so the library needs no D install.
+- Both: a host import has no runtime forwarder in a `--lib` build
+  (`codegen_common.libHostImports`); the entry defines it over its slot.
+- **Android, Odin:** `-target:linux_arm64|linux_amd64 -subtarget:android`,
+  `ODIN_ANDROID_NDK` pointing at the NDK. Odin compiles to objects and the
+  NDK's clang links them (`android_target.androidOdinLink`): Odin links an
+  Android library itself only when it thinks it is cross-compiling, and an
+  x86_64 host targeting x86_64 is not, so it produced a glibc library with
+  no Android note (`android_build` now checks the note, which caught it).
+- **Android, D:** LDC only (dmd has no Android target), with LDC's runtime
+  built for the ABI beside it: `<ldc>/lib-android-aarch64` from LDC's
+  release, `<ldc>/lib-android-x86_64` built by `ldc-build-runtime` (no
+  release ships it); `tuck droid doctor` gives both commands. Each build
+  writes its own `ldc-android.conf` rather than editing LDC's. The
+  libraries are about 7 MB a ABI (static druntime and Phobos) against
+  ~0.2 MB on Odin and ~0.06 MB on Nim.
+- Both runtimes route `print*` to logcat on Android, tagged with the
+  module, as Nim's does: `tuck_rt.odin` under `ODIN_PLATFORM_SUBTARGET ==
+  .Android` (`TUCK_LOG_TAG` via `-define`), `tuck_rt.d` under
+  `version (Android)` (the tag from a generated `tuck_logtag.d`).
+- `tuck droid new --odin|--dlang` records the backend in `gradle.properties`
+  (`tuck.backend`), which the preBuild task passes on.
+- Not done: Odin's and D's own panics (a bounds check, an assertion) still
+  print to stderr, which Android drops; Nim's go to logcat. A thread druntime
+  did not start is not attached (nothing per-thread needs it, and with the
+  collector off nothing scans it).
+
+Checked: `lib_build` (C caller, every boundary kind and TuckHost), `lib_jvm`
+(Kotlin on a JVM, 8 threads, TuckHost) and `android_build` (both ABIs,
+readelf and the JNI glue) on all three backends; valgrind on the C caller
+(Odin: nothing in use at exit; D: only druntime's own startup state, which
+a library never tears down); peak memory flat from 100k to 1M calls on
+both; and a debug APK built with `tuck droid --odin` and `--dlang`.
 
 ---
 

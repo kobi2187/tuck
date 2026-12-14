@@ -56,8 +56,8 @@ proc moduleFromDir*(dir: string): string =
     result.add(if c in {'a'..'z', '0'..'9'}: c else: '_')
   if result.len == 0 or result[0] in {'0'..'9'}: result = "app_" & result
 
-proc envelopeData*(app, module, pkg, tuckExe: string): JsonNode =
-  %*{"app": app, "module": module, "package": pkg,
+proc envelopeData*(app, module, pkg, tuckExe: string, backend = ""): JsonNode =
+  %*{"app": app, "module": module, "package": pkg, "backend": backend,
      "packagePath": pkg.replace('.', '/'), "source": module & ".tuck",
      "tuckExe": tuckExe, "compileSdk": CompileSdk, "minSdk": AndroidApi}
 
@@ -91,6 +91,7 @@ type DroidBuild* = object
   tuckExe*: string
   abis*: seq[AndroidAbi]
   extra*: seq[string]   ## passed on to `tuck b` / `tuck gen` (e.g. --root:)
+  backend*: string      ## "" (Nim), "--odin" or "--dlang": the libraries' backend
 
 proc genDir(b: DroidBuild): string = b.root / "app" / "build" / "tuck" / "gen"
 proc libDir(b: DroidBuild, abi: AndroidAbi): string =
@@ -111,7 +112,8 @@ proc tuckCmd(b: DroidBuild, verb: string, args: seq[string]): string =
 proc buildLib(b: DroidBuild, abi: AndroidAbi) =
   let dest = b.root / "app" / "build" / "tuck" / abiDir(abi)
   step("lib" & b.module & ".so for " & abiDir(abi),
-       b.tuckCmd("b", @["--lib", "--target:" & $abi, "-o:" & dest]))
+       b.tuckCmd("b", @["--lib", "--target:" & $abi, "-o:" & dest] &
+                 (if b.backend != "": @[b.backend] else: @[])))
   createDir(b.libDir(abi))
   copyFile(dest / "lib" & b.module & ".so", b.libDir(abi) / "lib" & b.module & ".so")
 
