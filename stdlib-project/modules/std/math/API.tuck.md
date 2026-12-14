@@ -32,6 +32,35 @@ pending:
   fn lnOf({x: f64}) -> f64?
   fn sinOf({x: f64}) -> f64
   fn cosOf({x: f64}) -> f64
+
+  # the rest of C's <math.h> every language ships, from the platform's libm
+  fn fmodOf({a: f64, b: f64}) -> f64?        # truncated, the sign of `a`; none for b == 0
+  fn floorOf({x: f64}) -> f64
+  fn ceilOf({x: f64}) -> f64
+  fn truncOf({x: f64}) -> f64
+  fn roundOf({x: f64}) -> f64                # a half away from zero
+  fn expOf({x: f64}) -> f64
+  fn log2Of({x: f64}) -> f64?                # none for x <= 0, as lnOf
+  fn log10Of({x: f64}) -> f64?
+  fn tanOf({x: f64}) -> f64
+  fn asinOf({x: f64}) -> f64?                # none outside [-1, 1]
+  fn acosOf({x: f64}) -> f64?
+  fn atanOf({x: f64}) -> f64
+  fn atan2Of({y: f64, x: f64}) -> f64
+  fn sinhOf({x: f64}) -> f64
+  fn coshOf({x: f64}) -> f64
+  fn tanhOf({x: f64}) -> f64
+  fn hypotOf({x: f64, y: f64}) -> f64
+  fn cbrtOf({x: f64}) -> f64
+  fn isNaN({x: f64}) -> bool
+  fn isInfinite({x: f64}) -> bool
+
+  # a float's bits and back (Go's math.Float64bits, Java's
+  # Double.doubleToRawLongBits, Rust's to_bits)
+  fn f64ToBits({value: f64}) -> u64
+  fn f64FromBits({bits: u64}) -> f64
+  fn f32ToBits({value: f32}) -> u32
+  fn f32FromBits({bits: u32}) -> f32
 ```
 
 ## Notes
@@ -59,7 +88,13 @@ pending:
   revisiting if module-qualified calls (`math::sin`) are the expected
   spelling, in which case the plain names are fine.
 - **`lnOf` returns `?float`** — `ln(0)` and `ln(negative)` have no answer,
-  and absence says so better than NaN.
+  and absence says so better than NaN. `log2Of`, `log10Of`, `asinOf`,
+  `acosOf` and `fmodOf` follow it.
+- **The libm functions are shims of the module's own** (`shim/`, added
+  2026-12-13): each backend calls C's libm (Odin through `core:c/libc`, not
+  `core:math`, whose `round` is `floor(x + 0.5)`), so the three agree and
+  the result is the platform's. A libm need not round correctly: glibc's
+  `cbrt(27)` is `3.0000000000000004`.
 - **No bigint**, consistent with `COMPARISON.md`'s finding that it's a
   softer gap (Java/.NET ship one, Python's is language-level, Tuck's
   target domain rarely needs it).

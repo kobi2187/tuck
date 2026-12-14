@@ -4,7 +4,11 @@
 # This module SHADOWS std/math under --stdlib, so it re-declares the externs
 # std/math declares (sqrt, pow, sin, cos, ln): a correctly rounded one is a
 # real algorithm and a hand-written one would differ between backends, so they
-# stay host shims. Everything else is Tuck.
+# stay host shims. The rest of C's <math.h> that every language ships (fmod,
+# floor, ceil, trunc, round, exp, log2, log10, tan, the inverse and hyperbolic
+# trig fns, atan2, hypot, cbrt) and the float <-> bits casts are shims of this
+# module's own, `shim/`: each backend calls its own libm, so the result is the
+# platform's. Everything else is Tuck.
 #
 # Decimal is exact money math: units and a scale (digits after the point).
 # Arithmetic is i64 and TRAPS on overflow rather than wrapping, which is the
@@ -24,6 +28,30 @@ extern:
   fn sin({value: f64}) -> f64 [pure, no_alloc]
   fn cos({value: f64}) -> f64 [pure, no_alloc]
   fn ln({value: f64}) -> f64 [pure, no_alloc]
+
+extern [impl: nim "./shim/math_shim", odin "./shim", d "./shim/math_shim"]:
+  fn fmod({a: f64, b: f64}) -> f64 [pure, no_alloc]
+  fn floor({value: f64}) -> f64 [pure, no_alloc]
+  fn ceil({value: f64}) -> f64 [pure, no_alloc]
+  fn trunc({value: f64}) -> f64 [pure, no_alloc]
+  fn round({value: f64}) -> f64 [pure, no_alloc]
+  fn exp({value: f64}) -> f64 [pure, no_alloc]
+  fn log2({value: f64}) -> f64 [pure, no_alloc]
+  fn log10({value: f64}) -> f64 [pure, no_alloc]
+  fn tan({value: f64}) -> f64 [pure, no_alloc]
+  fn asin({value: f64}) -> f64 [pure, no_alloc]
+  fn acos({value: f64}) -> f64 [pure, no_alloc]
+  fn atan({value: f64}) -> f64 [pure, no_alloc]
+  fn atan2({y: f64, x: f64}) -> f64 [pure, no_alloc]
+  fn sinh({value: f64}) -> f64 [pure, no_alloc]
+  fn cosh({value: f64}) -> f64 [pure, no_alloc]
+  fn tanh({value: f64}) -> f64 [pure, no_alloc]
+  fn hypot({x: f64, y: f64}) -> f64 [pure, no_alloc]
+  fn cbrt({value: f64}) -> f64 [pure, no_alloc]
+  fn f64ToBits({value: f64}) -> u64 [pure, no_alloc]
+  fn f64FromBits({bits: u64}) -> f64 [pure, no_alloc]
+  fn f32ToBits({value: f32}) -> u32 [pure, no_alloc]
+  fn f32FromBits({bits: u32}) -> f32 [pure, no_alloc]
 
 type Decimal:
   units: i64
@@ -64,6 +92,87 @@ fn lnOf({x: f64}) -> f64?:
   if x <= 0.0:
     return none
   return {value: x} ln
+
+# `a` less the largest whole multiple of `b` toward zero, exactly: the sign
+# of `a` (C's fmod; Java's, C#'s, JavaScript's and Go's float `%`). A zero
+# `b` has no answer.
+fn fmodOf({a: f64, b: f64}) -> f64?:
+  if b == 0.0:
+    return none
+  return {a: a, b: b} fmod
+
+fn floorOf({x: f64}) -> f64:
+  return {value: x} floor
+
+fn ceilOf({x: f64}) -> f64:
+  return {value: x} ceil
+
+# toward zero
+fn truncOf({x: f64}) -> f64:
+  return {value: x} trunc
+
+# to the nearest whole number, a half away from zero (C's round)
+fn roundOf({x: f64}) -> f64:
+  return {value: x} round
+
+fn expOf({x: f64}) -> f64:
+  return {value: x} exp
+
+# as lnOf: zero or a negative has no logarithm
+fn log2Of({x: f64}) -> f64?:
+  if x <= 0.0:
+    return none
+  return {value: x} log2
+
+fn log10Of({x: f64}) -> f64?:
+  if x <= 0.0:
+    return none
+  return {value: x} log10
+
+fn tanOf({x: f64}) -> f64:
+  return {value: x} tan
+
+# outside [-1, 1] there is no angle
+fn asinOf({x: f64}) -> f64?:
+  if x < -1.0 or x > 1.0:
+    return none
+  return {value: x} asin
+
+fn acosOf({x: f64}) -> f64?:
+  if x < -1.0 or x > 1.0:
+    return none
+  return {value: x} acos
+
+fn atanOf({x: f64}) -> f64:
+  return {value: x} atan
+
+# the angle of the point (x, y), in (-pi, pi]
+fn atan2Of({y: f64, x: f64}) -> f64:
+  return {y: y, x: x} atan2
+
+fn sinhOf({x: f64}) -> f64:
+  return {value: x} sinh
+
+fn coshOf({x: f64}) -> f64:
+  return {value: x} cosh
+
+fn tanhOf({x: f64}) -> f64:
+  return {value: x} tanh
+
+# sqrt(x*x + y*y), without the overflow of squaring first
+fn hypotOf({x: f64, y: f64}) -> f64:
+  return {x: x, y: y} hypot
+
+fn cbrtOf({x: f64}) -> f64:
+  return {value: x} cbrt
+
+fn isNaN({x: f64}) -> bool:
+  return x != x
+
+# beyond the largest finite double (not `x - x != 0.0`: dmd's optimiser folds
+# `x - x` to zero, which infinity's is not)
+fn isInfinite({x: f64}) -> bool:
+  return x > 1.7976931348623157e308 or x < -1.7976931348623157e308
 
 # --- Decimal ------------------------------------------------------------------
 fn decimal({units: i64, scale: u8}) -> Decimal:
@@ -409,6 +518,85 @@ fn checkFloats() -> int:
     return 31
   return 0
 
+fn checkLibm() -> int:
+  let r = {a: 7.5, b: 2.0} fmodOf
+  if not r.ok:
+    return 32
+  let rn = {a: -7.5, b: 2.0} fmodOf
+  if not rn.ok:
+    return 32
+  let big = {a: 1.0e300, b: 3.0} fmodOf
+  if not big.ok:
+    return 33
+  if r.value != 1.5 or rn.value != -1.5 or big.value != 0.0:
+    return 33
+  let byZero = {a: 1.0, b: 0.0} fmodOf
+  if byZero.ok:
+    return 34
+  if {x: -2.5} floorOf != -3.0 or {x: -2.5} ceilOf != -2.0 or {x: -2.5} truncOf != -2.0:
+    return 35
+  if {x: 2.5} roundOf != 3.0 or {x: -2.5} roundOf != -3.0 or {x: 1.0e300} floorOf != 1.0e300:
+    return 36
+  # C's round, not floor(x + 0.5): the largest double below a half rounds down
+  if {x: 0.49999999999999994} roundOf != 0.0:
+    return 36
+  if {x: 0.0} expOf != 1.0:
+    return 37
+  let l2 = {x: 1024.0} log2Of
+  if not l2.ok:
+    return 38
+  let l10 = {x: 1000.0} log10Of
+  if not l10.ok:
+    return 38
+  let l0 = {x: 0.0} log2Of
+  if l0.ok:
+    return 38
+  if l2.value != 10.0 or l10.value != 3.0:
+    return 38
+  if {x: 0.0} tanOf != 0.0 or {x: 0.0} atanOf != 0.0 or {y: 0.0, x: 1.0} atan2Of != 0.0:
+    return 39
+  let ac = {x: 1.0} acosOf
+  if not ac.ok:
+    return 40
+  let as1 = {x: 1.0} asinOf
+  let as2 = {x: 2.0} asinOf
+  if as2.ok:
+    return 40
+  if not as1.ok:
+    return 40
+  if ac.value != 0.0:
+    return 40
+  if {x: 0.0} sinhOf != 0.0 or {x: 0.0} coshOf != 1.0 or {x: 0.0} tanhOf != 0.0:
+    return 41
+  # libm's cbrt need not be correctly rounded (glibc's cbrt(27) is
+  # 3.0000000000000004)
+  let cube = {x: 27.0} cbrtOf
+  let close = {a: cube, b: 3.0} near
+  if {x: 3.0, y: 4.0} hypotOf != 5.0 or not close:
+    return 42
+  return 0
+
+fn checkBits() -> int:
+  if {value: 1.0} f64ToBits != 4607182418800017408:
+    return 43
+  if {bits: 4611686018427387904} f64FromBits != 2.0:
+    return 44
+  let half: f32 = 0.5
+  if {value: half} f32ToBits != 1056964608:
+    return 45
+  let back = {bits: 1069547520} f32FromBits
+  if back ^f64 != 1.5:
+    return 46
+  # a zero known only at run time: Odin refuses `0.0 / 0.0` between constants
+  let zero = {x: 0.5} truncOf
+  let nan = zero /f zero
+  let inf = 1.0 /f zero
+  if not ({x: nan} isNaN) or {x: 1.0} isNaN:
+    return 47
+  if not ({x: inf} isInfinite) or {x: nan} isInfinite or {x: 1.0} isInfinite:
+    return 48
+  return 0
+
 fn main() -> int:
   let a = checkArith
   if a != 0:
@@ -422,4 +610,10 @@ fn main() -> int:
   let s = checkStats
   if s != 0:
     return s
-  return checkFloats
+  let f = checkFloats
+  if f != 0:
+    return f
+  let m = checkLibm
+  if m != 0:
+    return m
+  return checkBits
