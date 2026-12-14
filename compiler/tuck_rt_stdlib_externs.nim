@@ -615,8 +615,8 @@ proc printError*(text: string) =
   ## Writes `text` and a newline to stderr, at once.
   when defined(android): tuckLog(tuckLogError, text)
   else:
-    stderr.write(text)
-    stderr.write("\n")
+    stderr.write(text)   # host only: Android logs above
+    stderr.write("\n")   # host only
     stderr.flushFile()
 
 type

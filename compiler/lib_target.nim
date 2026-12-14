@@ -245,6 +245,15 @@ proc libEntry*(report: JsonNode, mangledOf: proc (name: string): string,
     result.add exportWrapper(e, mangledOf(e["name"].getStr))
   result.add hostSection(report)
 
+proc libExportsMap*(module: string): string =
+  ## A linker version script exporting the library's C interface and nothing
+  ## else: every `tuck_<module>_*` symbol (init, free, install, the exports).
+  ## The D build links its runtime statically, and without this it exported
+  ## all of druntime, Phobos and tuck_rt (~7 MB a library, the linker unable
+  ## to drop any of it); two D libraries in one process also bound each
+  ## other's runtime symbols.
+  "{\n  global: tuck_" & module & "_*;\n  local: *;\n};\n"
+
 proc libFileName*(module: string): string =
   ## The library's file name: what `-l<module>` and `System.loadLibrary`
   ## look for on Linux and Android.

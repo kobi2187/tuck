@@ -91,6 +91,24 @@ jobs:
         with:
           compiler: ldc-1.43.0
 
+      # D on --target:android-* (docs/android/DESIGN.md step 9): LDC's runtime
+      # for each ABI, linked into the LDC tree. arm64 is LDC's release
+      # (SHA-256 checked), x86_64 is built from LDC's source with the NDK the
+      # runner ships (ANDROID_NDK_LATEST_HOME), which the cache key names.
+      # Without them android_build's D cases only SKIP.
+      - name: NDK version (for the cache key)
+        id: ndk
+        run: echo "name=$(basename "$ANDROID_NDK_LATEST_HOME")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache LDC's Android runtimes
+        uses: actions/cache@v4
+        with:
+          path: ~/toolchains/ldc-android
+          key: ldc-android-1.43.0-api26-${{ steps.ndk.outputs.name }}-${{ hashFiles('tools/android/ldc-runtimes.sh') }}
+
+      - name: LDC's Android runtimes
+        run: tools/android/ldc-runtimes.sh ~/toolchains/ldc-android
+
       - name: clang (the Nim backend's release C compiler)
         run: sudo apt-get install -y --no-install-recommends clang libsqlite3-dev libssl-dev openssl libasound2-dev libbluetooth-dev libx11-dev xvfb zlib1g-dev libzstd-dev
 
