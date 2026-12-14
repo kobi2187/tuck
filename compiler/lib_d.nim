@@ -109,10 +109,11 @@ extern(C) struct TuckStr { const(char)* data; long len; }
 extern(C) struct TuckBytes { const(ubyte)* data; long len; }
 
 private noreturn tuckLibPanic(const(char)[] fn, const(char)[] msg) nothrow {
-    import core.stdc.stdio : fprintf, stderr;
+    // Nim's words, and logcat on Android (tuck_say.d), where stderr goes nowhere.
+    import tuck_say : tuckSay;
     import core.stdc.stdlib : abort;
-    fprintf(stderr, "tuck: %.*s: %.*s\n", cast(int) fn.length, fn.ptr,
-            cast(int) msg.length, msg.ptr);
+    try tuckSay("tuck: unhandled error in ", fn, ": ", msg);
+    catch (Exception) {}
     abort();
 }
 

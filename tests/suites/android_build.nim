@@ -12,6 +12,11 @@
 ##     variant: @CriticalNative fns take no JNIEnv) compiles against the NDK's
 ##     jni.h with every warning an error, and links the library into
 ##     lib<module>_jni.so, which exports JNI_OnLoad.
+##   - every stop the Odin and D runtimes make says why through their one
+##     diagnostics line (tuckErrln / tuckErrf, tuck_say.d), the line that is
+##     logcat on Android: a stray `fmt.eprint` or `stderr.writeln` would print
+##     to the stderr Android drops (a read of the runtime sources: it needs
+##     no NDK).
 ##
 ## SKIPs without an NDK (compiler/android_target.androidNdk: the same search
 ## `tuck droid doctor` reports).
@@ -50,7 +55,32 @@ proc backendMissing(b: LibBackend, abi: AndroidAbi): string =
   ## alone, with LDC's runtime built for the ABI (android_target).
   if b.label == "D": androidDMissing(abi) else: b.missing
 
+proc strayStderr(dir, ext: string, allowed: openArray[string],
+                 writes: openArray[string]): seq[string] =
+  ## The lines of the runtime in `dir` that write stderr themselves: every
+  ## line holding one of `writes`, outside the files in `allowed` and the
+  ## host branches marked "host only".
+  for f in walkFiles(dir / "*" & ext):
+    if extractFilename(f) in allowed: continue
+    var n = 0
+    for line in lines(f):
+      inc n
+      if "host only" in line: continue
+      for w in writes:
+        if w in line: result.add extractFilename(f) & ":" & $n & ": " & line.strip
+
+proc runtimeSaysWhy(t: var T) =
+  let name = "Odin and D runtimes: every stop says why through the logcat line"
+  if t.phase == pCollect: return
+  let stray = strayStderr(t.root / "compiler" / "tuckrt", ".odin", [], ["fmt.eprint"]) &
+    strayStderr(t.root / "compiler" / "tuckrt_d", ".d", ["tuck_say.d"],
+                ["stderr.write", "fprintf(stderr"])
+  if stray.len == 0: t.ok name
+  else: t.no name, "these write stderr, which Android drops; use tuckErrln/tuckErrf " &
+                   "(Odin) or tuckSay (D):\n  " & stray.join("\n  ")
+
 proc run*(t: var T) =
+  t.runtimeSaysWhy()
   let ndk = androidNdk()
   for b in libBackends():
    for abi in [aaArm64, aaX86_64]:

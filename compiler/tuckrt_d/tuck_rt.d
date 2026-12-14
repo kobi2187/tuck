@@ -22,6 +22,7 @@ import core.atomic : cas, atomicLoad, atomicStore, atomicFence;
 public import tuck_coro;
 public import tuck_sl;   // frames and stages: --concurrency:stackless (#216)
 public import tuck_arena;
+import tuck_say : tuckSay;
 
 /// MEMORY IS THE PROGRAM'S. The ownership rules decide every copy, move and
 /// drop (compiler/ownership_write.nim) and the emitted program carries them
@@ -56,11 +57,9 @@ void tuckLeakMark() {
 int tuckLeakCheck(int rc) {
     version (tuckTrack) {
         import core.memory : GC;
-        import core.stdc.stdio : fprintf, stderr;
         auto used = GC.stats().usedSize;
         if (used > tuckLeakBase) {
-            fprintf(stderr, "TUCK-ALLOC: %llu bytes never freed\n",
-                    cast(ulong) (used - tuckLeakBase));
+            tuckSay("TUCK-ALLOC: ", cast(ulong) (used - tuckLeakBase), " bytes never freed");
             return 90;
         }
     }
@@ -275,14 +274,8 @@ version (Android) {
     // with the module's name (tuck_logtag.d, written by `tuck build
     // --target:android-*`), as the Nim and Odin runtimes do. `print`
     // gathers a line until `printLine` ends it.
-    import tuck_logtag : tuckLogTag;
-    extern (C) int __android_log_write(int prio, const(char)* tag, const(char)* text) nothrow @nogc;
+    import tuck_say : tuckLog;
     private char[] tuckLogPending;   // per thread, as module variables are in D
-
-    private void tuckLog(int prio, const(char)[] text) {
-        import std.string : toStringz;
-        __android_log_write(prio, tuckLogTag.ptr, toStringz(text));
-    }
     void print(string s) { tuckLogPending ~= s; }
     void printLine(string s) {
         if (tuckLogPending.length == 0) { tuckLog(4, s); return; }   // ANDROID_LOG_INFO
@@ -296,7 +289,7 @@ version (Android) {
     void printLine(string s) { stdout.writeln(s); }
     void printError(string s) {
         import std.stdio : stderr;
-        stderr.writeln(s);
+        stderr.writeln(s);   // host only: the Android branch logs
         stderr.flush();
     }
 }
@@ -483,11 +476,10 @@ enum OvPolicy { Trap, Wrap, Sat }
 
 void tuckOverflowTrap(string ty, string op)
 {
-    import std.stdio : stderr;
     import core.stdc.stdlib : exit;
     import std.stdio : stdout;
     stdout.flush();
-    stderr.writeln("Arithmetic overflow on ", ty, ": ", op);
+    tuckSay("Arithmetic overflow on ", ty, ": ", op);
     exit(1);
 }
 
@@ -495,10 +487,10 @@ void tuckOverflowTrap(string ty, string op)
 /// trap does, on every backend (audit Y2: D died on SIGFPE, exit 136).
 void tuckDivTrap(string ty, string op)
 {
-    import std.stdio : stderr, stdout;
+    import std.stdio : stdout;
     import core.stdc.stdlib : exit;
     stdout.flush();
-    stderr.writeln("Division by zero on ", ty, ": ", op);
+    tuckSay("Division by zero on ", ty, ": ", op);
     exit(1);
 }
 
@@ -593,24 +585,21 @@ T tuckSatI(T)(long v) if (!__traits(isUnsigned, T) || T.sizeof < 8)
 /// `assert`; exit(1) like tuckInvariantFailed.
 void tuckDepthExceeded(string name, long limit)
 {
-    import std.stdio : stderr;
     import core.stdc.stdlib : exit;
-    stderr.writeln("Recursion depth exceeded in ", name, ": limit ", limit);
+    tuckSay("Recursion depth exceeded in ", name, ": limit ", limit);
     exit(1);
 }
 
 void tuckInvariantFailed(string cond, string typeName)
 {
-    import std.stdio : stderr;
     import core.stdc.stdlib : exit;
-    stderr.writeln("Invariant violated on ", typeName, ": ", cond);
+    tuckSay("Invariant violated on ", typeName, ": ", cond);
     exit(1);
 }
 
 void tuckReportUnhandled(ushort code, string site)
 {
-    import std.stdio : stderr;
-    stderr.writeln("TUCK UNHANDLED: error ", code, " at ", site);
+    tuckSay("TUCK UNHANDLED: error ", code, " at ", site);
 }
 
 /// The application's `on unhandled`, registered by its module constructor. A
@@ -707,9 +696,9 @@ private noreturn tuckOutOfBounds(long index, long length, string op)
     // exit(1) with stdout flushed, as every Tuck trap stops (audit Y3: abort()
     // gave 134 and dropped what the program had already printed).
     import core.stdc.stdlib : exit;
-    import std.stdio : stderr, stdout;
+    import std.stdio : stdout;
     stdout.flush();
-    stderr.writeln(op, ": index ", index,
+    tuckSay(op, ": index ", index,
                    " out of bounds for seq of length ", length);
     exit(1);
 }
@@ -1282,9 +1271,8 @@ void tuckResourceMisuse(string table, string what)
     // SIGABRT and dumped core, so the same program ended three different ways
     // depending on the backend — and a shipped D binary wrote a core file
     // where the others exited quietly (issue #54).
-    import std.stdio : stderr;
     import core.stdc.stdlib : exit;
-    stderr.writeln("TUCK RESOURCE [", table, "]: ", what);
+    tuckSay("TUCK RESOURCE [", table, "]: ", what);
     exit(1);
 }
 
@@ -1490,15 +1478,14 @@ void reportOpenResources(ref ResourceTable t)
 {
     version (assert)
     {
-        import std.stdio : stderr;
         const n = openResourceCount(t);
         if (n == 0) return;
-        stderr.writeln("OPEN RESOURCES [", t.kind, "] (", n, "):");
+        tuckSay("OPEN RESOURCES [", t.kind, "] (", n, "):");
         foreach (slot; t.order)
         {
             const i = cast(size_t) slot;
             if (t.entries[i].live && !t.entries[i].finished)
-                stderr.writeln("  slot ", i, " acquired at ", t.entries[i].site);
+                tuckSay("  slot ", i, " acquired at ", t.entries[i].site);
         }
     }
 }
@@ -1517,9 +1504,8 @@ void tuckPoolMisuse(string what)
     // this replaced. exit(1), NOT abort() — the same end as Nim's quit(1) and
     // Odin's os.exit(1), for the reason tuckResourceMisuse gives (issue #54):
     // abort() raised SIGABRT and dumped core where the others exited quietly.
-    import std.stdio : stderr;
     import core.stdc.stdlib : exit;
-    stderr.writeln("TUCK POOL: ", what);
+    tuckSay("TUCK POOL: ", what);
     exit(1);
 }
 
@@ -1628,9 +1614,8 @@ template slabChunkShift(T)
 
 void tuckSlabMisuse(string name, string what)
 {
-    import std.stdio : stderr;
     import core.stdc.stdlib : exit;
-    stderr.writeln("TUCK SLAB [", name, "]: ", what);
+    tuckSay("TUCK SLAB [", name, "]: ", what);
     exit(1);
 }
 
@@ -1815,8 +1800,7 @@ TuckResult!SlabRef tuckArenaNew(T)(ref SlabChunked!T s, ref ArenaBudget b, long 
 /// At exit: say how many cells were never freed (slab proposal Q3).
 void tuckSlabReport(S)(ref S s)
 {
-    import std.stdio : stderr;
-    if (s.live > 0) stderr.writeln("TUCK SLAB [", s.name, "]: ", s.live, " cell(s) never freed");
+    if (s.live > 0) tuckSay("TUCK SLAB [", s.name, "]: ", s.live, " cell(s) never freed");
 }
 
 // std/fs — the filesystem. The error codes are the FsError variants the

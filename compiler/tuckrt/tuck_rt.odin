@@ -26,7 +26,7 @@ import "core:time"
 import "core:crypto"
 
 tuckReportUnhandled :: proc(code: u16, site: string) {
-	fmt.eprintfln("TUCK UNHANDLED: error %d at %s", code, site)
+	tuckErrf("TUCK UNHANDLED: error %d at %s\n", code, site)
 }
 
 // The application's `on unhandled`, registered by its @(init) proc. A partial
@@ -333,7 +333,7 @@ tuckTrackReport :: proc() -> int {
 		if len(gTrack.allocation_map) > 0 {
 			total := 0
 			for _, entry in gTrack.allocation_map { total += entry.size }
-			fmt.eprintf("TUCK-ALLOC leaked %v allocation(s), %v bytes (peak %v)\n",
+			tuckErrf("TUCK-ALLOC leaked %v allocation(s), %v bytes (peak %v)\n",
 			            len(gTrack.allocation_map), total,
 			            gTrack.peak_memory_allocated)
 			// WHERE, not only how much: a count says a leak exists, and
@@ -343,10 +343,10 @@ tuckTrackReport :: proc() -> int {
 			shown := 0
 			for _, entry in gTrack.allocation_map {
 				if shown == 20 {
-					fmt.eprintf("  ...\n")
+					tuckErrf("  ...\n")
 					break
 				}
-				fmt.eprintf("  %v bytes at %v\n", entry.size, entry.location)
+				tuckErrf("  %v bytes at %v\n", entry.size, entry.location)
 				shown += 1
 			}
 			faults += len(gTrack.allocation_map)
@@ -354,10 +354,10 @@ tuckTrackReport :: proc() -> int {
 		// A bad free is the failure mode that matters: it means an emitted
 		// `delete` reached memory that was not ours, or was already gone.
 		if len(gTrack.bad_free_array) > 0 {
-			fmt.eprintf("TUCK-ALLOC %v BAD FREE(S) - a delete was wrong\n",
+			tuckErrf("TUCK-ALLOC %v BAD FREE(S) - a delete was wrong\n",
 			            len(gTrack.bad_free_array))
 			for bf in gTrack.bad_free_array {
-				fmt.eprintf("  bad free of %v at %v\n", bf.memory, bf.location)
+				tuckErrf("  bad free of %v at %v\n", bf.memory, bf.location)
 			}
 			faults += len(gTrack.bad_free_array)
 		}
@@ -371,7 +371,7 @@ tuckTrackReport :: proc() -> int {
 // real check — `assert` gave 132 and is gone under -disable-assert (audit Y3).
 tuckOutOfBounds :: proc "contextless" (index: int, length: int, op: string, loc := #caller_location) -> ! {
 	context = runtime.default_context()
-	fmt.eprintln(op, ": index ", index, " out of bounds for seq of length ", length, sep = "")
+	tuckErrln(op, ": index ", index, " out of bounds for seq of length ", length, sep = "")
 	os.exit(1)
 }
 
@@ -428,7 +428,7 @@ ord :: proc(ch: string) -> int {
 // context it needs itself.
 tuckOverflowTrap :: proc "contextless" (ty: string, op: string, loc := #caller_location) {
 	context = runtime.default_context()
-	fmt.eprintln("Arithmetic overflow on ", ty, ": ", op, sep = "")
+	tuckErrln("Arithmetic overflow on ", ty, ": ", op, sep = "")
 	os.exit(1)
 }
 
@@ -436,7 +436,7 @@ tuckOverflowTrap :: proc "contextless" (ty: string, op: string, loc := #caller_l
 // trap does, on every backend (audit Y2: Odin died on SIGILL, exit 132).
 tuckDivTrap :: proc "contextless" (ty: string, op: string, loc := #caller_location) {
 	context = runtime.default_context()
-	fmt.eprintln("Division by zero on ", ty, ": ", op, sep = "")
+	tuckErrln("Division by zero on ", ty, ": ", op, sep = "")
 	os.exit(1)
 }
 
@@ -535,7 +535,7 @@ tuckResourceMisuse :: proc(table: string, what: string) {
 	// Aborts rather than returning, for the reason tuckPoolMisuse does: a
 	// stale handle that writes to a REUSED slot is the bug 7.4 exists to
 	// make impossible.
-	fmt.eprintln("TUCK RESOURCE [", table, "]: ", what, sep = "")
+	tuckErrln("TUCK RESOURCE [", table, "]: ", what, sep = "")
 	os.exit(1)
 }
 
@@ -720,11 +720,11 @@ reportOpenResources :: proc(t: ^ResourceTable) {
 	when ODIN_DEBUG {
 		n := openResourceCount(t)
 		if n == 0 { return }
-		fmt.eprintfln("OPEN RESOURCES [%s] (%d):", t.kind, n)
+		tuckErrf("OPEN RESOURCES [%s] (%d):\n", t.kind, n)
 		for k in 0 ..< len(t.order) {
 			i := int(t.order[k])
 			if t.entries[i].live && !t.entries[i].finished {
-				fmt.eprintfln("  slot %d acquired at %s", i, t.entries[i].site)
+				tuckErrf("  slot %d acquired at %s\n", i, t.entries[i].site)
 			}
 		}
 	}
@@ -741,7 +741,7 @@ tuckDepthExceeded :: proc(name: string, limit: int) {
 	// A `[depth: N]` fn was entered more than N levels deep. Real code, not
 	// `assert`: it must survive a release build. Exit status 1, like
 	// tuckInvariantFailed.
-	fmt.eprintln("Recursion depth exceeded in ", name, ": limit ", limit, sep = "")
+	tuckErrln("Recursion depth exceeded in ", name, ": limit ", limit, sep = "")
 	os.exit(1)
 }
 
@@ -751,14 +751,14 @@ tuckInvariantFailed :: proc(cond, typeName: string) {
 	// `-disable-assert` strips: invariants survive a release build (the
 	// 2026-08-25 ruling), and `tuckNoInvariants`, guarded at the check, is
 	// the only opt-out.
-	fmt.eprintln("Invariant violated on ", typeName, ": ", cond, sep = "")
+	tuckErrln("Invariant violated on ", typeName, ": ", cond, sep = "")
 	os.exit(1)
 }
 
 tuckPoolMisuse :: proc(what: string) {
 	// Aborts rather than returning: the alternative is the silent corruption
 	// this replaced.
-	fmt.eprintln("TUCK POOL:", what)
+	tuckErrln("TUCK POOL:", what)
 	os.exit(1)
 }
 
@@ -769,13 +769,13 @@ SLAB_TOP_N :: 64
 SLAB_CHUNK_BYTES :: 65536
 
 tuckSlabMisuse :: proc(name: string, what: string) {
-	fmt.eprintln("TUCK SLAB [", name, "]: ", what, sep = "")
+	tuckErrln("TUCK SLAB [", name, "]: ", what, sep = "")
 	os.exit(1)
 }
 
 // At exit: say how many cells were never freed (slab proposal Q3).
 tuckSlabReport :: proc(s: ^$S) {
-	if s.live > 0 do fmt.eprintln("TUCK SLAB [", s.name, "]: ", s.live, " cell(s) never freed", sep = "")
+	if s.live > 0 do tuckErrln("TUCK SLAB [", s.name, "]: ", s.live, " cell(s) never freed", sep = "")
 }
 
 // A spinlock for the mailbox. NOT decoration: this runtime spawns one OS
@@ -950,7 +950,7 @@ enqueue :: proc(mb: ^Mailbox($T, $Cap), msg: T) -> bool {
 // declares `on_full: assert`, or it waits and never could. Exit 1, as a
 // registry misuse does, on every backend.
 tuckMailboxFull :: proc(actor: string, why: string) {
-	fmt.eprintln("TUCK ACTOR [", actor, "]: mailbox full — ", why, sep = "")
+	tuckErrln("TUCK ACTOR [", actor, "]: mailbox full — ", why, sep = "")
 	os.exit(1)
 }
 
@@ -1310,6 +1310,48 @@ when ODIN_PLATFORM_SUBTARGET == .Android {
 	}
 }
 
+// One line of runtime diagnostics, as Nim's tuckSay: stderr on a host,
+// logcat at ANDROID_LOG_ERROR on Android, where stderr goes nowhere. Every
+// stop the runtime makes (bounds, overflow, a pool, slab or actor misuse) says
+// why through these, so an app's logcat shows it before the process ends.
+tuckErrln :: proc(args: ..any, sep := " ") {
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		tuckLog(6, fmt.tprint(..args, sep = sep))
+	} else {
+		fmt.eprintln(..args, sep = sep)   // host only
+	}
+}
+
+// The printf twin: the format ends its own line ("\n"), which logcat,
+// one entry a call, does without.
+tuckErrf :: proc(format: string, args: ..any) {
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		tuckLog(6, strings.trim_right(fmt.tprintf(format, ..args), "\n"))
+	} else {
+		fmt.eprintf(format, ..args)   // host only
+	}
+}
+
+// Odin's own `panic`, `assert` and `unreachable` on Android: the context's
+// assertion_failure_proc, logged with its source location, then the trap
+// Odin's default would end with. Installed by an exported fn's context
+// (compiler/lib_odin.nim) and by every thread the runtime starts, each of
+// which gets a fresh context. (A failed native bounds check inside the
+// runtime itself still writes to stderr: Odin offers no hook for it. Tuck's
+// own index checks are tuckOutOfBounds, which logs.)
+tuckAssertionFailure :: proc(prefix, message: string, loc: runtime.Source_Code_Location) -> ! {
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		if message != "" {
+			tuckLog(6, fmt.tprintf("%v %s: %s", loc, prefix, message))
+		} else {
+			tuckLog(6, fmt.tprintf("%v %s", loc, prefix))
+		}
+		runtime.trap()
+	} else {
+		runtime.default_assertion_failure_proc(prefix, message, loc)
+	}
+}
+
 print :: proc(text: string) {
 	when ODIN_PLATFORM_SUBTARGET == .Android {
 		strings.write_string(&tuckLogPending, text)
@@ -1336,7 +1378,7 @@ printError :: proc(text: string) {
 	when ODIN_PLATFORM_SUBTARGET == .Android {
 		tuckLog(6, text) // ANDROID_LOG_ERROR
 	} else {
-		fmt.eprintln(text)
+		fmt.eprintln(text)  // host only: the Android branch logs
 	}
 }
 

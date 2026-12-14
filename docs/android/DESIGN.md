@@ -559,9 +559,21 @@ JNI glue are unchanged; only the library's own entry differs:
   `version (Android)` (the tag from a generated `tuck_logtag.d`).
 - `tuck droid new --odin|--dlang` records the backend in `gradle.properties`
   (`tuck.backend`), which the preBuild task passes on.
-- Not done: Odin's and D's own panics (a bounds check, an assertion) still
-  print to stderr, which Android drops; Nim's go to logcat. A thread druntime
-  did not start is not attached (nothing per-thread needs it, and with the
+- Every stop the Odin and D runtimes make says why through one diagnostics
+  line, as Nim's `tuckSay`: `tuckErrln` / `tuckErrf` in `tuck_rt.odin`, and
+  `tuck_say.d`, which is logcat (ANDROID_LOG_ERROR) on Android and stderr
+  elsewhere. That covers Tuck's checks (bounds, overflow, division,
+  invariant, depth, pool, slab, resource, mailbox), a library's own panic
+  ("tuck: unhandled error in FN: ...", now Nim's words on all three), and on
+  Odin its own `panic` / `assert` / `unreachable`, through the context's
+  `assertion_failure_proc` (`tuckAssertionFailure`, installed by each export
+  and each runtime thread). D's `assert` and range errors are `Throwable`s,
+  which each export catches into that panic. `lib_build` checks the panic
+  and a bounds stop on stderr on all three backends; `android_build` reads
+  the runtime sources for a stderr write that bypasses the line. Odin's
+  native bounds trap (inside the runtime itself; Tuck's own index checks
+  are the runtime's) writes to fd 2 with no hook, and still goes nowhere on
+  Android. A thread druntime did not start is not attached (nothing per-thread needs it, and with the
   collector off nothing scans it).
 
 Checked: `lib_build` (C caller, every boundary kind and TuckHost), `lib_jvm`

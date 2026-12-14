@@ -95,7 +95,6 @@ const Prelude = """package main
 
 import "base:runtime"
 import "core:c/libc"
-import "core:fmt"
 import rt "./tuckrt"
 
 TuckStr :: struct {
@@ -112,12 +111,13 @@ tuckLibContext :: proc "contextless" () -> runtime.Context {
 	c := runtime.default_context()
 	context = c
 	c.allocator = rt.tuckTrackAllocator()
+	c.assertion_failure_proc = rt.tuckAssertionFailure   // logcat on Android
 	return c
 }
 
 @(private="file")
 tuckLibPanic :: proc(fn, msg: string) -> ! {
-	fmt.eprintfln("tuck: %s: %s", fn, msg)
+	rt.tuckErrln("tuck: unhandled error in ", fn, ": ", msg, sep = "")
 	libc.abort()
 }
 

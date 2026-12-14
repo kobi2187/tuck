@@ -57,10 +57,25 @@ int main(void) {
 }
 """
 
-proc buildAndCall(t: var T, name, callerC: string) =
+const PanicC = """
+#include <string.h>
+#include "t.h"
+int main(int argc, char** argv) {
+  tuck_t_init();
+  if (argc > 1 && strcmp(argv[1], "host") == 0) {
+    TuckStr r = tuck_t_greetUser(7);   /* no install: the slot is empty */
+    return (int)r.len;
+  }
+  return (int)tuck_t_pick(5);          /* three elements */
+}
+"""
+
+proc buildAndCall(t: var T, name, callerC: string, args = "", stops = "") =
   ## Build the current snippet as libt.so on each backend, generate its
   ## header, compile `callerC` against both with every warning an error,
-  ## and run it: it exits with the number of its first failed check.
+  ## and run it (with `args`): it exits with the number of its first failed
+  ## check. With `stops`, the call must instead END the process and say
+  ## `stops` on stderr.
   let dir = t.curDir
   writeFile(dir / "main.c", callerC)
   for b in libBackends():
@@ -78,7 +93,9 @@ proc buildAndCall(t: var T, name, callerC: string) =
       quoteShell(t.root) & " >gen.log 2>&1 || { cat gen.log; exit 93; }; " &
       "cc -std=c11 -Wall -Wextra -Werror -I" & o & " -o caller" & o & " main.c -L" & o & " -lt " &
       "-Wl,-rpath,\"$PWD/" & o & "\" || exit 92; " &
-      "./caller" & o
+      (if stops == "": "./caller" & o & " " & args
+       else: "if ./caller" & o & " " & args & " 2>err" & o & ".txt; then exit 95; fi; " &
+             "grep -qF " & quoteShell(stops) & " err" & o & ".txt || { cat err" & o & ".txt; exit 94; }")
     let idx = t.needCmd(@["sh", "-c", script], vRun)
     if t.phase != pCollect:
       if t.skippedCmd(idx): t.skip bname
@@ -87,7 +104,7 @@ proc buildAndCall(t: var T, name, callerC: string) =
         let (rc, text) = t.resultOf(idx)
         if rc == 0: t.ok bname
         else: t.no bname, "exit " & $rc & " (90 build, 91 no .so, 92 compile/link, 93 gen, " &
-                          "else the caller's failed check)\n" & text
+                          "94 stderr lacks the reason, 95 did not stop, else the caller's failed check)\n" & text
 
 proc run*(t: var T) =
   t.src """
@@ -150,4 +167,27 @@ fn sum3({a: int, b: int, c: int}) -> int [io]:
   return ({a: a, b: b} addHost) + c
 """
   t.buildAndCall "--lib: Tuck calls the C app's TuckHost functions", HostC
+
+  # A stop inside an export says why through the runtime's one diagnostics
+  # line (tuckSay / tuckErrln / tuck_say.d), which is logcat on Android and
+  # stderr here: the library's own panic, and a runtime check's.
+  t.src """
+public:
+  greetUser
+  pick
+
+extern:
+  fn userName({id: int}) -> str [io]
+
+fn greetUser({id: int}) -> str [io]:
+  return "hi " + ({id: id} userName)
+
+fn pick({i: int}) -> int:
+  let xs = [10, 20, 30]
+  return xs[i]
+"""
+  t.buildAndCall "--lib: an empty TuckHost slot stops with the library's panic", PanicC,
+    "host", "tuck: unhandled error in userName: called before the app installed it"
+  t.buildAndCall "--lib: a runtime check inside an export stops and says why", PanicC,
+    "", "index 5 out of bounds for seq of length 3"
   t.finish()

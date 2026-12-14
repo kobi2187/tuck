@@ -9,8 +9,8 @@
 /// then a frame that would wait stops with exit 70.
 module tuck_sl;
 
+import tuck_say : tuckSay;
 import core.stdc.stdlib : exit;
-import std.stdio : stderr;
 
 alias TuckStageFn = TuckHop function(void* env);
 
@@ -43,8 +43,7 @@ int tuckSlDriving;
 
 void tuckSlCannotPark()
 {
-    stderr.writeln("tuck: a stackless stage waited inside the runtime outside a helper stack (#216); build with --concurrency:stackful and report it");
-    stderr.flush();
+    tuckSay("tuck: a stackless stage waited inside the runtime outside a helper stack (#216); build with --concurrency:stackful and report it");
     exit(70);
 }
 
