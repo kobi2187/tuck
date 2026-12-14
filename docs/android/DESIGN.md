@@ -8,8 +8,9 @@ suites `lib_iface`, `mustache_spec`), step 4 (`tuck h2tuck`,
 suites `lib_jvm`, `lib_iface`), step 6 (TuckHost, TK-LB03; suites
 `lib_build`, `lib_jvm`, `lib_iface`), step 7 (`--target:android-*`,
 `tuck droid doctor`; suites `android_build`, `droid_doctor`), step 8 up to
-Gradle (`tuck droid new`, `tuck droid app.tuck --prepare`; suite `droid_app`;
-the APK and `--run` are written but not yet run, see "As built (step 8)").
+Gradle (`tuck droid new`, `tuck droid app.tuck --prepare`; suite `droid_app`),
+and the APK built by hand against the real SDK (2026-12-14); `--run` on a
+device or emulator is not yet run, see "As built (step 8)").
 Step 9 is pinned, not built: `tuck b --lib --odin` and `--dlang` stop with a
 message naming it, and two `featureMissing` markers in `roadmap.nim` hold
 the exit test (the same `libt.so`). The templates, the C header and the
@@ -511,11 +512,19 @@ envelope's `.gitignore`.
 checks, the refusals) and `--prepare` (both libraries in jniLibs, the glue
 linked to the library, and the generated Kotlin compiled together with the
 envelope's Activity by kotlinc, against stubs of the four Android classes it
-uses). **Not yet run:** Gradle against a real SDK (the AGP build, the APK)
-and `--run` on an emulator. Installing the SDK platform, build-tools and
-platform-tools needs `sdkmanager` and accepting Google's SDK licence, which
-was not done in the build container; those are this step's remaining exit
-test.
+uses).
+
+Run by hand on 2026-12-14 (SDK platform 35, build-tools 35.0.0, NDK r27c,
+Gradle 8.14.3, JDK 21): `tuck droid new Hello` then `tuck droid hello.tuck`
+built `app-debug.apk`, signed with the debug key (`apksigner verify`),
+package `com.example.hello`, launchable `MainActivity`, native code
+arm64-v8a and x86_64, each with `libhello.so` and `libhello_jni.so`, and
+`tuck.hello.Tuck` in its dex. Plain `gradle assembleDebug` in the project
+(Android Studio's route) runs `tuckPrepare` and rebuilds the Tuck side.
+The suite does not run Gradle: the first build downloads the Android
+Gradle plugin and its dependencies, so it needs the network (Maven Central
+answered 429 once and a retry passed). **Not yet run:** `--run`, which needs
+a device or an emulator (an emulator also needs a system image and KVM).
 
 ---
 
