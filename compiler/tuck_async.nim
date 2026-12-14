@@ -37,6 +37,7 @@ import ./tuck_coro
 import ./tuck_sl   # stackless frames (#216): their parking statements run here
 import std/tables
 import ./tuck_mem
+import ./tuck_say   # tuckSay: stderr, logcat on Android, the console on metal
 
 type
   TuckFd* = int | SocketHandle
@@ -1227,7 +1228,7 @@ proc tuckMailboxFull*(actor, why: string) =
   ## The send that found `actor`'s mailbox full cannot go on (R6): the actor
   ## declares `on_full: assert`, or it waits and never could. Stops the way
   ## a registry misuse does, exit 1 on every backend.
-  stderr.writeLine("TUCK ACTOR [" & actor & "]: mailbox full — " & why)
+  tuckSay("TUCK ACTOR [" & actor & "]: mailbox full — " & why)
   quit(1)
 
 proc pumpOnce(): bool   # forward: tuckWaitOn drives main's own tasks

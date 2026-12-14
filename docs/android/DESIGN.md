@@ -549,20 +549,30 @@ JNI glue are unchanged; only the library's own entry differs:
 - **Android, D:** LDC only (dmd has no Android target), with LDC's runtime
   built for the ABI beside it: `<ldc>/lib-android-aarch64` from LDC's
   release, `<ldc>/lib-android-x86_64` built by `ldc-build-runtime` (no
-  release ships it); `tuck droid doctor` gives both commands. Each build
-  writes its own `ldc-android.conf` rather than editing LDC's. The
-  libraries are about 7 MB a ABI (static druntime and Phobos) against
-  ~0.2 MB on Odin and ~0.06 MB on Nim.
+  release ships it). `tools/android/ldc-runtimes.sh DIR` installs both
+  (CI runs it, cached, so `android_build`'s D cases run there too), and
+  `tuck droid doctor` names it. Each build writes its own
+  `ldc-android.conf` rather than editing LDC's.
+- **D library size:** druntime and Phobos are linked statically, and every
+  one of their symbols used to be exported, so the linker could drop none
+  of them: about 7 MB a library. A D `--lib` build now links with
+  `--exclude-libs=ALL` and a version script exporting only `tuck_<m>_*`
+  (`lib_target.libExportsMap`): about 1.3 MB on LDC, 1.7 MB on dmd, against
+  ~0.2 MB on Odin and ~0.06 MB on Nim. It also keeps two D libraries in one
+  process from binding each other's runtime. `android_build` checks that a
+  D library exports nothing but its interface and stays under 3 MB.
 - Both runtimes route `print*` to logcat on Android, tagged with the
   module, as Nim's does: `tuck_rt.odin` under `ODIN_PLATFORM_SUBTARGET ==
   .Android` (`TUCK_LOG_TAG` via `-define`), `tuck_rt.d` under
   `version (Android)` (the tag from a generated `tuck_logtag.d`).
 - `tuck droid new --odin|--dlang` records the backend in `gradle.properties`
   (`tuck.backend`), which the preBuild task passes on.
-- Every stop the Odin and D runtimes make says why through one diagnostics
-  line, as Nim's `tuckSay`: `tuckErrln` / `tuckErrf` in `tuck_rt.odin`, and
-  `tuck_say.d`, which is logcat (ANDROID_LOG_ERROR) on Android and stderr
-  elsewhere. That covers Tuck's checks (bounds, overflow, division,
+- Every stop the runtimes make says why through one diagnostics line:
+  `tuckSay` (`tuck_say.nim`), `tuckErrln` / `tuckErrf` in `tuck_rt.odin`,
+  and `tuck_say.d`, which is logcat (ANDROID_LOG_ERROR) on Android and
+  stderr elsewhere (Nim's also the board's console on metal). Nim's lives
+  in its own module so `tuck_coro`, `tuck_async` and `tuck_sl` use it too:
+  their mailbox-full, coroutine-error and stackless stops wrote stderr. That covers Tuck's checks (bounds, overflow, division,
   invariant, depth, pool, slab, resource, mailbox), a library's own panic
   ("tuck: unhandled error in FN: ...", now Nim's words on all three), and on
   Odin its own `panic` / `assert` / `unreachable`, through the context's
@@ -570,7 +580,7 @@ JNI glue are unchanged; only the library's own entry differs:
   and each runtime thread). D's `assert` and range errors are `Throwable`s,
   which each export catches into that panic. `lib_build` checks the panic
   and a bounds stop on stderr on all three backends; `android_build` reads
-  the runtime sources for a stderr write that bypasses the line. Odin's
+  all three runtimes' sources for a stderr write that bypasses the line. Odin's
   native bounds trap (inside the runtime itself; Tuck's own index checks
   are the runtime's) writes to fd 2 with no hook, and still goes nowhere on
   Android. A thread druntime did not start is not attached (nothing per-thread needs it, and with the

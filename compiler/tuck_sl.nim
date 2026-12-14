@@ -15,6 +15,7 @@
 ## an fd, a timer or a mailbox is phase 4: until then a frame calling a
 ## parking extern blocks its thread exactly as `main` does.
 import ./tuck_mem
+import ./tuck_say   # tuckSay: stderr, logcat on Android, the console on metal
 import std/volatile   # the ISR slot: a polled flag must never be cached
 
 proc tuckEventPost*(tag: uint8, val: uint32)  # forward; defined below
@@ -97,7 +98,7 @@ else:
   ## made inside a stage (`tuckLendUntil`) checks it: see tuckSlCannotPark.
 
 proc tuckSlCannotPark*() {.noreturn.} =
-  stderr.writeLine "tuck: a stackless stage waited inside the runtime outside a " &
+  tuckSay "tuck: a stackless stage waited inside the runtime outside a " &
     "helper stack (#216); build with --concurrency:stackful and report it"
   quit 70
 

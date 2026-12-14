@@ -12,11 +12,11 @@
 ##     variant: @CriticalNative fns take no JNIEnv) compiles against the NDK's
 ##     jni.h with every warning an error, and links the library into
 ##     lib<module>_jni.so, which exports JNI_OnLoad.
-##   - every stop the Odin and D runtimes make says why through their one
-##     diagnostics line (tuckErrln / tuckErrf, tuck_say.d), the line that is
-##     logcat on Android: a stray `fmt.eprint` or `stderr.writeln` would print
-##     to the stderr Android drops (a read of the runtime sources: it needs
-##     no NDK).
+##   - every stop the three runtimes make says why through their one
+##     diagnostics line (tuck_say.nim, tuckErrln / tuckErrf, tuck_say.d),
+##     the line that is logcat on Android: a stray `stderr.write*` or
+##     `fmt.eprint` would print to the stderr Android drops (a read of the
+##     runtime sources: it needs no NDK).
 ##
 ## SKIPs without an NDK (compiler/android_target.androidNdk: the same search
 ## `tuck droid doctor` reports).
@@ -55,12 +55,12 @@ proc backendMissing(b: LibBackend, abi: AndroidAbi): string =
   ## alone, with LDC's runtime built for the ABI (android_target).
   if b.label == "D": androidDMissing(abi) else: b.missing
 
-proc strayStderr(dir, ext: string, allowed: openArray[string],
+proc strayStderr(pattern: string, allowed: openArray[string],
                  writes: openArray[string]): seq[string] =
-  ## The lines of the runtime in `dir` that write stderr themselves: every
-  ## line holding one of `writes`, outside the files in `allowed` and the
-  ## host branches marked "host only".
-  for f in walkFiles(dir / "*" & ext):
+  ## The lines of the runtime files matching `pattern` that write stderr
+  ## themselves: every line holding one of `writes`, outside the files in
+  ## `allowed` and the host branches marked "host only".
+  for f in walkFiles(pattern):
     if extractFilename(f) in allowed: continue
     var n = 0
     for line in lines(f):
@@ -70,14 +70,15 @@ proc strayStderr(dir, ext: string, allowed: openArray[string],
         if w in line: result.add extractFilename(f) & ":" & $n & ": " & line.strip
 
 proc runtimeSaysWhy(t: var T) =
-  let name = "Odin and D runtimes: every stop says why through the logcat line"
+  let name = "Nim, Odin and D runtimes: every stop says why through the logcat line"
   if t.phase == pCollect: return
-  let stray = strayStderr(t.root / "compiler" / "tuckrt", ".odin", [], ["fmt.eprint"]) &
-    strayStderr(t.root / "compiler" / "tuckrt_d", ".d", ["tuck_say.d"],
-                ["stderr.write", "fprintf(stderr"])
+  let c = t.root / "compiler"
+  let stray = strayStderr(c / "tuck_*.nim", ["tuck_say.nim"], ["stderr.write"]) &
+    strayStderr(c / "tuckrt" / "*.odin", [], ["fmt.eprint"]) &
+    strayStderr(c / "tuckrt_d" / "*.d", ["tuck_say.d"], ["stderr.write", "fprintf(stderr"])
   if stray.len == 0: t.ok name
-  else: t.no name, "these write stderr, which Android drops; use tuckErrln/tuckErrf " &
-                   "(Odin) or tuckSay (D):\n  " & stray.join("\n  ")
+  else: t.no name, "these write stderr, which Android drops; use tuckSay (Nim, D) " &
+                   "or tuckErrln/tuckErrf (Odin):\n  " & stray.join("\n  ")
 
 proc run*(t: var T) =
   t.runtimeSaysWhy()
@@ -115,6 +116,13 @@ proc run*(t: var T) =
       "for s in tuck_t_init tuck_t_free tuck_t_onTap tuck_t_greet tuck_t_hello " &
       "tuck_t_ask tuck_t_install; do echo \"$SYMS\" | grep -q \" $s$\" || { echo missing $s; exit 96; }; done\n" &
       "echo \"$SYMS\" | grep -q 'UND __android_log_write' || exit 97\n" &
+      # D: only the C interface is exported (lib_target.libExportsMap), so the
+      # static druntime and Phobos the library does not reach are dropped.
+      (if b.label == "D":
+         "if echo \"$SYMS\" | awk '$1 ~ /^[0-9]+:$/ && $7 != \"UND\" && $8 != \"\" && $8 !~ /^tuck_t_/' | grep .; " &
+         "then exit 89; fi\n" &
+         "test $(wc -c < out/libt.so) -lt 3000000 || { ls -l out/libt.so; exit 88; }\n"
+       else: "") &
       "$R --dyn-syms out/libt_jni.so | grep -q ' JNI_OnLoad$' || exit 98\n" &
       "$R -d out/libt_jni.so | grep -q 'NEEDED.*libt.so' || exit 99\n"
     let idx = t.needCmd(@["sh", "-c", script], vBuild)
@@ -124,5 +132,6 @@ proc run*(t: var T) =
     if rc == 0: t.ok name
     else: t.no name, "exit " & $rc & " (90 build, 91 gen, 92 glue compile, 93 machine, " &
                      "94 Android note, 95 liblog, 96 an export, 97 logcat, " &
+                     "89 D exports more than its interface, 88 D library over 3 MB, " &
                      "98 JNI_OnLoad, 99 glue links libt)\n" & text
   t.finish()

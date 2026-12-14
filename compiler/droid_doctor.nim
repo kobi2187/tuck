@@ -175,14 +175,16 @@ proc otherBackendChecks(cs: var seq[Check], scope: Scope) =
   if ldc == "": return
   for abi in [aaArm64, aaX86_64]:
     let lib = ldcAndroidLib(abi)
-    let fix = if abi == aaArm64:
-                "unpack LDC's ldc2-<version>-android-aarch64.tar.xz and copy its lib/ to " &
-                ldc.parentDir.parentDir / "lib-android-aarch64"
-              else:
-                "CC=" & ndkClang(androidNdk(), abi) & " ldc-build-runtime --ninja " &
-                "--dFlags=-mtriple=x86_64-linux-android" & $AndroidApi &
-                " --targetSystem='Android;Linux;UNIX' BUILD_SHARED_LIBS=OFF, then copy " &
-                "ldc-build-runtime.tmp/lib/*.a to " & ldc.parentDir.parentDir / "lib-android-x86_64"
+    let fix = (getAppDir() / "tools" / "android" / "ldc-runtimes.sh") & " DIR" &
+              " (both ABIs into DIR, linked into LDC's tree; LDC 1.43.0). By hand: " &
+              (if abi == aaArm64:
+                 "unpack LDC's ldc2-<version>-android-aarch64.tar.xz and copy its lib/ to " &
+                 ldc.parentDir.parentDir / "lib-android-aarch64"
+               else:
+                 "CC=" & ndkClang(androidNdk(), abi) & " ldc-build-runtime --ninja " &
+                 "--dFlags=-mtriple=x86_64-linux-android" & $AndroidApi &
+                 " --targetSystem='Android;Linux;UNIX' BUILD_SHARED_LIBS=OFF, then copy " &
+                 "ldc-build-runtime.tmp/lib/*.a to " & ldc.parentDir.parentDir / "lib-android-x86_64")
     cs.add("--odin / --dlang (optional)", "LDC runtime, " & $abi, lib != "",
            (if lib != "": lib else: "none (or set TUCK_LDC_ANDROID_LIB)"), vWarn, fix)
 

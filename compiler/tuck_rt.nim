@@ -7,6 +7,8 @@ import ./tuck_mem
 export tuck_mem   # tuckDrop, tuckMove, tuckCopy, …: what emitted code calls
 import ./tuck_sl
 export tuck_sl    # frames and stages: `--concurrency:stackless` (#216)
+import ./tuck_say
+export tuck_say   # tuckSay, and tuckLog on Android
 when defined(freestanding):
   proc tuckRegisterFlush*(a, b: pointer, c: pointer) = discard
   proc tuckFlushStaged*() = discard
@@ -386,7 +388,7 @@ proc tuckOverflowTrap*(ty, op: string) {.noreturn.} =
   ## A standalone/freestanding image has no `appendString` compiler magic, so
   ## the descriptive message is host-only; the trap itself still stops here.
   when not defined(freestanding):
-    stderr.writeLine("Arithmetic overflow on " & ty & ": " & op)
+    tuckSay("Arithmetic overflow on " & ty & ": " & op)
     quit(1)
   else:
     # No string building on metal (no appendString magic), so a fixed text;
@@ -419,7 +421,7 @@ proc tuckDivTrap*(ty, op: string) {.noreturn.} =
   ## overflow trap does, on every backend (audit Y2 — Nim raised a defect
   ## (1), Odin died on SIGILL (132), D on SIGFPE (136)).
   when not defined(freestanding):
-    stderr.writeLine("Division by zero on " & ty & ": " & op)
+    tuckSay("Division by zero on " & ty & ": " & op)
     quit(1)
   else:
     # As tuckOverflowTrap: a fixed text on metal, where the fault record's
@@ -545,28 +547,6 @@ proc parseFloat*(s: string): TuckResult[float] =
 proc tfwd*[T](status: TuckStatus, err: uint16): TuckResult[T] {.inline.} =
   ## `?` propagation: forward failure OR absence unchanged (status-preserving)
   TuckResult[T](status: status, err: err)
-
-when defined(freestanding):
-  proc tuckBoardPuts(s: cstring) {.importc: "tuck_board_puts".}
-
-when defined(android):
-  # An Android app's stdout and stderr go nowhere: output is logcat's, tagged
-  # with the module's name (`-d:tuckLogTag`, docs/android/DESIGN.md §8).
-  const tuckLogTag* {.strdefine.} = "tuck"
-  const tuckLogInfo* = 4.cint   # ANDROID_LOG_INFO
-  const tuckLogError* = 6.cint  # ANDROID_LOG_ERROR
-  proc tuckAndroidLogWrite(prio: cint, tag, text: cstring): cint
-    {.importc: "__android_log_write", header: "<android/log.h>".}
-  proc tuckLog*(prio: cint, msg: string) =
-    discard tuckAndroidLogWrite(prio, tuckLogTag, cstring(msg))
-
-proc tuckSay*(msg: string) =
-  ## One line of runtime diagnostics: stderr on a host, the board's console
-  ## on metal, which has no stderr (a pool, slab or invariant failure would
-  ## not even link for a board while these wrote to it), logcat on Android.
-  when defined(freestanding): tuckBoardPuts(cstring(msg & "\n"))
-  elif defined(android): tuckLog(tuckLogError, msg)
-  else: stderr.writeLine(msg)
 
 proc tuckStop*(msg: string) {.noreturn.} =
   ## A runtime check that stops the program: exit 1 with `msg` on a host,
@@ -1239,9 +1219,9 @@ proc reportOpenResources*(t: ResourceTable) =
   when not defined(release) and not defined(danger):
     let n = t.openCount()
     if n == 0: return
-    stderr.writeLine("OPEN RESOURCES [" & t.kind & "] (" & $n & "):")
+    tuckSay("OPEN RESOURCES [" & t.kind & "] (" & $n & "):")
     for e in t.openEntries():
-      stderr.writeLine("  slot " & $e.slot & " acquired at " & e.site)
+      tuckSay("  slot " & $e.slot & " acquired at " & e.site)
 
 proc shutdownResources*(t: var ResourceTable) =
   ## What a program does with one registry at exit: SAY what leaked, then

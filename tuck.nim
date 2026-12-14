@@ -2307,6 +2307,7 @@ when isMainModule:
                      proc (n: string): string = mangleName(n, nkFn)) else: "") &
                   tuckSourceTrailer(absolutePath(dProg[^1].path)))
         echo "wrote ", dPath
+        if libBuild: writeFile(outDir / "exports.map", libExportsMap(libReport["module"].getStr))
         let shapesD = emitDShapes(shapes)
         if shapesD != "": writeFile(outDir / ("mod_" & shapes.module & ".d"), shapesD)
         vSub(dProg[^1].name, tsEntry)
@@ -2874,6 +2875,10 @@ when isMainModule:
                      # library to that LDC's install; static, it stands alone (as dmd's).
                      (if libBuild and extractFilename(dmdExe).startsWith("ldmd"):
                         " -link-defaultlib-shared=false" else: "") &
+                     # Only the C interface is exported, so the linker drops
+                     # the static runtime it does not reach (7 MB -> 1.3 MB).
+                     (if libBuild: " -L--exclude-libs=ALL -L--version-script=" &
+                        quoteShell(outDir / "exports.map") else: "") &
                      (if android != aaNone:
                         androidDFlags(android, outDir / "ldc-android.conf") else: "") &
                      " -I" & quoteShell(outDir) & implIArgs &

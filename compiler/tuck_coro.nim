@@ -22,6 +22,7 @@ import std/selectors
 import std/sets
 import std/tables
 import ./tuck_mem
+import ./tuck_say   # tuckSay: stderr, logcat on Android, the console on metal
 import ./tuck_sl   # stackless frames are ready work too (#216)
 
 # ===========================================================================
@@ -421,7 +422,7 @@ proc trampoline(co: ptr McoCoro) {.cdecl, stackTrace: off.} =
   try:
     coro[].entryPoint()
   except CatchableError as e:
-    stderr.writeLine("Error in coroutine: " & e.msg)
+    tuckSay("Error in coroutine: " & e.msg)
   finally:
     coro[].state = csFinished
     # minicoro just returns
