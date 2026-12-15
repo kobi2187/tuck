@@ -1,7 +1,20 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// The upload key a release build is signed with: keystore.properties, which
+// `tuck droid keystore` writes and .gitignore keeps out of git, or else the
+// TUCK_KEYSTORE_FILE / TUCK_KEYSTORE_PASSWORD / TUCK_KEY_ALIAS /
+// TUCK_KEY_PASSWORD environment (CI). No password is ever written here.
+val keystore = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+fun signing(prop: String, env: String): String? = System.getenv(env) ?: keystore.getProperty(prop)
+val uploadKey = signing("storeFile", "TUCK_KEYSTORE_FILE")
 
 android {
     namespace = "{{package}}"
@@ -10,22 +23,50 @@ android {
     defaultConfig {
         applicationId = "{{package}}"
         minSdk = {{minSdk}}
+        // Google Play requires API {{compileSdk}} of new apps and updates.
         targetSdk = {{compileSdk}}
-        versionCode = 1
-        versionName = "0.1"
+        // gradle.properties, or `tuck droid --release --version-code:N --version-name:X`.
+        versionCode = providers.gradleProperty("tuck.versionCode").getOrElse("1").toInt()
+        versionName = providers.gradleProperty("tuck.versionName").getOrElse("0.1")
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+    }
+
+    signingConfigs {
+        create("release") {
+            if (uploadKey != null) {
+                storeFile = rootProject.file(uploadKey)
+                storePassword = signing("storePassword", "TUCK_KEYSTORE_PASSWORD")
+                keyAlias = signing("keyAlias", "TUCK_KEY_ALIAS")
+                keyPassword = signing("keyPassword", "TUCK_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // R8 shrinks the Kotlin; proguard-rules.pro keeps what the JNI
+            // glue reaches by name.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"),
+                          "proguard-rules.pro")
+            if (uploadKey != null) signingConfig = signingConfigs.getByName("release")
+            // Symbol tables of the Tuck libraries, for Play's crash reports.
+            ndk { debugSymbolLevel = "SYMBOL_TABLE" }
+        }
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
 }
+
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 dependencies {
     // A [may_block] Tuck fn is a suspend fun on Dispatchers.IO.
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 }
 
 // Before anything compiles, tuck builds {{module}}.tuck for each ABI into
@@ -35,9 +76,12 @@ dependencies {
 val tuckPrepare by tasks.registering(Exec::class) {
     val tuck = providers.gradleProperty("tuck.exe").getOrElse("tuck")
     val backend = providers.gradleProperty("tuck.backend").getOrElse("")
+    // A release build's Tuck libraries are built with --release too.
+    val release = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
     workingDir = rootDir
     commandLine(listOf(tuck, "droid", "{{source}}", "--prepare") +
-                (if (backend.isEmpty()) listOf() else listOf(backend)))
+                (if (backend.isEmpty()) listOf() else listOf(backend)) +
+                (if (release) listOf("--release") else listOf()))
     inputs.files(fileTree(rootDir) { include("**/*.tuck") })
     outputs.dirs("src/main/jniLibs", "src/main/java/tuck")
     onlyIf { !project.hasProperty("tuckPrepared") }

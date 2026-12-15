@@ -22,9 +22,9 @@ proc fakeSdk(root: string, ndkVersion = "27.2.12479018", adbState = "device") =
     touch(pre / "bin" / (t & "26-clang"), "#!/bin/sh\n", exe = true)
     for lib in ["liblog.so", "libandroid.so"]:
       touch(pre / "sysroot" / "usr" / "lib" / t / "26" / lib)
-  createDir(root / "platforms" / "android-35")
+  createDir(root / "platforms" / "android-36")
   for tool in ["aapt2", "zipalign", "apksigner"]:
-    touch(root / "build-tools" / "35.0.0" / tool, "#!/bin/sh\n", exe = true)
+    touch(root / "build-tools" / "36.0.0" / tool, "#!/bin/sh\n", exe = true)
   touch(root / "platform-tools" / "adb",
         "#!/bin/sh\necho 'List of devices attached'\nprintf 'emulator-5554\\t" &
         adbState & "\\n'\n", exe = true)
@@ -67,7 +67,7 @@ proc run*(t: var T) =
     proc (rc: int, j: JsonNode): string =
       for n in ["Android SDK", "NDK", "NDK clang, android-arm64", "NDK clang, android-x86_64",
                 "NDK system libs, android-arm64", "NDK system libs, android-x86_64",
-                "SDK platform 35", "build-tools", "adb", "a device"]:
+                "SDK platform 36", "build-tools", "adb", "a device"]:
         if verdictOf(j, n) != "OK": return n & " is " & verdictOf(j, n)
       if "emulator-5554" notin checkNamed(j, "a device")["found"].getStr: return "device name"
       if verdictOf(j, "emulator (optional)") != "WARN": return "emulator should be WARN"
@@ -83,8 +83,8 @@ proc run*(t: var T) =
       let ndk = checkNamed(j, "NDK")
       if ndk.kind == JNull or ndk["verdict"].getStr != "MISSING": return "NDK not MISSING"
       if "sdkmanager \"ndk;27.2.12479018\"" notin ndk["fix"].getStr: return "NDK fix"
-      if verdictOf(j, "SDK platform 35") != "MISSING": return "platform"
-      if "build-tools;35.0.0" notin checkNamed(j, "build-tools")["fix"].getStr: return "build-tools fix"
+      if verdictOf(j, "SDK platform 36") != "MISSING": return "platform"
+      if "build-tools;36.0.0" notin checkNamed(j, "build-tools")["fix"].getStr: return "build-tools fix"
       if verdictOf(j, "adb") != "absent": return "apk scope shows --run checks"
       ""
 
@@ -94,7 +94,7 @@ proc run*(t: var T) =
     proc (rc: int, j: JsonNode): string =
       if verdictOf(j, "NDK") != "MISSING": return "the NDK is android's own"
       if verdictOf(j, "Android SDK") != "WARN": return "the SDK is needed from apk"
-      if verdictOf(j, "SDK platform 35") != "absent": return "android scope shows apk checks"
+      if verdictOf(j, "SDK platform 36") != "absent": return "android scope shows apk checks"
       ""
 
   t.src "fn main():\n  return\n"
@@ -113,6 +113,6 @@ proc run*(t: var T) =
   let bad = t.needCmd(@[t.root / "tuck", "droid", "doctor", "--for:phone"])
   if t.phase != pCollect:
     let (rc, text) = t.resultOf(bad)
-    if rc != 0 and "lib, android, apk or run" in text: t.ok "doctor: an unknown --for: is an error naming the scopes"
+    if rc != 0 and "lib, android, apk, release or run" in text: t.ok "doctor: an unknown --for: is an error naming the scopes"
     else: t.no "doctor: an unknown --for: is an error naming the scopes", text
   t.finish()

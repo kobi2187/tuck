@@ -113,13 +113,18 @@ proc androidToolsMissing*(abi: AndroidAbi): string =
     return "the NDK's clang for " & $abi & " (" & ndkClang(ndk, abi) & ")"
   ""
 
+const AndroidPageSize* = "-Wl,-z,max-page-size=16384"
+  ## Every Android link: LOAD segments aligned for 16 KB pages, which Google
+  ## Play requires of an update's native libraries from 2027-02-01
+  ## (docs/android/DESIGN.md §9a). Harmless on 4 KB devices.
+
 proc androidNimFlags*(abi: AndroidAbi, module: string): string =
   ## Nim's flags for the target: OS and CPU, the NDK's clang as compiler and
   ## linker, logcat's tag and library.
   let clang = ndkClang(androidNdk(), abi)
   " --os:android --cpu:" & nimCpu(abi) & " --cc:clang" &
     " --clang.exe:" & quoteShell(clang) & " --clang.linkerexe:" & quoteShell(clang) &
-    " -d:tuckLogTag=" & module & " --passL:-llog "
+    " -d:tuckLogTag=" & module & " --passL:-llog --passL:" & AndroidPageSize & " "
 
 # --- Odin (docs/android/DESIGN.md step 9) ----------------------------------
 # Odin targets Android itself (`-subtarget:android`, shared libraries only),
@@ -210,7 +215,7 @@ proc ldcAndroidConf*(abi: AndroidAbi): string =
 proc androidDFlags*(abi: AndroidAbi, conf: string): string =
   ## ldc2's flags for the target, with the config `ldcAndroidConf` wrote.
   " -conf=" & quoteShell(conf) & " -mtriple=" & triple(abi) & $AndroidApi &
-    " -relocation-model=pic -L-llog"
+    " -relocation-model=pic -L-llog -L-z -Lmax-page-size=16384"
 
 proc tuckLogTagModule*(module: string): string =
   ## tuck_logtag.d: logcat's tag for tuck_rt.d on Android.
@@ -225,4 +230,4 @@ proc androidOdinLink*(abi: AndroidAbi, objDir, archive, lib: string): string =
   ## library at all (observed with Odin dev-2026-09). So Odin compiles, one
   ## object per package, and the NDK's clang links, for both ABIs alike.
   quoteShell(ndkClang(androidNdk(), abi)) & " -shared -o " & quoteShell(lib) & " " &
-    quoteShell(objDir) & "/*.o " & quoteShell(archive) & " -llog -landroid -lm"
+    quoteShell(objDir) & "/*.o " & quoteShell(archive) & " -llog -landroid -lm " & AndroidPageSize

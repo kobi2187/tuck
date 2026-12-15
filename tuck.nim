@@ -253,7 +253,9 @@ partial; `types.json` maps each boundary kind to what the templates print.
                out the Android-only annotations, for a desktop JVM)""",
   "droid": """tuck droid new DIR [--package:ID] [--module:NAME] [--odin|--dlang]
 tuck droid app.tuck [--prepare] [--run] [--abi:arm64|x86_64] [--odin|--dlang]
-tuck droid doctor [--for:lib|android|apk|run] [--json]
+tuck droid app.tuck --release [--version-code:N] [--version-name:X] [--run]
+tuck droid keystore [DIR] [--dname:X]
+tuck droid doctor [--for:lib|android|apk|release|run] [--json]
 
 An Android app whose logic is a Tuck module (docs/android/DESIGN.md §9).
 
@@ -272,13 +274,27 @@ bindings into app/src/main/java/tuck/, then Gradle assembleDebug.
   --abi:A       only this ABI (repeatable; default arm64 and x86_64)
   --odin, --dlang  the libraries' backend (D needs LDC and its Android runtime)
 
+`--release` builds for Google Play (docs/android/DESIGN.md §9a): optimised
+libraries, R8, and both a signed app-release.aab (what Play takes) and a
+signed app-release.apk, both printed. It needs the upload key:
+  --version-code:N  this upload's versionCode (raise it every upload)
+  --version-name:X  the version users see
+  (default: tuck.versionCode / tuck.versionName in gradle.properties)
+
+`keystore` makes that key in the project (DIR, default here): RSA 4096 in
+upload-keystore.jks, a random password in keystore.properties, both mode 600
+and in .gitignore. It never replaces one. CI sets TUCK_KEYSTORE_FILE,
+TUCK_KEYSTORE_PASSWORD, TUCK_KEY_ALIAS and TUCK_KEY_PASSWORD instead.
+  --dname:X     the certificate's subject (default CN=<project folder>)
+
 `doctor`: what an Android build needs, grouped by what it is needed for, each check
 OK, WARN (optional, or not the pinned version) or MISSING with the command
 or setting that fixes it (docs/android/DESIGN.md §9). Nothing is installed.
 
   --for:SCOPE  lib (a host --lib build and its bindings), android
                (--target:android-*: the NDK), apk (an app: SDK, build-tools,
-               Gradle, a JDK; the default), run (adb and a device). Shows
+               Gradle, a JDK; the default), release (keytool and an upload
+               key), run (adb and a device). Shows
                the checks of that scope and those below it
   --json       the same checks as JSON
 
@@ -438,7 +454,7 @@ commands:
   iface         a library's C interface: its exports, imports and skips
   gen           render that interface through templates (C header, ...)
   h2tuck        a C header as Tuck extern declarations (needs clang)
-  droid         an Android app: new DIR, app.tuck [--run], doctor
+  droid         an Android app: new DIR, app.tuck [--run|--release], keystore, doctor
   dump, d       run the pipeline up to --stage=X and print the tree
   explain CODE  what a diagnostic code means, e.g. `tuck explain TK-TY05`
   help, -h, --help [command]  this message, or one command's own usage
@@ -640,13 +656,42 @@ proc droidBuildOf(source: string, opts: seq[string]): DroidBuild =
       result.abis.add abi
     elif a.startsWith("--root:"): result.extra.add a
     elif a in ["--odin", "--dlang"]: result.backend = a
+    elif a == "--release": result.release = true
+    elif a.startsWith("--version-code:"): result.versionCode = a["--version-code:".len .. ^1]
+    elif a.startsWith("--version-name:"): result.versionName = a["--version-name:".len .. ^1]
     elif a notin ["--prepare", "--run"]: die("tuck droid: unexpected argument: " & a)
+  if result.versionCode != "" and
+     (result.versionCode.len == 0 or not result.versionCode.allCharsInSet(Digits)):
+    die("tuck droid: --version-code: takes a positive whole number")
   if result.abis.len == 0: result.abis = @[aaArm64, aaX86_64]
 
+proc droidKeystoreVerb() =
+  ## `tuck droid keystore [DIR] [--dname:X]`: the upload key (D11).
+  var dir = "."
+  var dname = ""
+  for i in 3 .. paramCount():
+    let a = paramStr(i)
+    if a.startsWith("--dname:"): dname = a["--dname:".len .. ^1]
+    elif a.startsWith("-"): die("tuck droid keystore: unexpected argument: " & a)
+    else: dir = a
+  let root = dir.absolutePath
+  if not fileExists(root / "settings.gradle.kts"):
+    die("tuck droid keystore: " & root & " is not an Android project's root " &
+        "(no settings.gradle.kts): `tuck droid new DIR` makes one")
+  if dname == "": dname = "CN=" & root.lastPathPart
+  try:
+    for f in makeKeystore(root, dname): echo "wrote ", f
+  except DroidError as e: die("tuck droid keystore: " & e.msg)
+  echo "Back up both files together, somewhere safe and private: every update to " &
+       "Google Play is signed with this key. They stay out of git (.gitignore)."
+  quit(0)
+
 proc droidVerb() =
-  ## `tuck droid new DIR` | `tuck droid app.tuck [--prepare] [--run]`.
-  if paramCount() < 2: die("tuck droid: new DIR, app.tuck, or doctor (tuck help droid)")
+  ## `tuck droid new DIR` | `tuck droid keystore` |
+  ## `tuck droid app.tuck [--prepare] [--run] [--release]`.
+  if paramCount() < 2: die("tuck droid: new DIR, keystore, app.tuck, or doctor (tuck help droid)")
   if paramStr(2) == "new": droidNewVerb()
+  if paramStr(2) == "keystore": droidKeystoreVerb()
   let source = paramStr(2)
   if not fileExists(source): die("tuck droid: no such file: " & source)
   var opts: seq[string]
@@ -655,11 +700,18 @@ proc droidVerb() =
     let b = droidBuildOf(source, opts)
     if not validModule(b.module):
       die("tuck droid: `" & b.module & "` is not a module name (a-z, 0-9, _)")
+    if b.release and "--prepare" notin opts: requireUploadKey(b.root)
     b.prepare()
     if "--prepare" notin opts:
-      let apk = b.assemble()
-      echo apk
-      if "--run" in opts: b.runApk(apk)
+      if b.release:
+        let (aab, apk) = b.assembleRelease()
+        echo aab
+        echo apk
+        if "--run" in opts: b.runApk(apk)
+      else:
+        let apk = b.assemble()
+        echo apk
+        if "--run" in opts: b.runApk(apk)
   except DroidError as e: die("tuck droid: " & e.msg)
   quit(0)
 

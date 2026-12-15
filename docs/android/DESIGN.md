@@ -686,6 +686,27 @@ whose native libraries are not aligned for **16 KB pages** is refused.
   crash reports (`debugSymbolLevel = "SYMBOL_TABLE"`).
 - **Doctor:** `--for:release` adds `keytool`, a signing key, and platform 36.
 
+*As built (step 11):* the envelope is on API 36 (compile and target), the
+Android Gradle Plugin 8.13.2 and Kotlin 2.2.21 (whose Gradle DSL replaces
+`kotlinOptions` with `compilerOptions`), and reads its version from
+`tuck.versionCode` / `tuck.versionName`. Its preBuild task passes `--release`
+on when a release task was asked for, so Android Studio's release builds get
+optimised libraries too. `-z max-page-size=16384` is
+`android_target.AndroidPageSize`, on the Nim, Odin (its NDK link) and D
+(`-L-z -Lmax-page-size=16384`) links and the glue's; `android_build` reads
+every `LOAD` segment's alignment (it failed with 0x1000 segments when the
+flag was removed). `keystore` passes the password to `keytool` through its
+environment (`-storepass:env`), never its command line, and the doctor's
+`upload key` check reads `keystore.properties` from the folder it runs in.
+Run here against the real SDK: `tuck droid new Shop`, `tuck droid keystore`,
+`tuck droid shop.tuck --release --version-code:7 --version-name:1.2` built
+`app-release.aab` and `app-release.apk`, both signed `CN=Shop` (apksigner,
+jarsigner), versionCode 7, targetSdk 36, both ABIs, every library
+16 KB-aligned in the APK (`zipalign -c -P 16`), and R8 kept `tuck.shop.Tuck`
+and `TuckException`; the release `libshop.so` is half the debug one's size.
+Odin and D release libraries build too. Not done: an upload to Play, and a
+run of the release APK on a device.
+
 ## 10. Testing
 
 | Layer | Where it runs | What it proves |

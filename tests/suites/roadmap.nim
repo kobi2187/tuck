@@ -599,7 +599,7 @@ fn helper({n: int}) -> int:
   t.cmdItem(n11, @["sh", "-c", "cat " & quoteShell(proj / "app" / "build.gradle.kts")], vCheck,
     proc (rc: int, text: string): bool =
       rc == 0 and "targetSdk = 36" in text and "keystore.properties" in text)
-  t.featureMissing n11
+  t.featureDone n11
 
 proc run*(t: var T) =
   ## Registers every ROADMAP claim as an assertion of the built behaviour,

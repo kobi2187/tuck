@@ -5,7 +5,9 @@
 ## (DESIGN.md §10); what can be proved without one is proved here:
 ##
 ##   - the .so is an Android ELF for the ABI (machine, `.note.android.ident`),
-##     linked against Bionic and liblog (output is logcat's);
+##     linked against Bionic and liblog (output is logcat's), its LOAD
+##     segments aligned for 16 KB pages (Google Play, from 2027-02-01), and so
+##     is the glue's;
 ##   - it exports every C function of the interface, and `printLine` reaches
 ##     `__android_log_write`;
 ##   - the generated glue (`tuck gen --with:c-header,kotlin-jni`, the Android
@@ -107,7 +109,7 @@ proc run*(t: var T) =
       tuck & " gen t.tuck --with:c-header,kotlin-jni -o:out --root:" & quoteShell(t.root) &
       " >gen.log 2>&1 || { cat gen.log; exit 91; }\n" &
       quoteShell(clang) & " -std=c11 -Wall -Wextra -Werror -shared -fPIC -Iout " &
-      "-o out/libt_jni.so out/t_jni.c -Lout -lt || exit 92\n" &
+      "-o out/libt_jni.so out/t_jni.c -Lout -lt " & AndroidPageSize & " || exit 92\n" &
       "R=" & quoteShell(readelf) & "\n" &
       "$R -h out/libt.so | grep -q 'Machine:.*" & machine & "' || exit 93\n" &
       "$R -n out/libt.so | grep -q NT_ANDROID_TYPE_IDENT || exit 94\n" &
@@ -124,7 +126,11 @@ proc run*(t: var T) =
          "test $(wc -c < out/libt.so) -lt 3000000 || { ls -l out/libt.so; exit 88; }\n"
        else: "") &
       "$R --dyn-syms out/libt_jni.so | grep -q ' JNI_OnLoad$' || exit 98\n" &
-      "$R -d out/libt_jni.so | grep -q 'NEEDED.*libt.so' || exit 99\n"
+      "$R -d out/libt_jni.so | grep -q 'NEEDED.*libt.so' || exit 99\n" &
+      # Google Play, from 2027-02-01: every LOAD segment aligned for 16 KB pages.
+      "for so in out/libt.so out/libt_jni.so; do " &
+      "$R -lW $so | awk '$1 == \"LOAD\" && $NF != \"0x4000\" { bad = 1 } END { exit bad }' " &
+      "|| { $R -lW $so | grep LOAD; exit 87; }; done\n"
     let idx = t.needCmd(@["sh", "-c", script], vBuild)
     if t.phase == pCollect: continue
     if t.skippedCmd(idx): t.skip name; continue
@@ -133,5 +139,6 @@ proc run*(t: var T) =
     else: t.no name, "exit " & $rc & " (90 build, 91 gen, 92 glue compile, 93 machine, " &
                      "94 Android note, 95 liblog, 96 an export, 97 logcat, " &
                      "89 D exports more than its interface, 88 D library over 3 MB, " &
+                     "87 a LOAD segment not 16 KB aligned, " &
                      "98 JNI_OnLoad, 99 glue links libt)\n" & text
   t.finish()

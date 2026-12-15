@@ -40,8 +40,8 @@ backends; each step's exit test is a `featureDone` marker in
 `tests/suites/roadmap.nim` (`androidItems`). Left: `tuck droid --run` on a
 device, and what DESIGN.md lists under each step's "Not done". Next (owner,
 2026-12-15, D9–D12): step 10, records, enums, sums and lists across the
-boundary; step 11, release builds for Google Play (API 36, 16 KB pages, a
-signed `.aab` and `.apk`). Both TODO.
+boundary (TODO); step 11, release builds for Google Play (API 36, 16 KB
+pages, a signed `.aab` and `.apk`), built 2026-12-15.
 
 Ordering rule, set by the user:
 

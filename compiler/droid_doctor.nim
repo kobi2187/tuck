@@ -20,7 +20,8 @@ import android_target
 
 type
   Scope* = enum
-    scLib = "lib", scAndroid = "android", scApk = "apk", scRun = "run"
+    scLib = "lib", scAndroid = "android", scApk = "apk", scRelease = "release",
+    scRun = "run"
   Verdict* = enum
     vOk = "OK", vWarn = "WARN", vMissing = "MISSING"
   Check* = object
@@ -32,14 +33,16 @@ type
 const PinnedNdk* = "27.2.12479018"
   ## The NDK version the Android suites are kept green on (r27c, LTS).
 const PinnedNdkPkg = "sdkmanager \"ndk;" & PinnedNdk & "\""
-const CompileSdk* = 35
-  ## The SDK platform a `tuck droid` app compiles against.
-const BuildTools* = "35.0.0"
+const CompileSdk* = 36
+  ## The SDK platform a `tuck droid` app compiles against and targets: Google
+  ## Play requires API 36 of new apps and updates since 2026-08-31
+  ## (docs/android/DESIGN.md §9a).
+const BuildTools* = "36.0.0"
 
 proc parseScope*(s: string): Scope =
   for sc in Scope:
     if $sc == s: return sc
-  raise newException(ValueError, "--for: takes lib, android, apk or run, not `" & s & "`")
+  raise newException(ValueError, "--for: takes lib, android, apk, release or run, not `" & s & "`")
 
 proc run(cmd: string): (string, int) =
   try:
@@ -222,6 +225,50 @@ proc apkChecks(cs: var seq[Check], scope: Scope) =
   cs.add("tuck droid (apk)", "debug keystore", fileExists(ks), ks, vWarn,
          "none needed now: the first debug build creates it")
 
+# --- release ---------------------------------------------------------------
+
+proc keytoolPath*(): string =
+  ## The JDK's keytool: JAVA_HOME's, else on PATH, else "".
+  let home = getEnv("JAVA_HOME")
+  if home != "" and fileExists(home / "bin" / "keytool"): home / "bin" / "keytool"
+  else: findExe("keytool")
+
+proc propsOf*(path: string): seq[(string, string)] =
+  ## A `key=value` .properties file's entries (no escapes, # comments).
+  for line in readFile(path).splitLines:
+    let l = line.strip
+    if l == "" or l.startsWith("#"): continue
+    let eq = l.find('=')
+    if eq > 0: result.add (l[0 ..< eq].strip, l[eq + 1 .. ^1].strip)
+
+proc signingKey*(root: string): string =
+  ## Where a release build's upload key is, or "": TUCK_KEYSTORE_FILE, else
+  ## `storeFile` in `root`/keystore.properties (relative to `root`), when
+  ## that file exists (docs/android/DESIGN.md §9a, D11).
+  let env = getEnv("TUCK_KEYSTORE_FILE")
+  if env != "": return (if fileExists(env): env else: "")
+  let props = root / "keystore.properties"
+  if not fileExists(props): return ""
+  for (k, v) in propsOf(props):
+    if k == "storeFile":
+      let f = if v.isAbsolute: v else: root / v
+      return (if fileExists(f): f else: "")
+  ""
+
+proc releaseChecks(cs: var seq[Check], scope: Scope) =
+  ## Needed by a release build (`--for:release`); shown, as optional, under
+  ## `--for:run`, whose debug build needs neither.
+  let miss = if scope == scRelease: vMissing else: vWarn
+  let kt = keytoolPath()
+  cs.add("tuck droid --release", "keytool (the JDK's)", kt != "",
+         (if kt != "": kt else: "no JAVA_HOME/bin/keytool, no `keytool` on PATH"), miss,
+         "install a JDK 17 or newer, or set JAVA_HOME")
+  let key = signingKey(getCurrentDir())
+  cs.add("tuck droid --release", "upload key", key != "",
+         (if key != "": key
+          else: "no keystore.properties here (run doctor from the project), no TUCK_KEYSTORE_FILE"),
+         miss, "tuck droid keystore (in the project), or set TUCK_KEYSTORE_FILE and its passwords")
+
 # --- run -------------------------------------------------------------------
 
 proc adbPath*(): string =
@@ -283,6 +330,7 @@ proc doctorChecks*(scope: Scope): seq[Check] =
     result.androidChecks(scope)
     result.otherBackendChecks(scope)
   if scope >= scApk: result.apkChecks(scope)
+  if scope >= scRelease: result.releaseChecks(scope)
   if scope >= scRun: result.runChecks(scope)
 
 proc healthy*(cs: seq[Check]): bool =

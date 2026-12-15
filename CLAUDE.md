@@ -87,6 +87,8 @@ reason the modes exist.
 ./tuck droid doctor --for:android   # what an Android build lacks, and the fix
 ./tuck droid new myapp              # an Android project: Gradle envelope + starter .tuck
 ./tuck droid myapp.tuck --run       # ...its libs, Kotlin, APK; install, start, logcat
+./tuck droid keystore               # the upload key (keystore.properties, gitignored)
+./tuck droid myapp.tuck --release   # ...for Google Play: a signed .aab and .apk
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules instead of std/
 ./tuck b f.tuck --board:lm3s6965evb        # bare metal: a Cortex-M ELF for boards/NAME/
 ./tuck b f.tuck --board:lm3s6965evb --odin # ...on Odin's freestanding target (or --dlang: LDC)

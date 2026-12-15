@@ -7,3 +7,7 @@ tuck.exe={{tuckExe}}
 # The backend the Tuck libraries are built on: empty for Nim, or --odin or
 # --dlang (D needs LDC; `tuck droid doctor --for:android` checks it).
 tuck.backend={{backend}}
+# The app's version: raise versionCode for every upload to Google Play.
+# `tuck droid --release --version-code:N --version-name:X` overrides both.
+tuck.versionCode=1
+tuck.versionName=0.1

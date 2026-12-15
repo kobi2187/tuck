@@ -17,11 +17,15 @@
 #   3. Gradle `assembleDebug -PtuckPrepared` (the project's preBuild task
 #      would otherwise run step 1–2 again);
 #   4. with --run: adb install, `am start`, and logcat for that process.
+# `--release` (step 11, DESIGN.md §9a) builds the libraries with --release
+# and runs `bundleRelease assembleRelease` instead: a signed .aab and .apk.
+# It stops first when there is no upload key, which `tuck droid keystore`
+# (`makeKeystore`) makes.
 # `--prepare` stops after step 2: it is what the envelope's Gradle preBuild
 # task calls, so Android Studio's Run button builds the Tuck side too.
 # Each step's tools are checked by `tuck droid doctor`'s own checks first,
 # so a missing one is named with its fix rather than failing mid-build.
-import std/[os, osproc, strutils, json]
+import std/[os, osproc, strutils, json, sysrand]
 import mustache, android_target, droid_doctor
 
 type DroidError* = object of CatchableError
@@ -92,6 +96,8 @@ type DroidBuild* = object
   abis*: seq[AndroidAbi]
   extra*: seq[string]   ## passed on to `tuck b` / `tuck gen` (e.g. --root:)
   backend*: string      ## "" (Nim), "--odin" or "--dlang": the libraries' backend
+  release*: bool        ## --release: optimised libraries; Gradle's release outputs
+  versionCode*, versionName*: string   ## gradle.properties' tuck.version*, overridden; or ""
 
 proc genDir(b: DroidBuild): string = b.root / "app" / "build" / "tuck" / "gen"
 proc libDir(b: DroidBuild, abi: AndroidAbi): string =
@@ -113,7 +119,8 @@ proc buildLib(b: DroidBuild, abi: AndroidAbi) =
   let dest = b.root / "app" / "build" / "tuck" / abiDir(abi)
   step("lib" & b.module & ".so for " & abiDir(abi),
        b.tuckCmd("b", @["--lib", "--target:" & $abi, "-o:" & dest] &
-                 (if b.backend != "": @[b.backend] else: @[])))
+                 (if b.backend != "": @[b.backend] else: @[]) &
+                 (if b.release: @["--release"] else: @[])))
   createDir(b.libDir(abi))
   copyFile(dest / "lib" & b.module & ".so", b.libDir(abi) / "lib" & b.module & ".so")
 
@@ -123,7 +130,7 @@ proc buildGlue(b: DroidBuild, ndk: string, abi: AndroidAbi) =
        quoteShell(ndkClang(ndk, abi)) & " -std=c11 -O2 -shared -fPIC -I" &
        quoteShell(b.genDir) & " -o " & quoteShell(lib / "lib" & b.module & "_jni.so") &
        " " & quoteShell(b.genDir / b.module & "_jni.c") & " -L" & quoteShell(lib) &
-       " -l" & b.module)
+       " -l" & b.module & " " & AndroidPageSize)
 
 proc checkFor(scope: Scope) =
   let checks = doctorChecks(scope)
@@ -161,6 +168,67 @@ proc assemble*(b: DroidBuild): string =
        quoteShell(gradleExe(b.root)) & " assembleDebug -PtuckPrepared --console=plain")
   result = b.root / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
   if not fileExists(result): fail("Gradle succeeded but wrote no " & result)
+
+proc requireUploadKey*(root: string) =
+  ## A release build stops here, before any compiling, when it has no key to
+  ## sign with (docs/android/DESIGN.md §9a): Gradle would otherwise build an
+  ## unsigned bundle Play refuses.
+  if signingKey(root) == "":
+    fail("a release build is signed with an upload key, and there is none: run " &
+         "`tuck droid keystore` in " & root & " (or set TUCK_KEYSTORE_FILE, " &
+         "TUCK_KEYSTORE_PASSWORD, TUCK_KEY_ALIAS and TUCK_KEY_PASSWORD)")
+
+proc assembleRelease*(b: DroidBuild): (string, string) =
+  ## Step 3 of a release build: the signed bundle Play takes and the signed
+  ## release APK (D12), in that order.
+  checkFor(scRelease)
+  writeLocalProperties(b.root)
+  var props = ""
+  if b.versionCode != "": props.add " -Ptuck.versionCode=" & quoteShell(b.versionCode)
+  if b.versionName != "": props.add " -Ptuck.versionName=" & quoteShell(b.versionName)
+  step("Gradle bundleRelease assembleRelease", "cd " & quoteShell(b.root) & " && " &
+       quoteShell(gradleExe(b.root)) & " bundleRelease assembleRelease -PtuckPrepared" &
+       props & " --console=plain")
+  let outs = b.root / "app" / "build" / "outputs"
+  result = (outs / "bundle" / "release" / "app-release.aab",
+            outs / "apk" / "release" / "app-release.apk")
+  for f in [result[0], result[1]]:
+    if not fileExists(f): fail("Gradle succeeded but wrote no " & f)
+
+const KeystoreFile* = "upload-keystore.jks"
+
+proc randomPassword(): string =
+  ## 32 characters from a 62-letter alphabet (~190 bits), from the OS's
+  ## random source.
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+  for b in urandom(32): result.add alphabet[int(b) mod alphabet.len]
+
+proc makeKeystore*(root, dname: string): seq[string] =
+  ## `tuck droid keystore` (D11): an upload key in `root`/upload-keystore.jks
+  ## and its passwords in `root`/keystore.properties, both mode 600 and both
+  ## in the envelope's .gitignore. Never overwrites either. The password
+  ## reaches keytool through its environment, never its command line.
+  let props = root / "keystore.properties"
+  let ks = root / KeystoreFile
+  for f in [props, ks]:
+    if fileExists(f): fail(f & " exists already: tuck never replaces an upload key")
+  let keytool = keytoolPath()
+  if keytool == "": fail("no keytool: install a JDK 17 or newer, or set JAVA_HOME")
+  let pass = randomPassword()
+  putEnv("TUCK_NEW_KEY_PASSWORD", pass)
+  let rc = execCmd(quoteShell(keytool) & " -genkeypair -keystore " & quoteShell(ks) &
+                   " -storetype PKCS12 -alias upload -keyalg RSA -keysize 4096" &
+                   " -validity 10000 -dname " & quoteShell(dname) &
+                   " -storepass:env TUCK_NEW_KEY_PASSWORD -keypass:env TUCK_NEW_KEY_PASSWORD")
+  delEnv("TUCK_NEW_KEY_PASSWORD")
+  if rc != 0 or not fileExists(ks): fail("keytool failed to make " & ks)
+  writeFile(props, "# The upload key for Google Play (tuck droid keystore). Back up this\n" &
+            "# file and " & KeystoreFile & " together, somewhere safe and private:\n" &
+            "# losing them means asking Play to reset the upload key.\n" &
+            "storeFile=" & KeystoreFile & "\nstorePassword=" & pass &
+            "\nkeyAlias=upload\nkeyPassword=" & pass & "\n")
+  for f in [ks, props]: setFilePermissions(f, {fpUserRead, fpUserWrite})
+  @[ks, props]
 
 proc applicationId*(root: string): string =
   ## `applicationId = "..."` from app/build.gradle.kts.
