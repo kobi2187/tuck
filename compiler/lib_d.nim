@@ -54,13 +54,14 @@ proc cSide(t: JsonNode): string =
   of "bytes": "TuckBytes"
   else: "void"
 
-proc argIn(name: string, t: JsonNode, pre, post: var string): string =
+proc argIn(name: string, t: JsonNode, owned: bool, pre, post: var string): string =
+  ## An argument the fn owns (`owned`, rule P) is handed over, not dropped.
   case t["kind"].getStr
   of "str", "bytes":
     let local = "tuckArg_" & name
     let conv = if t["kind"].getStr == "str": "tuckLibStrIn" else: "tuckLibBytesIn"
     pre.add "        auto " & local & " = " & conv & "(" & name & ");\n"
-    post.add "        rt.tuckDrop(" & local & ");\n"
+    if not owned: post.add "        rt.tuckDrop(" & local & ");\n"
     local
   of "bool": name
   else: "cast(" & dType(t["spelled"].getStr) & ") " & name
@@ -82,7 +83,7 @@ proc exportWrapper(e: JsonNode, mangled: string): string =
   for p in e["params"]:
     let n = p["name"].getStr
     params.add cSide(p["type"]) & " " & n
-    args.add argIn(n, p["type"], pre, post)
+    args.add argIn(n, p["type"], p{"owned"}.getBool, pre, post)
   if fails and not void: params.add cSide(res) & "* tuckOut"
   let ret = if fails: "int" elif void: "void" else: cSide(res)
   let call = mangled & "(" & args.join(", ") & ")"

@@ -38,14 +38,25 @@ proc kindKey*(t: JsonNode): string =
   of "float": "float" & $t["bits"].getInt
   else: t["kind"].getStr
 
+const CompoundKinds = ["record", "enum", "sum", "list"]
+  ## The kinds that name a report `types` entry (compiler/iface_types.nim).
+
 proc joinType(t: JsonNode, typeMap: JsonNode, where, folder: string) =
-  ## `t` gains its kind's fields from the type map.
+  ## `t` gains its kind's fields from the type map. A compound kind's fields
+  ## are templates themselves, rendered against the node (`"c": "{{cName}}"`,
+  ## `"kt": "List<{{of.kt}}>"`), so a list's element is joined first.
   let key = kindKey(t)
   if not typeMap.hasKey(key):
     raise newException(GenError, "template `" & folder & "` has no type `" &
       key & "` (" & where & ", Tuck `" & t{"spelled"}.getStr & "`) in its types.json")
-  for k, v in typeMap[key]: t[k] = v
+  if t{"of"} != nil: joinType(t["of"], typeMap, where & " element", folder)
+  for k, v in typeMap[key]:
+    t[k] = if v.kind == JString and "{{" in v.getStr:
+             %renderMustache(v.getStr, t, esc = noEscape)
+           else: v
   t["isVoid"] = %(key == "void")
+  t["compound"] = %(key in CompoundKinds)
+  for k in CompoundKinds: t["is_" & k] = %(key == k)
 
 type Names = object
   reserved: seq[string]
@@ -64,7 +75,8 @@ proc prepareEntry(e: JsonNode, typeMap: JsonNode, folder: string, names: Names) 
     p["first"] = %(i == 0)
     p["last"] = %(i == n - 1)
     p["safeName"] = %names.safe(p["name"].getStr)
-    if p["type"]["kind"].getStr in ["str", "bytes"]: scalars = false
+    if p["type"]["kind"].getStr in ["str", "bytes"] or
+       p["type"]["compound"].getBool: scalars = false
   joinType(e["result"], typeMap, e["name"].getStr & " result", folder)
   e["safeName"] = %names.safe(e["name"].getStr)
   e["hasParams"] = %(n > 0)
@@ -76,7 +88,8 @@ proc prepareEntry(e: JsonNode, typeMap: JsonNode, folder: string, names: Names) 
   for x in e{"effects"}.getElems: effects.add x.getStr
   e["effectList"] = %effects.join(",")
   if e{"pure"} != nil:  # an export: how to call it
-    if e["result"]["kind"].getStr in ["str", "bytes"]: scalars = false
+    if e["result"]["kind"].getStr in ["str", "bytes"] or
+       e["result"]["compound"].getBool: scalars = false
     let slow = e["blocking"].getBool
     let critical = e["pure"].getBool and not slow and not fails and scalars
     e["slow"] = %slow
@@ -100,10 +113,39 @@ proc moduleErrors(exports: JsonNode): JsonNode =
         seen.add x["code"].getInt
         result.add x
 
+proc prepareFields(fields: JsonNode, typeMap: JsonNode, where, folder: string,
+                   names: Names) =
+  ## A record's or a variant's fields, joined, with `last` and `safeName`.
+  let n = fields.len
+  for i in 0 ..< n:
+    let f = fields[i]
+    joinType(f["type"], typeMap, where & "." & f["name"].getStr, folder)
+    f["first"] = %(i == 0)
+    f["last"] = %(i == n - 1)
+    f["safeName"] = %names.safe(f["name"].getStr)
+
+proc prepareType(t: JsonNode, typeMap: JsonNode, folder: string, names: Names) =
+  ## One `types` entry: joined itself (its `c`, `kt`, ...), and its fields
+  ## and variants.
+  let name = t["name"].getStr
+  joinType(t, typeMap, "type " & name, folder)
+  t["safeName"] = %names.safe(name)
+  if t{"fields"} != nil: prepareFields(t["fields"], typeMap, name, folder, names)
+  if t{"variants"} != nil:
+    let n = t["variants"].len
+    for i in 0 ..< n:
+      let v = t["variants"][i]
+      v["first"] = %(i == 0)
+      v["last"] = %(i == n - 1)
+      v["safeName"] = %names.safe(v["name"].getStr)
+      prepareFields(v["fields"], typeMap, name & "." & v["name"].getStr, folder, names)
+
 proc prepare*(report, typeMap: JsonNode, folder: string, flags: seq[string] = @[],
               names = Names(escape: "%s")): JsonNode =
   ## The data a template folder renders: the report, joined and annotated.
   result = report.copy
+  for t in result["types"]: prepareType(t, typeMap, folder, names)
+  result["hasTypes"] = %(result["types"].len > 0)
   for e in result["exports"]: prepareEntry(e, typeMap, folder, names)
   for i in result["imports"]:
     var skip = false

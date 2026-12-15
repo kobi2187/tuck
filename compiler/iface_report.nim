@@ -28,49 +28,12 @@
 import std/[algorithm, json, strutils]
 import ast, ast_ops, modules, diagnostics, semantics, typecheck_util
 import mock_surface
-import ast_query, codegen_common
+import ast_query, codegen_common, iface_types
 
 const IfaceSchema* = 0
   ## The report's version. 0 = unstable (D8): golden tests pin it; it becomes
   ## 1, a contract user templates may rely on, once the C-header and Kotlin
   ## templates have both used it.
-
-type
-  Boundary = tuple[node: JsonNode, why: string]
-    ## A type as the boundary carries it, or (node = nil) why it does not.
-
-proc scalar(name: string): JsonNode =
-  ## The boundary kind of a primitive type name; nil when it is not one.
-  case name
-  of "int": %*{"kind": "int", "bits": 64, "signed": true}
-  of "i8", "i16", "i32", "i64":
-    %*{"kind": "int", "bits": parseInt(name[1 .. ^1]), "signed": true}
-  of "u8", "u16", "u32", "u64":
-    %*{"kind": "int", "bits": parseInt(name[1 .. ^1]), "signed": false}
-  of "f32": %*{"kind": "float", "bits": 32}
-  of "f64": %*{"kind": "float", "bits": 64}
-  of "bool": %*{"kind": "bool"}
-  of "str": %*{"kind": "str"}
-  of "void": %*{"kind": "void"}
-  else: nil
-
-proc boundary(t: Type): Boundary =
-  ## `t` as the boundary carries it (schema 0: scalars, `str`, `Seq[u8]`).
-  ## Every node keeps Tuck's own spelling, so a generator that must convert
-  ## (`int` vs `i64` are one C kind, two Tuck types) needs nothing else.
-  if t == nil: return (%*{"kind": "void", "spelled": "void"}, "")
-  var node: JsonNode = nil
-  case t.kind
-  of tkNamed: node = scalar(t.name)
-  of tkApp:
-    if t.base != nil and t.base.kind == tkNamed and t.base.name == "Seq" and
-       t.args.len == 1 and t.args[0].kind == tkNamed and t.args[0].name == "u8":
-      node = %*{"kind": "bytes"}
-  of tkTuple, tkFunc, tkRecord, tkSum, tkUnion, tkEffect, tkRename: discard
-  if node == nil:
-    return (nil, "type `" & typeName(t) & "` does not cross the C boundary yet")
-  node["spelled"] = %typeName(t)
-  (node, "")
 
 proc isFallible(t: Type): bool =
   t != nil and t.kind == tkApp and t.base != nil and t.base.kind == tkNamed and
@@ -85,7 +48,7 @@ const ImpureMarkers = {emIo, emIoNet, emIoFs, emIoClock, emIoConsole, emIoSys,
   ## A fn declaring none of these touches nothing outside its arguments: the
   ## effect discipline requires the declaration (ROADMAP "Effects §3.7").
 
-proc exportOf(module: string, d: Decl): Boundary =
+proc exportOf(b: var BoundaryTypes, module: string, d: Decl): Boundary =
   ## `d` as an export entry, or why it cannot be one.
   case d.kind
   of dkTask: return (nil, "a task does not cross the C boundary yet")
@@ -97,11 +60,11 @@ proc exportOf(module: string, d: Decl): Boundary =
   if d.fnBody == nil: return (nil, "no body (pending)")
   var params = newJArray()
   for p in d.fnParams:
-    let b = boundary(p.typ)
-    if b.node == nil: return (nil, "parameter `" & p.name & "`: " & b.why)
-    params.add %*{"name": p.name, "type": b.node}
+    let pb = b.boundary(p.typ)
+    if pb.node == nil: return (nil, "parameter `" & p.name & "`: " & pb.why)
+    params.add %*{"name": p.name, "type": pb.node}
   let fails = isFallible(d.fnReturnType) or d.fnErrorTypes.len > 0
-  let res = boundary(if isFallible(d.fnReturnType): d.fnReturnType.args[0]
+  let res = b.boundary(if isFallible(d.fnReturnType): d.fnReturnType.args[0]
                      else: d.fnReturnType)
   if res.node == nil: return (nil, "result: " & res.why)
   var blocking = false
@@ -114,15 +77,18 @@ proc exportOf(module: string, d: Decl): Boundary =
       "params": params, "result": res.node, "effects": %effectNames(d),
       "blocking": blocking, "pure": pure, "fails": fails}, "")
 
-proc importOf(e: MockEntry): JsonNode =
-  ## A reachable extern of the program's own, with who provides it.
+proc importOf(b: BoundaryTypes, e: MockEntry): JsonNode =
+  ## A reachable extern of the program's own, with who provides it. Its
+  ## compound types are not entered in `types` (a host import cannot take
+  ## one yet, TK-LB03), so it resolves them on a copy.
+  var b = b
   let d = e.decl
   var params = newJArray()
   for p in d.fnParams:
-    let b = boundary(p.typ)
+    let pb = b.boundary(p.typ)
     params.add %*{"name": p.name,
-                  "type": (if b.node != nil: b.node else: %*{"kind": "unsupported", "spelled": typeName(p.typ)})}
-  let r = boundary(d.fnReturnType)
+                  "type": (if pb.node != nil: pb.node else: %*{"kind": "unsupported", "spelled": typeName(p.typ)})}
+  let r = b.boundary(d.fnReturnType)
   let provider = if d.externHeader != "" or d.externLib != "": "c"
                  elif d.externImpl.len > 0: "backend"
                  else: "host"
@@ -144,12 +110,14 @@ proc hostProblem(i: JsonNode, d: Decl, root: string): string =
     return "it is not marked [io]: it runs the app's code"
   if isFallible(d.fnReturnType): return "it returns !T, which a host function cannot yet"
   for p in i["params"]:
-    if p["type"]["kind"].getStr == "unsupported":
+    let k = p["type"]["kind"].getStr
+    if k == "unsupported" or isCompound(k):
       return "parameter `" & p["name"].getStr & "` is a `" &
-        p["type"]["spelled"].getStr & "`, which the boundary does not carry"
-  if i["result"]["kind"].getStr == "unsupported":
+        p["type"]["spelled"].getStr & "`, which a host function cannot take yet"
+  let k = i["result"]["kind"].getStr
+  if k == "unsupported" or isCompound(k):
     return "its result is a `" & i["result"]["spelled"].getStr &
-      "`, which the boundary does not carry"
+      "`, which a host function cannot return yet"
   ""
 
 proc fail(code: DiagCode, msg: string, sp: Span) =
@@ -192,10 +160,13 @@ proc errorsOf(m: Module, module: string, d: Decl): JsonNode =
         let id = errNameFor(m, module, t.name, v.name)
         result.add %*{"name": enumName & "." & v.name, "code": errIdCode(id).int}
 
-proc classify(s: var Surface, m: Module, module: string, d: Decl, explicit: bool) =
+proc classify(s: var Surface, b: var BoundaryTypes, m: Module, module: string,
+              d: Decl, explicit: bool) =
   ## `d`, a public name, into the exports or the skips; TK-LB01 when it is a
   ## listed callable that cannot cross.
-  let e = exportOf(module, d)
+  let before = b.mark
+  let e = b.exportOf(module, d)
+  if e.node == nil: b.rollback(before)
   if e.node != nil:
     if e.node["fails"].getBool: e.node["errors"] = errorsOf(m, module, d)
     s.exports.add e.node
@@ -218,8 +189,9 @@ proc ifaceReport*(prog: seq[LoadedModule], entryPath: string): JsonNode =
   let entry = prog[^1]
   let (explicit, listed) = publicList(entry.m)
   var s = Surface(exports: newJArray(), skipped: newJArray())
+  var b = newBoundaryTypes(prog, entry.name)
   for d in entry.m.decls:
-    if isPublicDecl(d, explicit, listed): s.classify(entry.m, entry.name, d, explicit)
+    if isPublicDecl(d, explicit, listed): s.classify(b, entry.m, entry.name, d, explicit)
   if s.implicitSkips.len > 0:
     warn(dcLbSkipped, "no `public:` block, so every name is public; left out " &
       "of the C interface: " & s.implicitSkips.join(", ") &
@@ -229,7 +201,7 @@ proc ifaceReport*(prog: seq[LoadedModule], entryPath: string): JsonNode =
   var host = false
   for e in mockSurface(prog, entryPath, ""):
     if not e.own: continue
-    let i = importOf(e)
+    let i = b.importOf(e)
     if i["provider"].getStr == "host":
       let why = hostProblem(i, e.decl, entry.name)
       if why != "":
@@ -237,18 +209,46 @@ proc ifaceReport*(prog: seq[LoadedModule], entryPath: string): JsonNode =
           "(an extern with no C binding), but " & why, e.decl.span)
       host = true
     imports.add i
+  # A public type the interface uses is in `types`, not skipped.
+  var skipped = newJArray()
+  var crossing: seq[string]
+  for t in b.types: crossing.add t["name"].getStr
+  for x in s.skipped:
+    if x["name"].getStr notin crossing: skipped.add x
   var lifecycle = %*{"init": "tuck_" & entry.name & "_init"}
   if host: lifecycle["install"] = %("tuck_" & entry.name & "_install")
   %*{"schema": IfaceSchema, "module": entry.name, "exports": s.exports,
-     "imports": imports, "types": newJArray(), "skipped": s.skipped,
+     "imports": imports, "types": b.types, "skipped": skipped,
      "lifecycle": lifecycle}
 
 proc typeText(t: JsonNode): string =
+  ## A boundary type as the text report spells it.
   case t["kind"].getStr
   of "int": (if t["signed"].getBool: "i" else: "u") & $t["bits"].getInt
   of "float": "f" & $t["bits"].getInt
   of "unsupported": t["spelled"].getStr
+  of "record", "enum", "sum": t["name"].getStr
+  of "list": "Seq[" & typeText(t["of"]) & "]"
   else: t["kind"].getStr
+
+proc fieldsText(fields: JsonNode): string =
+  var fs: seq[string]
+  for f in fields: fs.add f["name"].getStr & ": " & typeText(f["type"])
+  "{" & fs.join(", ") & "}"
+
+proc typeEntryText(t: JsonNode): string =
+  ## One `types` entry: `record Point {x: f64, y: f64}`, `enum Door
+  ## Closed | Open`, `sum Shape Circle{r: f64} | Empty`.
+  result = t["kind"].getStr & " " & t["name"].getStr
+  case t["kind"].getStr
+  of "record": result.add " " & fieldsText(t["fields"])
+  of "list": result.add " = " & typeText(t)
+  else:
+    var vs: seq[string]
+    for v in t["variants"]:
+      vs.add v["name"].getStr &
+        (if v["hasFields"].getBool: fieldsText(v["fields"]) else: "")
+    result.add " " & vs.join(" | ")
 
 proc sigText(e: JsonNode): string =
   var ps: seq[string]
@@ -266,6 +266,8 @@ proc ifaceText*(r: JsonNode): string =
   result = "# interface of " & r["module"].getStr & " (schema " &
            $r["schema"].getInt & "): " & $r["exports"].len & " export(s), " &
            $r["imports"].len & " import(s), " & $r["skipped"].len & " skipped\n"
+  for t in r["types"]:
+    result.add "type    " & typeEntryText(t) & "    # " & t["cName"].getStr & "\n"
   for e in r["exports"]:
     var notes: seq[string]
     if e["pure"].getBool: notes.add "pure"
@@ -277,3 +279,15 @@ proc ifaceText*(r: JsonNode): string =
                (if i{"lib"} != nil: " lib " & i["lib"].getStr else: "") & "\n"
   for s in r["skipped"]:
     result.add "skipped " & s["name"].getStr & ": " & s["reason"].getStr & "\n"
+
+proc markOwned*(report: JsonNode, m: Module) =
+  ## Each export parameter its fn's body OWNS (rule P: `Decl.ownedParams`,
+  ## written when a backend prepares its tree, so after the report) gains
+  ## `"owned": true`: the library's wrapper hands that argument over and
+  ## does not drop it after the call, since the body moved it or dropped it.
+  ## A build-time fact of `--lib`; `tuck iface` does not print it.
+  for e in report["exports"]:
+    for d in m.decls:
+      if d == nil or d.kind != dkFn or writtenName(d) != e["name"].getStr: continue
+      for p in e["params"]:
+        p["owned"] = %(p["name"].getStr in d.ownedParams)

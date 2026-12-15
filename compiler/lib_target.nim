@@ -34,9 +34,18 @@
 # by the host and freed here once copied. A slot still empty when it is
 # called is a panic naming the fn.
 #
+# A record, enum, sum or list (the report's `types`, DESIGN.md §4b) gets a
+# mirror of its C struct (`tuckLibˑName`, fields by position: only the
+# layout must match the header) and three converters: `tuckLibInˑName`
+# (C to a fresh Tuck value), `tuckLibOutˑName` (Tuck to a fresh deep-malloc'd
+# C value) and `tuckLibReleaseˑName` (frees what a C value holds), the last
+# exported as the report's `release`. An argument is converted in and dropped
+# after the call, as a `str` is; a result is converted out and then dropped.
+#
 # The Nim backend's; the Odin and D twins (DESIGN.md step 9) are
 # compiler/lib_odin.nim and compiler/lib_d.nim, over the same report and ABI.
 import std/[json, strutils]
+import mangle, codegen_common
 
 proc nimType(spelled: string): string =
   ## The Nim type the Nim backend emits for a boundary type Tuck spells so.
@@ -59,28 +68,184 @@ proc cSideType(t: JsonNode): string =
   of "bool": "bool"
   of "str": "TuckStr"
   of "bytes": "TuckBytes"
+  of "enum": "int32"
+  of "record", "sum", "list": "tuckLibˑ" & t["name"].getStr
   else: "void"
 
-proc argIn(name: string, t: JsonNode, pre, post: var string): string =
-  ## The Tuck argument for C parameter `name`; conversions that allocate go
-  ## in `pre` and their drops in `post`.
+proc isCompound(t: JsonNode): bool =
+  t["kind"].getStr in ["record", "enum", "sum", "list"]
+
+proc tuckType(t: JsonNode): string =
+  ## The Nim type the Nim backend emits for a boundary type.
   case t["kind"].getStr
-  of "str", "bytes":
+  of "record", "enum", "sum": mangleName(t["name"].getStr, nkType)
+  of "list": "seq[" & tuckType(t["of"]) & "]"
+  else: nimType(t["spelled"].getStr)
+
+proc inExpr(expr: string, t: JsonNode): string =
+  ## A C value as a fresh Tuck value.
+  case t["kind"].getStr
+  of "str": "tuckLibStrIn(" & expr & ")"
+  of "bytes": "tuckLibBytesIn(" & expr & ")"
+  of "bool": expr
+  of "record", "enum", "sum", "list": "tuckLibInˑ" & t["name"].getStr & "(" & expr & ")"
+  else: nimType(t["spelled"].getStr) & "(" & expr & ")"
+
+proc outExpr(expr: string, t: JsonNode): string =
+  ## A Tuck value as a fresh C value; `expr` is left as it was.
+  case t["kind"].getStr
+  of "str": "tuckLibStrCopy(" & expr & ")"
+  of "bytes": "tuckLibBytesCopy(" & expr & ")"
+  of "bool": expr
+  of "record", "enum", "sum", "list": "tuckLibOutˑ" & t["name"].getStr & "(" & expr & ")"
+  else: cSideType(t) & "(" & expr & ")"
+
+proc releaseOf(expr: string, t: JsonNode): string =
+  ## The statement freeing what C value `expr` holds, or "".
+  case t["kind"].getStr
+  of "str", "bytes": "tuckLibCFree(" & expr & ".data)"
+  of "record", "sum", "list": "tuckLibReleaseˑ" & t["name"].getStr & "(" & expr & ")"
+  else: ""
+
+proc argIn(name: string, t: JsonNode, owned: bool, pre, post: var string): string =
+  ## The Tuck argument for C parameter `name`; conversions that allocate go
+  ## in `pre` and their drops in `post`. An argument the fn owns (`owned`,
+  ## rule P) is handed over: its body moves it on or drops it itself.
+  if t["kind"].getStr in ["str", "bytes"] or isCompound(t):
     let local = "tuckArgˑ" & name
-    let conv = if t["kind"].getStr == "str": "tuckLibStrIn" else: "tuckLibBytesIn"
-    pre.add "    var " & local & " = " & conv & "(" & name & ")\n"
-    post.add "    tuckDrop(" & local & ")\n"
-    local
-  of "bool": name
-  else: nimType(t["spelled"].getStr) & "(" & name & ")"
+    pre.add "    var " & local & " = " & inExpr(name, t) & "\n"
+    if not owned: post.add "    tuckDrop(" & local & ")\n"
+    return local
+  inExpr(name, t)
 
 proc valueOut(expr: string, t: JsonNode): string =
-  ## `expr` (a Tuck value held in a `var`) as the C caller receives it.
+  ## `expr` (a Tuck value held in a `var`) as the C caller receives it; the
+  ## Tuck value is dropped.
   case t["kind"].getStr
   of "str": "tuckLibStrOut(" & expr & ")"
   of "bytes": "tuckLibBytesOut(" & expr & ")"
-  of "bool": expr
-  else: cSideType(t) & "(" & expr & ")"
+  of "record", "enum", "sum", "list":
+    "tuckLibGive(tuckLibOutˑ" & t["name"].getStr & ", " & expr & ")"
+  else: outExpr(expr, t)
+
+proc mirrorFields(fields: JsonNode, ind: string): string =
+  ## A C struct's fields, by position.
+  for i, f in fields.getElems: result.add ind & "f" & $i & ": " & cSideType(f["type"]) & "\n"
+  if fields.len == 0: result.add ind & "discard\n"
+
+proc mirrorType(t: JsonNode): string =
+  ## The Nim twin of one `types` entry's C struct ("" for an enum: int32).
+  let n = "tuckLibˑ" & t["name"].getStr
+  case t["kind"].getStr
+  of "record": "type " & n & " {.bycopy.} = object\n" & mirrorFields(t["fields"], "  ")
+  of "list":
+    "type " & n & " {.bycopy.} = object\n  data: ptr UncheckedArray[" &
+      cSideType(t["of"]) & "]\n  len: int64\n"
+  of "sum":
+    var s = "type\n"
+    var union = "  " & n & "ˑas {.union, bycopy.} = object\n"
+    for i, v in t["variants"].getElems:
+      if not v["hasFields"].getBool: continue
+      let p = "tuckLibˑ" & t["name"].getStr & "_" & v["name"].getStr
+      s.add "  " & p & " {.bycopy.} = object\n" & mirrorFields(v["fields"], "    ")
+      union.add "    v" & $i & ": " & p & "\n"
+    s & union & "  " & n & " {.bycopy.} = object\n    tag: int32\n    payload: " &
+      n & "ˑas\n"
+  else: ""
+
+proc fieldsIn(src: string, fields: JsonNode): string =
+  ## `name: <C field converted in>, ...` for a Tuck object constructor.
+  var parts: seq[string]
+  for i, f in fields.getElems:
+    parts.add f["name"].getStr & ": " & inExpr(src & ".f" & $i, f["type"])
+  parts.join(", ")
+
+proc fieldsOut(src: string, fields: JsonNode): string =
+  var parts: seq[string]
+  for i, f in fields.getElems:
+    parts.add "f" & $i & ": " & outExpr(src & "." & f["name"].getStr, f["type"])
+  parts.join(", ")
+
+proc fieldsRelease(src: string, fields: JsonNode, ind: string): string =
+  for i, f in fields.getElems:
+    let r = releaseOf(src & ".f" & $i, f["type"])
+    if r != "": result.add ind & r & "\n"
+
+proc recordConverters(t: JsonNode, n, c, tk: string): string =
+  "proc tuckLibInˑ" & n & "(c: " & c & "): " & tk & " =\n  " & tk & "(" &
+    fieldsIn("c", t["fields"]) & ")\n" &
+  "proc tuckLibOutˑ" & n & "(v: " & tk & "): " & c & " =\n  " & c & "(" &
+    fieldsOut("v", t["fields"]) & ")\n" &
+  "proc tuckLibReleaseˑ" & n & "(c: var " & c & ") =\n  discard\n" &
+    fieldsRelease("c", t["fields"], "  ")
+
+proc enumConverters(t: JsonNode, n, tk: string): string =
+  var i = "proc tuckLibInˑ" & n & "(c: int32): " & tk & " =\n  case c\n"
+  var o = "proc tuckLibOutˑ" & n & "(v: " & tk & "): int32 =\n  case v\n"
+  for v in t["variants"]:
+    let tag = tk & "." & v["name"].getStr
+    i.add "  of " & $v["value"].getInt & "'i32: " & tag & "\n"
+    o.add "  of " & tag & ": " & $v["value"].getInt & "'i32\n"
+  i.add "  else: tuckLibPanic(\"" & t["cName"].getStr & "\", \"no variant \" & $c)\n"
+  i & o & "proc tuckLibReleaseˑ" & n & "(c: var int32) = discard\n"
+
+proc sumConverters(t: JsonNode, n, c, tk: string): string =
+  let kind = tk & "Kind"
+  var i = "proc tuckLibInˑ" & n & "(c: " & c & "): " & tk & " =\n  case c.tag\n"
+  var o = "proc tuckLibOutˑ" & n & "(v: " & tk & "): " & c & " =\n  case v.kind\n"
+  var r = "proc tuckLibReleaseˑ" & n & "(c: var " & c & ") =\n  case c.tag\n"
+  for x, v in t["variants"].getElems:
+    let vn = v["name"].getStr
+    let tag = $v["value"].getInt & "'i32"
+    i.add "  of " & tag & ": " & tk & "(kind: " & kind & "." & vn
+    o.add "  of " & kind & "." & vn & ":\n    result.tag = " & tag & "\n"
+    if v["hasFields"].getBool:
+      let slot = "c.payload.v" & $x
+      let field = sumPayloadField(vn)
+      i.add ", " & field & ": " & sumPayloadType(tk, vn) & "(" &
+        fieldsIn(slot, v["fields"]) & ")"
+      o.add "    result.payload.v" & $x & " = tuckLibˑ" & n & "_" & vn & "(" &
+        fieldsOut("v." & field, v["fields"]) & ")\n"
+      let rel = fieldsRelease(slot, v["fields"], "    ")
+      if rel != "": r.add "  of " & tag & ":\n" & rel
+    i.add ")\n"
+  i.add "  else: tuckLibPanic(\"" & t["cName"].getStr & "\", \"no variant \" & $c.tag)\n"
+  r.add "  else: discard\n"
+  i & o & r
+
+proc listConverters(t: JsonNode, n, c, tk: string): string =
+  let e = t["of"]
+  let rel = releaseOf("c.data[i]", e)
+  "proc tuckLibInˑ" & n & "(c: " & c & "): " & tk & " =\n" &
+    "  result = newSeq[" & tuckType(e) & "](int(c.len))\n" &
+    "  for i in 0 ..< int(c.len): result[i] = " & inExpr("c.data[i]", e) & "\n" &
+  "proc tuckLibOutˑ" & n & "(v: " & tk & "): " & c & " =\n" &
+    "  result.len = int64(v.len)\n  result.data = cast[ptr UncheckedArray[" &
+    cSideType(e) & "]](tuckLibMalloc(csize_t(max(v.len, 1) * sizeof(" &
+    cSideType(e) & "))))\n" &
+    "  for i in 0 ..< v.len: result.data[i] = " & outExpr("v[i]", e) & "\n" &
+  "proc tuckLibReleaseˑ" & n & "(c: var " & c & ") =\n" &
+    (if rel != "": "  for i in 0 ..< int(c.len): " & rel & "\n" else: "") &
+    "  tuckLibCFree(c.data)\n"
+
+proc converters(t: JsonNode): string =
+  ## One `types` entry's converters and its exported release function.
+  let n = t["name"].getStr
+  let c = cSideType(t)
+  let tk = tuckType(t)
+  result = case t["kind"].getStr
+    of "record": recordConverters(t, n, c, tk)
+    of "enum": enumConverters(t, n, tk)
+    of "sum": sumConverters(t, n, c, tk)
+    else: listConverters(t, n, c, tk)
+  let rel = t["release"].getStr
+  result.add "proc " & rel & "*(p: ptr " & c & ") {.exportc: \"" & rel &
+    "\", dynlib, cdecl.} =\n  if p != nil: tuckLibReleaseˑ" & n & "(p[])\n\n"
+
+proc typesSection(report: JsonNode): string =
+  ## The mirrors, then the converters, of every `types` entry, in order.
+  for t in report["types"]: result.add mirrorType(t)
+  for t in report["types"]: result.add converters(t)
 
 proc exportWrapper(e: JsonNode, mangled: string): string =
   ## One export's C function.
@@ -94,7 +259,7 @@ proc exportWrapper(e: JsonNode, mangled: string): string =
   for p in e["params"]:
     let n = p["name"].getStr
     params.add n & ": " & cSideType(p["type"])
-    args.add argIn(n, p["type"], pre, post)
+    args.add argIn(n, p["type"], p{"owned"}.getBool, pre, post)
   if fails and not void: params.add "tuckOut: ptr " & cSideType(res)
   let ret = if fails: "int32" elif void: "void" else: cSideType(res)
   let call = mangled & "(" & args.join(", ") & ")"
@@ -154,6 +319,24 @@ proc tuckLibStrView(s: string): TuckStr =
 proc tuckLibBytesView(s: seq[uint8]): TuckBytes =
   TuckBytes(data: (if s.len > 0: cast[ptr UncheckedArray[uint8]](unsafeAddr s[0]) else: nil),
             len: int64(s.len))
+
+proc tuckLibStrCopy(s: string): TuckStr =
+  let p = cast[ptr UncheckedArray[char]](tuckLibMalloc(csize_t(s.len + 1)))
+  if s.len > 0: copyMem(p, unsafeAddr s[0], s.len)
+  p[s.len] = '\0'
+  TuckStr(data: p, len: int64(s.len))
+
+proc tuckLibBytesCopy(s: seq[uint8]): TuckBytes =
+  let p = cast[ptr UncheckedArray[uint8]](tuckLibMalloc(csize_t(max(s.len, 1))))
+  if s.len > 0: copyMem(p, unsafeAddr s[0], s.len)
+  TuckBytes(data: p, len: int64(s.len))
+
+template tuckLibGive(conv: untyped, v: typed): untyped =
+  ## `conv(v)`, a C value, after which the Tuck value `v` is dropped.
+  block:
+    let tuckG = conv(v)
+    tuckDrop(v)
+    tuckG
 
 proc tuckLibBytesOut(s: var seq[uint8]): TuckBytes =
   let p = cast[ptr UncheckedArray[uint8]](tuckLibMalloc(csize_t(max(s.len, 1))))
@@ -239,6 +422,7 @@ proc libEntry*(report: JsonNode, mangledOf: proc (name: string): string,
   for ln in startup.splitLines:
     if ln.strip != "": result.add "  " & ln.strip & "\n"
   let freeSym = "tuck_" & m & "_free"
+  result.add "\n" & typesSection(report)
   result.add "\nproc " & freeSym & "*(p: pointer) {.exportc: \"" & freeSym &
              "\", dynlib, cdecl.} =\n  tuckLibCFree(p)\n\n"
   for e in report["exports"]:

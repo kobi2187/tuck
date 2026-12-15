@@ -12,5 +12,9 @@
   "bool":    {"c": "bool"},
   "str":     {"c": "TuckStr"},
   "bytes":   {"c": "TuckBytes"},
-  "void":    {"c": "void"}
+  "void":    {"c": "void"},
+  "record":  {"c": "{{cName}}"},
+  "enum":    {"c": "{{cName}}"},
+  "sum":     {"c": "{{cName}}"},
+  "list":    {"c": "{{cName}}"}
 }

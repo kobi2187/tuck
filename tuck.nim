@@ -2207,6 +2207,7 @@ when isMainModule:
       if verifyStages: assertTreeIds("nim lowering", nimTree.modules)
       let nimProg = nimTree.mods
       let nimReal = nimTree.real
+      if libBuild: markOwned(libReport, nimProg[^1].m)
       block:
         let t0 = vBegin(psEmitting)
         # `--debug-lines`: every statement carries a Tuck source pragma, and
@@ -2253,6 +2254,7 @@ when isMainModule:
       let odTree = prepare(prog, bkOdin, semLayer, outDir)
       let odProg = odTree.mods
       let odReal = odTree.real
+      if libBuild: markOwned(libReport, odProg[^1].m)
       if verifyStages:
         assertChainsLowered(odTree.modules)
         assertTreeIds("odin lowering", odTree.modules)
@@ -2339,6 +2341,7 @@ when isMainModule:
       let dTree = prepare(prog, bkDlang, semLayer, outDir)
       let dProg = dTree.mods
       let dReal = dTree.real
+      if libBuild: markOwned(libReport, dProg[^1].m)
       if verifyStages:
         assertChainsLowered(dTree.modules)
         assertTreeIds("d lowering", dTree.modules)
