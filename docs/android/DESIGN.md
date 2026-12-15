@@ -121,11 +121,30 @@ Golden tests pin it. It becomes `schema: 1` — a contract user-written
 templates may rely on — once the C-header and Kotlin templates have both
 used it in practice.
 
+### Decisions (owner, 2026-12-15): compound types and release builds
+
+**D9 — records and lists cross.** A record whose fields are numbers, `bool`,
+`str`, `Seq[u8]`, another crossing record, an enum, a sum or a list crosses,
+and so does `Seq[T]` of any crossing `T`. Generic records, `object`s,
+tuples and recursive types do not (TK-LB01/02 name the reason).
+
+**D10 — sums cross, payloads included.** A sum whose variants carry no
+payload is an enum; a sum with payloads is a tagged struct in C and a
+sealed class in Kotlin. A recursive sum (an `Expr` tree) does not cross.
+
+**D11 — `tuck droid keystore` makes the upload key.** Its path and passwords
+live in `keystore.properties` (gitignored), or in environment variables for
+CI; nothing secret is ever written into `build.gradle.kts`. Google Play holds
+the app-signing key (Play App Signing); this is the upload key.
+
+**D12 — a release build makes both** a signed `.aab` (what Play takes) and a
+signed release `.apk` (sideloading, other stores), every time.
+
 ### Defaults that follow
 
 | Topic | Default |
 |---|---|
-| Types across the boundary (v1) | integers, floats, `bool`, `str`, byte sequences. Records, callbacks, actors later; anything else is a `TK-` diagnostic. |
+| Types across the boundary | integers, floats, `bool`, `str`, byte sequences; records, enums, sums and lists (D9, D10, §4b). Callbacks, actors later; anything else is a `TK-` diagnostic. |
 | Strings | copied at the boundary, both directions. No Tuck memory is ever owned by Java. |
 | Failure | a Tuck fn that can fail makes the Kotlin call throw `TuckException`. |
 | Annotation | pure + non-blocking + numbers only → `@CriticalNative`; other exports → `@FastNative`. |
@@ -221,6 +240,49 @@ and so what every generated binding calls:
 - `int` is 64 bits; 32-bit Android (`armeabi-v7a`) is later.
 - On all three backends (`--odin`, `--dlang`; step 9): the same symbols,
   types and ownership, so the header and bindings do not change.
+
+## 4b. Compound types across the boundary (D9, D10; step 10)
+
+The report names each compound type once, in `types`, and a signature
+refers to it by name:
+
+| Tuck | report kind | C |
+|---|---|---|
+| `type Point:` fields | `{"kind": "record", "name": "Point"}` | `typedef struct tuck_app_Point { double x; double y; } tuck_app_Point;` |
+| `type Door: \| Closed \| Open` | `{"kind": "enum", "name": "Door"}` | `typedef int32_t tuck_app_Door;` and `tuck_app_Door_Closed = 0`, `tuck_app_Door_Open = 1` |
+| `type Shape: \| Circle({...}) \| Empty` | `{"kind": "sum", "name": "Shape"}` | `typedef struct tuck_app_Shape { int32_t tag; union { tuck_app_Shape_Circle Circle; } as; } tuck_app_Shape;` with tags `tuck_app_Shape_tag_Circle = 0`, ... |
+| `Seq[T]`, `T` not `u8` | `{"kind": "list", "of": T, "name": "Seq_T"}` | `typedef struct tuck_app_Seq_T { const T* data; int64_t len; } tuck_app_Seq_T;` |
+
+- **`types`** lists every compound type an export mentions, each after the
+  types it uses (a C header can print it in order): a record's `fields`, an
+  enum's `variants` (`name`, `value`), a sum's `variants` with each one's
+  payload `fields` (a variant without a payload has none), a list's `of`.
+  The report carries no sizes or offsets: the C compiler lays the structs
+  out, and every binding goes through C.
+- **Values** are an enum variant's and a sum tag's position in the
+  declaration. The library and its bindings are generated from one report
+  and ship together, so the numbering cannot drift between them.
+- **Ownership never crosses** (as for `str`): an argument is read and deep-
+  copied into Tuck values; a result is a fresh deep `malloc`'d value the
+  caller owns, and `tuck_app_release_T(tuck_app_T*)` frees everything it
+  holds (not the struct itself, which is the caller's). Every compound type
+  has one, even when it holds nothing (a binding calls it blindly).
+- `!T` with a compound `T` writes it through the out pointer, as today.
+- TuckHost functions keep taking scalars, `str` and `Seq[u8]` only (TK-LB03);
+  compound types there come later.
+
+**JNI.** A compound value crosses JNI as one `ByteArray` in a fixed format
+(UniFFI's approach): Kotlin encodes an argument with a generated writer and
+the glue decodes it into the C struct; the glue encodes a result and Kotlin
+decodes it. One JNI call per argument, never one per field. The format,
+little-endian: integers and floats at their width, `bool` 1 byte, `str` and
+`Seq[u8]` an `int32` length then the bytes (UTF-8 for `str`), a record its
+fields in order, an enum an `int32`, a sum an `int32` tag then the variant's
+fields, a list an `int32` count then the elements. In Kotlin a record is a
+`data class`, an enum an `enum class`, a sum a `sealed class` (a payloadless
+variant a `data object`), a list a `List<T>`, all in the generated file's
+package. A function with a compound parameter or result is never
+`@CriticalNative`.
 
 ## 5. Templates and type maps (`tuck gen`)
 
@@ -595,6 +657,35 @@ both; and a debug APK built with `tuck droid --odin` and `--dlang`.
 
 ---
 
+## 9a. Release builds (D11, D12; step 11)
+
+Google Play's rules, checked 2026-12-15: new apps and updates must target
+**API 36** (Android 16) since 2026-08-31, and from **2027-02-01** an update
+whose native libraries are not aligned for **16 KB pages** is refused.
+
+- **Target:** the envelope compiles and targets API 36 (minSdk stays 26),
+  with an Android Gradle Plugin that supports it.
+- **16 KB pages:** every Android link (Nim, Odin and D libraries and the
+  JNI glue) passes `-z max-page-size=16384`; `android_build` checks each
+  `LOAD` segment's alignment with `llvm-readelf -l`. The plugin stores the
+  libraries uncompressed and aligned in the APK and bundle.
+- **`tuck droid keystore`** runs the JDK's `keytool -genkeypair` (RSA 4096,
+  alias `upload`, valid ~27 years) into `upload-keystore.jks`, with a random
+  password, and writes `keystore.properties` beside it, mode 600. Both are in
+  the envelope's `.gitignore`. It never overwrites a keystore, and it says
+  to back both up. CI uses `TUCK_KEYSTORE_FILE`, `TUCK_KEYSTORE_PASSWORD`,
+  `TUCK_KEY_ALIAS` and `TUCK_KEY_PASSWORD` instead.
+- **`tuck droid app.tuck --release`** builds the Tuck libraries with
+  `--release`, then runs `bundleRelease assembleRelease`, and prints both
+  outputs. Without a signing key it stops before Gradle, naming
+  `tuck droid keystore`. `--version-code N` / `--version-name X` override
+  `tuck.versionCode` / `tuck.versionName` in `gradle.properties`.
+- **The release build type** shrinks with R8 (`isMinifyEnabled`), keeping
+  what the JNI glue reaches by name (`proguard-rules.pro`: the `tuck.**`
+  natives and `TuckHostBridge`), and records native symbol tables for Play's
+  crash reports (`debugSymbolLevel = "SYMBOL_TABLE"`).
+- **Doctor:** `--for:release` adds `keytool`, a signing key, and platform 36.
+
 ## 10. Testing
 
 | Layer | Where it runs | What it proves |
@@ -627,10 +718,12 @@ type map that leaves out the Android-only annotations
 | 7 | `--target:android-arm64/-x86_64`, `platforms/android/`, logcat; `tuck droid doctor` | NDK link + `readelf` (SKIP without NDK); doctor's fake-SDK test |
 | 8 | `tuck droid` build / `new` / `--run`, envelope, Gradle task | `.apk` builds; manual run on an emulator |
 | 9 | Odin and D | steps 2, 5, 6 pass on all three, or each remaining gap pinned |
+| 10 | records, enums, sums and lists across the boundary (§4b) | a C caller and Kotlin on a JVM round-trip each kind, nested, in lists and through `!T`, on all three backends |
+| 11 | release builds (§9a) | a signed `.aab` and `.apk` built here; 16 KB alignment checked by `readelf`; keystore and refusal tested |
 
 Doctor's core (the table above, minus the Android rows) lands with step 2,
 because `--lib` already benefits from it; the Android rows land with step 7.
 
 **Later:** event ring buffer · `NativeActivity` mode · `armeabi-v7a` ·
-records and callbacks across the boundary · Swift/iOS templates
+callbacks and compound TuckHost types across the boundary · Swift/iOS templates
 (`--target:ios-arm64`, `.xcframework`; needs macOS) · `schema: 1`.

@@ -484,8 +484,9 @@ proc otherBackendLib(t: var T, tuckFile, flag, libDir: string) =
 
 proc androidItems(t: var T) =
   ## docs/android/DESIGN.md, one claim per implementation step that can be
-  ## asserted without Android (steps 1-6), `tuck droid doctor` (step 7) and
-  ## `tuck droid new` (step 8).
+  ## asserted without Android (steps 1-6), `tuck droid doctor` (step 7),
+  ## `tuck droid new` (step 8), the other backends (9), compound types (10)
+  ## and release builds (11).
   ## The deep coverage goes in each step's own suite as it lands.
   t.src """
 public:
@@ -581,6 +582,24 @@ fn helper({n: int}) -> int:
   # lib_d.nim); lib_build and lib_jvm call it on all three.
   t.otherBackendLib(tuckFile, "--odin", t.curDir / "android-odin")
   t.otherBackendLib(tuckFile, "--dlang", t.curDir / "android-d")
+
+  # Step 10: records, enums, sums and lists cross (DESIGN.md §4b): a listed
+  # fn taking a record is an export, not TK-LB01.
+  t.addFile "r.tuck", "public:\n  norm\n\ntype Point:\n  x: f64\n  y: f64\n\n" &
+    "fn norm({p: Point}) -> f64:\n  return p.x * p.x + p.y * p.y\n"
+  let n10 = "Android step 10: a record crosses the C boundary"
+  t.cmdItem(n10, @["./tuck", "iface", t.curDir / "r.tuck", "--json", "--root:" & t.root], vCheck,
+    proc (rc: int, text: string): bool =
+      rc == 0 and "\"record\"" in text and "tuck_r_norm" in text)
+  t.featureMissing n10
+
+  # Step 11: release builds (DESIGN.md §9a): the envelope targets API 36 and
+  # signs its release build from keystore.properties.
+  let n11 = "Android step 11: the envelope targets API 36 and signs release builds"
+  t.cmdItem(n11, @["sh", "-c", "cat " & quoteShell(proj / "app" / "build.gradle.kts")], vCheck,
+    proc (rc: int, text: string): bool =
+      rc == 0 and "targetSdk = 36" in text and "keystore.properties" in text)
+  t.featureMissing n11
 
 proc run*(t: var T) =
   ## Registers every ROADMAP claim as an assertion of the built behaviour,
