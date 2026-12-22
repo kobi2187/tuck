@@ -38,7 +38,7 @@ proc parseBraceParams*(p: var Parser, pSp: Span, params: var seq[Param]) =
     let paramName = p.expectName("Expected parameter name").value
     p.failIfHostKeyword(paramName, nameSp)
     discard p.expect(tkColon)
-    let paramType = p.parseType()
+    let paramType = p.parseSignatureType()
     params.add(Param(name: paramName, typ: paramType, span: pSp))
     if p.current().kind == tkComma:
       discard p.advance()
@@ -53,7 +53,7 @@ proc parseBareParam*(p: var Parser, pSp: Span): Param =
   if paramName == "self" and p.current().kind != tkColon:
     return Param(name: paramName, typ: Type(span: pSp, kind: tkNamed, name: "Self"), span: pSp)
   discard p.expect(tkColon)
-  Param(name: paramName, typ: p.parseType(), span: pSp)
+  Param(name: paramName, typ: p.parseSignatureType(), span: pSp)
 
 proc parseDeclAttrs*(p: var Parser, attrs: var seq[TypeAttr]) =
   ## [packed, align: 2, ...] — attribute bracket on a declaration (appends,
@@ -217,7 +217,7 @@ proc parseReturnType*(p: var Parser): Type =
   ## `-> T`, absent on a fn that returns nothing.
   if p.current().kind != tkArrow: return nil
   discard p.advance()
-  p.parseType()
+  p.parseSignatureType()
 
 proc parseOptionalBody*(p: var Parser): Expr =
   ## `: body`, absent on a body-less signature.
@@ -1351,7 +1351,7 @@ proc parseTaskDecl*(p: var Parser, sp: Span): Decl =
   var retType: Type
   if p.current().kind == tkArrow:
     discard p.advance()
-    retType = p.parseType()
+    retType = p.parseSignatureType()
   # A task has a BODY, so `[emit: "..."]` — which names the runtime or C
   # symbol an EXTERN binds to — means nothing here. Harvested only so it can
   # be refused: dropping it silently is the swallow that hid the whole
@@ -1426,7 +1426,7 @@ proc parseDecisionDecl*(p: var Parser, sp: Span): Decl =
   let name = p.expect(tkIdent, "Expected decision name").value
   let params = parseParamList(p)
   discard p.expect(tkArrow)
-  let retType = p.parseType()
+  let retType = p.parseSignatureType()
   discard p.expect(tkColon)
   let body = p.parseDecisionBody()
   return Decl(span: sp, kind: dkFn, name: name, fnParams: params, fnReturnType: retType, fnEffects: @[], fnBody: body, isDecision: true)

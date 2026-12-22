@@ -273,6 +273,12 @@ type
                                       # while a move is checked, the ONE state
                                       # `place` is taken to be in: each state
                                       # it can hold is followed separately
+    returnFlow*: Table[NodeId, seq[string]]
+      ## The states each returned value was seen to have where it is returned,
+      ## for `typecheck_stated`.
+    returnBuilds*: HashSet[NodeId]
+      ## The states a body builds to return them under a signature that states
+      ## its result: moves, so a sealed one may be built (ruling S4).
     stateLinks*: Table[string, Table[string, seq[string]]]
       ## `let want = {c: c} step`: for each state of `c`, what `want` is, so
       ## `c = want` is checked as `c = {c: c} step` is. Filed under

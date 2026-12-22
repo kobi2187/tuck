@@ -38,10 +38,15 @@ import typecheck_state
 # unprovable is an error — never a silent runtime fallback.
 
 proc transType*(tc: TypeChecker, t: Type): string =
-  ## the declared name of a transitions-carrying sum type, or ""
-  if t == nil or t.kind != tkNamed or not tc.typeDecls.hasKey(t.name): return ""
-  let body = tc.typeDecls[t.name]
-  if body.kind == tkSum and body.transitions.len > 0: return t.name
+  ## the declared name of a transitions-carrying sum type, or "". A distinct
+  ## type over one (`type Link = Conn`) has its states: `Conn`.
+  var at = t
+  for _ in 0 .. 6:
+    if at == nil or at.kind != tkNamed or not tc.typeDecls.hasKey(at.name): return ""
+    let body = tc.typeDecls[at.name]
+    if body == nil or body.kind == tkSum:
+      return if body != nil and body.transitions.len > 0: at.name else: ""
+    at = body
   ""
 
 ## PRECONDITION for allVariants and hasEdge: `typeName` names a declared type.
@@ -85,6 +90,9 @@ proc stateParts*(tc: TypeChecker, t: Type, depth = 0): seq[StatePart] =
   for f in body.fields:
     for part in tc.stateParts(f.typ, depth + 1):
       result.add (under(f.name, part.path), part.sum, part.hole or isUninit(t))
+
+proc edgesOf*(tc: TypeChecker, typeName: string): Edges =
+  for tr in tc.typeDecls[typeName].transitions: result.add (tr.`from`, tr.to)
 
 proc recordsHolding(tc: TypeChecker, typeName: string): Records =
   ## The record types that hold a `typeName`, for `state_trace`.
@@ -144,12 +152,16 @@ proc placeStates*(tc: TypeChecker, e: Expr, path: string): seq[string] =
 proc binds*(tc: TypeChecker, name: string): bool = tc.lookup(name).found
   ## Is `name` a variable here? For `state_trace`.
 
+proc tracer*(tc: TypeChecker, typeName: string): Tracer =
+  ## Follows values of the sum `typeName` from this module.
+  newTracer(tc.module, typeName, tc.allVariants(typeName), tc.edgesOf(typeName),
+            tc.recordsHolding(typeName))
+
 proc exprVariants*(tc: TypeChecker, typeName: string, e: Expr,
                    path = ""): seq[string] =
   ## The variants that `e`, or what it holds at `path`, a value of the sum
   ## `typeName`, can be (state_trace says how); every one when not known.
-  statesOf(newTracer(tc.module, typeName, tc.allVariants(typeName),
-                     tc.recordsHolding(typeName)), tc, e, path)
+  statesOf(tc.tracer(typeName), tc, e, path)
 
 proc exprVariantsIf(tc: var TypeChecker, part: StatePart, e: Expr,
                     place, state: string): seq[string] =
@@ -216,9 +228,11 @@ proc moveFix(tc: TypeChecker, part: StatePart, written, to: string,
   let from1 = tc.typeDecls[part.sum].transitions.filterIt(it.to == to).mapIt(it.`from`)
   let here = cur.filterIt(it == to or it in from1)     # or stay as it is
   if next.len > 1 and next.len == tc.allVariants(part.sum).len:
-    "What is assigned can be in any state here: only this module's fns are " &
+    "What is assigned can be in any state here: of the fns it comes from, " &
+      "only this module's, and those whose signature states their result, are " &
       "followed. Fix: " &
-      (if part.path == "": "`match` it first, or build it in this module"
+      (if part.path == "": "`match` it first, or state the result (`-> " & part.sum & ".A | " &
+            part.sum & ".B`)"
        else: "`match` its `" & part.path & "` first, or keep the state there " &
              "is: `with {" & part.path.split('.')[^1] & ": " & written & "}`")
   elif here.len > 0 and from1.len > 0:
@@ -518,7 +532,7 @@ proc sameVariants*(a, b: Table[string, seq[string]]): bool =
   true
 
 proc usesTracked*(tc: TypeChecker, body: Expr): bool =
-  ## Does `body` reassign a var whose variant set is tracked, or read a field
+  ## Does `body` write a place that is, or holds, a tracked state, or read a field
   ## that only some states have? Then what it does depends on the states where
   ## it runs.
   if body == nil: return false
@@ -526,8 +540,11 @@ proc usesTracked*(tc: TypeChecker, body: Expr): bool =
   while stack.len > 0:
     let n = stack.pop
     if n == nil: continue
-    if n.kind == exkAssign and n.target != nil and n.target.kind == exkVar and
-       tc.varVariants.hasKey(tc.stateKey(n.target)): return true
+    let written = if n.kind == exkAssign: n.target
+                  elif n.kind == exkChain: n.base
+                  else: nil
+    if written != nil and (tc.varVariants.hasKey(tc.stateKey(written)) or
+       tc.stateParts(semLayer.typeFor(written)).len > 0): return true
     if n.kind == exkField and n.receiver != nil and
        tc.transType(semLayer.typeFor(n.receiver)) != "": return true
     for c in n.children: stack.add c

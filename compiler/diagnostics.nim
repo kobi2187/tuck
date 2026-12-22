@@ -288,6 +288,9 @@ type
     dcRsFinishedTwice = "TK-RS13"       ## `finish` of a handle that can be finished already
     dcRsUsedAfterFinish = "TK-RS14"     ## a use of a handle that can be finished
     dcScNoStateData = "TK-SC01"         ## a field read or written where the value can be in a state without it
+    dcScStateNotTaken = "TK-SC02"       ## an argument that can be in a state the param does not take
+    dcScStateNotReturned = "TK-SC03"    ## a value returned in a state the signature does not name
+    dcScBadStates = "TK-SC04"           ## states written where, or of a type for which, none are kept
     dcTmCriticalNest = "TK-TM01"        ## `critical:` blocks nested inside each other
     dcTmStackDepth = "TK-TM02"          ## approximate worst-case stack, reported not rejected
     dcCrDecoded = "TK-CR01"             ## a decoded crash fault, reported post-mortem
@@ -1526,6 +1529,22 @@ proc ruleExplanation(d: DiagCode): string =
     "of a field path (`self.c`, `w.c`) ends when something that can write it " &
     "runs. Fix: `match` the value and use the field in the arm that has it; " &
     "bind a call's result or an element to a name first."
+  of dcScStateNotTaken:
+    "A fn says in its signature which states it takes: `c: Conn.Authed`, or " &
+    "`c: Conn.Connected | Conn.Authed`. Every state the argument can be in " &
+    "must be one of them, in this module or another. A plain `c: Conn` takes " &
+    "any. Fix: `match` the value and call the fn in the arm of a state it takes."
+  of dcScStateNotReturned:
+    "`-> Conn.Authed | Conn.Closed` says which states the result can be in, " &
+    "and callers rely on it. Every `return`, and the body's last value, must " &
+    "be in one of them. Fix: `match` before returning, name the missing state " &
+    "in the signature, or write `-> Conn` for any."
+  of dcScBadStates:
+    "States are written on a whole param or result of a fn, a decision table " &
+    "or a task, and are states of a sum type with `transitions:`. An `on` " &
+    "handler, a `fnsig`, an interface or group member and a fn used as a value " &
+    "(`:f`) take none: whoever calls through them cannot see the state asked " &
+    "for. Fix: take the plain type and `match` it inside."
   of dcTmCriticalNest:
     "A `critical:` block already disables interrupts for everything inside " &
     "it, so a `critical:` inside another adds nothing and hides the real " &

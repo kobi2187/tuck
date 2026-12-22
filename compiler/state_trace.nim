@@ -15,18 +15,22 @@
 # connection and "" for the value itself, so `b = {b: b} bump` is followed to
 # what `bump` leaves in `b.c`.
 #
-# Only fns of the module being checked are followed; any other call gives every
-# variant, as does whatever is not understood. "Every variant" is always a safe
+# Only fns of the module being checked are followed. A signature that states
+# its result (`-> Conn.Authed | Conn.Closed`) says more, for a fn of any module:
+# the result is one of those, and, when one param is of the type, a state that
+# param's leads to (returning a state is a move, ruling S4;
+# `typecheck_stated` holds the body to it). Any other call gives every variant,
+# as does whatever is not understood. "Every variant" is always a safe
 # answer: a move is legal only when every variant it can give is reachable.
 #
 # The caller's places are the checker's to know, so `statesOf` asks for them
 # through `placeStates(places, e, path)` (an empty answer is "not known") and
 # `binds(places, name)`, found by `mixin`. It needs nothing else of the
 # checker and sits below it.
-import tables, sets, strutils
+import tables, sets, strutils, sequtils
 import ast, ast_ops, flow_walk, resolution
-import call_args
-from ast_query import implicitTailValue
+import call_args, module_ids
+from ast_query import implicitTailValue, memberCallDecl
 
 type
   StateNames* = seq[string]
@@ -36,6 +40,11 @@ type
     fields*: Table[string, string]   ## its fields' type names
     paths*: seq[string]              ## where the state is: `c`, `box.c`
   Records* = ref Table[string, RecordInfo]
+
+  Edges* = seq[tuple[frm, to: string]]   ## the type's `transitions:`
+
+  ReturnSite* = tuple[value: Expr, states: StateNames]
+    ## A value a body returns, and what it can be.
 
   Given = seq[tuple[path: string, states: StateNames]]
     ## What a param is handed: its states, by where in it they are.
@@ -48,6 +57,7 @@ type
     m: Module
     typ: string              ## the sum type's name
     all: StateNames          ## its variants
+    edges: Edges
     records: Records         ## the record types that hold it
     allPaths: seq[string]    ## every path of theirs, and "" for the value
     active: seq[Active]
@@ -68,15 +78,16 @@ type
     path: string             ## where in the returned value the state is
     twice: HashSet[string]   ## bound more than once: which one is not followed
     tails: seq[Expr]         ## the values the body can fall off its end with
-    returned: StateNames
+    returned: seq[ReturnSite]
 
 const MaxFollowed = 12       ## calls deep; past it, every variant
 
-proc newTracer*(m: Module, typ: string, variants: StateNames,
+proc newTracer*(m: Module, typ: string, variants: StateNames, edges: Edges,
                 records: Records): Tracer =
   ## Follows values of the sum type `typ` in the module `m`, alone or inside
   ## one of `records`.
-  result = Tracer(m: m, typ: typ, all: variants, records: records,
+  result = Tracer(m: m, typ: typ, all: variants, edges: edges,
+                  records: records,
                   allPaths: @[""], reached: high(int))
   for info in records[].values:
     for p in info.paths:
@@ -132,6 +143,10 @@ proc binds(s: Locals, name: string): bool = s.names != nil and name in s.names[]
 
 proc statesOf*[P](t: Tracer, places: P, e: Expr, path = ""): StateNames
 
+proc named(t: Type): string =
+  ## The name a type is written as, or "".
+  if t != nil and t.kind == tkNamed: t.name else: ""
+
 proc pathsIn(t: Tracer, typ: Type): seq[string] =
   ## Where a value of the type `typ` holds the state.
   if typ == nil or typ.kind != tkNamed: @[]
@@ -141,20 +156,105 @@ proc pathsIn(t: Tracer, typ: Type): seq[string] =
 proc fnNamed(t: Tracer, name: string): Decl =
   ## The module's own fn of that name, or nil.
   for d in t.m.decls:
-    if d != nil and d.kind == dkFn and d.name == name:
-      return if d.fnBody != nil: d else: nil
+    if d != nil and d.kind == dkFn and d.name == name: return d
 
-proc fnGiving(t: Tracer, name, path: string): Decl =
-  ## The same, when what it returns holds the state at `path`.
-  result = t.fnNamed(name)
-  if result != nil and path notin t.pathsIn(result.fnReturnType): result = nil
+proc importedFn(t: Tracer, c: Expr): Decl =
+  ## The fn of another module that `f` or `mod::f` names, or nil; nil too when
+  ## two imports offer one.
+  if c.kind == exkQualified: return semLayer.programFn(callKey(c))
+  for d in t.m.decls:
+    if d == nil or d.kind != dkImport: continue
+    let f = semLayer.fnBodies.getOrDefault(nameOf(d.importTarget) & "::" & c.name,
+              semLayer.externs.getOrDefault(nameOf(d.importTarget) & "::" & c.name))
+    if f == nil or f == result: continue
+    if result != nil: return nil
+    result = f
+
+proc calleeText(e: Expr): string =
+  ## The name a call is written with, or "".
+  if e == nil: ""
+  elif e.kind == exkVar: e.name
+  elif e.kind == exkQualified: e.qualName
+  else: ""
+
+proc recordOf(t: Tracer, s: Locals, e: Expr): string =
+  ## The record type the callee's place `e` holds, or "" when not known.
+  if e == nil or s.typed == nil: ""
+  elif e.kind == exkVar: s.typed[].getOrDefault(e.name)
+  elif e.kind == exkField:
+    t.records[].getOrDefault(t.recordOf(s, e.receiver)).fields.getOrDefault(e.fieldName)
+  else: ""
+
+proc isRecord(t: Tracer, name: string): bool = t.records[].hasKey(name)
+  ## Is `name` a record type that holds the state?
+
+proc valueRecord(t: Tracer, s: Locals, e: Expr): string =
+  ## The record type of a value in a body that may not be checked yet, or "".
+  if e == nil: return ""
+  case e.kind
+  of exkVar, exkField: t.recordOf(s, e)
+  of exkCombinator: (if e.comb == ckWith: t.valueRecord(s, e.combRecv) else: "")
+  of exkCall:
+    let name = e.callee.calleeText
+    if t.isRecord(name): return name
+    let f = t.fnNamed(name)
+    if f == nil: "" else: f.fnReturnType.named
+  else: ""     # not a gap: any other value's type is not known here
+
+proc valueType[P](t: Tracer, places: P, e: Expr): Type =
+  ## The type of a value, as far as `argOf` asks: nil when it is not known.
+  when P is Locals:
+    if placeStates(places, e, "").len > 0:
+      return Type(span: e.span, kind: tkNamed, name: t.typ)
+    let name = t.valueRecord(places, e)
+    if name == "": return nil
+    result = Type(span: e.span, kind: tkRecord)
+    for f in t.records[][name].fields.keys: result.fields.add FieldDef(name: f)
+  else:
+    result = semLayer.typeFor(e)
+    if t.isRecord(result.named):
+      let fields = t.records[][result.named].fields
+      result = Type(span: e.span, kind: tkRecord)
+      for f in fields.keys: result.fields.add FieldDef(name: f)
+
+proc calleeOf[P](t: Tracer, places: P, call: Expr): Decl =
+  ## The fn a call reaches, of this module or another, or nil. A name bound
+  ## here is a fn held in a variable, and says nothing.
+  mixin binds
+  let c = call.callee
+  if c == nil or c.kind == exkVar and binds(places, c.name): return nil
+  # The checker's answer where it has one; a body it has not reached yet is
+  # read by name.
+  result = semLayer.declFor(call)
+  if result == nil: result = memberCallDecl(semLayer, t.m, call)
+  if result == nil and c.kind == exkVar: result = t.fnNamed(c.name)
+  if result == nil and c.kind in {exkVar, exkQualified}: result = t.importedFn(c)
+  if result != nil and result.kind != dkFn: result = nil
+
+proc argOf*(call: Expr, params: seq[Param], i: int, typ: Type): Expr =
+  ## What `call` gives the param `i` of `params`, or nil when that is not plain.
+  ## `typ` is the type of a lone argument that is no literal: a record that
+  ## has a field of the param's name is taken apart into the params.
+  let p = params[i]
+  result = writtenArg(semLayer, call, params, i)
+  if result == nil or call.args.len != 1 or isPayloadCall(call) or
+     call.argsExploded: return
+  if typ == nil: return nil
+  if typ.kind == tkRecord and typ.fields.anyIt(it.name == p.name):
+    result = Expr(span: result.span, kind: exkField, receiver: result,
+                  fieldName: p.name)
 
 proc fnResult(t: Tracer, d: Decl, given: seq[Given], path: string): StateNames
 
 proc handed[P](t: Tracer, places: P, p: Param, arg: Expr): Given =
   ## What the argument `arg` gives the param `p`; anything when it is nil.
   for path in t.pathsIn(p.typ):
-    result.add (path, if arg == nil: t.all else: t.statesOf(places, arg, path))
+    var states = if arg == nil: t.all else: t.statesOf(places, arg, path)
+    # A state the param does not take is refused at the call.
+    if path == "" and p.typ.states.len > 0:
+      states = states.filterIt(it in p.typ.states)
+      if states.len == 0: states = p.typ.states
+    result.add (path, states)
 
 proc fieldOf(payload: Expr, name: string): Expr =
   ## The value a payload literal gives `name`, or nil.
@@ -173,52 +273,63 @@ proc variantNamed(t: Tracer, e: Expr): string =
      e.receiver.kind == exkVar and e.receiver.name == t.typ: e.fieldName
   else: ""
 
-proc calleeText(e: Expr): string =
-  ## The name a call is written with, or "".
-  if e == nil: ""
-  elif e.kind == exkVar: e.name
-  elif e.kind == exkQualified: e.qualName
-  else: ""
+proc soleParam*(d: Decl, typ: string): int =
+  ## The one param of `d` that is a `typ`, or -1.
+  result = -1
+  for i, p in d.fnParams:
+    if p.typ == nil or p.typ.kind != tkNamed or p.typ.name != typ: continue
+    if result >= 0: return -1
+    result = i
+
+proc leadsTo*(t: Tracer, frm, to: string): bool = frm == to or (frm, to) in t.edges
+  ## May a value in `frm` be in `to` next?
+
+proc statedResult(t: Tracer, d: Decl, given: seq[Given]): StateNames =
+  ## What the signature says `d` returns for these params.
+  result = d.fnReturnType.states
+  let i = d.soleParam(t.typ)
+  if i < 0 or i >= given.len or given[i].len != 1: return
+  var near: StateNames
+  for to in result:
+    if given[i][0].states.anyIt(t.leadsTo(it, to)): near.add to
+  if near.len > 0: result = near
+
+proc callResult(t: Tracer, d: Decl, given: seq[Given], path: string): StateNames =
+  ## What a call of `d` gives, by its body, its signature, or both.
+  if path notin t.pathsIn(d.fnReturnType): return t.all
+  result = if d.fnBody != nil and t.m.decls.anyIt(it == d): t.fnResult(d, given, path)
+           else: t.all
+  if path == "" and d.fnReturnType.states.len > 0:
+    let stated = t.statedResult(d, given)
+    result = result.filterIt(it in stated)
+    if result.len == 0: result = stated
 
 proc callStates[P](t: Tracer, places: P, call: Expr, path: string): StateNames =
-  mixin binds
   let c = call.callee
   let built = t.variantNamed(c)
   if built != "" and path == "": return @[built]
   let name = c.calleeText
   if path != "" and call.args.len == 1 and t.records[].hasKey(name):
     return t.partStates(places, call.args[0], path)
-  # A name bound here is a fn held in a variable, not the module's fn.
-  let d = if name != "" and c.kind == exkVar and not binds(places, name): t.fnGiving(name, path)
-          else: nil
-  # The checker's own answer wins where it has one: a member of the same name.
-  let edge = semLayer.declFor(call)
-  if d == nil or (edge != nil and edge != d): return t.all
+  let d = t.calleeOf(places, call)
+  if d == nil: return t.all
+  let lone = if call.args.len == 1: t.valueType(places, call.args[0]) else: nil
   var given: seq[Given]
-  for p in d.fnParams:
-    given.add t.handed(places, p, writtenArg(semLayer, call, d, p.name))
-  t.fnResult(d, given, path)
+  for i, p in d.fnParams:
+    given.add t.handed(places, p, call.argOf(d.fnParams, i, lone))
+  t.callResult(d, given, path)
 
 proc nameStates[P](t: Tracer, places: P, e: Expr, path: string): StateNames =
   ## A bare name that is no known place: a call of a fn given nothing.
-  mixin binds
-  let d = if binds(places, e.name): nil else: t.fnGiving(e.name, path)
-  result = if d != nil and d.fnParams.len == 0: t.fnResult(d, @[], path)
+  let d = t.calleeOf(places, Expr(span: e.span, kind: exkCall, callee: e))
+  result = if d != nil and d.fnParams.len == 0: t.callResult(d, @[], path)
            else: t.all
 
-proc recordOf(t: Tracer, s: Locals, e: Expr): string =
-  ## The record type the callee's place `e` holds, or "" when not known.
-  if e == nil or s.typed == nil: ""
-  elif e.kind == exkVar: s.typed[].getOrDefault(e.name)
-  elif e.kind == exkField:
-    t.records[].getOrDefault(t.recordOf(s, e.receiver)).fields.getOrDefault(e.fieldName)
-  else: ""
-
-proc postfixArg(t: Tracer, s: Locals, e: Expr, d: Decl): Expr =
-  ## `b.bump`: `b`, when it is `bump`'s one param as it stands and not a
+proc receiverArg(t: Tracer, s: Locals, e: Expr, d: Decl): Expr =
+  ## `b.bump`: `b`, when it is `bump`'s first param as it stands and not a
   ## record whose fields are its params. A body not checked yet has no other
   ## record of which it is.
-  if d.fnParams.len != 1 or d.fnParams[0].typ == nil: return nil
+  if d.fnParams.len == 0 or d.fnParams[0].typ.named == "": return nil
   let want = d.fnParams[0].typ.name
   if want == t.typ and s.placeStates(e.receiver, "").len > 0: e.receiver
   elif t.recordOf(s, e.receiver) == want: e.receiver
@@ -229,11 +340,15 @@ proc postfixStates[P](t: Tracer, places: P, e: Expr, path: string): StateNames =
   ## field of a value that has no name.
   if semLayer.hasCall(e): return t.statesOf(places, semLayer.call(e), path)
   when P is Locals:
-    let d = t.fnGiving(e.fieldName, path)
+    let d = t.calleeOf(places, Expr(span: e.span, kind: exkCall,
+              callee: Expr(span: e.span, kind: exkVar, name: e.fieldName)))
     if d != nil:
-      let arg = t.postfixArg(places, e, d)
-      if arg == nil: return t.all
-      return t.fnResult(d, @[t.handed(places, d.fnParams[0], arg)], path)
+      let first = t.receiverArg(places, e, d)
+      if first == nil or d.fnParams.len > 1 and e.dotArg == nil: return t.all
+      var given: seq[Given]
+      for i, p in d.fnParams:
+        given.add t.handed(places, p, if i == 0: first else: e.dotArg.fieldOf(p.name))
+      return t.callResult(d, given, path)
   if placePath(e) != "" or e.receiver == nil: return t.all
   if semLayer.slabDerefOf(e) != nil: return t.all
   t.statesOf(places, e.receiver, under(e.fieldName, path))
@@ -328,26 +443,6 @@ proc namesBound(t: Tracer, d: Decl): NamesBound =
         if not t.namesState(a.pattern): result.add a.pattern
     else: discard
 
-proc named(t: Type): string =
-  ## The name a type is written as, or "".
-  if t != nil and t.kind == tkNamed: t.name else: ""
-
-proc isRecord(t: Tracer, name: string): bool = t.records[].hasKey(name)
-  ## Is `name` a record type that holds the state?
-
-proc valueRecord(t: Tracer, s: Locals, e: Expr): string =
-  ## The record type of a value in a body that may not be checked yet, or "".
-  if e == nil: return ""
-  case e.kind
-  of exkVar, exkField: t.recordOf(s, e)
-  of exkCombinator: (if e.comb == ckWith: t.valueRecord(s, e.combRecv) else: "")
-  of exkCall:
-    let name = e.callee.calleeText
-    if t.isRecord(name): return name
-    let f = t.fnNamed(name)
-    if f == nil: "" else: f.fnReturnType.named
-  else: ""     # not a gap: any other value's type is not known here
-
 proc recordTypes(t: Tracer, d: Decl): ref Table[string, string] =
   ## The names of `d` that hold a record with the state in it, and which.
   new result
@@ -380,6 +475,8 @@ proc holds(w: BodyWalk, s: Locals, v: Expr): Given =
     let states = w.t.statesOf(s, v, path)
     if path == "" or states.len < w.t.all.len: result.add (path, states)
 
+proc sites(w: BodyWalk, s: Locals, v: Expr): ReturnSite = (v, w.t.statesOf(s, v, w.path))
+
 proc mutated(w: BodyWalk, s: Locals, base: Expr, st: ChainStep, d: Decl): Given =
   ## What `base ..d {..}` leaves in `base`.
   var given: seq[Given]
@@ -387,7 +484,7 @@ proc mutated(w: BodyWalk, s: Locals, base: Expr, st: ChainStep, d: Decl): Given 
     given.add w.t.handed(s, p, if i == 0: base else: st.arg.fieldOf(p.name))
   if given.len > 0:
     for path in w.t.pathsIn(d.fnReturnType):
-      result.add (path, w.t.fnResult(d, given, path))
+      result.add (path, w.t.callResult(d, given, path))
 
 proc chain(w: BodyWalk, e: Expr, s: var Locals) =
   ## `c ..step {..} ..field {v}`: each step in turn.
@@ -400,7 +497,7 @@ proc chain(w: BodyWalk, e: Expr, s: var Locals) =
        st.arg.fields.len == 1:
       w.give(s, under(place, name), w.holds(s, st.arg.fields[0].value))
     else:
-      let d = w.t.fnNamed(name)
+      let d = w.t.calleeOf(s, Expr(span: e.span, kind: exkCall, callee: st.target))
       w.give(s, place, if d == nil: @[] else: w.mutated(s, e.base, st, d))
 
 proc assign(w: BodyWalk, e: Expr, s: var Locals) =
@@ -414,7 +511,7 @@ proc assign(w: BodyWalk, e: Expr, s: var Locals) =
 proc step(w: var BodyWalk, e: Expr, s: Locals, handled: var bool): Locals =
   result = s
   for tail in w.tails:
-    if tail == e: w.returned.addNew w.t.statesOf(s, e, w.path)
+    if tail == e: w.returned.add w.sites(s, e)
   if e.kind == exkAssign and placePath(e.target) != "":
     handled = true
     w.assign(e, result)
@@ -423,7 +520,7 @@ proc step(w: var BodyWalk, e: Expr, s: Locals, handled: var bool): Locals =
     w.chain(e, result)
 
 proc onReturn(w: var BodyWalk, v: Expr, s: Locals): Locals =
-  w.returned.addNew w.t.statesOf(s, v, w.path)
+  w.returned.add w.sites(s, v)
   s
 
 proc atArm(w: var BodyWalk, e: Expr, i: int, s: Locals): Locals =
@@ -451,8 +548,15 @@ proc addTails(acc: var seq[Expr], e: Expr) =
     for a in e.arms: acc.addTails a.body
   else: acc.add e
 
-proc bodyStates(t: Tracer, d: Decl, given: seq[Given], path: string): StateNames =
-  ## What `d` returns when its params are given `given`.
+proc returnedValues*(d: Decl): seq[Expr] =
+  ## Every value `d`'s body can return.
+  result.addTails implicitTailValue(d.fnBody)
+  for n in d.fnBody.nodes:
+    if n.kind == exkReturn and n.returnVal != nil: result.add n.returnVal
+
+proc bodyReturns(t: Tracer, d: Decl, given: seq[Given],
+                 path: string): seq[ReturnSite] =
+  ## Each value `d` returns when its params are given `given`.
   let names = t.namesBound(d)
   var w = BodyWalk(t: t, twice: names.twice, path: path)
   w.tails.addTails implicitTailValue(d.fnBody)
@@ -476,13 +580,27 @@ proc rowReaches(t: Tracer, d: Decl, row: Expr, given: seq[Given]):
       if can.len > 1: result.always = false
     else: result.always = false
 
-proc tableStates(t: Tracer, d: Decl, given: seq[Given], path: string): StateNames =
+proc tableReturns(t: Tracer, d: Decl, given: seq[Given],
+                  path: string): seq[ReturnSite] =
   ## What a decision table gives: the results of the rows these states reach.
   for row in d.fnBody.stmts:
     if row.kind != exkMatch or row.arms.len == 0: continue
     let (reached, always) = t.rowReaches(d, row, given)
-    if reached: result.addNew t.statesOf(Locals(), row.arms[0].body, path)
+    if reached:
+      let v = row.arms[0].body
+      result.add (v, t.statesOf(Locals(), v, path))
     if always: return
+
+proc returns(t: Tracer, d: Decl, given: seq[Given], path: string): seq[ReturnSite] =
+  if d.isDecision: t.tableReturns(d, given, path) else: t.bodyReturns(d, given, path)
+
+proc returnSites*(t: Tracer, d: Decl, given: seq[StateNames]): seq[ReturnSite] =
+  ## Each value `d` returns, and its states, when each param of the type is in
+  ## the states `given` says (the others' entries are not read).
+  var handed: seq[Given]
+  for i, p in d.fnParams:
+    handed.add(if p.typ.named == t.typ: @[("", given[i])] else: @[])
+  t.returns(d, handed, "")
 
 proc fnResult(t: Tracer, d: Decl, given: seq[Given], path: string): StateNames =
   ## What fn `d` returns, at `path`, for these params. A fn that reaches itself
@@ -502,8 +620,8 @@ proc fnResult(t: Tracer, d: Decl, given: seq[Given], path: string): StateNames =
   let outer = t.reached
   t.reached = high(int)
   for _ in 0 .. t.all.len:
-    let next = if d.isDecision: t.tableStates(d, given, path)
-               else: t.bodyStates(d, given, path)
+    var next: StateNames
+    for site in t.returns(d, given, path): next.addNew site.states
     if next.len == t.active[at].soFar.len: break
     t.active[at].soFar.addNew next
   result = t.active.pop.soFar

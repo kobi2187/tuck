@@ -662,8 +662,8 @@ Closed. Fix: `match c` and use `user` in the Authed arm
   record's field, `match self.c:` in an actor. It is lost when the place, or
   anything holding it, is written, and when a member of its owner runs.
 - **An element has no known state**: `cs[0].user` is refused; bind it and
-  `match` it. A call's result is known when the fn is this module's and every
-  state it can return has the field.
+  `match` it. A call's result is known when the fn is this module's, or its
+  signature states its result (below).
 - **Writing a field is using it**: `c.user = u` needs the state too.
 - A field several states share is one field if it has the same type in each.
   At two types, a use that could be either is refused.
@@ -705,8 +705,8 @@ actor Server:
 - **One state at a time.** `c = {c: c} step` is legal when, from *each* state
   `c` can be in, `step` gives that state back or one an edge leads to. It holds
   through a `let` (`let next = {c: c} step`, then `c = next`) until `c` is
-  written, through a decision table, and as `c ..step`. It is followed only
-  through fns of the same module.
+  written, through a decision table, and as `c ..step`. It is followed through
+  fns of the same module, and through any fn whose signature states its result.
 - **Another value is not a step**: `c = {c: other} step`, and putting a saved
   `c` back after it closed, are checked from every state both can have.
 - `b ..c {v}` is the same move as `b.c = v`. A field's first value, on a record
@@ -719,6 +719,67 @@ actor Server:
   keep the state over it: `b = next with {c: b.c}`.
 - **Not checked**: an element of a collection (`cs[0] = v`), and a field reached
   through a slab reference. No state is kept for these places.
+
+### States in signatures (TK-SC02, TK-SC03)
+
+A fn can say which states it takes and which it gives. `Conn.Authed` is one
+state, `Conn.Connected | Conn.Authed` is either, plain `Conn` is any
+(`tests/suites/state_signatures.nim`):
+
+```tuck
+type User:
+  id: int
+
+type Conn:
+  | Connected({fd: int})
+  | Authed({fd: int, user: User})
+  | Closed
+  transitions:
+    Connected -> Authed
+    Connected -> Closed
+    Authed -> Closed
+
+fn login({c: Conn.Connected, id: int}) -> Conn.Authed | Conn.Closed:
+  if id == 0:
+    return Conn.Closed
+  let user = {id: id} User
+  return {fd: c.fd, user: user} Conn.Authed
+
+fn sendText({c: Conn.Authed, text: str}) -> int:
+  return c.user.id                        # no `match`: it can be nothing else
+
+fn talk({c: Conn.Connected}) -> int:
+  let d = {c: c, id: 7} login
+  match d:
+    Authed: return {c: d, text: "hi"} sendText
+    _: return 0
+```
+
+`{c: d, text: "hi"} sendText` outside that arm is refused, from any module and
+however the call is written:
+
+```
+`sendText` takes `c` only as Conn.Authed, and here `d` can also be Closed.
+Fix: `match d` and call it in the Authed arm
+```
+
+- **The caller** must show that every state the argument can be in is one the
+  parameter takes. It then counts on the stated result, across modules too.
+- **The body** starts with its parameter in the stated states, and every
+  `return`, and the body's last value, must be in a stated one (TK-SC03).
+- **Returning a state is a move from the parameter's** (TK-TR01), when one
+  parameter is of the type: `login` may not return `Authed` for a `Connected`
+  if that edge is not in the table, even by way of a state between. A `[sealed]`
+  state may be returned this way without `[unsafe]`. With no such parameter, or
+  two, only the state names are held to.
+- A fn that returns nothing leaves the connection as it was. An `extern`'s
+  signature is trusted.
+- **States go on a whole parameter or result of a fn or decision table**, or on
+  a task's parameter, not inside `?Conn`, `!Conn` or `Seq[Conn]`, and not on a
+  field or a variable. Handlers, `fnsig`s and interface or group members take
+  none, and a fn that asks for a state is not usable as a value (`:sendText`):
+  whoever calls through these cannot see what is asked (TK-SC04).
+- A `match` on a parameter still names every state, or ends in `_`.
 
 ### `[sealed]`
 

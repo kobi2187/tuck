@@ -226,6 +226,11 @@ type
       qualifier*: seq[string]  # `geo::Point` → @["geo"]; the checker confirms
                                # that module declares it, and every later
                                # stage reads the bare name (#36)
+      states*: seq[string]     # `c: Conn.A | Conn.B` in a fn's signature: the
+                               # states the param takes, or the result can be
+                               # in; empty for any. The type is `Conn` either
+                               # way: only the state checks (spec 4.4b,
+                               # typecheck_stated) read this, off a signature
     of tkTuple:
       elems*: seq[Type]
     of tkApp:

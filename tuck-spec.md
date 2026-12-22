@@ -798,7 +798,8 @@ in at that point. This is the real type; bare `Type` is shorthand for the
 full set of all declared variants (no narrowing information yet). A fresh
 construction (`{...} Type.Variant`) narrows to the single variant
 constructed. `@Variant` is compiler notation for diagnostics and this
-spec — it is never written in `.tuck` source.
+spec — it is never written in `.tuck` source; a signature states its states
+as `Type.Variant` (below).
 
 **A new variant is never assigned from scratch onto a tracked var** — a
 plain reassignment that changes the tracked variant is checked exactly
@@ -831,11 +832,34 @@ that stops growing (owner, 2026-11-30: a single pass let a body ending in
 inside `defer:` is checked where it runs — the end of its block, a
 `return`, a `break` or `continue` — not where it is written.
 
-**Function boundaries carry the narrowing, not the signature.** A fn's
-declared param/return type stays the general `Type` (no `@Variant` in
-signatures) — but the checker still knows, at each call site, which set
-the argument value carried, and checks any transition inside the callee's
-body against that set. A callee's return narrows the caller's result only
+**States in signatures** (TK-SC02, TK-SC03; rulings S3 and S4, approved
+2026-12-22). A whole parameter or result of a fn or decision table, and a
+task's parameter, may state variants of its type; a plain `Type` is any:
+
+```tuck
+fn login({c: Conn.Connected, u: User}) -> Conn.Authed | Conn.Closed:
+  if u.id == 0:
+    return Conn.Closed
+  return {fd: c.fd, user: u} Conn.Authed
+```
+
+- *Caller.* Every variant in the argument's set must be stated by the
+  parameter, for every spelling of the call and in any module.
+- *Body.* The parameter's set starts as the stated one. Every returned value's
+  set must lie within the result's.
+- *Returning is a move.* When exactly one parameter is of the result's type,
+  the body is followed for each variant that parameter takes, and what it then
+  returns must be that variant or one an edge leads to. Returning nothing
+  changes nothing.
+- *Result.* The call's set is the stated one, less the variants no edge leads
+  to from the argument's set (with one such parameter).
+
+An extern's signature is trusted. A signature called through something that
+hides it (an `on` handler, a `fnsig`, an interface or group member, a fn used
+as a value) states no variants, and neither does a type inside another type, a
+field or a variable (TK-SC04).
+
+**Without stated states** a callee's return narrows the caller's result only
 when the checker can trace it: the callee, if it is a fn or decision table of
 the same module, is followed through its own body for the sets its arguments
 carry, recursion included. Any other call yields the unnarrowed full-variant
@@ -881,12 +905,14 @@ symmetrical to `[unsafe]` on sealed construction, is not yet designed.)
 **Sealed interplay**: the RHS of a checked transition assignment may
 construct a non-initial variant of a `[sealed]` type — the proven
 transition IS the legal path (static analogue of the old
-transitionTo-chain exemption). Helper fns constructing sealed variants
-outside such an assignment still need `[unsafe]`.
+transitionTo-chain exemption). So may a value returned as a checked move, under
+a signature that states its result. Helper fns constructing sealed variants
+anywhere else still need `[unsafe]`.
 
 *Implemented 2026-07-13* (checker-only; the runtime `transitionTo`
 remains available for dynamic cases). Known ceilings: return-site tracing
-is module-local (cross-module calls yield the full set); match-arm bodies
+is module-local (a cross-module call yields the full set, or the states its
+signature names); match-arm bodies
 are single-line today, which constrains narrowing blocks.
 
 ### 4.5 Type Composition

@@ -160,6 +160,7 @@ export typecheck_util
 import typecheck_state
 export typecheck_state
 import typecheck_flow
+import typecheck_stated         # spec 4.4b states in signatures
 export typecheck_flow
 import typecheck_transitions  # spec 4.4 sum-type transition graph
 import typecheck_decisions    # spec 6.1 decision-table analysis
@@ -516,12 +517,17 @@ proc isSealed(t: Type): bool =
     if a.name == "sealed": return true
   false
 
+proc isMove(tc: TypeChecker, e: Expr): bool =
+  ## Is the state `e` names built as a checked move: assigned to a place that
+  ## has one, or returned under a signature that states its result?
+  e.id.isSet and (e.id == tc.transitionSite or e.id in tc.returnBuilds)
+
 proc sealedEntryOnly(tc: TypeChecker, t: Type, e: Expr): bool =
   ## Is this a sealed type being constructed at a variant that is not its
   ## entry point, outside a transition and without the [unsafe] escape?
   isSealed(t) and t.variants.len > 0 and e.fieldName != t.variants[0].name and
     not e.ctorUnsafe and not tc.transitionCtx and
-    not (e.id.isSet and e.id == tc.transitionSite)
+    not tc.isMove(e)
 
 proc checkVariantPayload(tc: var TypeChecker, declared: Type, variant: string,
                          payload: Expr, sp: Span) =
@@ -2870,7 +2876,9 @@ proc mutatorReturnType(tc: var TypeChecker, step: var ChainStep, base: Expr,
              Expr(span: step.span, kind: exkCall, args: @[base],
                   callee: stepCallee(step))
   setStepCall(semLayer, step, sc)
-  if step.arg != nil: semLayer.typeFor(sc) else: tc.synthesize(sc)
+  if step.arg == nil: return tc.synthesize(sc)
+  tc.checkStatedArgs(sc)
+  semLayer.typeFor(sc)
 
 proc stepMoves(tc: var TypeChecker, target: Expr, targetT, valT: Type,
                value: Expr, sp: Span, filled: var HashSet[string]) =
@@ -3377,6 +3385,7 @@ proc checkGroupMember(tc: TypeChecker, want: Decl, concreteT: Type,
   # via sigForReceiver); the conformance path was not part of that fix and
   # kept taking whatever the name lookup handed back.
   let got = tc.sigForReceiver(key, concreteT)
+  failIfAsksForState(want.name, got.params, "group '" & groupName & "'", sp)
   let prov = tc.providerBindings(want, got, concreteT, binds, fnName, sp)
   let wantParams = want.fnParams
   if wantParams.len != got.params.len:
@@ -4961,7 +4970,7 @@ proc failIfSealedBareVariant(tc: TypeChecker, owner: string, e: Expr) =
   ## variant; the BARE spelling reached the same value unchecked (audit T8a).
   let body = tc.typeDecls.getOrDefault(owner)
   if body == nil or not isSealed(body) or body.variants.len == 0 or
-     tc.transitionCtx or (e.id.isSet and e.id == tc.transitionSite) or
+     tc.transitionCtx or tc.isMove(e) or
      e.name == body.variants[0].name: return
   fail("Sealed Error: " & e.name & " cannot be constructed directly — sealed " &
        "types start at '" & body.variants[0].name & "'; reach '" &
@@ -5066,6 +5075,7 @@ proc synthVar(tc: var TypeChecker, e: Expr): Type =
     tc.synthNullaryCall(e)
   elif tc.fnSigs.hasKey(e.name):
     let sig = tc.sigOf(e.name)
+    failIfAsksForState(e.name, sig.params, "a fn value", e.span)
     var ps: seq[Type]
     var names: seq[string]
     for p in sig.params:
@@ -5736,10 +5746,11 @@ proc synthDeclAssign(tc: var TypeChecker, e: Expr) =
     tc.constructAsStated(e)
     # A NOMINAL name is kept as written: resolving `Seq16` to its `u16` body
     # would throw away the very name that says how its arithmetic behaves.
-    let nominal = e.declType.kind == tkNamed and
-                  (e.declType.name in tc.distinctNames or
-                   tc.transType(e.declType) != "")   # its states go by the name
-    let want = if nominal: e.declType else: tc.resolve(e.declType)
+    let stateful = tc.transType(e.declType)          # its states go by the name
+    let want = if e.declType.kind == tkNamed and
+                  e.declType.name in tc.distinctNames: e.declType
+               elif stateful != "": tc.namedType(stateful, e.declType.span)
+               else: tc.resolve(e.declType)
     tc.check(e.assignVal, want, what)
     # The NAME is bound at the type with the enclosing fn's `T` made the
     # named type parameter a param's type would be, so building a generic
@@ -6066,6 +6077,7 @@ proc checkReturnValue(tc: var TypeChecker, e: Expr) =
     # !T is exactly the mismatch this construct exists to bypass.
     discard tc.synthesize(e.returnVal)
     return
+  defer: tc.noteReturned(e.returnVal)
   let what = "return value of '" & tc.currentFn & "'"
   tc.failIfBareForInvariantType(e.returnVal, tc.currentRet, what)
   # `return {x: 1}` from a fn declaring `-> P`: P's construction (Y12).
@@ -6235,7 +6247,8 @@ proc replayDefers(tc: var TypeChecker, downTo: int) =
   while i >= downTo:
     let frame = tc.deferFrames[i]
     for j in countdown(frame.high, 0):
-      if tc.usesTracked(frame[j]): discard tc.synthesize(frame[j])
+      if tc.usesTracked(frame[j]) or tc.asksForState(frame[j]):
+        discard tc.synthesize(frame[j])
     dec i
 
 proc errEnumsOwning(tc: TypeChecker, variant: string): seq[string] =
@@ -6536,6 +6549,7 @@ proc synthQualified(tc: var TypeChecker, e: Expr): Type =
          spellingHint(e.qualName), e.span)
   tc.failIfMemberRef(e, key)
   let sig = tc.sigOf(key)
+  failIfAsksForState(key, sig.params, "a fn value", e.span)
   var ps: seq[Type]
   var names: seq[string]
   for p in sig.params:
@@ -6818,6 +6832,7 @@ proc synthesize(tc: var TypeChecker, e: Expr): Type =
   # backends must see the field's real type, and the emitted record is
   # unchanged by this feature.
   setType(semLayer, e, unwrapUninit(result))
+  tc.checkStatedArgs(e)
 
 # Signature collection (the pre-pass that fills fnSigs/typeDecls/objDecls
 # before any body is checked) now lives in typecheck_collect.nim, imported
@@ -6871,9 +6886,10 @@ proc bindParam(tc: var TypeChecker, p: Param, gsub: Table[string, Type]) =
   else:
     tc.bindName(p.name, substType(p.typ, gsub), false, isParam = true)
   # spec 4.4b: a param of a tracked type enters at the FULL variant set —
-  # transitions on it need `match` narrowing first.
+  # transitions on it need `match` narrowing first — or in the states its
+  # signature names (ruling S3).
   let tn = tc.transType(p.typ)
-  if tn != "": tc.varVariants[p.name] = tc.allVariants(tn)
+  if tn != "": tc.varVariants[p.name] = tc.startingStates(p)
 
 proc bindInput(tc: var TypeChecker, params: seq[Param],
                gsub: Table[string, Type]) =
@@ -7012,6 +7028,7 @@ proc checkFnDecl(tc: var TypeChecker, d: Decl) =
   ## A decision table is checked as a table; anything else as a fn body.
   if d.isDecision:
     tc.checkDecisionTable(d)
+    tc.checkStatedReturns(d)
     return
   checkFallibleNeedsIo(d.name, d.fnReturnType, d.fnEffects, d.span)
   tc.currentErrTypes = d.fnErrorTypes
@@ -7020,7 +7037,9 @@ proc checkFnDecl(tc: var TypeChecker, d: Decl) =
     if i < d.fnGenericBounds.len and d.fnGenericBounds[i].len > 0:
       tc.currentBounds[g] = d.fnGenericBounds[i]
   tc.checkBoundNames(d)
+  tc.noteReturnBuilds(d)
   tc.checkFnBody(d.name, d.fnParams, d.fnReturnType, d.fnBody, d.fnGenerics)
+  tc.checkStatedReturns(d)
   tc.currentBounds = initTable[string, seq[Type]]()
   tc.currentErrTypes = @[]
 
@@ -7425,10 +7444,10 @@ proc sigLine*(si: SigInfo): string =
   ## so a cached import's pending fns are listed without re-parsing it.
   var parts: seq[string]
   for p in si.params:
-    parts.add(p.name & ": " & typeName(p.typ))
+    parts.add(p.name & ": " & signatureType(p.typ))
   result = si.name & "({" & parts.join(", ") & "})"
   if si.ret != nil:
-    result.add(" -> " & typeName(si.ret))
+    result.add(" -> " & signatureType(si.ret))
   result.add("   line " & $si.line)
 
 # Module-level validation, const-purity checking, and unhandled-result
@@ -7572,6 +7591,7 @@ proc typecheckModule*(m: Module,
   # legal — `| Add {kids: Seq[Expr]}` is marked here and passes below.
   markRecursiveSums(tc.typeDeclsByName, m)
   checkRecursiveTypes(tc.typeDeclsByName, m)
+  for d in m.allDecls: tc.checkStatedSignature(d)
   checkConformance(m)      # `satisfies I` means every I member is implemented
   tc.bindConsts(m)
   failIfBadQualifiedTypes(m)

@@ -122,6 +122,13 @@ record was outside too, until ruled in the same day (owner: "check whole-record 
 moves every state the record holds, at any depth. No `.tuck` file of the repository keeps a state in a
 record, so the corpus says nothing about its cost. A record passed through another module's fn has
 to keep its state by hand (`next with {c: b.c}`).
+**S3 and S4 built** (`tests/suites/state_signatures.nim`, `compiler/typecheck_stated.nim`,
+TK-SC02..SC04). The states ride on the type as the signature writes it (`Type.states`); every other
+stage sees plain `Conn`. Fixed with them: A216 (a type named over a sum carried no states), A217 (a
+field's move in `defer:` was not checked). As built: no states inside `?`, `!` or `Seq`, on fields or
+variables; none on handlers, `fnsig`s, interface and group members, and such a fn is no fn value; a
+`match` on a stated parameter still covers every variant or has `_`; two legal moves inside one body
+do not make a legal return, since the caller sees one.
 
 **Ruled 2026-12-22: S6 replaced.** A decision table returns data, as today: no `:handler` rows and
 no new syntax. Its result is an enum, which is `match`ed, and the arms call the handling fns. The

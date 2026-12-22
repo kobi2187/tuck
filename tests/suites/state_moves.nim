@@ -198,8 +198,8 @@ proc records(t: var T) =
 
   t.src "import conns\n\n" & onBox("b ..count\n")
   t.addFile "conns.tuck", Prelude & Helpers
-  t.badCheck "a fn of another module is not followed", "only this module's fns are " &
-    "followed\\. Fix: .*`with \\{c: b\\.c\\}`"
+  t.badCheck "a fn of another module is not followed", "only this module's, and those whose signature states their result, are" &
+    " followed\\. Fix: .*`with \\{c: b\\.c\\}`"
   t.src "import conns\n\n" & onBox("let next = {b: b} count\nb = next with {c: b.c}\n")
   t.addFile "conns.tuck", Prelude & Helpers
   t.okCheck "...but the state can be kept over it"

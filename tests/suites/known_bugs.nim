@@ -9472,4 +9472,61 @@ fn main() -> int:
   t.quietly: t.runs "A215: a recursive fn's states are followed", 7
   t.bugFixed "A215: a recursive fn's states are followed"
 
+  # A216: a type named over a sum (`type Link = Conn`) carried none of its
+  # states: a field no state-check had cleared was read, and any move made.
+  t.src """
+type Conn:
+  | Open({fd: int})
+  | Closed
+  transitions:
+    Open -> Closed
+
+type Link = Conn
+
+fn f({c: Link}) -> int:
+  return c.fd
+"""
+  t.quietly: t.badCheck "A216: a type over a sum has its states", "TK-SC01"
+  t.bugFixed "A216: a type over a sum has its states"
+
+  t.src """
+type Conn:
+  | Open({fd: int})
+  | Closed
+  transitions:
+    Open -> Closed
+
+type Link = Conn
+
+fn f({n: int}) -> int:
+  let c: Link = Conn.Closed
+  return c.fd
+"""
+  t.quietly: t.badCheck "A216: a variable declared at one too", "TK-SC01"
+  t.bugFixed "A216: a variable declared at one too"
+
+  # A217: `defer:` was checked again where it runs only when it wrote a tracked
+  # NAME; a move of a field in it was never checked at all.
+  t.src """
+type Conn:
+  | Fresh
+  | Live
+  | Closed
+  transitions:
+    Fresh -> Live
+    Live -> Closed
+
+type Box:
+  c: Conn
+  n: int
+
+fn f({b0: Box}) -> int:
+  var b = b0
+  defer:
+    b.c = Conn.Closed
+  return 1
+"""
+  t.quietly: t.badCheck "A217: a field's move in `defer:` is checked", "TK-TR01"
+  t.bugFixed "A217: a field's move in `defer:` is checked"
+
   t.finish()
