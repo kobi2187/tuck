@@ -201,7 +201,8 @@ let tuckGrammar = peg("module", st: Stats):
   # A row of a `transitions:` table. It can only be stated here, not given
   # its own block rule: the subject is token KINDS, so `transitions` is
   # indistinguishable from any other identifier followed by a colon.
-  transRow  <- name * "tkArrow " * name * eol
+  transRow  <- name * "tkArrow " * name *
+               ?("tkColon " * name * *("tkComma " * name)) * eol
   simpleStmt<- ("tkBreak " | "tkContinue " | "tkDiscard ") * eol
 
   # --- expressions --------------------------------------------------------

@@ -198,6 +198,8 @@ type
     ## One `From -> To` edge of a sum type's `transitions:` table.
     `from`*: string
     to*: string
+    by*: seq[string]          # `A -> B: f, g`: the only fns of the type's module
+                              # that may take it; empty for anyone (ruling S5)
     span*: Span
 
   TypeKind* = enum

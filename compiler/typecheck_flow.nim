@@ -117,11 +117,11 @@ proc stateKey*(tc: TypeChecker, e: Expr): string =
   if root == "" or not tc.lookup(root).found: return ""
   if tc.resolvesToOwnerField(root): result = "self." & result
 
-proc linkKey(place: string, site: Expr, path: string): string =
+proc linkKey*(place: string, site: Expr, path: string): string =
   ## Where `varVariants` says that a `let`, at `path`, still answers for `place`.
   place & ".<-" & $site.id & "/" & path
 
-proc letSite(tc: TypeChecker, e: Expr): tuple[site: Expr, path: string] =
+proc letSite*(tc: TypeChecker, e: Expr): tuple[site: Expr, path: string] =
   ## The declaration of the `let` that the place `e` is in, and where in it; a
   ## nil site for any other.
   var root = e
@@ -163,7 +163,7 @@ proc exprVariants*(tc: TypeChecker, typeName: string, e: Expr,
   ## `typeName`, can be (state_trace says how); every one when not known.
   statesOf(tc.tracer(typeName), tc, e, path)
 
-proc exprVariantsIf(tc: var TypeChecker, part: StatePart, e: Expr,
+proc exprVariantsIf*(tc: var TypeChecker, part: StatePart, e: Expr,
                     place, state: string): seq[string] =
   ## The same, were `place` in `state`.
   let outer = tc.pinned
@@ -171,7 +171,7 @@ proc exprVariantsIf(tc: var TypeChecker, part: StatePart, e: Expr,
   result = tc.exprVariants(part.sum, e, part.path)
   tc.pinned = outer
 
-proc statesAt(tc: TypeChecker, place, typeName: string): seq[string] =
+proc statesAt*(tc: TypeChecker, place, typeName: string): seq[string] =
   ## The states `place` can be in here.
   if tc.varVariants.hasKey(place): tc.varVariants[place]
   else: tc.allVariants(typeName)

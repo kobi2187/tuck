@@ -273,6 +273,9 @@ type
                                       # while a move is checked, the ONE state
                                       # `place` is taken to be in: each state
                                       # it can hold is followed separately
+    currentDecl*: Decl
+      ## The fn whose body is being checked, for the edges that name one; nil in
+      ## a task, an initialiser or a select arm.
     returnFlow*: Table[NodeId, seq[string]]
       ## The states each returned value was seen to have where it is returned,
       ## for `typecheck_stated`.

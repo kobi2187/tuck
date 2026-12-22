@@ -160,6 +160,7 @@ export typecheck_util
 import typecheck_state
 export typecheck_state
 import typecheck_flow
+import typecheck_edges          # spec 4.4b edges that name their fns
 import typecheck_stated         # spec 4.4b states in signatures
 export typecheck_flow
 import typecheck_transitions  # spec 4.4 sum-type transition graph
@@ -579,6 +580,7 @@ proc asVariantConstruction(tc: var TypeChecker, e: Expr): Type =
          " cannot be constructed directly — sealed types start at '" &
          declared.variants[0].name & "'; reach '" & e.fieldName &
          "' via transitions, or mark [unsafe] for deserialization", e.span)
+  tc.checkBuild(e.receiver.name, e.fieldName, e, tc.isMove(e))
   tc.checkVariantPayload(declared, e.fieldName, e.dotArg, e.span)
   tc.namedType(e.receiver.name, e.span)
 
@@ -2889,6 +2891,7 @@ proc stepMoves(tc: var TypeChecker, target: Expr, targetT, valT: Type,
   let place = tc.stateKey(target)
   if place == "": return
   let moves = tc.checkMoves(target, targetT, valT, value, sp, filled = filled)
+  tc.checkNamedMoves(target, targetT, valT, value, sp, filled = filled)
   tc.forgetPaths(place)
   for (at, states) in moves:
     tc.varVariants[at] = states
@@ -2924,6 +2927,15 @@ proc tryFieldSet(tc: var TypeChecker, member: string, fields: seq[FieldDef],
       return true
   false
 
+proc checkStepWrites(tc: var TypeChecker, step: ChainStep, base: Expr, recvT: Type) =
+  ## A `..` step writes its base, and the field of a state it may name: neither
+  ## in a state only others make (TK-TR02).
+  tc.checkGuardedWrite(base)
+  let member = stepMember(step)
+  if recvT.kind == tkSum and payloadFields(recvT, member).len > 0:
+    tc.checkGuardedWrite(Expr(span: step.span, kind: exkField, receiver: base,
+                              fieldName: member))
+
 proc checkChainStep(tc: var TypeChecker, step: var ChainStep, e: Expr,
                     baseT, recvT: Type, fields: seq[FieldDef],
                     filled: var HashSet[string]) =
@@ -2933,6 +2945,7 @@ proc checkChainStep(tc: var TypeChecker, step: var ChainStep, e: Expr,
   ## pretending a mutator touched fields it never mentions.
   let base = if e.base != nil and e.base.kind == exkVar: e.base.name else: ""
   let member = stepMember(step)
+  tc.checkStepWrites(step, e.base, recvT)
   let qualified = step.target != nil and step.target.kind == exkQualified
   let key = if qualified and step.target.modulePath.len > 0:
               step.target.modulePath[0] & "::" & member
@@ -4961,7 +4974,9 @@ proc stampVariantValue(tc: TypeChecker, e: Expr, owner: Type) =
   ## A plain enum keeps the bare tag.
   if owner == nil or owner.kind != tkNamed: return
   let body = tc.typeDecls.getOrDefault(owner.name)
-  if body == nil or body.kind != tkSum or not sumHasPayload(body): return
+  if body == nil or body.kind != tkSum: return
+  tc.checkBuild(owner.name, e.name, e, tc.isMove(e))
+  if not sumHasPayload(body): return
   setCall(semLayer, e, Expr(span: e.span, kind: exkField, fieldName: e.name,
           receiver: Expr(span: e.span, kind: exkVar, name: owner.name)))
 
@@ -5974,6 +5989,8 @@ proc synthReassign(tc: var TypeChecker, e: Expr) =
          typeName(targetT), e.span)
   # spec 4.4b: a new value is a transition of every state the target holds.
   let moves = tc.checkMoves(e.target, targetT, valT, e.assignVal, e.span, filling)
+  tc.checkNamedMoves(e.target, targetT, valT, e.assignVal, e.span, filling)
+  tc.checkGuardedWrite(e.target)
   if e.target != nil and e.target.kind == exkVar:
     tc.noteVarGiven(e, targetT, valT)
   tc.forgetGuardsUnder(e, valT)
@@ -6809,6 +6826,7 @@ proc synthBracketAssign(tc: var TypeChecker, e: Expr): Type =
          br.brReceiver.name & "[...]'", e.span)
   tc.failIfMutatingIndexTarget(e)
   let recvT = tc.synthesize(br.brReceiver)
+  tc.checkGuardedWrite(br.brReceiver)
   let ac = tc.resolveIndex(br, e.brValue, recvT, e.span)
   setCall(semLayer, e, ac)
   # Same as synthBracket: a Seq write is checked against the element type
@@ -7026,7 +7044,11 @@ proc checkBoundNames(tc: TypeChecker, d: Decl) =
 
 proc checkFnDecl(tc: var TypeChecker, d: Decl) =
   ## A decision table is checked as a table; anything else as a fn body.
+  let outer = tc.currentDecl
+  tc.currentDecl = d
+  defer: tc.currentDecl = outer
   if d.isDecision:
+    tc.noteReturnBuilds(d)
     tc.checkDecisionTable(d)
     tc.checkStatedReturns(d)
     return
@@ -7383,7 +7405,7 @@ proc checkDecl(tc: var TypeChecker, d: Decl) =
   of dkType:
     if d.typeBody != nil and d.typeBody.kind == tkRecord:
       failIfFieldInit(d.typeBody.fields, d.name)
-    checkTransitions(d)
+    checkTransitions(tc.module, d)
     tc.checkInvariants(d)
   of dkRegister: checkRegisterDecl(d)
   of dkBuffer: checkBufferDecl(d)

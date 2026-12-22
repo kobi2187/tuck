@@ -129,6 +129,11 @@ field's move in `defer:` was not checked). As built: no states inside `?`, `!` o
 variables; none on handlers, `fnsig`s, interface and group members, and such a fn is no fn value; a
 `match` on a stated parameter still covers every variant or has `_`; two legal moves inside one body
 do not make a legal return, since the caller sees one.
+**S5 built** (`tests/suites/state_edges.nim`, `compiler/typecheck_edges.nim`, TK-TR02), with a list of
+fns per edge (owner: "build step 4 with the optional function list"): `Authing -> Authed: finishAuth,
+resume`. Wrappers need no naming; `[unsafe]` builds the state anywhere. As built: a fn that takes two
+values of the type, unless named, is not followed; nor, outside a fn's own `return`, is a `var` a
+result was kept in.
 
 **Ruled 2026-12-22: S6 replaced.** A decision table returns data, as today: no `:handler` rows and
 no new syntax. Its result is an enum, which is `match`ed, and the arms call the handling fns. The

@@ -256,7 +256,7 @@ proc handed[P](t: Tracer, places: P, p: Param, arg: Expr): Given =
       if states.len == 0: states = p.typ.states
     result.add (path, states)
 
-proc fieldOf(payload: Expr, name: string): Expr =
+proc fieldOf*(payload: Expr, name: string): Expr =
   ## The value a payload literal gives `name`, or nil.
   if payload != nil and payload.kind == exkStruct:
     for f in payload.fields:
@@ -267,7 +267,7 @@ proc partStates[P](t: Tracer, places: P, payload: Expr, path: string): StateName
   let (head, rest) = splitHead(path)
   t.statesOf(places, payload.fieldOf(head), rest)
 
-proc variantNamed(t: Tracer, e: Expr): string =
+proc variantNamed*(t: Tracer, e: Expr): string =
   ## `X` when `e` is the variant `T.X` of the type followed, else "".
   if e != nil and e.kind == exkField and e.receiver != nil and
      e.receiver.kind == exkVar and e.receiver.name == t.typ: e.fieldName
@@ -536,7 +536,7 @@ proc atArm(w: var BodyWalk, e: Expr, i: int, s: Locals): Locals =
   if p != nil and p.kind in {pkVar, pkBind} and not w.t.namesState(p):
     w.give(result, p.name, @[("", left)])
 
-proc addTails(acc: var seq[Expr], e: Expr) =
+proc addTails*(acc: var seq[Expr], e: Expr) =
   ## The leaves of a body's tail value: each arm's and branch's.
   if e == nil: return
   case e.kind

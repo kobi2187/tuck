@@ -170,6 +170,7 @@ type
     dcStTopLevel = "TK-ST01"            ## a statement at module top level
     dcStDuplicateDecl = "TK-ST02"       ## two declarations share a name
     dcTrIllegal = "TK-TR01"             ## a transition the type does not allow
+    dcTrNotNamed = "TK-TR02"            ## a state made, moved to or rewritten by a fn its edge does not name
     dcCnNotConst = "TK-CN01"            ## `const` initialised at runtime
     dcEfBudget = "TK-EF01"              ## callee's effects exceed the caller's
     dcEfUnused = "TK-EF02"              ## a declared [io] nothing in the body needs
@@ -957,6 +958,15 @@ proc ruleExplanation(d: DiagCode): string =
     "at the start of a handler can be in any state, and so can the result of " &
     "another module's fn. Fix: `match` the place and make the move in the arm " &
     "of a state that allows it, or add the edge if the type should have it."
+  of dcTrNotNamed:
+    "`Authing -> Authed: finishAuth, resume` names the only fns that may take " &
+    "that edge. They are fns of the type's own module. Everyone else calls " &
+    "one of them, or a fn that passes its result on, with the very value " &
+    "being moved: `c = {c: c, ok: ok} finishAuth`. No other fn may build the " &
+    "state such an edge leads to or write its fields, except along an edge " &
+    "into it that names nobody. Comparing with the state (`c == Conn.Authed`) " &
+    "builds it too: `match` instead. `Conn.Authed [unsafe]` builds it " &
+    "anywhere, for a test or for data read back."
   of dcCnNotConst: "A `const` must be compile-time data."
   of dcEfBudget:
     "A callee's effects must fit inside its caller's declared budget: a pure " &

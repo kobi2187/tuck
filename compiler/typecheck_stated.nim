@@ -19,7 +19,7 @@
 import strutils, sequtils, tables, sets
 import ast, ast_ops, diagnostics, resolution, state_trace
 import ast_query
-import typecheck_util, typecheck_state, typecheck_flow
+import typecheck_util, typecheck_state, typecheck_flow, typecheck_edges
 
 proc stated(t: Type): seq[string] =
   if t != nil and t.kind == tkNamed: t.states else: @[]
@@ -100,13 +100,6 @@ proc failNotTaken(tc: TypeChecker, name: string, p: Param, arg: Expr,
   fail(dcScStateNotTaken, "`" & name & "` takes `" & p.name & "` only as " &
        takes & ", and here " & who & (if some.len > 0: " can also be " else: " is ") &
        others.orList & ". " & fix, sp)
-
-proc callIn(e: Expr): Expr =
-  ## The call `e` is, whichever way it is written, or nil.
-  if e == nil: nil
-  elif semLayer.hasCall(e): semLayer.call(e)
-  elif e.kind == exkCall: e
-  else: nil
 
 proc askedBy(tc: TypeChecker, e: Expr): Decl =
   ## The fn or task `e` calls, when it takes only some states; else nil.
@@ -193,6 +186,7 @@ proc checkReturnedFrom(tc: TypeChecker, d: Decl, sole: int, given: seq[seq[strin
                "that edge is not in the transitions table. Fix: `match " &
                d.fnParams[sole].name & "`, take only states that lead to " & to &
                ", or return a state " & s & " leads to", v.span)
+        tc.failReturnedMove(d, d.fnParams[sole].name, ret.name, s, to, v)
 
 proc checkStatedReturns*(tc: TypeChecker, d: Decl) =
   ## The body keeps what its signature says of the result.

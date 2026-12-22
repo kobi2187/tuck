@@ -201,6 +201,7 @@ RULES rather than plumbing.
 | `typecheck_flow.nim` | pure pre-passes: transitions, callee scans, exits |
 | `state_trace.nim` | which states a value of a `transitions:` type can be in, through calls |
 | `typecheck_stated.nim` | states in signatures: what a call must show, what a body must return |
+| `typecheck_edges.nim` | edges that name who may take them: building, writing, moving |
 | `typecheck_conformance.nim` | `satisfies` — does this object meet the contract (§5.2) |
 | `typecheck_pointers.nim` | where a raw pointer may and may not appear |
 | `typecheck_decisions.nim` | decision-table coverage and overlap (§6.1) |

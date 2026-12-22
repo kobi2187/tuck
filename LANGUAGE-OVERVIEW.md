@@ -781,6 +781,54 @@ Fix: `match d` and call it in the Authed arm
   whoever calls through these cannot see what is asked (TK-SC04).
 - A `match` on a parameter still names every state, or ends in `_`.
 
+### Edges that name who may take them (TK-TR02)
+
+An edge may name the fns that take it, one or several. Without names, anyone
+may (`tests/suites/state_edges.nim`):
+
+```tuck
+type User:
+  id: int
+
+type Conn:
+  | Authing({fd: int})
+  | Authed({fd: int, user: User})
+  | Closed
+  transitions:
+    Authing -> Authed: finishAuth, resume
+    Authing -> Closed
+    Authed -> Closed
+
+pending:
+  fn resume({c: Conn.Authing, token: str}) -> Conn.Authed
+
+fn finishAuth({c: Conn.Authing, ok: bool}) -> Conn.Authed | Conn.Closed:
+  if not ok:
+    return Conn.Closed
+  let user = {id: 7} User
+  return {fd: c.fd, user: user} Conn.Authed
+
+fn logged({c: Conn.Authing}) -> Conn.Authed | Conn.Closed:
+  let d = {c: c, ok: true} finishAuth     # a wrapper needs no naming
+  return d
+```
+
+- **Only those fns build the state** such an edge leads to, and **only they
+  write its fields**: a new `user` on a logged-in connection is a login too.
+  Where an unnamed edge leads to the same state, anyone may build it, as a move
+  along that edge.
+- **They are fns of the type's own module**: written, a decision table,
+  `extern`, or a `pending:` stub. A fn of the same name elsewhere is not one.
+- **Everyone else calls one**, directly or through a fn that passes the result
+  on, **with the very value that moves**: `c = {c: c, ok: ok} finishAuth`.
+  `c = {c: other, ok: ok} finishAuth` is refused: one connection's login does
+  not land in another. Keep a result in a `let`, which is followed.
+- A place may be given another value in the state it is in (`c = other`, both
+  `Authed`): that value was made by who may.
+- `Conn.Authed [unsafe]` builds the state anywhere, for a test or for data read
+  back. The move still has to be a listed edge.
+- Comparing builds the state (`c == Conn.Authed`), as with `[sealed]`: use `match`.
+
 ### `[sealed]`
 
 Only the initial variant may be constructed directly; every other variant must

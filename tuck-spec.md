@@ -859,6 +859,20 @@ hides it (an `on` handler, a `fnsig`, an interface or group member, a fn used
 as a value) states no variants, and neither does a type inside another type, a
 field or a variable (TK-SC04).
 
+**Named edges** (TK-TR02; ruling S5, approved 2026-12-22). An edge may name the
+fns that take it, `Authing -> Authed: finishAuth, resume`. They are top-level
+fns of the type's module (a decision table, a `pending` or an `extern` fn
+too), and the edge is then written once.
+
+- A state some named edge leads to is constructed only by a fn named on an edge
+  into it, by anyone as a checked move along an unnamed edge into it, or with
+  `[unsafe]`. Its fields are written only by a fn named on an edge into it.
+- A move along a named edge, by a fn that edge does not name, must give the
+  place what a named fn made *of the value at that place*: a call handed that
+  value, a `let` computed from it since it was last written, or a fn that
+  passes such a result on. Another value in the state the place is already in
+  is no move, and is accepted.
+
 **Without stated states** a callee's return narrows the caller's result only
 when the checker can trace it: the callee, if it is a fn or decision table of
 the same module, is followed through its own body for the sets its arguments

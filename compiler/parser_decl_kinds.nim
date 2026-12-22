@@ -263,13 +263,21 @@ proc parseAliasBody*(p: var Parser, sp: Span, name: string,
        typeBody: aliasType)
 
 proc parseTransition*(p: var Parser): Transition =
-  ## `From -> To` — one edge of a sum type's transition table.
+  ## `From -> To`, or `From -> To: f, g`: one edge of a sum type's transition
+  ## table, and the fns that may take it.
   let tSp = p.getSpan()
   let fromState = p.expect(tkIdent, "Expected transition source state").value
   discard p.expect(tkArrow)
   let toState = p.expect(tkIdent, "Expected transition target state").value
+  var by: seq[string]
+  if p.current().kind == tkColon:
+    discard p.advance()
+    by.add p.expectName("Expected the name of a fn that takes this transition").value
+    while p.current().kind == tkComma:
+      discard p.advance()
+      by.add p.expectName("Expected a fn's name after ','").value
   if p.current().kind == tkNewline: discard p.advance()
-  Transition(`from`: fromState, to: toState, span: tSp)
+  Transition(`from`: fromState, to: toState, by: by, span: tSp)
 
 proc parseTypeField*(p: var Parser): FieldDef =
   ## `name: Type`, or `name: Type = value` — one field of a record or actor
