@@ -57,6 +57,8 @@ type
     ## `errTypes` (`[error: FsError]`) likewise: `match r.err` on an imported
     ## fallible fn names its arms from them, so without them every arm read as
     ## a binding and printed as a default (R11, A30).
+  StateMoves* = seq[tuple[place: string, states: seq[string]]]
+    ## The states that places are left in by an assignment (spec 4.4b).
   TypeChecker* = object
     ## The checker's state for one module: the signature and type tables it
     ## checks against, the scope stack, and the per-fn context (generics, return

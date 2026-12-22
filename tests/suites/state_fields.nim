@@ -117,13 +117,14 @@ proc paths(t: var T) =
   t.no "the field given another state", onBox(
     "match b.c:\n  Authed:\n    b.c = Conn.Closed\n    return b.c.user.id\n  _: return 0\n")
   t.no "the whole record replaced", onBox(
-    "match b.c:\n  Authed:\n    b = other\n    return b.c.user.id\n  _: return 0\n")
+    "match other.c:\n  Closed:\n    match b.c:\n      Authed:\n        b = other\n" &
+    "        return b.c.user.id\n      _: return 0\n  _: return 0\n"), "Closed"
   t.no "one branch moved it", onBox(
     "match b.c:\n  Authed: discard\n  _: return 0\nif n > 0:\n  b.c = Conn.Closed\n" &
     "return b.c.user.id\n"), "can also be Closed"
   t.no "one branch replaced the record", onBox(
-    "match b.c:\n  Authed: discard\n  _: return 0\nif n > 0:\n  b = other\n" &
-    "return b.c.user.id\n")
+    "match b.c:\n  Authed: discard\n  _: return 0\nmatch other.c:\n" &
+    "  Closed: b = other\n  _: discard\nreturn b.c.user.id\n"), "can also be Closed"
   t.no "an inner record of the same name", onBox(
     "if n > 0:\n  let k = authed\n  let b = {c: k, n: 1} Box\n  match b.c:\n" &
     "    Authed: discard\n    _: return 1\nreturn b.c.user.id\n")

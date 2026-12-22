@@ -868,9 +868,10 @@ matched above them. The set is kept per PLACE: a name, or a path of fields
 from one (`b.c`, `self.c`). Writing the place or anything it is part of ends
 what was known, and so does calling a member of its owner. An element of a
 collection, and a field behind a slab reference, are no places and have the
-full set. Transitions are checked at every place, fields included (ruling S2);
-replacing a whole record, or an element, is not checked. Sum types without
-`transitions:` are not covered.
+full set. Transitions are checked at every place, fields included (ruling S2).
+Replacing a record is a transition of every tracked field in it, at any depth;
+one its new value was built without is an error. Replacing an element is not
+checked. Sum types without `transitions:` are not covered.
 
 **No implicit runtime fallback, ever.** If the checker cannot determine a
 set precisely enough to prove a transition legal, it is a compile error —

@@ -947,7 +947,8 @@ proc ruleExplanation(d: DiagCode): string =
     "A place that holds a sum type with `transitions:` moves only along the " &
     "listed edges; staying in the same state is always allowed. This covers a " &
     "variable, a record's field and an actor's or object's own field, and " &
-    "`..c {v}` and `..step` as well as `=`. Each state the place can be in is " &
+    "`..c {v}` and `..step` as well as `=`; replacing a record moves every " &
+    "state in it. Each state the place can be in is " &
     "followed on its own, so `c = {c: c} step` is legal when `step` gives " &
     "back, for every one of them, that state or one an edge leads to. A field " &
     "at the start of a handler can be in any state, and so can the result of " &

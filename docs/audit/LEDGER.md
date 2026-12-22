@@ -117,8 +117,11 @@ one file (`stdlib-project/modules/std/encoding/toml.tuck`, `items` read off a `J
 Found and fixed on the way: A210-A213, and A120. **S2 built too** (`tests/suites/state_moves.nim`,
 `compiler/state_trace.nim`): over the same 328 files it refused one program, `examples/46`, whose
 decoder went from `Idle` to `Decoding`; the example was corrected. Fixed with it: A214, A215.
-Outside S2 as built: replacing a whole record, an element of a collection, a field behind a slab
-reference.
+Outside S2 as built: an element of a collection, a field behind a slab reference. Replacing a whole
+record was outside too, until ruled in the same day (owner: "check whole-record replacement too"): it
+moves every state the record holds, at any depth. No `.tuck` file of the repository keeps a state in a
+record, so the corpus says nothing about its cost. A record passed through another module's fn has
+to keep its state by hand (`next with {c: b.c}`).
 
 **Ruled 2026-12-22: S6 replaced.** A decision table returns data, as today: no `:handler` rows and
 no new syntax. Its result is an enum, which is `match`ed, and the arms call the handling fns. The

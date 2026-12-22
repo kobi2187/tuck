@@ -711,9 +711,14 @@ actor Server:
   `c` back after it closed, are checked from every state both can have.
 - `b ..c {v}` is the same move as `b.c = v`. A field's first value, on a record
   built without it, is not a move.
-- **Not checked**: replacing a whole record (`b = other`, `b with {c: v}`), an
-  element of a collection (`cs[0] = v`), and a field reached through a slab
-  reference. No state is kept for these places.
+- **Replacing a record replaces the states in it**, at any depth: `b = saved`
+  is refused if it could take `b.c` from `Closed` back to `Live`. `b = b with
+  {n: 2}`, `{c: b.c, n: 2} Box`, and a fn of this module that takes `b` and
+  gives it back (`b ..bump`) are followed. An unrelated record goes in a new
+  name, or under a `match` of both. A fn of another module is not followed;
+  keep the state over it: `b = next with {c: b.c}`.
+- **Not checked**: an element of a collection (`cs[0] = v`), and a field reached
+  through a slab reference. No state is kept for these places.
 
 ### `[sealed]`
 

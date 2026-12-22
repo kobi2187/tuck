@@ -87,8 +87,8 @@ proc fields(t: var T) =
     "match b.c:\n  Fresh:\n    b.c = {session: 1} Conn.Login\n    b.c = " & live &
     "\n  _: discard\n")
   t.no "...not after the record was replaced", onBox(
-    "match b.c:\n  Login:\n    b = other\n    b.c = " & live & "\n  _: discard\n"),
-    "Fresh -> Live"
+    "match b.c:\n  Login:\n    b = other\n  _: discard\n"),
+    "Login -> Fresh"
   t.no "`..c {v}` is the same move", onBox("b ..c {" & live & "}\n"), "Fresh -> Live|TK-PA13"
   t.no "...with a named value", onBox("let v = " & live & "\nb ..c {v}\n"), "Fresh -> Live"
   t.yes "...and is let through where the move is", onBox(
@@ -100,6 +100,122 @@ proc fields(t: var T) =
   t.no "...its second is",
     "fn f() -> int:\n  var b = {n: 1} Box\n  b.c = Conn.Closed\n  b.c = Conn.Fresh\n" &
     "  return b.n\n", "Closed -> Fresh"
+
+const onClosed = "match b.c:\n  Closed:\n@BODY@  _: discard\n"
+
+proc whenClosed(body: string): string = onBox(onClosed.replace("@BODY@", body.inside(4)))
+
+const Helpers = """
+type Outer:
+  b: Box
+  k: int
+
+fn count({b: Box}) -> Box:
+  return b with {n: b.n + 1}
+
+fn advance({b: Box}) -> Box:
+  var x = b
+  x.n = x.n + 1
+  x.c = {c: x.c} step
+  return x
+
+fn leap({b: Box}) -> Box:
+  let c = {c: b.c} jump
+  return {c, n: b.n} Box
+
+fn chained({b: Box, n: int}) -> Box:
+  var x = b
+  x ..n {n} ..c {Conn.Closed}
+  return x
+
+fn again({b: Box, n: int}) -> Box:
+  if n > 0:
+    let next = b.count
+    return {b: next, n: n - 1} again
+  return b
+
+"""
+
+proc records(t: var T) =
+  ## A record replaced whole replaces the states in it.
+  t.no "a saved record is not put back over a closed connection", onBox(
+    "let saved = b\nb.c = Conn.Closed\nb = saved\n"),
+    "Closed -> .*This replaces `b\\.c` too"
+  t.yes "...another name holds it", onBox(
+    "let saved = b\nb.c = Conn.Closed\nlet again = saved\n")
+  t.no "an unrelated record", onBox("b = other\n"), "cannot go"
+  t.yes "...is fine over a state that leads to its own", onBox(
+    "match other.c:\n  Closed: b = other\n  _: discard\n")
+  t.no "...and not over one that does not", onBox(
+    "match other.c:\n  Live: b = other\n  _: discard\n"), "Fresh -> Live"
+  t.yes "a record rebuilt around its state", onBox("b = {c: b.c, n: 1} Box\nb = {c: b.c, n: 2}\n")
+  t.yes "...and one step on", onBox("let c = {c: b.c} step\nb = {c, n: 1} Box\n")
+  t.no "a record rebuilt with a state skipped", onBox(
+    "let c = " & live & "\nb = {c, n: 1} Box\n"), "Fresh -> Live"
+  t.no "a record rebuilt without its state", onBox("b = {n: 1} Box\n"),
+    "TK-TR01\\]: `b\\.c` holds a Conn, and the record that replaces it has none"
+  t.yes "`with` another field", onBox("b = b with {n: 4}\n")
+  t.yes "`with` a correct step", onBox("let c = {c: b.c} step\nb = b with {c}\n")
+  t.no "`with` a state skipped", onBox("let v = " & live & "\nb = b with {c: v}\n"),
+    "Fresh -> Live"
+  t.yes "a record built here starts in its state",
+    "fn f() -> int:\n  var b = {c: Conn.Fresh, n: 1} Box\n" &
+    "  b.c = {session: 1} Conn.Login\n  let c = " & live & "\n  b = {c, n: 2} Box\n  return b.n\n"
+  t.no "...and is not reopened",
+    "fn f() -> int:\n  var b = {c: Conn.Closed, n: 1} Box\n" &
+    "  b = {c: Conn.Fresh, n: 2} Box\n  return b.n\n", "Closed -> Fresh"
+  t.no "...nor the second time round a loop",
+    "fn f() -> int:\n  var b = {c: Conn.Fresh, n: 1} Box\n  for i in 0 .. 2:\n" &
+    "    let c = {session: i} Conn.Login\n    b = {c, n: 2} Box\n    b.c = Conn.Closed\n" &
+    "  return b.n\n", "Closed -> Login"
+  t.yes "a field with no state is written freely", whenClosed(
+    "b.n = 3\nb ..n {4}\nb.c = Conn.Closed\n")
+  t.yes "one step after another in a chain", onBox(
+    "match b.c:\n  Fresh:\n    let l = {session: 1} Conn.Login\n    let v = " & live &
+    "\n    b ..c {l} ..n {2} ..c {v}\n    b.n = 3\n  _: discard\n")
+  t.no "...the second of which skips", onBox(
+    "let l = Conn.Fresh\nb ..c {Conn.Closed} ..c {l}\n"), "Closed -> Fresh"
+  t.no "...or refills a hole just filled",
+    "fn f() -> int:\n  var b = {n: 1} Box\n  let l = Conn.Fresh\n  let d = Conn.Closed\n" &
+    "  b ..c {d} ..c {l}\n  return b.n\n", "Closed -> Fresh"
+
+  # Through fns that take the record and give it back.
+  t.yes "a fn that leaves the state alone", Helpers & onBox("b = {b: b} count\nb = b.count\n")
+  t.yes "...as a mutator", Helpers & onBox("b ..count\nb ..count ..n {2}\n")
+  t.yes "a fn that steps it", Helpers & onBox("b = {b: b} advance\nb ..advance\n")
+  t.yes "...through a name", Helpers & onBox("let next = {b: b} advance\nb = next\n")
+  t.yes "...and the state read off that name", Helpers & onBox(
+    "let next = {b: b} advance\nb.c = next.c\n")
+  t.no "...but not once it moved", Helpers & onBox(
+    "let next = {b: b} advance\nb.c = Conn.Closed\nb = next\n"), "Closed -> "
+  t.no "a fn that skips a state", Helpers & onBox("b = {b: b} leap\n"), "Fresh -> Live"
+  t.no "...as a mutator", Helpers & onBox("b ..leap\n"), "Fresh -> Live"
+  t.yes "...where that state is ruled out", Helpers & onBox(
+    "match b.c:\n  Fresh: discard\n  _: b = {b: b} leap\n")
+  t.no "a step of another record", Helpers & onBox("b = {b: other} count\n"), "cannot go"
+  t.yes "a chain in the callee", Helpers & onBox("b = {b: b, n: 2} chained\n")
+  t.yes "a fn that calls itself", Helpers & onBox("b = {b: b, n: 2} again\n")
+
+  t.src "import conns\n\n" & onBox("b ..count\n")
+  t.addFile "conns.tuck", Prelude & Helpers
+  t.badCheck "a fn of another module is not followed", "only this module's fns are " &
+    "followed\\. Fix: .*`with \\{c: b\\.c\\}`"
+  t.src "import conns\n\n" & onBox("let next = {b: b} count\nb = next with {c: b.c}\n")
+  t.addFile "conns.tuck", Prelude & Helpers
+  t.okCheck "...but the state can be kept over it"
+
+  # Records in records, and an actor's own.
+  const outer = "fn f({o0: Outer, x: Box}) -> int:\n  var o = o0\n@BODY@  return 0\n"
+  proc inOuter(body: string): string = Helpers & outer.replace("@BODY@", body.inside(2))
+  t.yes "a record in a record", inOuter("o.b = {b: o.b} advance\no = o with {k: 2}\n")
+  t.no "...replaced by another", inOuter("o.b = x\n"), "This replaces `o\\.b\\.c` too"
+  t.no "...or with all of it", inOuter("o = {b: x, k: 1} Outer\n"),
+    "This replaces `o\\.b\\.c` too"
+  t.no "...or by a `..` step", inOuter("o ..b {x}\n"), "This replaces `o\\.b\\.c` too"
+  const srv = "actor Srv:\n  b: Box = {c: Conn.Fresh, n: 0} Box\n  on say({n: int}):\n"
+  t.yes "an actor's record", Helpers & srv & "    self.b = {b: self.b} advance\n"
+  t.no "...rebuilt from the start", Helpers & srv &
+    "    self.b = {c: Conn.Fresh, n: 0} Box\n", "Login -> Fresh"
 
 proc oneStateAtATime(t: var T) =
   t.yes "a correct step, from any state", onVar("c = {c: c} step\n")
@@ -191,6 +307,7 @@ proc bodies(t: var T) =
 proc run*(t: var T) =
   ## Registers rule 2 of the state contracts, refusals beside their neighbours.
   t.fields()
+  t.records()
   t.oneStateAtATime()
   t.bodies()
 
