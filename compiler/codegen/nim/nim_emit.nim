@@ -67,6 +67,12 @@ proc linkPragma*(lib: string): string =
     "{.passL: \"" & lib & "\".}\n"
   else: "{.passL: \"-l" & lib & "\".}\n"
 
+proc hiddenNames(imp: Decl): string =
+  ## ` except tuckˑfnˑput` for the fns the import renames: their old names are
+  ## not in scope, and Nim still reads them through the module's alias.
+  if imp.importHidden.len == 0: return ""
+  " except " & imp.importHidden.join(", ")
+
 proc genModuleImports*(m: Module, realModules: ModuleMap): string =
   ## Each imported Tuck module is imported under its alias (`moduleAlias`), so
   ## no module name can meet a Nim type or module of the same name — `import
@@ -78,7 +84,7 @@ proc genModuleImports*(m: Module, realModules: ModuleMap): string =
     if d != nil and d.kind == dkImport and d.importTarget in realModules:
       imported.add d.importTarget
       result.add("import " & nameOf(d.importTarget) & " as " &
-                 moduleAlias(d.importTarget) & "\n")
+                 moduleAlias(d.importTarget) & hiddenNames(d) & "\n")
   # A module only a CLONE of another module's generic reaches (its body calls
   # `owner::name`, iface_generics.cloneReach): reachable qualified, with
   # none of its names merged into this module's scope (audit M14). Odin and

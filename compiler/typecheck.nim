@@ -1073,11 +1073,25 @@ proc takesOnlySelf(tc: TypeChecker, recvT: Type, name: string): bool =
   mem != nil and (mem.fnParams.len == 0 or
                   mem.fnParams.len == 1 and mem.fnParams[0].name == "self")
 
+proc asRenamedFn(tc: var TypeChecker, e: Expr, recvT: Type): Type =
+  ## `x.hxSet` for an `import hx {set -> hxSet}`: the call of `hx::set`.
+  let callee = renamedImport(tc.module, e.fieldName)
+  if callee == nil: return nil
+  callee.span = e.span
+  if e.dotArg == nil:
+    let bc = Expr(span: e.span, kind: exkCall, args: @[e.receiver], callee: callee)
+    setCall(semLayer, e, bc)
+    return tc.synthesize(bc)
+  let mc = tc.synthMethodCall(callKey(callee), e.receiver, recvT, e.dotArg, e.span)
+  mc.callee = callee
+  setCall(semLayer, e, mc)
+  semLayer.typeFor(mc)
+
 proc asFnByName(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   ## Not a field: `x.name` resolves to a fn by LOOKUP rather than syntax.
   ## `.fn {args}` is the method form (receiver first, args fill the rest);
   ## bare `.fn` is a whitespace call with the receiver as the payload.
-  if not tc.fnSigs.hasKey(e.fieldName): return nil
+  if not tc.fnSigs.hasKey(e.fieldName): return tc.asRenamedFn(e, recvT)
   if tc.namesActorOnly(e.fieldName) and e.fieldName notin tc.objectMemberFns:
     # Neither has a receiver: a handler is sent, a member is `{...} name`.
     let owners = tc.actorMemberOwner.getOrDefault(e.fieldName) &
@@ -4958,6 +4972,17 @@ proc synthBareVariant(tc: var TypeChecker, e: Expr): Type =
        e.span)
   afterErrorType(e.span)
 
+proc asRenamedNullary(tc: var TypeChecker, e: Expr): Type =
+  ## A bare `ready` for an `import hx {isReady -> ready}`, `isReady` taking
+  ## nothing: a call, as any nullary fn's bare name is. nil otherwise.
+  let callee = renamedImport(tc.module, e.name)
+  if callee == nil or not tc.fnSigs.hasKey(callKey(callee)) or
+     tc.sigOf(callKey(callee)).params.len > 0: return nil
+  callee.span = e.span
+  let vc = Expr(span: e.span, kind: exkCall, callee: callee, args: @[])
+  setCall(semLayer, e, vc)
+  tc.synthesize(vc)
+
 proc synthVar(tc: var TypeChecker, e: Expr): Type =
   ## A bare name: a binding in scope, else a nullary call, a fn REFERENCE,
   ## else a variant.
@@ -4989,7 +5014,8 @@ proc synthVar(tc: var TypeChecker, e: Expr): Type =
     Type(span: e.span, kind: tkFunc, params: ps, paramNames: names, result: sig.ret,
          funcEffects: sig.effects)
   else:
-    tc.synthBareVariant(e)
+    let renamed = tc.asRenamedNullary(e)
+    if renamed != nil: renamed else: tc.synthBareVariant(e)
 
 proc recordFieldHints(tc: var TypeChecker): Table[string, Type] =
   ## The field types of the record the context expects (`-> !{value: u16}`,
@@ -7609,6 +7635,9 @@ type
                               ## module's generic may call (iface_generics.cloneReach)
     pendByMod: Table[string, Table[string, Span]]
     importsByMod: Table[string, seq[string]]
+    renamedByMod: Table[string, HashSet[string]]
+                              ## `mod::old` for each fn a module renames at its
+                              ## import: `old` is not in its bare scope
     boundsByMod: Table[string, Table[string, seq[seq[Type]]]]
                               ## each module's generic fns' group bounds
     groupsByMod: Table[string, Table[string, Decl]]
@@ -7637,6 +7666,7 @@ type
     extern: Table[string, seq[FnSig]]
     pending: Table[string, Span]
     bareOwner: Table[string, string]
+    renamed: HashSet[string]                ## `mod::old` this module renamed away
     fnSigTypes: Table[string, seq[string]]  ## imported `fnsig` names -> generics
     groups: Table[string, Decl]             ## imported `group` declarations
     bounds: Table[string, seq[seq[Type]]]   ## imported fns' group bounds
@@ -7697,6 +7727,10 @@ proc collectProgramSigs(mods: seq[tuple[name, path: string, m: Module]]): Progra
     result.allByMod[name] = all
     result.pendByMod[name] = tc.pendingFns
     result.importsByMod[name] = moduleImports(m)
+    for imp in m.decls(dkImport):
+      for old in renamedFrom(imp):
+        result.renamedByMod.mgetOrPut(name, initHashSet[string]()).incl(
+          imp.name & "::" & old)
     var groups: Table[string, Decl]
     for n, gd in tc.groupDecls:
       if visible(n): groups[n] = gd
@@ -7725,6 +7759,7 @@ proc addBare(scope: var ImportScope, fname, imp: string, sig: seq[FnSig]) =
   ## way to mark a name private — every top-level name is exported. Failing at
   ## import time meant a program could not hold a str-keyed map and an
   ## int-keyed one at once, which is an ordinary thing to want.
+  if imp & "::" & fname in scope.renamed: return   # its old name (import_renames)
   if scope.bareOwner.hasKey(fname) and scope.bareOwner[fname] != imp:
     if not scope.ambiguous.hasKey(fname):
       scope.ambiguous[fname] = @[scope.bareOwner[fname]]
@@ -7779,6 +7814,7 @@ proc importScopeFor(sigs: ProgramSigs, preSigs: Table[string, seq[SigInfo]],
   ##
   ## A LOCAL declaration of the same name wins: collectSigs runs after this
   ## table seeds tc.fnSigs, so a same-named local overwrites the bare key.
+  result.renamed = sigs.renamedByMod.getOrDefault(name)
   for imp in sigs.importsByMod[name]:
     if sigs.byMod.hasKey(imp): result.importChecked(sigs, imp)
     else: result.importPrebuilt(preSigs, imp)

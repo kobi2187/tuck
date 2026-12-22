@@ -9,14 +9,18 @@
 # (`{...} iterFind`, `{} iterFind`) or a `:iterFind` fn reference — becomes
 # `iter::find`, the qualified spelling every later stage already resolves
 # (`ast_ops.callKey`, `ast_query.calleeDecl`). Nothing downstream learns that
-# renames exist. A bare `iterFind` with no `{}` is not rewritten: a local may
-# share the name.
+# renames exist. A bare `iterFind` or `xs.iterFind` is not rewritten here: a
+# local or a field may share the name, so the checker reads those
+# (`ast_query.renamedImport`).
+#
+# The old name leaves the importer's scope (ruled 2026-12-22): `find` is then
+# another import's, or not declared, and `iter::find` still names this one.
 #
 # The spelling is Tuck's one rename form, `{old -> new}`, as composition and
 # `satisfies` write it. Fns only, for now: a type that collides is qualified
 # (`mod::Type`, A88), and renaming one is refused with that advice.
 import tables, sets
-import ast, ast_ops, ast_query, modules
+import ast, ast_ops, ast_query, modules, name_prefix
 
 type RenameError* = object of ValueError
   ## A rename that cannot mean anything, with its source position.
@@ -99,6 +103,11 @@ proc applyImportRenames*(prog: var seq[LoadedModule]) =
   var byName = initTable[string, LoadedModule]()
   for lm in prog: byName[lm.name] = lm
   for lm in prog.mitems:
+    for imp in lm.m.decls(dkImport):
+      if imp.name notin byName: continue
+      for d in byName[imp.name].m.decls(dkFn):
+        if d.name in renamedFrom(imp) and d.origin == NoModule:
+          imp.importHidden.add prefixed(d.name, declKind(d))
     let renames = renamesOf(lm, byName)
     if renames.len == 0: continue
     for body in lm.m.bodies: rewriteBody(body, renames)

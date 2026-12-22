@@ -1254,6 +1254,9 @@ type
       importRenames*: seq[(string, string)]
         ## `import iter {find -> iterFind}` — (old, new) pairs; applied by
         ## import_renames before anything resolves a name
+      importHidden*: seq[string]
+        ## Those of `importRenames` the module emits itself, as emitted
+        ## (`tuckˑfnˑput`): Nim's import leaves them out of the scope
     of dkSelect:
       selectArms*: seq[SelectArm]
 

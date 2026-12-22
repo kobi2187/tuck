@@ -168,6 +168,7 @@ type
     dcDeBadValue = "TK-DE03"            ## a cell is not a value of its column
     dcStTopLevel = "TK-ST01"            ## a statement at module top level
     dcStDuplicateDecl = "TK-ST02"       ## two declarations share a name
+    dcStAfterLeave = "TK-ST03"          ## a statement after `return`/`break`/`continue`
     dcTrIllegal = "TK-TR01"             ## a transition the type does not allow
     dcCnNotConst = "TK-CN01"            ## `const` initialised at runtime
     dcEfBudget = "TK-EF01"              ## callee's effects exceed the caller's
@@ -635,12 +636,15 @@ proc parseExplanation(d: DiagCode): string =
     "is tested with `.ok`, as for a bare `let`. Fix: `not x.ok`, or bind " &
     "the result first (`let m = ...`) and guard it."
   of dcTyFoldedName:
-    "Nim compares names by their first character exactly and the rest " &
-    "ignoring case and `_`, so `my_val` and `myVal` are one name to it. Two " &
-    "such spellings in one scope — top-level declarations of one kind, the " &
-    "fields of one record, the params of one fn, the locals of one body — " &
+    "Nim compares names ignoring case and `_` (a field's first character " &
+    "exactly), so `my_val` and `myVal` are one name to it. Two such " &
+    "spellings in one scope — top-level declarations of one kind, the names " &
+    "a module's imports bring in, the fields of one record, the params of " &
+    "one fn, the locals of one body — " &
     "built on Odin and D and failed on Nim (M17). A program is Tuck on " &
-    "every backend or on none, so both are refused. Fix: rename one."
+    "every backend or on none, so both are refused. Fix: rename one; a fn " &
+    "from another module is renamed where it comes in, " &
+    "`import kvmap {Map_set -> kvSet}`."
   of dcTyGeneratedName:
     "A `pool P` makes the type `PHandle`, a `slab S` and an `arena A` make " &
     "`SRef` and `ARef`, and a resource kind `udp` makes `UdpHandle`. A type " &
@@ -940,6 +944,10 @@ proc ruleExplanation(d: DiagCode): string =
   of dcStTopLevel:
     "A module's top level is declarations; the runnable program is `fn main`."
   of dcStDuplicateDecl: "Two declarations share one name."
+  of dcStAfterLeave:
+    "Nothing after a `return`, `break` or `continue` in the same block ever " &
+    "runs, so a statement there is a mistake (#238, ruled 2026-12-22). Fix: " &
+    "delete it, or move it above."
   of dcTrIllegal: "The type does not allow this state transition."
   of dcCnNotConst: "A `const` must be compile-time data."
   of dcEfBudget:

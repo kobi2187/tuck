@@ -9635,4 +9635,217 @@ fn f({n: int}) -> !int [error: Color]:
     "Error Id Collision: 'main/Color.Atc' and 'main/Color.Abk'"
   t.bugFixed "A247: two error ids that collide are still refused"
 
+  # A249 (#238, ruled 2026-12-22): a statement after `return` stopped the compiler
+  # on an internal assertion, or was refused by Odin alone. It never runs, so it
+  # is refused (dead_statements).
+  t.src """
+fn g({n: int}) -> int:
+  return n
+  let m = n + 1
+
+fn main() -> int:
+  return {n: 3} g
+"""
+  t.quietly: t.badCheck "A249: a statement after return is refused",
+    "TK-ST03.*`return` above it"
+  t.bugFixed "A249: a statement after return is refused"
+
+  # A250 (#238): ...after `break` and `continue` too.
+  t.src """
+fn main() -> int:
+  for i in 0 .. 3:
+    if i == 2:
+      return 9
+      let q = 3
+    continue
+    let z = i
+  return 3
+"""
+  t.quietly: t.badCheck "A250: a statement after continue is refused",
+    "TK-ST03.*`continue` above it"
+  t.bugFixed "A250: a statement after continue is refused"
+
+  # A251 (#238): ...but one after an `if` whose branches all return is legal.
+  t.src """
+fn g({n: int}) -> int:
+  if n == 1:
+    return 5
+  else:
+    return 6
+  let m = n + 1
+  return m
+fn main() -> int:
+  return {n: 1} g
+"""
+  t.quietly: t.hostRuns "A251: a statement after an if that returns is legal", 5
+  t.bugFixed "A251: a statement after an if that returns is legal"
+
+  # A252 (#253, ruled 2026-12-22): `mapSet` and `Map_set` differ in their first
+  # letter, which the fold compared exactly; behind the kind prefix Nim ignores
+  # its case too.
+  t.src """
+fn mapSet({n: int}) -> int:
+  return n + 1
+
+fn Map_set({n: int}) -> int:
+  return n + 2
+
+fn main() -> int:
+  let a = {n: 1} mapSet
+  let b = {n: 1} Map_set
+  return a * 10 + b
+"""
+  t.quietly: t.badCheck "A252: two fns differing in the first letter's case are one to Nim",
+    "TK-TY50"
+  t.bugFixed "A252: two fns differing in the first letter's case are one to Nim"
+
+  # A253 (#253): ...and two imports may not bring such a pair in.
+  t.src """
+import xl
+import hx
+fn main() -> int:
+  let a = {n: 1} mapSet
+  let b = {n: 1} Map_set
+  return a * 10 + b
+"""
+  t.addFile "hx.tuck", """
+fn Map_set({n: int}) -> int:
+  return n + 2
+"""
+  t.addFile "xl.tuck", """
+fn mapSet({n: int}) -> int:
+  return n + 1
+"""
+  t.quietly: t.badCheck "A253: two imports' fns Nim folds to one are refused",
+    "TK-TY50.*import hx .Map_set -> newName."
+  t.bugFixed "A253: two imports' fns Nim folds to one are refused"
+
+  # A254 (#253): ...unless one is renamed at its import, which must then build.
+  t.src """
+import xl
+import hx {Map_set -> hxSet}
+fn main() -> int:
+  let a = {n: 1} mapSet
+  let b = {n: 1} hxSet
+  return a * 10 + b
+"""
+  t.addFile "hx.tuck", """
+fn Map_set({n: int}) -> int:
+  return n + 2
+"""
+  t.addFile "xl.tuck", """
+fn mapSet({n: int}) -> int:
+  return n + 1
+"""
+  t.quietly: t.hostRuns "A254: a rename at the import tells the two apart", 23
+  t.bugFixed "A254: a rename at the import tells the two apart"
+
+  # A255 (ruled 2026-12-22): a fn renamed at its import kept its old name in the
+  # importer's scope. The old name is gone: here `put` is `files`'s. The new one
+  # works in every form, `x.bump` and a bare nullary `isUp` included.
+  t.src """
+import kv {put -> putEntry, inc -> bump, ready -> isUp}
+import files
+
+fn main() -> int:
+  let n = 1
+  let a = {n: 3, k: 2} putEntry
+  let b = {n: 3, k: 2} put
+  let c = {n: 3, k: 2} kv::put
+  let d = n.bump
+  let e = n.putEntry {k: 5}
+  let f = isUp
+  return a + b + c + d + e + f
+"""
+  t.addFile "files.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n + k
+"""
+  t.addFile "kv.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n * 10 + k
+
+fn inc({n: int}) -> int:
+  return n + 1
+
+fn ready() -> int:
+  return 4
+"""
+  t.quietly: t.hostRuns "A255: a renamed import gives its old name up", 90
+  t.bugFixed "A255: a renamed import gives its old name up"
+
+  # A256 : ...and where nobody else has it, the old name is not declared.
+  t.src """
+import kv {inc -> bump}
+fn main() -> int:
+  return {n: 1} inc
+"""
+  t.addFile "files.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n + k
+"""
+  t.addFile "kv.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n * 10 + k
+
+fn inc({n: int}) -> int:
+  return n + 1
+
+fn ready() -> int:
+  return 4
+"""
+  t.quietly: t.badCheck "A256: the old name of a renamed import is not declared",
+    "'inc' is not a declared callable"
+  t.bugFixed "A256: the old name of a renamed import is not declared"
+
+  # A257 : ...as a field-style call.
+  t.src """
+import kv {inc -> bump}
+fn main() -> int:
+  let n = 1
+  return n.inc
+"""
+  t.addFile "files.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n + k
+"""
+  t.addFile "kv.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n * 10 + k
+
+fn inc({n: int}) -> int:
+  return n + 1
+
+fn ready() -> int:
+  return 4
+"""
+  t.quietly: t.badCheck "A257: the old name is not reached as x.old",
+    "no field 'inc' on type int"
+  t.bugFixed "A257: the old name is not reached as x.old"
+
+  # A258 : ...and the importer may take the old name for its own fn.
+  t.src """
+import kv {inc -> bump}
+fn inc({n: int}) -> int:
+  return n + 50
+fn main() -> int:
+  return ({n: 1} inc) + ({n: 1} bump)
+"""
+  t.addFile "files.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n + k
+"""
+  t.addFile "kv.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n * 10 + k
+
+fn inc({n: int}) -> int:
+  return n + 1
+
+fn ready() -> int:
+  return 4
+"""
+  t.quietly: t.hostRuns "A258: the importer may declare the old name itself", 53
+  t.bugFixed "A258: the importer may declare the old name itself"
+
   t.finish()

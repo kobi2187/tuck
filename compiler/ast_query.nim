@@ -126,6 +126,20 @@ iterator externFns*(m: Module): Decl =
   for mem in m.externMembers():
     if mem.kind == dkFn and mem.isExtern: yield mem
 
+proc renamedFrom*(imp: Decl): seq[string] =
+  ## The fns `imp` renames, by the name their module gave them. That name is
+  ## not in the importer's scope (ruled 2026-12-22); `mod::name` still is.
+  for (old, _) in imp.importRenames: result.add old
+
+proc renamedImport*(m: Module, name: string): Expr =
+  ## `mod::old` for the `name` an import of `m` gave it, or nil.
+  for imp in m.decls:
+    if imp == nil or imp.kind != dkImport: continue
+    for (old, renamed) in imp.importRenames:
+      if renamed == name:
+        return Expr(id: newNodeId(), kind: exkQualified, modulePath: @[imp.name],
+                    qualName: old, qualModule: imp.importTarget)
+
 proc exportedNames*(m: Module): (bool, HashSet[string]) =
   ## `public:` — the names this module lets an importer see, and whether it
   ## said anything at all.
@@ -346,6 +360,8 @@ proc callableOrigin*(m: Module, real: ModuleMap, name: string): ModuleId =
   ## console's `readLine` called as sys.io's generic one).
   if name == "" or m.declaresCallable(name): return NoModule
   for d in m.decls(dkImport):
+    # A fn the import renames is not what the bare old name means here.
+    if name in d.importHidden or name in renamedFrom(d): continue
     if d.importTarget in real and real[d.importTarget].declaresCallable(name):
       return d.importTarget
   for id, im in real:

@@ -114,6 +114,9 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #241 a bare record literal builds a stated generic record (Y12 for `Map[K, V]`) | A244 | |
 | GitHub #247 the compiler's own `iface_variants` module does not make a strict library partial | A245 | |
 | GitHub #252 only an enum some fn lists in `[error: ...]` has error ids to collide | A246, A247 | the 16-bit id itself is waiting on a ruling |
+| GitHub #238 a statement after `return`, `break` or `continue` in its block is refused: TK-ST03 | A249-A251 | `dead_statements.nim` |
+| GitHub #253 names Nim folds to one are refused across imports too, and the first letter folds behind a prefix; a fn is renamed at its import | A252-A254 | `name_fold.checkImportFolding` |
+| A fn renamed at its import leaves its old name out of the importer's scope, on every backend; the new name works as `x.new` and as a bare nullary call | A255-A258 | `ast_query.renamedFrom` / `renamedImport` |
 
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).
@@ -139,11 +142,9 @@ stores), the precedence of `-128 Temp` (it is `-(128 Temp)`, so -127 on a satura
 and two TK-TY16 holes the checker cannot follow: a partial record put in a
 sum payload (un/c11) and a slab `new` that omits a field (sl2) — refuse the store, or track?
 
-From GitHub, 2026-12-22: #238 (a statement after `return` breaks the SSA mirror's invariant:
-refuse it, or drop it?), #255 (`return {code: x} exit` in an `-> int` fn: does `exit` never
+From GitHub, 2026-12-22: #255 (`return {code: x} exit` in an `-> int` fn: does `exit` never
 return, or is it refused? a void tail such as `printLine` has the same gap), #237 (what a
-`pending:` fn returning a fnsig yields: calling it crashes on all three), #253 (two names Nim
-folds to one across imports: refuse as TK-TY50 does in one scope, or mangle?), #252's width (16
+`pending:` fn returning a fnsig yields: calling it crashes on all three), #252's width (16
 bits collide by chance), and `let p: P = q` for a `Q` with the same fields, which checks and
 builds nowhere (refuse, or convert?).
 

@@ -1121,10 +1121,20 @@ fn main() -> int:
 ```
 
 In the importing module `putEntry` means `kvmap::put` everywhere, calls and
-`:putEntry` references alike; nothing past the load knows a rename existed
-(`compiler/import_renames.nim`). Renaming a name the module does not export,
+`:putEntry` references alike, and `x.putEntry` (`compiler/import_renames.nim`).
+The old name leaves the scope (ruled 2026-12-22): a bare `put` is then
+`files`'s, or not declared, and `kvmap::put` still names this one. Renaming a name the module does not export,
 or onto a name the importer already declares, is refused. A TYPE is not
 renamed this way: a colliding type is written qualified (`mod::Type`, below).
+
+**Two names Nim reads as one are refused** (`TK-TY50`). It ignores case and
+`_`, so `mapSet` and `Map_set` may not be in one scope, and names two imports
+bring in share one (ruled 2026-12-22). Rename the fn at its import:
+`import haxe {Map_set -> hxSet}`. A type or a const is renamed where it is
+declared.
+
+**Nothing may follow a `return`, `break` or `continue` in its block**
+(`TK-ST03`, ruled 2026-12-22): it would never run.
 
 **A type two modules declare is two types** (ruled 2026-10-22, A88). Each is
 its module's own: `cli::Entry` and `map::Entry` have their own fields, and a
