@@ -9637,7 +9637,7 @@ fn f({n: int}) -> !int [error: Color]:
 
   # A249 (#238, ruled 2026-12-22): a statement after `return` stopped the compiler
   # on an internal assertion, or was refused by Odin alone. It never runs, so it
-  # is refused (dead_statements).
+  # is refused (failIfNeverRuns).
   t.src """
 fn g({n: int}) -> int:
   return n

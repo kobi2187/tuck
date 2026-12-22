@@ -5472,6 +5472,21 @@ proc failIfUninspected(tc: TypeChecker) =
          "guard it (`if " & bname & ".ok:`), pass it on, or return it",
          bspan)
 
+proc failIfNeverRuns(blk: Expr, i: int) =
+  ## A statement after `return`, `break` or `continue` in its block (#238,
+  ## ruled 2026-12-22: the author's mistake). Odin refuses it, Nim and D built
+  ## it, and one that read a parameter broke the SSA mirror's invariant. One
+  ## after an `if` whose branches all return is legal: every backend builds it.
+  if i == 0: return
+  let word = case blk.stmts[i - 1].kind
+             of exkReturn: "return"
+             of exkBreak: "break"
+             of exkContinue: "continue"
+             else: return
+  fail(dcStAfterLeave, "this statement never runs: the `" & word &
+       "` above it leaves the block. Fix: delete it, or move it above the `" &
+       word & "`", blk.stmts[i].span)
+
 proc synthBlock(tc: var TypeChecker, e: Expr): Type =
   ## A block's type is its last statement's.
   ##
@@ -5483,7 +5498,8 @@ proc synthBlock(tc: var TypeChecker, e: Expr): Type =
   tc.deferFrames.add @[]
   var narrowed: seq[string]
   result = Type(span: e.span, kind: tkNamed, name: "unit")
-  for s in e.stmts:
+  for i, s in e.stmts:
+    failIfNeverRuns(e, i)
     result = tc.synthStmt(e, s, narrowed)
   if not alwaysExits(e): tc.replayDefers(tc.deferFrames.high)   # the block ends
   tc.deferFrames.setLen tc.deferFrames.len - 1

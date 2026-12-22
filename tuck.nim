@@ -103,7 +103,6 @@ import compiler/proptest
 import compiler/verbose
 import compiler/backend_prepare
 import compiler/resolve_refs
-import compiler/dead_statements   # #238: nothing after `return`
 import compiler/name_fold   # M17: names Nim folds to one
 
 const CommandHelp = {
@@ -1273,9 +1272,7 @@ proc checkProgram(path: string, needBodies = false,
     try:
       resolveDeclRefs(result)
       for lm in result:
-        inModule(lm.path):
-          checkDeadStatements(lm.m)                # #238
-          checkNameFolding(lm.m)                   # M17: one name to Nim
+        inModule(lm.path): checkNameFolding(lm.m)   # M17: one name to Nim
       checkModuleFolding(result)
       checkImportFolding(result)                 # #253: names two imports bring in
       checkGeneratedNames(result)                # M23: `<Pool>Handle` and kin

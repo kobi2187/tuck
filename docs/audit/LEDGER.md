@@ -114,7 +114,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #241 a bare record literal builds a stated generic record (Y12 for `Map[K, V]`) | A244 | |
 | GitHub #247 the compiler's own `iface_variants` module does not make a strict library partial | A245 | |
 | GitHub #252 only an enum some fn lists in `[error: ...]` has error ids to collide | A246, A247 | the 16-bit id itself is waiting on a ruling |
-| GitHub #238 a statement after `return`, `break` or `continue` in its block is refused: TK-ST03 | A249-A251 | `dead_statements.nim` |
+| GitHub #238 a statement after `return`, `break` or `continue` in its block is refused: TK-ST03 | A249-A251 | `typecheck.failIfNeverRuns` |
 | GitHub #253 names Nim folds to one are refused across imports too, and the first letter folds behind a prefix; a fn is renamed at its import | A252-A254 | `name_fold.checkImportFolding` |
 | A fn renamed at its import leaves its old name out of the importer's scope, on every backend; the new name works as `x.new` and as a bare nullary call | A255-A258 | `ast_query.renamedFrom` / `renamedImport` |
 
