@@ -9656,7 +9656,6 @@ fn main() -> int:
   for i in 0 .. 3:
     if i == 2:
       return 9
-      let q = 3
     continue
     let z = i
   return 3
