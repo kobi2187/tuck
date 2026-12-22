@@ -150,8 +150,25 @@ spec did not ask for.
 **Mumble stage 1 built** (step 7; `stdlib-project/apps/mumble-server`, `tests/suites/mumble_attacks.nim`):
 all 27 messages routed, the seven attacks of the spec's list refused, one transcript on Nim, Odin and D.
 It found A220 to A228, each fixed at its root; A221 (an element store that shared its value's buffer) was
-on `main` and needed none of this feature. **Open, needs a ruling:** a move is not checked on an element
-of a collection, so `sessions[0] = sessions[1]` still hands one client's login to another.
+on `main` and needed none of this feature. It also showed that a state could be copied into another object
+(`sessions[0] = sessions[1]`), ruled on next.
+
+**Ruled 2026-12-22: a state belongs to its object.** Owner: "there can be many connections objects, the
+point is their fields belong to that object, tied up, should not be able to move or copied to another";
+for every type with `transitions:`, and no other type. What is stored where a state is kept must come
+from that same place or be newly made; no `Seq` special case, no `[affine]`, no marker. **Built**
+(`tests/suites/state_owner.nim`, `compiler/state_owner.nim`, TK-TR03): over the same 328 files it
+refuses none, `mumble-server` included. As built: a local is a working copy and may hold anything, the
+question is asked where a value is kept, or when a local's own field or element is written; an index is
+compared by its text, so `xs[i]` goes back to `xs[i]` until `i` or `xs` is written, and `xs[j]` with
+`j == i` is refused; swapping two elements is refused; a list
+rebuilt from its own elements may still take one of them twice under two index names (`ys` pushed `xs[i]`
+and `xs[j]`), which is not seen; a fn that can't be read (extern, generic, a fn
+value, one that calls itself) gives back what it was given and keeps nothing. `check` loads the bodies
+of a program's imports when it has such a type.
+**Open, on `main` too:** a `match` on a field whose two arms each rewrite it from itself
+(`Open: a.c = {link: a.c.link, user: "x"} P.Authed`, `Authed: a.c = {link: a.c.link} P.Open`) stops the
+compiler in `assertSsaWellFormed` ("the mirror misses 2 final use(s)"); no `transitions:` needed.
 
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).

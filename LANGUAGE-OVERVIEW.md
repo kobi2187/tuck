@@ -829,6 +829,46 @@ fn logged({c: Conn.Authing}) -> Conn.Authed | Conn.Closed:
   back. The move still has to be a listed edge.
 - Comparing builds the state (`c == Conn.Authed`), as with `[sealed]`: use `match`.
 
+### A state stays with its object (TK-TR03)
+
+What is stored where a type with `transitions:` is kept, in a field, an element,
+a whole object, must **come from that same place or be newly made**
+(`tests/suites/state_owner.nim`):
+
+```tuck
+type Conn:
+  | Open({link: int})
+  | Authed({link: int, user: str})
+  transitions:
+    Open -> Authed
+
+type Session:
+  c: Conn
+  id: int
+
+fn login({c: Conn}) -> Conn:
+  match c:
+    Open: return {link: c.link, user: "ann"} Conn.Authed
+    Authed: return c
+
+fn enter({all: Seq[Session], i: int}) -> Seq[Session]:
+  var xs = all
+  var s = xs[i]              # taken out
+  s.c = {c: s.c} login       # changed: from its own state
+  xs[i] = s                  # put back where it was
+  # xs[0] = xs[1]            refused: another session's login
+  # s.c = xs[0].c            refused
+  # {c: xs[0].c, id: 9} Session   refused: a new object with an old state
+  return xs
+```
+
+- **Reading is free**: `match`, a local copy, passing it to a fn that looks. So is
+  copying plain data out of a state (`xs[1].c.link`).
+- **Something newly made is kept once.** Two sessions need two connections.
+- **Helpers are followed**, in other modules too. One that stores the connection
+  it is given is checked where it is called.
+- **Only types with `transitions:`.** Any other type is copied as before.
+
 ### `[sealed]`
 
 Only the initial variant may be constructed directly; every other variant must

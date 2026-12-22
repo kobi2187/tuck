@@ -19,18 +19,17 @@ compiler broke.
 - **A227:** Nim did not build two members that call each other.
 - **A228:** A222 again for an actor's member, found by looking for the same fault elsewhere.
 
-## Open: an element of a collection
+## Closed by a rule: a login copied to another session
 
-`self.sessions[0] = self.sessions[1]` compiles. It gives one client the other's login, which is an
-attack on the list, by a road the rules do not watch: a move is checked on a variable and on a field
-(S2), not on an element of a `Seq`. The server replaces elements itself, in the take out, change, put
-back of the next point, so refusing it outright would refuse honest code too. Needs a ruling.
+`self.sessions[0] = self.sessions[1]` compiled, and gave one client the other's login. So did
+`{c: old.c, release: ""} Session`, and pushing a copy of a session. Moves were checked, but not whose
+state it was. Ruled since: a state belongs to the object it is in (TK-TR03). The server needed no
+change: it takes a session out, changes it and puts it back where it was, which is what the rule allows.
 
 ## Friction
 
 1. **A member that changes its object cannot be called on an element** (TK-TY13), so
-   `self.sessions[i].hangUp` is three lines: take the session out, change it, put it back. That is
-   also what makes the hole above look like ordinary code.
+   `self.sessions[i].hangUp` is three lines: take the session out, change it, put it back.
 2. **A call inside a payload is refused** (TK-PA13, by design): a `let` each time.
 3. **A handler has to `match self.c` again after changing it**, to read the new state's data.
    Reading straight from the result of `beginAuth` would do, had it a name of its own.

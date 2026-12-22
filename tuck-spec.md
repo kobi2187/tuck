@@ -873,6 +873,19 @@ too), and the edge is then written once.
   passes such a result on. Another value in the state the place is already in
   is no move, and is accepted.
 
+**A state belongs to its object** (TK-TR03; ruled 2026-12-22). A value stored in
+a field, an element, a global or a slab cell, or sent in a message, must hold,
+for every state of a type with `transitions:` in it, what came from that same
+place or was newly made. Copying is as wrong as moving: `a.c = b.c`,
+`xs[0] = xs[1]`, `{c: a.c, id: 9} Session` and pushing a copy of an element are
+refused, and a newly made state is stored once. Reading, local copies and the
+plain data in a state are free. A fn is read once, in terms of its parameters: a
+parameter it stores whole is checked at each call, against the call's own
+target; a part of a parameter (`other.c`) it may not store in another object at
+all. A fn that can't be read (extern, generic, through a fn value) is taken to
+give back what it was given and to keep nothing. Types without `transitions:`
+are not affected.
+
 **Without stated states** a callee's return narrows the caller's result only
 when the checker can trace it: the callee, if it is a fn or decision table of
 the same module, is followed through its own body for the sets its arguments

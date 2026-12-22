@@ -18,6 +18,7 @@ QUICK = {
     "member_names", "mangle", "complexity", "duplicates", "fuzz_corpus",
     "syntax_ceilings", "fn_size", "actor_mode", "frames", "isr_discipline",
     "timing_report", "crash_decode", "state_fields", "state_moves", "state_signatures", "state_edges",
+    "state_owner",
     "protocol_manifest", "mumble_attacks",
 }
 

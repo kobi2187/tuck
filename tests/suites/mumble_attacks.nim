@@ -22,6 +22,9 @@ const
   EndOfConn = "fn setTokens("
   Permit = "  let p = {p: asked, c: c, targetId: target.value.userId} checkKick\n" &
            "  match p:\n    Granted:\n"
+  Gone = "    self.hangUp {session: link + 1}\n"
+  PutBack = "    self.sessions[link] = s\n"
+  Connect = "    let s = {link: link} openSession\n"
   EndOfTable = "fn one({e: Effect})"
 
 const Attacks: seq[Attack] = @[
@@ -91,6 +94,21 @@ const Attacks: seq[Attack] = @[
   ("a permit for one target used on another", "mumblesession.tuck", Permit,
    Permit.replace("let p =", "var p =") & "      p.target = 1\n", "TK-TR02",
    Permit.replace("let p =", "var p =") & "      let who = p.target\n"),
+  # A login belongs to its session (TK-TR03).
+  ("one session put in the place of another", "mumbleserver.tuck", Gone,
+   "    self.sessions[0] = self.sessions[1]\n" & Gone, "TK-TR03",
+   "    self.sessions[0] = self.sessions[0]\n" & Gone),
+  ("a session put back under another link", "mumbleserver.tuck", PutBack,
+   PutBack.replace("sessions[link]", "sessions[0]"), "TK-TR03",
+   "    let same = link\n" & PutBack),
+  ("a new session with another's login", "mumbleserver.tuck", Connect,
+   "    let old = self.sessions[0]\n    let s = {c: old.c, release: \"\"} Session\n",
+   "TK-TR03",
+   "    let old = self.sessions[0]\n    var s = {link: link} openSession\n" &
+   "    s.release = old.release\n"),
+  ("a copy of a session added to the list", "mumbleserver.tuck", Connect,
+   "    let s = self.sessions[0]\n", "TK-TR03",
+   "    let first = {link: link} openSession\n    let s = first\n"),
   ("a new message nobody decided on", "mumblemsg.tuck", "type Msg:\n",
    "type Msg:\n  | ServerRestart({by: int})\n", "ServerRestart",
    "# The control channel's messages.\ntype Msg:\n"),

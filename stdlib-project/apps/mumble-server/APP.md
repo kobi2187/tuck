@@ -42,10 +42,10 @@ nearest honest edit beside it accepted.
 | accepts a password anywhere but in `check` | TK-TR02 |
 | kicks without a permit, or on a denied one | TK-SC02 |
 | turns a permit for one target on another | TK-TR02 |
+| puts one session, or its connection, in another's place | TK-TR03 |
 | adds a message and decides nothing about it | the tables and `match`es that miss it |
 
-It does **not** refuse a mistake inside `finishAuth` or `check` themselves, nor everything:
-`FINDINGS.md` lists one hole that is open.
+It does **not** refuse a mistake inside `finishAuth` or `check` themselves.
 
 ## What stage 1 leaves out
 

@@ -93,7 +93,7 @@ import compiler/droid_doctor   # `tuck droid doctor`
 import compiler/droid_app      # `tuck droid new | app.tuck`: the Gradle envelope
 import compiler/kernel_rules   # what a kernel module may not contain
 import compiler/system_check   # the system layer: device / system / fulfils
-import compiler/system_protocol, compiler/system_lease, compiler/system_pins, compiler/system_manifest, compiler/system_session, compiler/system_owner, compiler/system_share, compiler/system_super  # ...and its protocol order (TK-SY15)
+import compiler/system_protocol, compiler/system_lease, compiler/state_owner, compiler/system_pins, compiler/system_manifest, compiler/system_session, compiler/system_owner, compiler/system_share, compiler/system_super  # ...and its protocol order (TK-SY15)
 import compiler/event_audit # `tuck audit --events`: the event surface
 import compiler/timing_report  # `tuck timing`: stack + critical-section reports
 import compiler/report_format  # JSON + SARIF emitters for reports
@@ -799,6 +799,11 @@ proc loadOrDie(path: string, needBodies: bool):
   try:
     if needBodies: result = (loadProgram(path), sigOnly)
     else: result = loadProgramIndexed(path)
+    # `state_owner` follows a state into the fns of every module, so `check`
+    # reads the bodies the index left out, or it would accept what `build`
+    # refuses.
+    if result[1].len > 0 and result[0].anyIt(it.m.hasStates):
+      result = (loadProgram(path), sigOnly)
   except ModuleError as err:
     die(path & ": " & err.msg)
   except SyntaxError as err:
@@ -1286,6 +1291,7 @@ proc checkProgram(path: string, needBodies = false,
   checkSystemLayer(path, result)
   checkLeaseRules(result)
   try:
+    checkStateOwners(semLayer, result.mapIt((it.path, it.m)))
     gateIsrShared(result)
     if kernelBuildTarget != ktNone:
       checkKernelRules(semLayer, result.mapIt((it.path, it.m)),

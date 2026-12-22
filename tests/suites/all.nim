@@ -85,6 +85,7 @@ import stackless
 import state_edges
 import state_fields
 import state_moves
+import state_owner
 import state_signatures
 import std_text
 import stdlib_layers
@@ -188,6 +189,7 @@ let registry: seq[Entry] = @[
   ("state_edges",         SuiteProc(state_edges.run),         true),
   ("state_fields",        SuiteProc(state_fields.run),        true),
   ("state_moves",         SuiteProc(state_moves.run),         true),
+  ("state_owner",         SuiteProc(state_owner.run),         true),
   ("state_signatures",    SuiteProc(state_signatures.run),    true),
   ("std_text",            SuiteProc(std_text.run),            false),
   ("stdlib_layers",       SuiteProc(stdlib_layers.run),       false),

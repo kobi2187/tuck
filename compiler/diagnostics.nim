@@ -171,6 +171,7 @@ type
     dcStDuplicateDecl = "TK-ST02"       ## two declarations share a name
     dcTrIllegal = "TK-TR01"             ## a transition the type does not allow
     dcTrNotNamed = "TK-TR02"            ## a state made, moved to or rewritten by a fn its edge does not name
+    dcTrNotOwn = "TK-TR03"              ## a state given to another object than the one it is in
     dcCnNotConst = "TK-CN01"            ## `const` initialised at runtime
     dcEfBudget = "TK-EF01"              ## callee's effects exceed the caller's
     dcEfUnused = "TK-EF02"              ## a declared [io] nothing in the body needs
@@ -967,6 +968,16 @@ proc ruleExplanation(d: DiagCode): string =
     "into it that names nobody. Comparing with the state (`c == Conn.Authed`) " &
     "builds it too: `match` instead. `Conn.Authed [unsafe]` builds it " &
     "anywhere, for a test or for data read back."
+  of dcTrNotOwn:
+    "A state of a type with `transitions:` belongs to the object it is in. " &
+    "What is stored in a field, an element, a global or a slab cell, or sent " &
+    "in a message, must come from that same place or be newly made; so " &
+    "`a.c = b.c`, `xs[0] = xs[1]` and a new object built with `b.c` are " &
+    "refused, in a helper fn too. Reading it, matching on it and passing it to a " &
+    "fn that only looks are free, and so is taking an object out, changing it " &
+    "and putting it back: `var s = xs[i]`, then `xs[i] = s`. Plain data in a " &
+    "state (`a.c.user`) is only data. Fix: change the state the object has " &
+    "(`a.c = {c: a.c} step`), or make a new one for it."
   of dcCnNotConst: "A `const` must be compile-time data."
   of dcEfBudget:
     "A callee's effects must fit inside its caller's declared budget: a pure " &
