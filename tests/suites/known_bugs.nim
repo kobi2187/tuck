@@ -8190,7 +8190,7 @@ fn main() -> int:
   return 0
 """
   t.quietly: t.okCheck ""
-  t.bugOpen "A120: a typed local keeps its variant for a sealed transition"
+  t.bugFixed "A120: a typed local keeps its variant for a sealed transition"
 
   # A121: a match whose arms are a void call and a `return` was refused as
   # "void vs unit"; `if` already treated both as statements (#148).
@@ -9406,9 +9406,9 @@ fn main() -> int:
   t.quietly: t.badCheck "A213: the state left with a `break` is kept", "Closed -> Authed"
   t.bugFixed "A213: the state left with a `break` is kept"
 
-  # A214: `var c: Conn = ...` was not tracked at all: a stated type is bound
-  # resolved, and the states go by the type's NAME. The same variable without
-  # the annotation was.
+  # A120, the other direction: `var c: Conn = ...` was not tracked at all (a
+  # stated type is bound resolved, and the states go by the type's NAME), so a
+  # forbidden move of it passed too.
   t.src """
 type Conn:
   | Connected
@@ -9423,7 +9423,7 @@ fn main() -> int:
   c = Conn.Authed
   return 0
 """
-  t.quietly: t.badCheck "A214: a variable with a stated type is tracked", "Closed -> Authed"
-  t.bugFixed "A214: a variable with a stated type is tracked"
+  t.quietly: t.badCheck "A120: a forbidden move of a typed local is refused", "Closed -> Authed"
+  t.bugFixed "A120: a forbidden move of a typed local is refused"
 
   t.finish()

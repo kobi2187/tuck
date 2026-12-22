@@ -114,7 +114,7 @@ name handlers; replaced the same day, see below. S7: flat states now, combined s
 (`tests/suites/state_fields.nim`, TK-SC01). Measured for its second half: over the 328 `.tuck`
 files of `examples/`, `std/`, `stdlib-project/` and `benches/`, covering every sum type refuses
 one file (`stdlib-project/modules/std/encoding/toml.tuck`, `items` read off a `Json` call result).
-Found and fixed on the way: A210-A214.
+Found and fixed on the way: A210-A213, and A120.
 
 **Ruled 2026-12-22: S6 replaced.** A decision table returns data, as today: no `:handler` rows and
 no new syntax. Its result is an enum, which is `match`ed, and the arms call the handling fns. The

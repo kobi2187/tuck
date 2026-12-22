@@ -22,7 +22,7 @@ open bugs and the measured async/concurrency gaps.
 
 ---
 
-## A. Open bugs (6)
+## A. Open bugs (5)
 
 A bug here has a regression test written as the CORRECT behaviour, marked
 `bug_open`. Fixing one means flipping the marker to `bug_fixed`, which locks
@@ -81,7 +81,7 @@ pinned in `known_bugs` as the correct behaviour ("A195: …" to "A202: …").
   `return [{a: 1}] ` from `-> Seq[P]` checks clean and the Nim build fails (an
   anonymous tuple where `seq[P]` is expected). Same class as A49, same ruling:
   refuse with TK-TY45. Found by the irrigation program. Pin: `known_bugs` "A119".
-- **A120 — a typed local loses its variant.** `var m: M = M.Idle` then a sealed
+- **A120 — a typed local loses its variant.** **Fixed** (a forbidden move of one passed, too). `var m: M = M.Idle` then a sealed
   transition inside the `Idle:` arm is refused as a direct construction; without
   the `: M` it checks. Found by the recorder program. Pin: `known_bugs` "A120".
 - **A123 — `with` on an actor field inside a member fn did not build.**
