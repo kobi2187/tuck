@@ -420,6 +420,10 @@ tuckSat :: proc($T: typeid, v: u64) -> T {
 OvOp :: enum { Add, Sub, Mul }
 OvPolicy :: enum { Trap, Wrap, Sat }
 
+// `a /f b` where `b` may be a constant zero: Odin refuses that division when it
+// can fold it, and IEEE's answer (Inf, NaN) is the one Tuck gives (#250).
+tuckDivF :: #force_inline proc "contextless" (a, b: $T) -> T { return a / b }
+
 // `a /i b`, truncating; the minimum divided by -1 faults on the host, so it
 // stops as an overflow.
 tuckDivI :: #force_inline proc "contextless" (a, b: $T, tn: string, loc := #caller_location) -> T

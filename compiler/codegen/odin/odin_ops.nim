@@ -84,6 +84,12 @@ proc genBinary*(ctx: var OdinCodegenCtx, e: Expr): string =
     return "rt." & divHelper(e.binOp) & "(" & tn & "(" & ctx.genOdinExpr(e.left) &
            "), " & tn & "(" & ctx.genOdinExpr(e.right) & "), " &
            quoteTypeName(rt.name) & ")"
+  if e.binOp == boDivFloat and ctx.module.maybeConstZero(e.right):
+    # Odin folds a constant division and refuses a zero divisor, where IEEE
+    # (and Nim and D) give Inf or NaN; through a proc it stays a division (#250).
+    let tn = ctx.odinType(ctx.res.typeFor(e))
+    return "rt.tuckDivF(" & tn & "(" & ctx.genOdinExpr(e.left) & "), " &
+           tn & "(" & ctx.genOdinExpr(e.right) & "))"
   "(" & ctx.genOdinExpr(e.left) & " " & odinBinOp(e.binOp) & " " &
     ctx.genOdinExpr(e.right) & ")"
 

@@ -103,6 +103,17 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | C7 (Nim) a task's yield goes before the statement holding the [io] call, not inline (a statement-list expression Nim hoists ahead of the whole expression); a read of shared state left of a call is pinned first (`Counter.n + f()`, which C left unordered) | stackless suite: tests/stackless/paths.tuck | `genPinnedLeft`, `yieldsBefore` |
 | I: E18/M11 an error raised in an imported module by a whole-program check (name folding, generated names, registries) names that module's file (`semantics.inModule`); Y19 TK-TY41 keeps the sign, a value `if`/`match` with a returning branch says so; TK-EF02 fires for any declared I/O marker on a body that does none; a block-bodied `if` taken as a value (statement form by R2) is refused, where it built to a wrong value on Odin and D | A190 | |
 | M14 (end state) a clone of a library's interface-bounded generic calls the library's private fns and its own imports' fns, as written in the library's scope (`resolution.cloneReach`: named for the clone only, emitted exported, Nim imports the module `import nil`); the caller's own code still cannot name them. A requirement call in payload form inside a bounded generic is typed from the contract (A191) | A146, A191 | |
+| GitHub #239 a call's result is not a place to assign to: refused, as no backend could build it | A230 | |
+| GitHub #249 a match pattern may be a negative literal | A231 | one rule, `ast_query.patternLit` |
+| GitHub #250 a float division by a constant zero builds on Odin, as it did on Nim and D | A232 | |
+| GitHub #242, #244 a backend's clone of the tree lowers the operands its calls hold, not a second copy of them | A233, A234 | `backend_prepare.relinkCalls`; `assertTreeIds` caught it |
+| GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
+| GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
+| GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |
+| GitHub #240 a list holds one type: items are held to the stated element type, else to the first item (later literals and bare records are typed by it) | A238-A243 | |
+| GitHub #241 a bare record literal builds a stated generic record (Y12 for `Map[K, V]`) | A244 | |
+| GitHub #247 the compiler's own `iface_variants` module does not make a strict library partial | A245 | |
+| GitHub #252 only an enum some fn lists in `[error: ...]` has error ids to collide | A246, A247 | the 16-bit id itself is waiting on a ruling |
 
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).
@@ -127,6 +138,14 @@ chain that is compared, passed or returned rather than stored still wraps; spec 
 stores), the precedence of `-128 Temp` (it is `-(128 Temp)`, so -127 on a saturating `i8`),
 and two TK-TY16 holes the checker cannot follow: a partial record put in a
 sum payload (un/c11) and a slab `new` that omits a field (sl2) — refuse the store, or track?
+
+From GitHub, 2026-12-22: #238 (a statement after `return` breaks the SSA mirror's invariant:
+refuse it, or drop it?), #255 (`return {code: x} exit` in an `-> int` fn: does `exit` never
+return, or is it refused? a void tail such as `printLine` has the same gap), #237 (what a
+`pending:` fn returning a fnsig yields: calling it crashes on all three), #253 (two names Nim
+folds to one across imports: refuse as TK-TY50 does in one scope, or mangle?), #252's width (16
+bits collide by chance), and `let p: P = q` for a `Q` with the same fields, which checks and
+builds nowhere (refuse, or convert?).
 
 ---
 

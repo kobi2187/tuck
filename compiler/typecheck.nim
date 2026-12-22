@@ -149,6 +149,7 @@
 # MEASURE, DO NOT GUESS: time each phase in isolation against a generated
 # program, re-parsing between mutating phases so the work is real.
 # ---------------------------------------------------------------------------
+import sequtils
 import ast, semantics, lowering, tables, strutils, sets, options, algorithm
 import resolution
 import ast_query
@@ -1062,6 +1063,17 @@ proc failIfNoSuchMember(tc: TypeChecker, e: Expr, recvT: Type) =
        e.fieldName & "' (another object declares one; this one does not)",
        e.span)
 
+proc takesOnlySelf(tc: TypeChecker, recvT: Type, name: string): bool =
+  ## Is `name` a member the receiver's own object declares, with nothing to
+  ## pass but the receiver? Then `x.name` is `x.name {}`: the receiver says
+  ## which member. Read as a call naming the fn, it took whichever `name` was
+  ## filed last, the enclosing object's in `self.b.getBytes` (#254).
+  if recvT == nil or recvT.kind != tkNamed or
+     not tc.objDecls.hasKey(recvT.name): return false
+  let mem = findObjectMember(tc.objDecls[recvT.name], name)
+  mem != nil and (mem.fnParams.len == 0 or
+                  mem.fnParams.len == 1 and mem.fnParams[0].name == "self")
+
 proc asFnByName(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   ## Not a field: `x.name` resolves to a fn by LOOKUP rather than syntax.
   ## `.fn {args}` is the method form (receiver first, args fill the rest);
@@ -1079,7 +1091,7 @@ proc asFnByName(tc: var TypeChecker, e: Expr, recvT: Type): Type =
          e.span)
   tc.failIfNoSuchMember(e, recvT)
   tc.recordMemberCall(e, recvT)
-  if e.dotArg != nil:
+  if e.dotArg != nil or tc.takesOnlySelf(recvT, e.fieldName):
     let mc = tc.synthMethodCall(e.fieldName, e.receiver, recvT,
                                 e.dotArg, e.span)
     setCall(semLayer, e, mc)
@@ -3743,7 +3755,8 @@ proc claimByName(tc: var TypeChecker, fnName: string, params: seq[Param],
       break
     if not found: result.add(pi)
 
-proc soleFieldOfType(params: seq[Param], argFields: seq[ArgField],
+proc soleFieldOfType(tc: TypeChecker, params: seq[Param],
+                     argFields: seq[ArgField],
                      claimed: seq[bool], pi: int): int =
   ## The one unclaimed field whose type matches this param exactly, or -1 when
   ## there is no such field or more than one.
@@ -3751,9 +3764,14 @@ proc soleFieldOfType(params: seq[Param], argFields: seq[ArgField],
   ## STRICT type equality rather than the looser `compatible` rule: widening
   ## int -> float is a coercion the user never wrote, and distinct types stay
   ## nominal (Milliseconds is not u32).
+  ##
+  ## Both sides are read as the ENCLOSING generic body spells its own type
+  ## params: a solved param says `T` where a value in scope is typed
+  ## `<typeparam:T>`, and `out.push {v}` on a `Seq[T]` found no field (#245).
   result = -1
+  let wanted = typeName(substType(params[pi].typ, tc.bodyGenerics))
   for ai, af in argFields:
-    if claimed[ai] or typeName(af.typ) != typeName(params[pi].typ): continue
+    if claimed[ai] or typeName(substType(af.typ, tc.bodyGenerics)) != wanted: continue
     if result >= 0: return -1   # ambiguous
     result = ai
 
@@ -3793,7 +3811,7 @@ proc claimByType(tc: var TypeChecker, fnName: string, params: seq[Param],
   ## type. That lets a producer's output record feed a consumer whose param
   ## names differ, without an explicit alias() for every handoff.
   for pi in pending:
-    let candidate = soleFieldOfType(params, argFields, claimed, pi)
+    let candidate = tc.soleFieldOfType(params, argFields, claimed, pi)
     if candidate < 0:
       let hint = tc.receiverSideHint(fnName, params[pi])
       let advice = if hint != "": hint
@@ -5043,6 +5061,68 @@ proc determineListBase(tc: var TypeChecker, e: Expr, elemT: var Type):
   failIfArrayLengthMismatched(tc.module, want.args[0], e)
   ("Array", want.args[0])
 
+proc constructionName(tc: TypeChecker, t: Type): string =
+  ## The record type a bare literal at a place of type `t` is built as, or ""
+  ## when the place names none.
+  if t == nil: return ""
+  if t.kind == tkApp and t.base != nil and t.base.kind == tkNamed:
+    # `-> P?`, `-> !P`, `-> !?P`: the value held is the P (wrapped after).
+    if t.base.name in ["?", "!", "!?"] and t.args.len == 1:
+      return tc.constructionName(t.args[0])
+    # `Map[str, int]`: the construction names the generic, and the place it
+    # goes (the expected type) gives the arguments (#241).
+    if tc.typeGenerics.hasKey(t.base.name): return tc.constructionName(t.base)
+  if t.kind != tkNamed or t.qualifier.len > 0: return ""
+  let d = tc.typeDecls.getOrDefault(t.name, nil)
+  if d != nil and d.kind == tkRecord: t.name else: ""
+
+proc constructedAs(tc: TypeChecker, v: Expr, t: Type): Expr =
+  ## `v`, a bare record literal where named record type `t` is stated, as
+  ## that type's construction, `{x: 1} P`; any other `v` unchanged. The
+  ## literal at a place that names its type is legal
+  ## (failIfAnonymousForNamed), but no backend built it: each printed an
+  ## anonymous record where a `P` was declared (audit Y12).
+  if v == nil or v.kind != exkStruct: return v
+  let name = tc.constructionName(t)
+  if name == "": return v
+  Expr(id: newNodeId(), span: v.span, kind: exkCall,
+       callee: Expr(id: newNodeId(), span: t.span, kind: exkVar, name: name),
+       args: @[v])
+
+proc isSettled(tc: TypeChecker, t: Type): bool =
+  ## Does `t` say which type it is? Not while it mentions a callee's own type
+  ## parameter: `Seq[T]` is what `{items: [1, 2]} f` hands its list before
+  ## the list itself has bound `T`.
+  if isFlexible(t): return false
+  case t.kind
+  of tkNamed:
+    isNumeric(t) or t.name in ["str", "bool", "char"] or
+      tc.typeDecls.hasKey(t.name) or tc.objDecls.hasKey(t.name)
+  of tkApp: t.args.allIt(tc.isSettled(it))
+  of tkTuple, tkFunc, tkRecord, tkSum, tkUnion, tkEffect, tkRename: true
+
+proc sameElement(tc: TypeChecker, t, held: Type): bool =
+  ## May an item of type `t` sit in a list of `held`? `compatible`, less the
+  ## record subset match a call's payload gets: `P` and `Q` with the same
+  ## fields are two types to every backend's list.
+  if not tc.compatible(t, held): return false
+  if t.kind != tkNamed or held.kind != tkNamed or t.name == held.name: return true
+  let (a, b) = (tc.resolve(t), tc.resolve(held))
+  a == nil or b == nil or a.kind != tkRecord or b.kind != tkRecord or a == b
+
+proc failIfItemMismatched(tc: TypeChecker, item: Expr, t, held: Type,
+                          stated: bool) =
+  ## A list holds one type: the element type of the place it goes to
+  ## (`stated`), else its first item's. An item of another type checked and
+  ## built on no backend (#240). Items going into an interface's list are
+  ## wrapped where they land (checkIfaceElems), not held to each other.
+  if isFlexible(t) or isFlexible(held) or tc.ifaceSlot(held) != "": return
+  if tc.sameElement(t, held) and (stated or tc.sameElement(held, t)): return
+  fail("Type Error: this list holds " & typeName(held) & ", and this item is " &
+       typeName(t) & " — a list holds one type. Fix: for objects sharing an " &
+       "interface, state it where the list is bound (`let xs: Seq[Shape] = " &
+       "[...]`)", item.span)
+
 proc synthList(tc: var TypeChecker, e: Expr): Type =
   ## A list literal takes its element type from its first item — or, when it
   ## has no items, from the place it is GOING: the expected-type channel
@@ -5058,12 +5138,16 @@ proc synthList(tc: var TypeChecker, e: Expr): Type =
   # ELEMENT type, so a bare literal takes the width the place wants (#135).
   let wanted = tc.asContainerWanted()
   let elemWant = if wanted != nil: wanted.args[^1] else: nil
-  for item in e.items:
+  for item in e.items.mitems:
+    # With no such place, the first item is what the others are held to: a
+    # literal takes its width, a bare `{x: 2}` is built as its record.
+    let stated = tc.isSettled(elemWant)
+    let expected = if stated or isFlexible(elemT) and elemWant != nil: elemWant
+                   else: elemT
+    item = tc.constructedAs(item, expected)
     var t: Type
-    if elemWant != nil:
-      tc.withExpected(elemWant): t = tc.synthesize(item)
-    else:
-      t = tc.synthesize(item)
+    tc.withExpected(expected): t = tc.synthesize(item)
+    tc.failIfItemMismatched(item, t, if stated: elemWant else: elemT, stated)
     if isFlexible(elemT): elemT = t
   let (baseName, sizeArg) = tc.determineListBase(e, elemT)
   if isFlexible(elemT) and e.items.len == 0:
@@ -5568,25 +5652,6 @@ proc failIfErrorsUndeclared(tc: TypeChecker, ets: seq[string], sp: Span) =
            ". Fix: add " & en & " to its [error: ...], or handle the error here",
            sp)
 
-proc constructedAs(tc: TypeChecker, v: Expr, t: Type): Expr =
-  ## `v`, a bare record literal where named record type `t` is stated, as
-  ## that type's construction, `{x: 1} P`; any other `v` unchanged. The
-  ## literal at a place that names its type is legal
-  ## (failIfAnonymousForNamed), but no backend built it: each printed an
-  ## anonymous record where a `P` was declared (audit Y12).
-  var t = t
-  # `-> P?`, `-> !P`, `-> !?P`: the value held is the P (wrapped after).
-  if t != nil and t.kind == tkApp and t.base != nil and t.base.kind == tkNamed and
-     t.base.name in ["?", "!", "!?"] and t.args.len == 1:
-    t = t.args[0]
-  if v == nil or v.kind != exkStruct or t == nil or t.kind != tkNamed or
-     t.qualifier.len > 0: return v
-  let d = tc.typeDecls.getOrDefault(t.name, nil)
-  if d == nil or d.kind != tkRecord: return v
-  Expr(id: newNodeId(), span: v.span, kind: exkCall,
-       callee: Expr(id: newNodeId(), span: t.span, kind: exkVar, name: t.name),
-       args: @[v])
-
 proc constructAsStated(tc: TypeChecker, e: Expr) =
   ## `let a: P = {x: 1}` — rewritten here, once, so every backend sees an
   ## ordinary construction.
@@ -5664,6 +5729,23 @@ proc writesIntoSlabCell(target: Expr): bool =
 
 proc failIfPlaceImmutable(tc: var TypeChecker, place: Expr, verb: string,
                           sp: Span)
+
+proc failIfTargetIsCall(target: Expr, sp: Span) =
+  ## A call gives a value, not a place: `{} next += 1`, `next = 5` (a bare
+  ## nullary name is a call, spec 2.3) and `{} mk .n = 5` write to a result
+  ## nobody holds. No backend builds one (#239). Read after the target is
+  ## typed: that is what stamps a bare name as the call it is.
+  if writesIntoSlabCell(target): return
+  let root = mutationRoot(target)
+  var place = target
+  while place != nil:
+    let stamped = if place.kind in {exkVar, exkField}: call(semLayer, place) else: nil
+    if place.kind == exkCall or (stamped != nil and stamped.kind == exkCall):
+      fail("Type Error: cannot assign to the result of a call — a call gives " &
+           "a value, not a place. Fix: bind it first (`var x = ...`) and " &
+           "assign to that", sp)
+    if place == root: return
+    place = if place.kind == exkField: place.receiver else: place.brReceiver
 
 proc failIfTargetImmutable(tc: var TypeChecker, e: Expr) =
   ## An assignment may not write through a parameter or a `let`, whether it
@@ -5832,6 +5914,7 @@ proc synthReassign(tc: var TypeChecker, e: Expr) =
      e.target.receiver != nil and e.target.receiver.kind == exkVar:
     tc.clearUninit(e.target.receiver.name, e.target.fieldName)
   let targetT = tc.synthAssignTarget(e.target)
+  failIfTargetIsCall(e.target, e.span)
   # After the target is typed: a write through a slab reference is known by
   # the deref stamp synthesizing it leaves (writesIntoSlabCell).
   tc.failIfTargetImmutable(e)
@@ -6673,6 +6756,7 @@ proc synthBracketAssign(tc: var TypeChecker, e: Expr): Type =
          br.brReceiver.name & "[...]'", e.span)
   tc.failIfMutatingIndexTarget(e)
   let recvT = tc.synthesize(br.brReceiver)
+  failIfTargetIsCall(br, e.span)
   let ac = tc.resolveIndex(br, e.brValue, recvT, e.span)
   setCall(semLayer, e, ac)
   # Same as synthBracket: a Seq write is checked against the element type
@@ -6843,8 +6927,7 @@ proc collectRows(tc: var TypeChecker, d: Decl): seq[DecisionRow] =
     # `"a"` against an int input was accepted).
     for c, p in pats:
       if p == nil or p.kind != pkLit or c >= d.fnParams.len: continue
-      let lt = tc.synthesize(Expr(span: p.span, kind: exkLit,
-                                  litKind: p.litKind, litValue: p.litValue))
+      let lt = tc.synthesize(patternLit(p))
       if not tc.compatible(lt, d.fnParams[c].typ):
         fail("Decision Error: '" & p.litValue & "' is not a value of " &
              typeName(d.fnParams[c].typ) & " (input '" & d.fnParams[c].name &
@@ -7730,6 +7813,10 @@ proc checkFinishedLibraries(mods: seq[tuple[name, path: string, m: Module]]) =
   ## finished modules only (modules.updateIndex), so it is finished.
   var byName = initTable[string, Module]()
   for (name, _, m) in mods: byName[name] = m
+  # The compiler's own module holds data and nothing that can raise, stub or
+  # follow a policy, and every module is made to import it (iface_hoist): a
+  # finished library's `import iface_variants` is not its author's (#247).
+  byName.del VariantsModule
   for i in 0 ..< mods.high:
     let (name, path, m) = mods[i]
     if not isFinishedModule(m): continue

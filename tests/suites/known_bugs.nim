@@ -9235,4 +9235,375 @@ extern [c, header: "ccb.h", lib: "ccb.c"]:
   t.emitsD "A209: D gives the fn the C convention", "extern \\(C\\) int tuckˑfnˑaddTwo"
   t.runs "A209: the imported-callback program runs (1042 mod 256)", 18
 
+  # A230 (#239): `{} next += 1` checked, and each backend refused to assign to a
+  # call. Refused by the checker now (`failIfTargetIsCall`).
+  t.src """
+fn next() -> int:
+  return 1
+
+fn main() -> int:
+  {} next += 1
+  return 0
+"""
+  t.quietly: t.badCheck "A230: a call's result is not a place to assign to",
+    "cannot assign to the result of a call"
+  t.bugFixed "A230: a call's result is not a place to assign to"
+
+  # A231 (#249): a match pattern took no negative literal: `-1:` was a parse error.
+  # parsePattern reads the sign, and `ast_query.patternLit` is the one place a
+  # literal pattern becomes an expression.
+  t.src """
+fn sign({n: int}) -> int:
+  match n:
+    -1:
+      return 0
+    1:
+      return 2
+    _:
+      return 1
+
+fn main() -> int:
+  return {n: -1} sign
+"""
+  t.quietly: t.hostRuns "A231: a match arm may be a negative literal", 0
+  t.bugFixed "A231: a match arm may be a negative literal"
+
+  # A232 (#250): Odin refuses to compile a float division by a constant zero, which
+  # is NaN or infinity on Nim and D (and on Odin once it runs).
+  t.src """
+fn main() -> int:
+  let nan = 0.0 /f 0.0
+  let inf = 1.0 /f 0.0
+  if nan == nan or inf < 1.0:
+    return 1
+  return 0
+"""
+  t.quietly: t.hostRuns "A232: 0.0 /f 0.0 is NaN on every backend", 0
+  t.bugFixed "A232: 0.0 /f 0.0 is NaN on every backend"
+
+  # A233 (#242, #244): a backend's clone of the checked tree cloned a resolved call's
+  # operands a second time, so lowering changed one copy and emission read the
+  # other: an internal assertion on every backend. backend_prepare.relinkCalls
+  # points the clone's calls back at the clone's own nodes.
+  t.src """
+object Stack:
+  items: Seq[int]
+
+  fn peek({self: Stack, vs: Seq[int]}) -> int:
+    return vs.len
+
+fn main() -> int:
+  let st = {items: []} Stack
+  return st.peek {vs: [5]}
+"""
+  t.quietly: t.hostRuns "A233: a list payload to a member call lowers once", 1
+  t.bugFixed "A233: a list payload to a member call lowers once"
+
+  # A234 (#244): the same, through an interface call inside a text conversion.
+  t.src """
+import console
+import str
+
+interface Shape:
+  fn area({self: Self}) -> int
+
+object Sq:
+  satisfies Shape
+  side: int
+
+  fn area({self: Sq}) -> int:
+    return self.side * self.side
+
+fn show({s: Shape}) [io]:
+  {text: s.area.toStr} printLine
+
+fn main() [io]:
+  let sq = {side: 3} Sq
+  {s: sq} show
+"""
+  t.quietly: t.hostRuns "A234: an interface call's result converts to text", 0, "9"
+  t.bugFixed "A234: an interface call's result converts to text"
+
+  # A235 (#243): two variants with a field of one name, one of them recursive
+  # (`Num({v0: int}) | Neg({v0: Expr})`): the lowering that boxes recursive
+  # fields keyed them by field name, so it boxed `Num`'s int as well.
+  t.src """
+type Expr:
+  | Num({v0: int})
+  | Neg({v0: Expr})
+
+fn eval({e: Expr}) -> int:
+  match e:
+    Num:
+      return e.v0
+    Neg:
+      let inner = {e: e.v0} eval
+      return 0 - inner
+
+fn main() -> int:
+  let five = {v0: 5} Expr.Num
+  let x = {v0: five} Expr.Neg
+  let r = {e: x} eval
+  return r + 10
+"""
+  t.quietly: t.hostRuns "A235: a recursive field shares its name with a plain one", 5
+  t.bugFixed "A235: a recursive field shares its name with a plain one"
+
+  # A236 (#245): `out.push {v}` inside a generic fn: the one payload field is matched
+  # to the parameter by type, and the callee's `T` was compared unbound.
+  t.src """
+import seq
+
+fn addAll[T]({xs: Seq[T], v: T}) -> Seq[T]:
+  var out = xs
+  out = out.push {v}
+  return out
+
+fn main() -> int:
+  let ys = {xs: [1, 2], v: 3} addAll
+  return ys.len
+"""
+  t.quietly: t.hostRuns "A236: a bare payload finds its field inside a generic fn", 3
+  t.bugFixed "A236: a bare payload finds its field inside a generic fn"
+
+  # A237 (#254): `self.b.getBytes`, a self-only member called with no payload, was
+  # resolved by its bare name and landed on the caller's own member.
+  t.src """
+object Buffer:
+  items: Seq[int]
+
+  fn getBytes({self: Buffer}) -> Seq[int]:
+    return self.items
+
+object Output:
+  b: Buffer
+
+  fn getBytes({self: Output}) -> Seq[int]:
+    return self.b.getBytes
+
+fn main() -> int:
+  let buf = {items: [1, 2, 3]} Buffer
+  let o = {b: buf} Output
+  return o.getBytes.len
+"""
+  t.quietly: t.hostRuns "A237: a bare member call is the receiver's member, not a namesake", 3
+  t.bugFixed "A237: a bare member call is the receiver's member, not a namesake"
+
+  # A238 (#240): a list's items were never compared, so `[a, b]` of two types checked
+  # and built on no backend.
+  t.src """
+interface Shape:
+  fn area({self: Self}) -> int
+
+object Sq:
+  satisfies Shape
+  side: int
+
+  fn area({self: Sq}) -> int:
+    return self.side * self.side
+
+object Rect:
+  satisfies Shape
+  w: int
+  h: int
+
+  fn area({self: Rect}) -> int:
+    return self.w * self.h
+
+fn main() -> int:
+  let a = {side: 3} Sq
+  let b = {w: 2, h: 5} Rect
+  let shapes = [a, b]
+  return shapes.len
+"""
+  t.quietly: t.badCheck "A238: a list of two object types is refused",
+    "this list holds Sq, and this item is Rect"
+  t.bugFixed "A238: a list of two object types is refused"
+
+  # A239 (#240): two records of the same fields are still two types.
+  t.src """
+type P = {x: int}
+type Q = {x: int}
+fn main() -> int:
+  let p = {x: 1} P
+  let q = {x: 2} Q
+  let xs = [p, q]
+  return xs.len
+"""
+  t.quietly: t.badCheck "A239: a list of two same-shaped records is refused",
+    "this list holds P, and this item is Q"
+  t.bugFixed "A239: a list of two same-shaped records is refused"
+
+  # A240 (#240): the neighbours that stay legal: a stated interface element type.
+  t.src """
+interface Shape:
+  fn area({self: Self}) -> int
+
+object Sq:
+  satisfies Shape
+  side: int
+
+  fn area({self: Sq}) -> int:
+    return self.side * self.side
+
+object Rect:
+  satisfies Shape
+  w: int
+  h: int
+
+  fn area({self: Rect}) -> int:
+    return self.w * self.h
+
+fn main() -> int:
+  let a = {side: 3} Sq
+  let b = {w: 2, h: 5} Rect
+  let shapes: Seq[Shape] = [a, b]
+  return shapes.len
+"""
+  t.quietly: t.hostRuns "A240: a list typed by an interface holds its objects", 2
+  t.bugFixed "A240: a list typed by an interface holds its objects"
+
+  # A241 (#240): ...and later literals follow the first item; a bare record literal is
+  # built as the list's record, which no backend did.
+  t.src """
+type P = {x: int}
+type E:
+  | A
+  | B
+fn twice({x: int}) -> int:
+  return x * 2
+fn thrice({x: int}) -> int:
+  return x * 3
+fn total({xs: Seq[u8]}) -> int:
+  return xs.len
+fn main() -> int:
+  let a: u8 = 1
+  let xs = [a, 2, 3]
+  let ps = [{x: 1} P, {x: 2}]
+  let es = [A, B]
+  let zs = [[1], [2]]
+  let fs = [1.5, 2.5]
+  let ss = ["a", "b"]
+  let t = {xs: [1, a]} total
+  return xs.len + ps.len + es.len + zs.len + fs.len + ss.len + t
+"""
+  t.quietly: t.hostRuns "A241: later items follow the first", 15
+  t.bugFixed "A241: later items follow the first"
+
+  # A242 (#240): ...and the list's record type may come from the place it goes to.
+  t.src """
+type P = {x: int}
+type Box = {ps: Seq[P]}
+fn total({ps: Seq[P]}) -> int:
+  return ps.len
+fn mk() -> Seq[P]:
+  return [{x: 1}, {x: 2}, {x: 3}]
+fn main() -> int:
+  let ps: Seq[P] = [{x: 1}, {x: 2}]
+  let t = {ps: [{x: 1}]} total
+  let b = {ps: [{x: 4}, {x: 5}]} Box
+  let anon = [{x: 1, y: 2}, {x: 3, y: 4}]
+  return ps[1].x + t + b.ps[1].x + mk.len + anon.len
+"""
+  t.quietly: t.hostRuns "A242: bare records build as the list's stated type", 13
+  t.bugFixed "A242: bare records build as the list's stated type"
+
+  # A243 (#240): ...and a callee's own `T` says nothing until its arguments bind it.
+  t.src """
+fn first[T]({items: Seq[T], other: T}) -> T:
+  return items[0]
+fn main() -> int:
+  let a: u8 = 7
+  let x = {items: [a, 2, 3], other: a} first
+  let y = {items: [1, 2], other: 3} first
+  let s = {items: ["p", "q"], other: "r"} first
+  return x ^int + y + s.len
+"""
+  t.quietly: t.hostRuns "A243: a list for a generic parameter follows its items", 9
+  t.bugFixed "A243: a list for a generic parameter follows its items"
+
+  # A244 (#241): a bare record literal where a GENERIC record type is stated was
+  # printed as an anonymous record (the plain ones were audit Y12).
+  t.src """
+type Map[K, V] = {keys: Seq[K], values: Seq[V]}
+type P = {x: int, y: int}
+fn mk() -> Map[str, int]:
+  return {keys: ["a"], values: [1]}
+fn sz({m: Map[str, int]}) -> int:
+  return m.keys.len
+fn main() -> int:
+  let p: P = {x: 1, y: 2}
+  var m: Map[str, int] = {keys: ["b", "c"], values: [1, 2]}
+  let a = {m: m} sz
+  let k = mk
+  m = {keys: [], values: []}
+  return a * 10 + k.keys.len + m.keys.len + p.x
+"""
+  t.quietly: t.hostRuns "A244: a bare literal builds the stated generic record", 22
+  t.bugFixed "A244: a bare literal builds the stated generic record"
+
+  # A245 (#247): hoisting an interface's variants makes every module import the
+  # compiler's own `iface_variants`, and a strict library was refused for it.
+  t.src """
+import console
+import shape
+import square
+
+fn main() [io]:
+  let s: Shape = {side: 3} Sq
+  {text: "area"} printLine
+"""
+  t.addFile "shape.tuck", """
+interface Shape:
+  fn area({self: Self}) -> int
+"""
+  t.addFile "square.tuck", """
+import shape
+
+object Sq:
+  satisfies Shape
+  side: int
+
+  fn area({self: Sq}) -> int:
+    return self.side * self.side
+"""
+  t.quietly: t.hostRuns "A245: a strict library beside an interface value", 0, "area"
+  t.bugFixed "A245: a strict library beside an interface value"
+
+  # A246 (#252): error ids were compared for every fieldless enum, so two plain enum
+  # variants could be refused in a program with no errors. The id includes
+  # the module's name, so these two snippets must be called `main`.
+  t.srcNamed "main.tuck", """
+type Color:
+  | Abk
+  | Atc
+
+fn main() -> int:
+  let c = Color.Abk
+  match c:
+    Color.Abk:
+      return 0
+    Color.Atc:
+      return 1
+"""
+  t.quietly: t.hostRuns "A246: only enums used as errors have error ids", 0
+  t.bugFixed "A246: only enums used as errors have error ids"
+
+  # A247 (#252): ...and an enum a fn does raise is still held to it.
+  t.srcNamed "main.tuck", """
+type Color:
+  | Abk
+  | Atc
+fn f({n: int}) -> !int [error: Color]:
+  if n == 0: return err Color.Abk
+  return n
+fn main() -> int:
+  let r = {n: 1} f
+  if r.isErr: return 1
+  return r.val
+"""
+  t.quietly: t.badCheck "A247: two error ids that collide are still refused",
+    "Error Id Collision: 'main/Color.Atc' and 'main/Color.Abk'"
+  t.bugFixed "A247: two error ids that collide are still refused"
+
   t.finish()

@@ -5,6 +5,7 @@
 # This recursion is real cohesion, so it lives in one module. Depends only on
 # parser_base (Parser state + token accessors) — it calls neither parseType nor
 # parseDecl, which is what lets it sit at the bottom of the parser DAG.
+import std/strutils
 import tables, sets
 import ast
 import ast_ops
@@ -58,6 +59,16 @@ proc parseIdentPattern(p: var Parser, sp: Span): Pattern =
       p.reportError("Expected identifier or literal in pattern path")
   return Pattern(span: sp, kind: pkVar, name: name)
 
+proc parseNegativePattern(p: var Parser, sp: Span): Pattern =
+  ## `-1:` / `-0.5:` — a negative number, one literal pattern as `1:` is
+  ## (#249). `-0` is the int `0`, so the two spellings cannot be two arms.
+  discard p.advance()
+  let kind = if p.current().kind == tkIntLit: lkInt else: lkFloat
+  let val = p.advance().value
+  let zero = kind == lkInt and val.strip(chars = {'0', '_'}).len == 0
+  Pattern(span: sp, kind: pkLit, litKind: kind,
+          litValue: if zero: val else: "-" & val)
+
 proc parsePattern*(p: var Parser): Pattern =
   ## One match pattern: `_`, a (dotted) name, a literal, a record pattern, or
   ## a parenthesised tuple of patterns.
@@ -75,6 +86,8 @@ proc parsePattern*(p: var Parser): Pattern =
   elif curr.kind == tkFloatLit:
     let val = p.advance().value
     return Pattern(span: sp, kind: pkLit, litKind: lkFloat, litValue: val)
+  elif curr.kind == tkMinus and p.peek(1).kind in {tkIntLit, tkFloatLit}:
+    return p.parseNegativePattern(sp)
   elif curr.kind == tkStrLit:
     let val = p.advance().value
     return Pattern(span: sp, kind: pkLit, litKind: lkStr, litValue: val)

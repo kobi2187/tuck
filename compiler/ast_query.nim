@@ -525,6 +525,15 @@ proc isBareValuePayload*(e: Expr): bool =
   f.name == "value" or
     (f.value != nil and f.value.kind == exkVar and f.value.name == f.name)
 
+proc patternLit*(p: Pattern): Expr =
+  ## The expression a literal pattern compares with. A negative number is the
+  ## negation of its magnitude, the shape an expression gives it.
+  let negative = p.litKind in {lkInt, lkFloat} and p.litValue.startsWith("-")
+  result = Expr(span: p.span, kind: exkLit, litKind: p.litKind,
+                litValue: if negative: p.litValue[1 .. ^1] else: p.litValue)
+  if negative:
+    result = Expr(span: p.span, kind: exkUnary, unaryOp: uoNeg, operand: result)
+
 proc genPatternStr*(p: Pattern): string =
   ## A pattern's spelling as a case label. An or-pattern is its alternatives,
   ## comma-separated — `of 0, 4, 5` in Nim, `case 0, 4, 5` in Odin and D; a
@@ -1258,6 +1267,36 @@ proc evalConstExpr*(m: Module, e: Expr, depth = 0): Option[int] =
   ## discover.
   if depth == 0: constSteps = 0
   evalIn(m, e, initTable[string, int](), depth)
+
+proc litIsZero(e: Expr): bool =
+  try: parseFloat(e.litValue.replace("_", "")) == 0.0
+  except ValueError: false
+
+proc isConstOperand(m: Module, e: Expr): bool =
+  ## Is `e` made of literals and consts alone?
+  if e == nil: return false
+  case e.kind
+  of exkLit: true
+  of exkVar: constDeclFor(m, e.name) != nil
+  of exkUnary: m.isConstOperand(e.operand)
+  of exkCast: m.isConstOperand(e.castOperand)
+  of exkBinary: m.isConstOperand(e.left) and m.isConstOperand(e.right)
+  else: false
+
+proc maybeConstZero*(m: Module, e: Expr): bool =
+  ## Could a target compiler fold the float expression `e` to a constant
+  ## zero? A literal is read; an operation on constants alone is not worked
+  ## out, and answers yes.
+  if e == nil: return false
+  case e.kind
+  of exkLit: e.litKind in {lkInt, lkFloat} and litIsZero(e)
+  of exkVar:
+    let c = constDeclFor(m, e.name)
+    c != nil and m.maybeConstZero(c.constVal)
+  of exkUnary: m.maybeConstZero(e.operand)
+  of exkCast: m.maybeConstZero(e.castOperand)
+  of exkBinary: m.isConstOperand(e.left) and m.isConstOperand(e.right)
+  else: false
 
 proc sumHasPayload*(body: Type): bool =
   ## Does any variant of this sum carry fields? The branch key for four
