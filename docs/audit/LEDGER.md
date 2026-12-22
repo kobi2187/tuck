@@ -110,7 +110,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |
-| GitHub #240 a list holds one type: items are held to the stated element type, else to the first item (later literals and bare records are typed by it) | A238-A243 | |
+| GitHub #240 a list holds one type: items are held to the stated element type, else to the first item (later literals and bare records are typed by it) | A238-A243, A248 | |
 | GitHub #241 a bare record literal builds a stated generic record (Y12 for `Map[K, V]`) | A244 | |
 | GitHub #247 the compiler's own `iface_variants` module does not make a strict library partial | A245 | |
 | GitHub #252 only an enum some fn lists in `[error: ...]` has error ids to collide | A246, A247 | the 16-bit id itself is waiting on a ruling |

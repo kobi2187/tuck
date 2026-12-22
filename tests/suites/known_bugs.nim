@@ -9522,6 +9522,26 @@ fn main() -> int:
   t.quietly: t.hostRuns "A243: a list for a generic parameter follows its items", 9
   t.bugFixed "A243: a list for a generic parameter follows its items"
 
+  # A248 (#240): ...and a list handed to a list of callbacks is held to the
+  # stated signature, not to its first item's effects.
+  t.src """
+fnsig Op = {n: int} -> int [io]
+
+fn quiet({n: int}) -> int:
+  return n + 1
+
+fn loud({n: int}) -> int [io]:
+  return n + 2
+
+fn count({ops: Seq[Op]}) -> int:
+  return ops.len
+
+fn main() -> int:
+  return {ops: [:quiet, :loud]} count
+"""
+  t.quietly: t.okCheck "A248: a list of callbacks follows the stated signature"
+  t.bugFixed "A248: a list of callbacks follows the stated signature"
+
   # A244 (#241): a bare record literal where a GENERIC record type is stated was
   # printed as an anonymous record (the plain ones were audit Y12).
   t.src """
@@ -9570,13 +9590,12 @@ object Sq:
   t.quietly: t.hostRuns "A245: a strict library beside an interface value", 0, "area"
   t.bugFixed "A245: a strict library beside an interface value"
 
-  # A246 (#252): error ids were compared for every fieldless enum, so two plain enum
-  # variants could be refused in a program with no errors. The id includes
-  # the module's name, so these two snippets must be called `main`.
-  t.srcNamed "main.tuck", """
-type Color:
-  | Abk
-  | Atc
+  # A246 (#252): error ids were compared for every fieldless enum, so two plain
+  # enum variants could be refused in a program with no errors. An id includes
+  # the module's name, so the enum sits in a module named `main`: these two
+  # variants collide there.
+  t.src """
+import main
 
 fn main() -> int:
   let c = Color.Abk
@@ -9586,21 +9605,31 @@ fn main() -> int:
     Color.Atc:
       return 1
 """
+  t.addFile "main.tuck", """
+type Color:
+  | Abk
+  | Atc
+"""
   t.quietly: t.hostRuns "A246: only enums used as errors have error ids", 0
   t.bugFixed "A246: only enums used as errors have error ids"
 
   # A247 (#252): ...and an enum a fn does raise is still held to it.
-  t.srcNamed "main.tuck", """
-type Color:
-  | Abk
-  | Atc
-fn f({n: int}) -> !int [error: Color]:
-  if n == 0: return err Color.Abk
-  return n
+  t.src """
+import main
+
 fn main() -> int:
   let r = {n: 1} f
   if r.isErr: return 1
   return r.val
+"""
+  t.addFile "main.tuck", """
+type Color:
+  | Abk
+  | Atc
+
+fn f({n: int}) -> !int [error: Color]:
+  if n == 0: return err Color.Abk
+  return n
 """
   t.quietly: t.badCheck "A247: two error ids that collide are still refused",
     "Error Id Collision: 'main/Color.Atc' and 'main/Color.Abk'"

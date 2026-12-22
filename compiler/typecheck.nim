@@ -149,8 +149,7 @@
 # MEASURE, DO NOT GUESS: time each phase in isolation against a generated
 # program, re-parsing between mutating phases so the work is real.
 # ---------------------------------------------------------------------------
-import sequtils
-import ast, semantics, lowering, tables, strutils, sets, options, algorithm
+import ast, semantics, lowering, tables, strutils, sets, options, algorithm, sequtils
 import resolution
 import ast_query
 import call_args  # writtenArg: which argument an extern writes
@@ -5097,7 +5096,8 @@ proc isSettled(tc: TypeChecker, t: Type): bool =
   case t.kind
   of tkNamed:
     isNumeric(t) or t.name in ["str", "bool", "char"] or
-      tc.typeDecls.hasKey(t.name) or tc.objDecls.hasKey(t.name)
+      tc.typeDecls.hasKey(t.name) or tc.objDecls.hasKey(t.name) or
+      tc.ifaceDecls.hasKey(t.name) or t.name in tc.fnSigNames
   of tkApp: t.args.allIt(tc.isSettled(it))
   of tkTuple, tkFunc, tkRecord, tkSum, tkUnion, tkEffect, tkRename: true
 
