@@ -1696,6 +1696,10 @@ The compiler:
 - Verifies no overlaps (ambiguous rows)
 - Emits a Nim `case` over a packed integer — zero branches at runtime
 
+A column is `bool`, an enum, or a sum whose variants carry data; a row names the
+variant, never its fields. A table returns data, usually an enum its caller
+`match`es to pick a handling fn; a row does not name a handler (ruled 2026-12-22).
+
 Large tables can be split into composed functions. One decision table calls another,
 the compiler inlines and builds one combined bitmask table underneath:
 

@@ -860,3 +860,14 @@ slab_release_seq :: proc(s: ^SlabSeq($T)) {
 	}
 }
 tuckSlabRelease :: proc{slab_release_chunked, slab_release_fixed, slab_release_seq}
+
+// Which variant a sum that carries data holds, counted from 0 in declaration
+// order. Odin keeps the tag beside the union's storage and offers no operator
+// for it; a decision table keys on it. A nil union reads as the first variant,
+// as the transition checks' `tag_<T>` does.
+union_ordinal :: proc "contextless" (v: $T) -> int where intrinsics.type_is_union(T) {
+	u := v
+	Tag :: intrinsics.type_union_tag_type(T)
+	tag := (^Tag)(uintptr(&u) + intrinsics.type_union_tag_offset(T))^
+	return max(int(tag) - int(intrinsics.type_union_base_tag_value(T)), 0)
+}

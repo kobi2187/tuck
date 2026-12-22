@@ -959,13 +959,40 @@ When every column is an enum, **the compiler proves completeness and
 reachability exactly — no catch-all needed** — and emits a single `case` over a
 packed integer key, so the running program does zero comparisons.
 
+A column may be a sum whose variants **carry data**. A row names the variant
+(`Auth`), not its fields, and the table answers with data, usually an enum that
+the caller `match`es to pick the handler:
+
+```tuck
+type Msg:
+  | Auth({name: str})
+  | Text({text: str})
+  | Ping
+
+type Phase:
+  | Fresh
+  | Live
+
+type Act:
+  | Login
+  | Say
+  | Pong
+  | Drop
+
+decision route({p: Phase, m: Msg}) -> Act:
+  | Fresh Auth -> Login
+  | Live  Text -> Say
+  | _     Ping -> Pong
+  | _     _    -> Drop
+```
+
 | Case | Result |
 |---|---|
 | enum domain, complete, no catch-all | ok |
 | enum domain with a gap | error `has a gap` |
 | non-enum domain, no catch-all | error `catch-all` |
 | unreachable row | error `unreachable` |
-| enum symbol typo | error `not a value of` |
+| enum symbol typo, also beside an `int` or `str` column | error `not a value of` |
 
 First-match-wins, run-verified: row `| 2 64 _ -> 3` is the first match for
 `(2, 64, false)`, exit 3 (`tests/suites/end_to_end.nim`).

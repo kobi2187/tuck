@@ -9529,4 +9529,37 @@ fn f({b0: Box}) -> int:
   t.quietly: t.badCheck "A217: a field's move in `defer:` is checked", "TK-TR01"
   t.bugFixed "A217: a field's move in `defer:` is checked"
 
+
+  # A218: a decision table with a sum that carries data as an input checked
+  # clean and built on no backend: the chain it fell back to compared a whole
+  # value with a tag. A column tests which variant a value is, so such a sum is
+  # enumerable, and the table is packed over the variants' ordinals.
+  const dataSum = """
+type Msg:
+  | Text({text: str})
+  | Ping
+
+"""
+  t.src dataSum & """
+decision route({m: Msg, n: int}) -> int:
+  | Text 1 -> 42
+  | _    _ -> 1
+
+fn main() -> int:
+  let m = {text: "a"} Msg.Text
+  return {m: m, n: 1} route
+"""
+  t.quietly: t.hostRuns "A218: a table over a sum that carries data runs", 42
+  t.bugFixed "A218: a table over a sum that carries data runs"
+
+  # A219: row names were checked against their column only when every column
+  # could be listed, so beside an int a misspelt variant reached the backends.
+  t.src dataSum & """
+decision route({m: Msg, n: int}) -> int:
+  | Txet 1 -> 42
+  | _    _ -> 1
+"""
+  t.quietly: t.badCheck "A219: a misspelt variant beside an int is refused", "not a value of Msg"
+  t.bugFixed "A219: a misspelt variant beside an int is refused"
+
   t.finish()

@@ -1207,3 +1207,8 @@ proc declaredCalleeName*(e: Expr, emitted: string): string =
   ## the emitted spelling may carry an imported type's package (M10); else
   ## the emitted one.
   if e.callee != nil and e.callee.kind == exkVar: e.callee.name else: emitted
+
+proc sumTagSuffix*(m: Module, t: Type): string =
+  ## What reads the TAG of a value of type `t` where it is a struct: `.kind`
+  ## for a sum that carries data on Nim and D, nothing for an enum or a bool.
+  if payloadSumTypeName(m, t) != "": ".kind" else: ""

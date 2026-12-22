@@ -140,7 +140,9 @@ no new syntax. Its result is an enum, which is `match`ed, and the arms call the 
 state a value starts in is stated in the fn's parameters (S3: `fn whenAuthenticated({c:
 Conn.Authenticated, m: Msg})`), so the compiler does not infer states back from a table's rows.
 Whoever holds a value in any state, such as an actor's field, `match`es it once and calls the fn
-for that state. Left of step 5: tables with an input that carries data build on no backend.
+for that state. **Built:** an input that carries data is a column like any other
+(`tests/suites/decision_tables.nim`): it built on no backend, A218. Its completeness is proven now, so
+no catch-all is needed, and a misspelt variant beside an open column is refused (A219).
 
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).
