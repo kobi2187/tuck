@@ -1,0 +1,49 @@
+# mumblemsg — the 27 messages of Mumble's TCP protocol, in their wire order.
+#
+# A port of the message list in Mumble's src/MumbleProtocol.h and src/Mumble.proto
+# (commit d6a6f5e). Copyright (C) The Mumble Developers; see LICENSE.mumble.
+#
+# Each message carries the fields this stage reads or answers with. The rest of
+# the .proto's fields arrive with the wire codec (stage 2). A session or channel
+# id that the .proto leaves out is -1.
+
+type RejectType:
+  | NoReason
+  | WrongVersion
+  | InvalidUsername
+  | WrongUserPW
+  | WrongServerPW
+  | UsernameInUse
+  | ServerFull
+  | NoCertificate
+  | AuthenticatorFail
+  | NoNewConnections
+
+type Msg:
+  | Version({release: str})
+  | UDPTunnel({packet: str})
+  | Authenticate({username: str, password: str, tokens: Seq[str]})
+  | Ping({timestamp: int})
+  | Reject({kind: RejectType, reason: str})
+  | ServerSync({session: int, welcome: str})
+  | ChannelRemove({channel: int})
+  | ChannelState({channel: int, parent: int, name: str})
+  | UserRemove({session: int, actorId: int, reason: str, ban: bool})
+  | UserState({session: int, name: str, channel: int, selfMute: bool, selfDeaf: bool})
+  | BanList({query: bool})
+  | TextMessage({actorId: int, session: int, channel: int, message: str})
+  | PermissionDenied({session: int, reason: str})
+  | ACL({channel: int, query: bool})
+  | QueryUsers({ids: Seq[int], names: Seq[str]})
+  | CryptSetup({nonce: str})
+  | ContextActionModify({action: str})
+  | ContextAction({action: str})
+  | UserList({query: bool})
+  | VoiceTarget({id: int})
+  | PermissionQuery({channel: int, permissions: int})
+  | CodecVersion({opus: bool})
+  | UserStats({session: int, name: str})
+  | RequestBlob({session: int})
+  | ServerConfig({maxUsers: int})
+  | SuggestConfig({pushToTalk: bool})
+  | PluginDataTransmission({sender: int, receiver: int, data: str})

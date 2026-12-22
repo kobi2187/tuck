@@ -147,6 +147,11 @@ no catch-all is needed, and a misspelt variant beside an open column is refused 
 `tuck protocol FILE --write:F | --check:F`. Since rows name no handler, it lists the fns that take a
 state from their signatures. It also lists fields that hold a state and `[unsafe]` states, which the
 spec did not ask for.
+**Mumble stage 1 built** (step 7; `stdlib-project/apps/mumble-server`, `tests/suites/mumble_attacks.nim`):
+all 27 messages routed, the seven attacks of the spec's list refused, one transcript on Nim, Odin and D.
+It found A220 to A228, each fixed at its root; A221 (an element store that shared its value's buffer) was
+on `main` and needed none of this feature. **Open, needs a ruling:** a move is not checked on an element
+of a collection, so `sessions[0] = sessions[1]` still hands one client's login to another.
 
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).

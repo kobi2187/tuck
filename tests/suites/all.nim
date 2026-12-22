@@ -59,6 +59,7 @@ import member_names
 import memory
 import memory_rules
 import metal_runtime
+import mumble_attacks
 import mustache_spec
 import numeric_cast
 import object_composition
@@ -161,6 +162,7 @@ let registry: seq[Entry] = @[
   ("memory",              SuiteProc(memory.run),              false),
   ("memory_rules",        SuiteProc(memory_rules.run),        false),
   ("metal_runtime",       SuiteProc(metal_runtime.run),       false),
+  ("mumble_attacks",      SuiteProc(mumble_attacks.run),      true),
   ("mustache_spec",       SuiteProc(mustache_spec.run),       false),
   ("numeric_cast",        SuiteProc(numeric_cast.run),        false),
   ("object_composition",  SuiteProc(object_composition.run),  false),

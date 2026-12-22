@@ -1,0 +1,38 @@
+# mumbleconn — one connection's states, and the only ways between them.
+#
+# After ServerUser::State in Mumble's src/murmur/ServerUser.h (commit d6a6f5e).
+# Copyright (C) The Mumble Developers; see LICENSE.mumble.
+#
+# There the state is an enum beside fields that can always be read. Here each
+# state holds what is true in it: only a logged-in connection has a user.
+import mumblelogin
+
+type Conn:
+  | Connected({link: int})
+  | Authenticating({link: int, session: int, name: str})
+  | Authenticated({link: int, session: int, name: str, userId: int, admin: bool, tokens: Seq[str]})
+  | Rejected
+  transitions:
+    Connected -> Authenticating
+    Authenticating -> Authenticated: finishAuth
+    Authenticated -> Authenticated: setTokens
+    Connected -> Rejected
+    Authenticating -> Rejected
+    Authenticated -> Rejected
+
+fn beginAuth({c: Conn.Connected, name: str}) -> Conn.Authenticating:
+  # A session id is never used again: links are not either.
+  return {link: c.link, session: c.link + 1, name: name} Conn.Authenticating
+
+# The one way in. A verdict for another session, or on another name, lets nobody in.
+fn finishAuth({c: Conn.Authenticating, l: Login.Accepted | Login.Refused}) -> Conn.Authenticated | Conn.Rejected:
+  match l:
+    Accepted:
+      if l.session != c.session or l.name != c.name:
+        return Conn.Rejected
+      let noTokens: Seq[str] = []
+      return {link: c.link, session: c.session, name: c.name, userId: l.userId, admin: l.admin, tokens: noTokens} Conn.Authenticated
+    _: return Conn.Rejected
+
+fn setTokens({c: Conn.Authenticated, tokens: Seq[str]}) -> Conn.Authenticated:
+  return {link: c.link, session: c.session, name: c.name, userId: c.userId, admin: c.admin, tokens: tokens} Conn.Authenticated

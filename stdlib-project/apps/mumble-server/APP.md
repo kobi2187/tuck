@@ -1,0 +1,64 @@
+# App: mumble-server (stage 1 of a port of Murmur)
+
+The control protocol of the [Mumble](https://www.mumble.info) voice server, after its C++ source
+at commit `d6a6f5e`, with no network yet: all 27 message types, the four states a connection can be
+in, and which message does what in which state. It is the proving ground for state contracts
+(`docs/audit/LEDGER.md`, S1 to S7): Mumble keeps these rules by hand, and here the compiler does.
+
+```sh
+tuck b murmur.tuck --stdlib:stdlib-project && ./murmur
+tuck protocol murmur.tuck --stdlib:stdlib-project --check:murmur.protocol
+```
+
+`murmur` drives the server with scripted clients: alice and bob, and mallory, who is hostile. It
+prints everything each one is sent (`murmur.out` is that text, the same on Nim, Odin and D).
+
+## The files
+
+| File | What it holds |
+|---|---|
+| `mumblemsg` | the 27 messages |
+| `mumblelogin` | a login: asked, accepted or refused; only `check` accepts one |
+| `mumbleconn` | `Conn`, the four states and the edges between them; only `finishAuth` lets anybody in |
+| `mumblesession` | `admit`, the table that says which message gets in; the handlers; the permit to kick |
+| `mumbleserver` | the clients together: roster, rooms, mail |
+| `murmur` | the scripted clients |
+| `murmur.protocol` | the manifest: every state, edge, table row and fn that takes a state |
+
+## What the compiler refuses
+
+`tests/suites/mumble_attacks.nim` makes each edit to this source and expects a refusal, with the
+nearest honest edit beside it accepted.
+
+| Careless code | Refused by |
+|---|---|
+| handles a text message before the login | TK-SC02 |
+| reads the user of a closed connection | TK-SC01 |
+| marks a connection authenticated without `finishAuth` | TK-TR02 |
+| puts a saved connection back after a disconnect | TK-TR01 |
+| gives one connection's login to another | TK-TR01 |
+| swaps the user on a connection that is logged in | TK-TR02 |
+| adds a handler that uses login data and forgets the login check | TK-SC01 |
+| accepts a password anywhere but in `check` | TK-TR02 |
+| kicks without a permit, or on a denied one | TK-SC02 |
+| turns a permit for one target on another | TK-TR02 |
+| adds a message and decides nothing about it | the tables and `match`es that miss it |
+
+It does **not** refuse a mistake inside `finishAuth` or `check` themselves, nor everything:
+`FINDINGS.md` lists one hole that is open.
+
+## What stage 1 leaves out
+
+Eleven messages are routed and then only counted (`Effect.NotPorted`): channel edits, ACLs, bans,
+context actions, the user list, blobs, permission queries, the encryption setup and voice targets,
+and tunnelled voice; a kick with a ban is counted too. Passwords are compared as text. Changing
+another user's state is refused to everyone, admins included.
+
+Where it differs from Mumble: a login is not followed by `CryptSetup`, `ServerConfig` and
+`SuggestConfig`; a kick has to name its target, where Mumble reads a missing one as the sender; and a
+session id is never used twice, where Mumble hands them out again.
+
+Later stages, each its own decision: the wire (framing, Protocol Buffers, a TLS server), channels
+and permissions, voice.
+
+Mumble is BSD-licensed; its notice is in `LICENSE.mumble`.

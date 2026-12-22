@@ -395,6 +395,10 @@ const Cases: seq[AppCase] = @[
    "KEYS\nGET after\nGET hits\nTTL name\nTTL fresh\nGET lower\nCOUNT\n",
    "recovered 4 keys at tick 5 (9 lines)\n4 after fresh lower name\nsnapshot\n" &
    "(nil)\n95\n-1\ncase\n4\n", 0),
+  # Mumble's control protocol without a network: scripted clients, one of them
+  # hostile, and everything each is sent
+  ("mumble-server", "murmur", "", "",
+   staticRead("../../stdlib-project/apps/mumble-server/murmur.out"), 0),
 ]
 
 type Backend = tuple[label, flag, suffix: string]
