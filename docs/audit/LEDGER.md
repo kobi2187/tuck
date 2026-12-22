@@ -143,6 +143,10 @@ Whoever holds a value in any state, such as an actor's field, `match`es it once 
 for that state. **Built:** an input that carries data is a column like any other
 (`tests/suites/decision_tables.nim`): it built on no backend, A218. Its completeness is proven now, so
 no catch-all is needed, and a misspelt variant beside an open column is refused (A219).
+**The manifest built** (step 6; `compiler/protocol_manifest.nim`, `tests/suites/protocol_manifest.nim`):
+`tuck protocol FILE --write:F | --check:F`. Since rows name no handler, it lists the fns that take a
+state from their signatures. It also lists fields that hold a state and `[unsafe]` states, which the
+spec did not ask for.
 
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).

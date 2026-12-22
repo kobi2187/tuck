@@ -1304,6 +1304,23 @@ changed (`- lib.step  fn  []` / `+ lib.step  fn  [io: console]`) and exits 1, so
 dependency that gained IO fails CI. Declared, not inferred: the file restates
 the source and cannot drift from it (`tests/suites/cli_smoke.nim`, case_manifest).
 
+**The protocol manifest** does the same for state machines. `tuck protocol FILE`
+lists, over the whole program, each state and its data, each edge and the fns it
+names, each field a state is kept in, each fn that takes or gives a state, each
+answer of each decision table (`default` where only the catch-all row gives it),
+and each state built with `[unsafe]`. `--write:PATH` saves it and `--check:PATH`
+exits 1 on any difference:
+
+```
+- fn      login.sendText  ({c: Conn.Authed})
++ fn      login.sendText  ({c: Conn})
+```
+
+The checker refuses what the declarations forbid; this is how a reviewer sees the
+declarations themselves change (`tests/suites/protocol_manifest.nim`). It reads
+signatures: a fn that reaches a state only through a field shows as the field's
+`holds` line, not as a line of its own.
+
 **The mock surface** (#70) answers "what do I have to stub to test this?"
 mechanically. Effects originate only at declared signatures, and the only
 signatures with no Tuck body behind them are externs, so `tuck mock FILE`
