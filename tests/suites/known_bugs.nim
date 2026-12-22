@@ -9852,11 +9852,11 @@ fn ready() -> int:
   # survives `err r.err` whole.
   t.src """
 import fs
-import t
+import codes
 
 fn main() -> int [io]:
-  let a = {n: 0} t::f
-  let b = {n: 1} t::f
+  let a = {n: 0} codes::f
+  let b = {n: 1} codes::f
   let c = {path: "/no/such"} fs::readFile
   var score = 0
   match a.err:
@@ -9866,13 +9866,13 @@ fn main() -> int [io]:
     Low: score = score + 100
     High: score = score + 2
   if a.err > 65535: score = score + 4
-  let z = {n: 0} t::g
+  let z = {n: 0} codes::g
   if z.err == a.err: score = score + 8
   if not c.ok: score = score + 16
-  if a.err == 630034679 ~u32: score = score + 32
+  if a.err == 1284080617 ~u32: score = score + 32
   return score
 """
-  t.addFile "t.tuck", """
+  t.addFile "codes.tuck", """
 type E:
   | Low
   | High

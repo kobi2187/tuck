@@ -342,7 +342,7 @@ fn main() -> int [io]:
   t.emitsD "T20: a fallible fn returns the carrier, not a bare value",
            r"rt\.TuckResult!\(long\) tuckˑfnˑhalf\(long n\)"
   t.emitsD "T20: raise RETURNS an error value, carrying a compile-folded code",
-           r"return rt\.terr!\(long\)\(0x[0-9A-F]{4} /\* odd \*/\)"
+           r"return rt\.terr!\(long\)\(0x[0-9A-F]{8} /\* odd \*/\)"
   t.emitsD "T20: a value return wraps in tok", r"return rt\.tok\(rt\.tuckDivI!\(long\)\(n, 2L, ""int""\)\);"
   t.emitsD "T20: .ok is a status test", r"a\.status == rt\.TuckStatus\.Ok"
   t.omitsD "T20: no exceptions anywhere near the error path", r"\bthrow\b"
@@ -681,7 +681,7 @@ fn main() -> int [io]:
   return 7
 """
   t.emitsD "errors: the global handler is an ordinary fn",
-           r"void tuck_unhandled\(ushort code, string site\)"
+           r"void tuck_unhandled\(uint code, string site\)"
   t.emitsD "errors: a dropped result is captured, tested and routed",
            r"if \(tuckDrop\d+\.status != rt\.TuckStatus\.Ok\) \{ tuck_unhandled"
   t.omitsD "errors: continue fabricates no value — it just carries on",
