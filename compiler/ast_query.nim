@@ -1602,16 +1602,19 @@ proc satisfiersOf*(module: Module, realModules: ModuleMap,
         result.add(d)
   result.sort(proc (a, b: Decl): int = cmp(a.name, b.name))
 
-proc errIdCode*(name: string): uint16 =
-  ## The 16-bit code an error id (`t/ParseError.Empty`) is carried as at run
-  ## time — FNV-1a folded to 16 bits. The checker compares these for
+proc errIdCode*(name: string): uint32 =
+  ## The 32-bit code an error id (`t/ParseError.Empty`) is carried as at run
+  ## time (#252, ruled 2026-12-22; 16 bits made two real errors collide by
+  ## chance). It is FNV-1a with the top bit clear and never 0, so a C function
+  ## returning it as an `int` cannot confuse it with success (0) or with an
+  ## absent result (-1). The checker compares these for
   ## collisions and every emitter precomputes them, so the runtime needs no
   ## hashing; tuck_rt.nim's `errCode` is the same fold, compiled into
   ## programs, and must stay in step with this one.
   var h = 2166136261'u32
   for c in name:
     h = (h xor uint32(c)) * 16777619'u32
-  uint16((h xor (h shr 16)) and 0xFFFF'u32)
+  max(h and 0x7FFF_FFFF'u32, 1'u32)
 
 proc absenceIsDeclared*(t: Type): bool =
   ## `T?` / `!?T`: a type whose values include "not there". An actor field of

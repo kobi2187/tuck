@@ -488,13 +488,17 @@ fn fetchIt({url: str}) -> !{content: str} [io, error: FsError | NetError]:
 
 ```tuck
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     ...
 ```
 
 Three policies (`examples/22:1`): `strict` (default — compile error listing all
 sites), `continue` (handler runs, execution continues, no value fabricated),
 `exit` (handler runs at the first site, program exits).
+
+`code` is the error's 32-bit id, the same number on every backend and, from a
+`--lib` build, the positive `int` the C function returns (0 is success, -1 an
+absent result). Refer to errors by name (`match r.err`), not by number.
 
 `continue` legalizes **statement drops only** — not value positions
 (`tests/suites/typecheck.nim`). Declaring a policy with no handler → `needs an 'on

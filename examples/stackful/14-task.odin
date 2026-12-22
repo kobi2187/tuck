@@ -23,7 +23,7 @@ tuckˑtaskˑfetchFeed :: proc(url: string) -> rt.TuckResult(tuckˑmodˑshapes_14
   if (tuckˑvˑresp.status == .Ok) {
       return rt.tok(tuckˑfnˑparse(tuckˑvˑresp.value.body))
   }
-  return rt.terr(tuckˑmodˑshapes_14_task.TRec_feed(tuckˑtypeˑFeed), u16(tuckˑvˑresp.err))
+  return rt.terr(tuckˑmodˑshapes_14_task.TRec_feed(tuckˑtypeˑFeed), u32(tuckˑvˑresp.err))
 }
 
 main :: proc() {

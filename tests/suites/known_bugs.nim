@@ -1385,10 +1385,10 @@ type E:
   | Boom
 
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     {code: code} record
 
-fn record({code: u16}) -> void [io]:
+fn record({code: u32}) -> void [io]:
   {text: "handler called a fn"} printLine
   return
 
@@ -9598,17 +9598,17 @@ object Sq:
 import main
 
 fn main() -> int:
-  let c = Color.Abk
+  let c = Color.Bumimut
   match c:
-    Color.Abk:
+    Color.Bumimut:
       return 0
-    Color.Atc:
+    Color.Cedatos:
       return 1
 """
   t.addFile "main.tuck", """
 type Color:
-  | Abk
-  | Atc
+  | Bumimut
+  | Cedatos
 """
   t.quietly: t.hostRuns "A246: only enums used as errors have error ids", 0
   t.bugFixed "A246: only enums used as errors have error ids"
@@ -9624,15 +9624,15 @@ fn main() -> int:
 """
   t.addFile "main.tuck", """
 type Color:
-  | Abk
-  | Atc
+  | Bumimut
+  | Cedatos
 
 fn f({n: int}) -> !int [error: Color]:
-  if n == 0: return err Color.Abk
+  if n == 0: return err Color.Bumimut
   return n
 """
   t.quietly: t.badCheck "A247: two error ids that collide are still refused",
-    "Error Id Collision: 'main/Color.Atc' and 'main/Color.Abk'"
+    "Error Id Collision: 'main/Color.Cedatos' and 'main/Color.Bumimut'"
   t.bugFixed "A247: two error ids that collide are still refused"
 
   # A249 (#238, ruled 2026-12-22): a statement after `return` stopped the compiler
@@ -9846,5 +9846,79 @@ fn ready() -> int:
 """
   t.quietly: t.hostRuns "A258: the importer may declare the old name itself", 53
   t.bugFixed "A258: the importer may declare the old name itself"
+
+  # A259 (#252, ruled 2026-12-22): an error id was 16 bits, so two real errors
+  # collided by chance. It is 32 now, the same number on every backend, and it
+  # survives `err r.err` whole.
+  t.src """
+import fs
+import t
+
+fn main() -> int [io]:
+  let a = {n: 0} t::f
+  let b = {n: 1} t::f
+  let c = {path: "/no/such"} fs::readFile
+  var score = 0
+  match a.err:
+    Low: score = score + 1
+    High: score = score + 100
+  match b.err:
+    Low: score = score + 100
+    High: score = score + 2
+  if a.err > 65535: score = score + 4
+  let z = {n: 0} t::g
+  if z.err == a.err: score = score + 8
+  if not c.ok: score = score + 16
+  if a.err == 630034679 ~u32: score = score + 32
+  return score
+"""
+  t.addFile "t.tuck", """
+type E:
+  | Low
+  | High
+
+fn f({n: int}) -> !int [io, error: E]:
+  if n == 0: return err E.Low
+  return err E.High
+
+fn g({n: int}) -> !int [io, error: E]:
+  let r = {n: n} f
+  if not r.ok: return err r.err
+  return r.value
+"""
+  t.quietly: t.hostRuns "A259: an error id is 32 bits on every backend", 63
+  t.bugFixed "A259: an error id is 32 bits on every backend"
+
+  # A260 (#252): a handler that takes the code as a `u16` would lose half of it.
+  t.src """
+errors [policy: continue]:
+  on unhandled({code: u16, site: str}):
+    return
+
+fn main() -> int:
+  return 0
+"""
+  t.quietly: t.badCheck "A260: a handler's code is a u32", "an error's code is a `u32`"
+  t.bugFixed "A260: a handler's code is a u32"
+
+  # A261 (#252): Nim's table of error names took two variants of a PLAIN enum
+  # that share a code as two labels of one `case`. These two share one in `t`.
+  t.src """
+type Color:
+  | Bepelet
+  | Bogumon
+
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    return
+
+fn main() -> int:
+  let c = Color.Bepelet
+  match c:
+    Bepelet: return 5
+    Bogumon: return 1
+"""
+  t.quietly: t.hostRuns "A261: plain variants sharing a code build under a policy", 5
+  t.bugFixed "A261: plain variants sharing a code build under a policy"
 
   t.finish()

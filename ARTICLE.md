@@ -68,7 +68,7 @@ server ..port {8080} ..timeout {30.s}
 `!T` means "may fail", `?T` means "may be absent" — one character each, no
 exceptions, no nil, no unwinding. Both lower to a single tri-state value type
 (`ok / err / absent`). Error names are ordinary enums declared in your domain
-modules; at runtime they are 16-bit codes — zero allocation, embedded-friendly.
+modules; at runtime they are 32-bit codes — zero allocation, embedded-friendly.
 
 ```tuck
 fn readSensor({port: u8}) -> !{value: u16} [io]:
@@ -94,7 +94,7 @@ development; Tuck formalizes it in one visible place, like the event registry:
 
 ```tuck
 errors [policy: continue]:        # strict | continue | exit
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     ...
 ```
 

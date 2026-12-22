@@ -17,7 +17,7 @@ proc genDRaise*(ctx: var DCodegenCtx, e: Expr): string =
     let name = errNameFor(ctx.module, ctx.moduleName,
                           rv.receiver.writtenName, rv.fieldName)
     return "return rt.terr!(" & inner & ")(" & ctx.errCodeArg(name) & ")"
-  "return rt.terr!(" & inner & ")(cast(ushort)(" & ctx.genDExpr(rv) & "))"
+  "return rt.terr!(" & inner & ")(cast(uint)(" & ctx.genDExpr(rv) & "))"
 
 proc isErrorDotRef(v: Expr): bool =
   ## `Error.name` — the app-wide error namespace, hashed by the emitter.

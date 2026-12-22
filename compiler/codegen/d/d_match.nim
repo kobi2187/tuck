@@ -12,7 +12,7 @@ proc dPatternStr(ctx: var DCodegenCtx, pat: Pattern): string =
   ## One arm's pattern as a D case label. A bare tag qualifies to its enum;
   ## a literal stands as written.
   let raw = genPatternStr(pat)
-  # `match r.err:` dispatches on the u16 CODE the carrier holds, so an arm
+  # `match r.err:` dispatches on the u32 CODE the carrier holds, so an arm
   # naming a variant of an error enum is the folded code, not the enum tag —
   # `case E.Empty:` reached dmd as "undefined identifier `E`" (the type is
   # emitted as `tuck_E`, and the subject is not of it anyway). Same treatment
@@ -78,7 +78,7 @@ proc hasWildArm(e: Expr): bool =
 
 proc isErrMatch(e: Expr): bool =
   ## `match r.err:` — the arms name variants of an error enum, and the
-  ## subject is the u16 code the carrier holds, not an enum value.
+  ## subject is the u32 code the carrier holds, not an enum value.
   for arm in e.arms:
     if arm.pattern != nil and arm.pattern.kind == pkVar and
        "." in arm.pattern.name: return true
@@ -93,7 +93,7 @@ proc genDMatchStmt*(ctx: var DCodegenCtx, e: Expr): string =
   let savedHint = tagOwnerHint
   tagOwnerHint = hintOf(ctx.res.typeFor(e.subject))
   defer: tagOwnerHint = savedHint
-  # An error match dispatches on a u16, and `final switch` is enum-only in D
+  # An error match dispatches on a u32, and `final switch` is enum-only in D
   # — so it is a plain switch, which then REQUIRES a default arm.
   let errM = isErrMatch(e)
   let kw = if hasWildArm(e) or errM: "switch" else: "final switch"

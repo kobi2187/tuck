@@ -175,7 +175,7 @@ proc checkErrCodeCollisions*(mods: seq[tuple[name, path: string, m: Module]]) =
   ## fieldless enum was held to it, so `Color.Abk` and `Color.Atc` were
   ## refused in a program with no error in it (#252).
   let errors = errorEnumNames(mods)
-  var seen = initTable[uint16, string]()
+  var seen = initTable[uint32, string]()
   for (name, path, m) in mods:
     inModule(path):
       for d in m.sumTypes():
@@ -187,7 +187,7 @@ proc checkErrCodeCollisions*(mods: seq[tuple[name, path: string, m: Module]]) =
           let code = errIdCode(full)
           if seen.hasKey(code) and seen[code] != full:
             fail("Error Id Collision: '" & full & "' and '" & seen[code] &
-                 "' hash to the same 16-bit code (0x" & toHex(code) &
+                 "' hash to the same 32-bit code (0x" & toHex(code) &
                  ") — rename one variant", d.span)
           seen[code] = full
 

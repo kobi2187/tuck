@@ -312,9 +312,12 @@ proc declaredErrNames*(ctx: CodegenCtx): seq[string] =
 
 proc genErrNameTable*(errNames: seq[string]): string =
   ## A reverse table (hash -> "module/Enum.Variant") so a report can name the
-  ## error rather than print its code.
-  result = "proc tuckErrName*(code: uint16): string =\n  case code\n"
+  ## error rather than print its code. The names include plain enums, which
+  ## are allowed to share a code (#252), and a `case` takes each label once.
+  var seen: HashSet[uint32]
+  result = "proc tuckErrName*(code: uint32): string =\n  case code\n"
   for n in errNames:
+    if seen.containsOrIncl(errIdCode(n)): continue
     result.add("  of errCode(\"" & n & "\"): \"" & n & "\"\n")
   result.add("  else: \"code \" & $code\n")
 
@@ -338,7 +341,7 @@ proc genErrHandler*(ctx: var CodegenCtx, d: Decl): string =
   if not isPolicyEntry(ctx.res, ctx.module): return ""
   let errNames = ctx.declaredErrNames()
   if errNames.len > 0: result.add(genErrNameTable(errNames))
-  result.add("proc " & UnhandledHandlerName & "*(code: uint16, site: string) =\n" &
+  result.add("proc " & UnhandledHandlerName & "*(code: uint32, site: string) =\n" &
              "  tuckReportUnhandled(code, site)\n")
   if errNames.len > 0:
     result.add("  stderr.writeLine(\"TUCK ERROR NAME: \" & tuckErrName(code))\n")

@@ -113,10 +113,11 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #240 a list holds one type: items are held to the stated element type, else to the first item (later literals and bare records are typed by it) | A238-A243, A248 | |
 | GitHub #241 a bare record literal builds a stated generic record (Y12 for `Map[K, V]`) | A244 | |
 | GitHub #247 the compiler's own `iface_variants` module does not make a strict library partial | A245 | |
-| GitHub #252 only an enum some fn lists in `[error: ...]` has error ids to collide | A246, A247 | the 16-bit id itself is waiting on a ruling |
+| GitHub #252 only an enum some fn lists in `[error: ...]` has error ids to collide | A246, A247 | the id is 32 bits since the 2026-12-22 ruling, A259 |
 | GitHub #238 a statement after `return`, `break` or `continue` in its block is refused: TK-ST03 | A249-A251 | `typecheck.failIfNeverRuns` |
 | GitHub #253 names Nim folds to one are refused across imports too, and the first letter folds behind a prefix; a fn is renamed at its import | A252-A254 | `name_fold.checkImportFolding` |
 | A fn renamed at its import leaves its old name out of the importer's scope, on every backend; the new name works as `x.new` and as a bare nullary call | A255-A258 | `ast_query.renamedFrom` / `renamedImport` |
+| GitHub #252 an error id is 32 bits (`u32`), one number on every backend, positive as a C `int`; a handler taking the code as anything else is refused; plain variants sharing a code build under a policy | A259-A261 | `ast_query.errIdCode`, `collectErrPolicy`, `genErrNameTable` |
 
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).
@@ -144,8 +145,8 @@ sum payload (un/c11) and a slab `new` that omits a field (sl2) — refuse the st
 
 From GitHub, 2026-12-22: #255 (`return {code: x} exit` in an `-> int` fn: does `exit` never
 return, or is it refused? a void tail such as `printLine` has the same gap), #237 (what a
-`pending:` fn returning a fnsig yields: calling it crashes on all three), #252's width (16
-bits collide by chance), and `let p: P = q` for a `Q` with the same fields, which checks and
+`pending:` fn returning a fnsig yields: calling it crashes on all three),
+and `let p: P = q` for a `Q` with the same fields, which checks and
 builds nowhere (refuse, or convert?).
 
 ---

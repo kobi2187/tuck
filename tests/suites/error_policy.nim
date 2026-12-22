@@ -33,7 +33,7 @@ import console
 import plain
 
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}) [io: console]:
+  on unhandled({code: u32, site: str}) [io: console]:
     {text: "APP handler"} console::printLine
 
 fn main() -> int [io]:
@@ -61,7 +61,7 @@ import console
 import own
 
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}) [io: console]:
+  on unhandled({code: u32, site: str}) [io: console]:
     {text: "APP handler"} console::printLine
 
 fn main() -> int [io]:
@@ -71,7 +71,7 @@ fn main() -> int [io]:
 import console
 
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}) [io: console]:
+  on unhandled({code: u32, site: str}) [io: console]:
     {text: "LIB handler"} console::printLine
 """ & PlainLib
   t.checkSays "an imported library's own policy is reported inert",
@@ -83,7 +83,7 @@ errors [policy: continue]:
 import fin
 
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     let c = code
 
 fn main() -> int [io]:
@@ -158,7 +158,7 @@ fn third({n: int}) -> int:
   # --- interrupt code is always strict and complete ---------------------
   t.src """
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     let c = code
 
 fn risky({n: int}) -> !int [io]:

@@ -25,16 +25,16 @@ import "core:sys/linux"
 import "core:time"
 import "core:crypto"
 
-tuckReportUnhandled :: proc(code: u16, site: string) {
+tuckReportUnhandled :: proc(code: u32, site: string) {
 	tuckErrf("TUCK UNHANDLED: error %d at %s\n", code, site)
 }
 
 // The application's `on unhandled`, registered by its @(init) proc. A partial
 // library's shortcut sites reach it through tuckRouteUnhandled: the library cannot
 // import the application (ruling 2026-11-22).
-tuckUnhandledHook: proc(code: u16, site: string)
+tuckUnhandledHook: proc(code: u32, site: string)
 
-tuckRouteUnhandled :: proc(code: u16, site: string) {
+tuckRouteUnhandled :: proc(code: u32, site: string) {
 	if tuckUnhandledHook != nil {
 		tuckUnhandledHook(code, site)
 	} else {
@@ -1171,7 +1171,7 @@ runFileOp :: proc(op: FileOp, path: string, data: string = "") -> FileReq {
 // std/fs.tuck. Exhaustive, so a new IoStatus is a compile error here rather
 // than a silently wrong error code at four call sites.
 @(private)
-fsErrCode :: proc(s: IoStatus) -> u16 {
+fsErrCode :: proc(s: IoStatus) -> u32 {
 	switch s {
 	case .NotFound:     return errCode("fs/FsError.NotFound")
 	case .AccessDenied: return errCode("fs/FsError.AccessDenied")
@@ -1237,7 +1237,7 @@ PathInfo :: struct {
 // errno from a metadata call (stat, rename, rmdir) onto the FsError variants,
 // the same buckets in all three runtimes.
 @(private)
-fsErrnoCode :: proc(e: linux.Errno) -> u16 {
+fsErrnoCode :: proc(e: linux.Errno) -> u32 {
 	#partial switch e {
 	case .ENOENT, .ENOTDIR: return errCode("fs/FsError.NotFound")
 	case .EACCES, .EPERM:   return errCode("fs/FsError.AccessDenied")
@@ -1461,7 +1461,7 @@ NetErrKind :: enum {
 }
 
 @(private)
-netErrCode :: proc(e: NetErrKind) -> u16 {
+netErrCode :: proc(e: NetErrKind) -> u32 {
 	switch e {
 	case .Refused:      return errCode("net/NetError.Refused")
 	case .AddressInUse: return errCode("net/NetError.AddressInUse")

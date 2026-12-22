@@ -39,7 +39,7 @@ TuckUnit :: struct {}
 
 TuckResult :: struct($T: typeid) {
 	status: TuckStatus,
-	err:    u16, // app-wide error code; meaningful only when status == .Err
+	err:    u32, // app-wide error code; meaningful only when status == .Err
 	value:  T,
 }
 
@@ -55,7 +55,7 @@ tokVoid :: proc() -> TuckResult(TuckUnit) {
 	return TuckResult(TuckUnit){status = .Ok}
 }
 
-terr :: proc($T: typeid, code: u16) -> TuckResult(T) {
+terr :: proc($T: typeid, code: u32) -> TuckResult(T) {
 	return TuckResult(T){status = .Err, err = code}
 }
 
@@ -64,18 +64,18 @@ tnone :: proc($T: typeid) -> TuckResult(T) {
 }
 
 // `?` propagation: forward failure OR absence unchanged (status-preserving)
-tfwd :: proc($T: typeid, status: TuckStatus, err: u16) -> TuckResult(T) {
+tfwd :: proc($T: typeid, status: TuckStatus, err: u32) -> TuckResult(T) {
 	return TuckResult(T){status = status, err = err}
 }
 
 // Same FNV-1a fold as tuck_rt.nim's errCode and the emitter's odinErrCode:
 // stable across builds and backends, no tables.
-errCode :: proc(name: string) -> u16 {
+errCode :: proc(name: string) -> u32 {
 	h: u32 = 2166136261
 	for c in transmute([]u8)name {
 		h = (h ~ u32(c)) * 16777619
 	}
-	return u16((h ~ (h >> 16)) & 0xFFFF)
+	return max(h & 0x7FFF_FFFF, 1)
 }
 
 // Bit operations. Tuck has no bitwise OPERATORS — `|` is already sum-variant

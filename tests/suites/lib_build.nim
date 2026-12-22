@@ -24,7 +24,8 @@ int main(void) {
   tuck_t_free((void*)r.data);
   int64_t v = 0;
   if (tuck_t_parse((TuckStr){"7", 1}, &v) != 0 || v != 42) return 3;
-  if (tuck_t_parse((TuckStr){"", 0}, &v) == 0) return 4;
+  /* a 32-bit code (#252), and never one that reads as absent (-1) */
+  if (tuck_t_parse((TuckStr){"", 0}, &v) <= 65535) return 4;
   uint8_t b[] = {1, 2, 250};
   if (tuck_t_total((TuckBytes){b, 3}) != 253) return 5;
   if (tuck_t_scale(1.5, 4) != 6.0) return 6;

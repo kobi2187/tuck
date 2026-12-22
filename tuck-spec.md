@@ -974,7 +974,7 @@ fn loadFeed({path: str}) -> !{feed: Feed} [io, error: FsError | NetError]:
 `{ok, err, value}`. Re-raising an existing code is `err r.err`. The compiler
 validates every raise site against the declared `[error: ...]` list.
 
-**Error ids** are 16-bit FNV-1a hashes over `"module/Enum.Variant"` — the
+**Error ids** are 32-bit FNV-1a hashes (`u32`, top bit clear, never 0) over `"module/Enum.Variant"` — the
 namespace rides inside the id, so the same enum name in two modules gets
 distinct codes, and codes are stable across builds (name-derived, no
 central table). The compiler checks the whole program for hash collisions
@@ -1061,7 +1061,7 @@ One `errors` declaration per application selects one of three modes:
 
 ```tuck
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     {code: code, site: site} logUnhandled
 ```
 

@@ -15,14 +15,14 @@ import ./odin_calls, ./odin_memory, ./odin_stmts
 proc genRaise*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## `err X`: an early error return from a fallible fn. A declared error enum
   ## value becomes its stable hashed code; anything else is converted to the
-  ## 16-bit code as it stands.
+  ## 32-bit code as it stands.
   let rv = e.raiseVal
   let inner = if ctx.retInnerOdin != "": ctx.retInnerOdin else: "rt.TuckUnit"
   if isErrEnumRef(ctx.module, rv):
     "return rt.terr(" & inner & ", " &
       errCodeLit(errNameFor(ctx.module, ctx.moduleName, rv.receiver.writtenName, rv.fieldName)) & ")"
   else:
-    "return rt.terr(" & inner & ", u16(" & ctx.genOdinExpr(rv) & "))"
+    "return rt.terr(" & inner & ", u32(" & ctx.genOdinExpr(rv) & "))"
 
 # exkReturn emission: auto-wrapped tok()/terr() results, typed struct
 # literals, invariant-carrying returns, or a plain return.
@@ -58,7 +58,7 @@ proc genOdinReturn(ctx: var OdinCodegenCtx, e: Expr): string =
       return "return " & ctx.genOdinExpr(v)
     elif v.kind == exkField and v.receiver != nil and v.receiver.kind == exkVar and
        v.receiver.name == "Error":
-      # Error.name → app-wide 16-bit code, hashed by the emitter
+      # Error.name → app-wide 32-bit code, hashed by the emitter
       return "return rt.terr(" & ctx.retInnerOdin & ", " &
              errCodeLit(v.fieldName) & ")"
     elif v.kind == exkStruct and ctx.retInnerT != nil and ctx.retInnerT.kind == tkRecord:

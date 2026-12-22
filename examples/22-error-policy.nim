@@ -4,7 +4,7 @@ import "../compiler/tuck_rt"
 proc tuckˑfnˑreadSensor*(port: uint8): TuckResult[tuple[value: uint16]]
 proc tuckˑfnˑpoll*(port: uint8): int
 
-proc tuck_unhandled*(code: uint16, site: string) =
+proc tuck_unhandled*(code: uint32, site: string) =
   tuckReportUnhandled(code, site)
 tuckUnhandledHook = cast[TuckUnhandledProc](tuck_unhandled)
 

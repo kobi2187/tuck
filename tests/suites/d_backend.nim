@@ -668,7 +668,7 @@ fn main() -> int:
   # past the drop, `exit` stops after the handler has run.
   t.src """
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     ...
 
 fn readSensor({port: u8}) -> !{value: u16} [io]:

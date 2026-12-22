@@ -204,7 +204,7 @@ proc caseErrname(w: Work) =
   let d = caseDir("errname")
   buildOk(d.write("t.tuck", """
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     ...
 
 type ParseError:

@@ -231,6 +231,11 @@ proc collectErrPolicy*(tc: var TypeChecker, d: Decl) =
   if d.policyName in ["continue", "exit"] and d.errHandler == nil:
     fail("Policy Error: errors [policy: " & d.policyName &
          "] needs an 'on unhandled({code, site})' handler", d.span)
+  if d.errHandler == nil: return
+  for p in d.errHandler.fnParams:
+    if p.name == "code" and p.typ != nil and typeName(p.typ) != "u32":
+      fail("Policy Error: an error's code is a `u32`, not `" & typeName(p.typ) &
+           "`. Fix: write `on unhandled({code: u32, site: str})`", d.errHandler.span)
 
 proc collectHeartbeatSigs(tc: var TypeChecker, d: Decl) =
   ## The actor's liveness channel (issue #74): `Actor.pingUs {withinMs: n}`

@@ -71,7 +71,7 @@ TuckSˑtuckˑtaskˑfetchFeedˑ2 :: proc(env: rawptr) -> rt.TuckHop {
   if (tuckˑvˑresp.status == .Ok) {
       return TuckRetˑtuckˑtaskˑfetchFeed(tuckF, rt.tok(tuckˑfnˑparse(tuckˑvˑresp.value.body)))
   }
-  return TuckRetˑtuckˑtaskˑfetchFeed(tuckF, rt.terr(tuckˑmodˑshapes_14_task.TRec_feed(tuckˑtypeˑFeed), u16(tuckˑvˑresp.err)))
+  return TuckRetˑtuckˑtaskˑfetchFeed(tuckF, rt.terr(tuckˑmodˑshapes_14_task.TRec_feed(tuckˑtypeˑFeed), u32(tuckˑvˑresp.err)))
 }
 
 TuckExitˑtuckˑtaskˑfetchFeed :: proc(tuckF: ^TuckFˑtuckˑtaskˑfetchFeed) {

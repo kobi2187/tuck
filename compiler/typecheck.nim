@@ -473,8 +473,8 @@ proc asResultIntrospection(tc: var TypeChecker, e: Expr): Type =
   case e.fieldName
   of "ok": Type(span: e.span, kind: tkNamed, name: "bool")
   of "value": tc.unwrapGuarded(e, recvT)
-  else: Type(span: e.span, kind: tkNamed, name: "u16")
-    # .err — the runtime's real carrier type (TuckResult.err: uint16,
+  else: Type(span: e.span, kind: tkNamed, name: "u32")
+    # .err — the runtime's real carrier type (TuckResult.err: uint32,
     # tuck_rt.nim). `match r.err:` validates its arms against the fn's
     # declared [error: E] enum separately (matchErrEnums, keyed off the
     # RECEIVER's name, not this synthesized type), so giving `.err` its
@@ -2712,7 +2712,7 @@ proc synthMatch(tc: var TypeChecker, e: Expr): Type =
     tc.checkArmShapes(e, subjT)
   result = tc.synthArms(e, subjT, trackedVar, trackedType)
   tc.checkExhaustive(e, tc.matchDomain(subjT, trackedType, errEnums))
-  # `match r.err` is closed by the error enum its arms name, not by the u16 tag.
+  # `match r.err` is closed by the error enum its arms name, not by the u32 tag.
   if errEnums.len == 0: failIfOpenMatchHasNoCatchAll(e, subjT)
 
 # === CHAINS AND MUTATION ===================================================
@@ -7624,8 +7624,8 @@ proc moduleSigs*(m: Module): seq[SigInfo] =
 # entry module's SHORTCUTS list is returned.
 # `preSigs`: modules resolved from the signature index — typechecked in an
 # earlier run and unchanged since, so only their signatures participate.
-# Mirror of tuck_rt's errCode: FNV-1a over "module/Enum.Variant", folded to
-# 16 bits. Used only for the program-wide collision check — a hash collision
+# Mirror of tuck_rt's errCode: FNV-1a over "module/Enum.Variant", in
+# 32 bits. Used only for the program-wide collision check — a hash collision
 # between two error names would silently alias two errors at runtime.
 
 

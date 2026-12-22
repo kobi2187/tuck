@@ -78,7 +78,7 @@ proc genDErrHandler*(ctx: var DCodegenCtx, d: Decl): string =
     body = "rt.tuckReportUnhandled(code, site);\n    " & body
   # One shared name: the handler is emitted here but CALLED from every drop
   # site (genDDroppedResult), and the two must agree.
-  "void " & UnhandledHandlerName & "(ushort code, string site) {\n    " &
+  "void " & UnhandledHandlerName & "(uint code, string site) {\n    " &
     body & "\n}\n" &
     "shared static this() { rt.tuckUnhandledHook = &" & UnhandledHandlerName &
     "; }\n"

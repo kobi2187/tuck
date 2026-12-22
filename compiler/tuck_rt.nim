@@ -24,10 +24,10 @@ type
     ## absence.
     tsOk, tsErr, tsAbsent
   TuckResult*[T] = object
-    ## The runtime shape of `!T`, `?T` and `!?T`: a status, the 16-bit error code
+    ## The runtime shape of `!T`, `?T` and `!?T`: a status, the 32-bit error code
     ## when it failed, and the value when it succeeded.
     status*: TuckStatus
-    err*: uint16   # app-wide error code; meaningful only when status == tsErr
+    err*: uint32   # app-wide error code; meaningful only when status == tsErr
     value*: T
 
 # --- the text of a float --------------------------------------------------
@@ -501,14 +501,14 @@ proc tuckArith*[T: SomeInteger](a, b: T, op: static OvOp,
       return if res.high: high(T) else: low(T)
   res.r
 
-proc errCode*(name: static string): uint16 =
-  ## An error variant's stable 16-bit code, computed at compile time from its
+proc errCode*(name: static string): uint32 =
+  ## An error variant's stable 32-bit code, computed at compile time from its
   ## qualified name — the same hash every backend uses, so codes agree.
-  # compile-time FNV-1a, folded to 16 bits; stable across builds, no tables
+  # compile-time FNV-1a, top bit clear and never 0 (ast_query.errIdCode); stable across builds, no tables
   var h = 2166136261'u32
   for c in name:
     h = (h xor uint32(c)) * 16777619'u32
-  uint16((h xor (h shr 16)) and 0xFFFF'u32)
+  max(h and 0x7FFF_FFFF'u32, 1'u32)
 
 proc ok*[T](r: TuckResult[T]): bool {.inline.} =
   ## Did the result succeed (not failed, not absent)?
@@ -525,7 +525,7 @@ proc tokVoid*(): TuckResult[tuple[]] {.inline.} =
   ## A successful `!void` result, which carries nothing.
   TuckResult[tuple[]](status: tsOk)
 
-proc terr*[T](code: uint16): TuckResult[T] {.inline.} =
+proc terr*[T](code: uint32): TuckResult[T] {.inline.} =
   ## A failed result carrying the error `code`.
   TuckResult[T](status: tsErr, err: code)
 
@@ -544,7 +544,7 @@ proc parseFloat*(s: string): TuckResult[float] =
   try: tok(strutils.parseFloat(s))
   except ValueError: tnone[float]()
 
-proc tfwd*[T](status: TuckStatus, err: uint16): TuckResult[T] {.inline.} =
+proc tfwd*[T](status: TuckStatus, err: uint32): TuckResult[T] {.inline.} =
   ## `?` propagation: forward failure OR absence unchanged (status-preserving)
   TuckResult[T](status: status, err: err)
 
@@ -556,18 +556,18 @@ proc tuckStop*(msg: string) {.noreturn.} =
     tuckSay(msg)
     quit(1)
 
-proc tuckReportUnhandled*(code: uint16, site: string) =
+proc tuckReportUnhandled*(code: uint32, site: string) =
   ## The default `errors` handler: reports a dropped error's code and call
   ## site on stderr and lets the program continue.
   tuckSay("TUCK UNHANDLED: error " & $code & " at " & site)
 
-type TuckUnhandledProc* = proc (code: uint16, site: string) {.nimcall, gcsafe.}
+type TuckUnhandledProc* = proc (code: uint32, site: string) {.nimcall, gcsafe.}
 var tuckUnhandledHook*: TuckUnhandledProc
   ## The application's `on unhandled`, registered at its module init. A
   ## partial library's shortcut sites reach it through `tuckRouteUnhandled`:
   ## the library cannot import the application (ruling 2026-11-22).
 
-proc tuckRouteUnhandled*(code: uint16, site: string) {.gcsafe.} =
+proc tuckRouteUnhandled*(code: uint32, site: string) {.gcsafe.} =
   ## A partial library's shortcut site: the application's handler, or the
   ## default report when none is registered.
   {.cast(gcsafe).}:

@@ -82,7 +82,7 @@ rt.TuckHop TuckSˑtuckˑtaskˑfetchFeedˑ2(void* env)
         if ((tuckˑvˑresp.status == rt.TuckStatus.Ok)) {
             return TuckRetˑtuckˑtaskˑfetchFeed(tuckF, rt.tok(tuckˑfnˑparse(tuckˑvˑresp.value.body)));
         }
-        return TuckRetˑtuckˑtaskˑfetchFeed(tuckF, rt.terr!(tuckˑmodˑshapes_14_task.TRec_feed!(tuckˑtypeˑFeed))(cast(ushort)(tuckˑvˑresp.err)));
+        return TuckRetˑtuckˑtaskˑfetchFeed(tuckF, rt.terr!(tuckˑmodˑshapes_14_task.TRec_feed!(tuckˑtypeˑFeed))(cast(uint)(tuckˑvˑresp.err)));
     }
 }
 

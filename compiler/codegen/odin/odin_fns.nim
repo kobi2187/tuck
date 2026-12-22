@@ -451,7 +451,7 @@ proc genErrHandler*(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
   ## registered with the runtime by an `@(init)` proc so a partial library's
   ## sites (`rt.tuckRouteUnhandled`) reach it.
   if not isPolicyEntry(ctx.res, ctx.module): return ""
-  result = ind & UnhandledHandlerName & " :: proc(code: u16, site: string) {\n" &
+  result = ind & UnhandledHandlerName & " :: proc(code: u32, site: string) {\n" &
            ind & "\trt.tuckReportUnhandled(code, site)\n"
   if d.errHandler != nil and d.errHandler.fnBody != nil:
     let body = ctx.genErrHandlerBody(d.errHandler)

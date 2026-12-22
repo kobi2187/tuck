@@ -18,5 +18,5 @@ proc tuckˑtaskˑfetchFeed*(url: string): TuckResult[tuple[feed: tuckˑtypeˑFee
   if tuckˑvˑresp.ok:
     if true:
       return tok(tuckˑfnˑparse(tuckˑvˑresp.value.body))
-  return terr[tuple[feed: tuckˑtypeˑFeed]](uint16(tuckˑvˑresp.err))
+  return terr[tuple[feed: tuckˑtypeˑFeed]](uint32(tuckˑvˑresp.err))
 

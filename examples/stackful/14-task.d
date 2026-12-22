@@ -22,6 +22,6 @@ rt.TuckResult!(tuckˑmodˑshapes_14_task.TRec_feed!(tuckˑtypeˑFeed)) tuckˑtas
     if ((tuckˑvˑresp.status == rt.TuckStatus.Ok)) {
         return rt.tok(tuckˑfnˑparse(tuckˑvˑresp.value.body));
     }
-    return rt.terr!(tuckˑmodˑshapes_14_task.TRec_feed!(tuckˑtypeˑFeed))(cast(ushort)(tuckˑvˑresp.err));
+    return rt.terr!(tuckˑmodˑshapes_14_task.TRec_feed!(tuckˑtypeˑFeed))(cast(uint)(tuckˑvˑresp.err));
 }
 

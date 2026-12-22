@@ -262,7 +262,7 @@ fn use({n: int}) -> int [io]:
 
   t.src """
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     ...
 
 fn mightFail({n: int}) -> !{value: int} [io]:
@@ -284,7 +284,7 @@ fn f({n: int}) -> int:
 
   t.src """
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     ...
 
 fn mightFail({n: int}) -> !{value: int} [io]:
@@ -297,7 +297,7 @@ fn use({n: int}) -> int [io]:
 
   t.src """
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     ...
 
 type ParseError:
@@ -401,7 +401,7 @@ type E:
   | Boom
 
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     ...
 
 fn both({n: int}) -> !?int [io, error: E]:
