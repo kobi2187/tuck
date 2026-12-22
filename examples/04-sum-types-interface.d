@@ -84,6 +84,15 @@ struct tuckˑtypeˑPodcastPlayerLifecycle {
         case tuckˑtypeˑPodcastPlayerLifecycleKind.Error: return tuckˑvariantˑerror == o.tuckˑvariantˑerror;
         }
     }
+    ref inout(tuckˑtypeˑConfig) tuckˑtypeˑPodcastPlayerLifecycleˑconfigˑUnloaded() inout return {
+        switch (kind) {
+        case tuckˑtypeˑPodcastPlayerLifecycleKind.Unloaded: return tuckˑvariantˑunloaded.config;
+        case tuckˑtypeˑPodcastPlayerLifecycleKind.Loading: return tuckˑvariantˑloading.config;
+        case tuckˑtypeˑPodcastPlayerLifecycleKind.Ready: return tuckˑvariantˑready.config;
+        case tuckˑtypeˑPodcastPlayerLifecycleKind.Error: return tuckˑvariantˑerror.config;
+        default: assert(0, "unreachable variant");
+        }
+    }
 }
 
 // interface Storable: no satisfying types

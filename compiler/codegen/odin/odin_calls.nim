@@ -504,7 +504,7 @@ proc genIfaceCall*(ctx: var OdinCodegenCtx, e: Expr): string =
   "(proc(" & params.join(", ") & ")" & sig & " {\n\tswitch v.tag {\n" &
     arms.join("\n") & "\n\t}\n" & tail & "})(" & values.join(", ") & ")"
 
-proc boundVariantField(ctx: var OdinCodegenCtx, e: Expr): string =
+proc boundVariantField*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## Inside `switch v in value`, a payload field belongs to the BOUND
   ## variant, not to the subject — Odin's union has no discriminant field to
   ## reach past. "" when this is not that situation.
@@ -515,8 +515,12 @@ proc boundVariantField(ctx: var OdinCodegenCtx, e: Expr): string =
   let named = if e.receiver.kind == exkVar: e.receiver.name
               else: ctx.genOdinExpr(e.receiver)
   for i in countdown(ctx.unionBinds.high, 0):
-    let (subject, bound) = ctx.unionBinds[i]
+    let (subject, bound, variant) = ctx.unionBinds[i]
     if subject == named or (subject == "" and e.receiver.kind == exkVar):
+      # Not in a `_` arm, whose binding is the whole union, nor once the arm
+      # gave the subject another state.
+      let owners = ctx.res.payloadOwnersOf(e)
+      if variant == "" or (owners.len > 0 and owners != @[variant]): return ""
       return bound & "." & e.fieldName
   ""
 
@@ -566,12 +570,11 @@ proc assertedVariantField(ctx: var OdinCodegenCtx, e: Expr): string =
   ## the UNION type (see unionDeclType). Before that the local was typed as the
   ## variant struct, so a direct `.w` worked and `switch v in x` did not.
   if e.receiver == nil: return ""
-  let sumName = payloadSumTypeName(ctx.module, ctx.res.typeFor(e.receiver))
-  if sumName == "": return ""
-  let owner = variantOwningField(ctx.module, sumName, e.fieldName)
-  if owner == "": return ""
-  ctx.genOdinExpr(e.receiver) & ".(" & ctx.importPrefix(sumName) & sumName & "_" & owner &
-    ")." & e.fieldName
+  let f = sumFieldRead(ctx.res, ctx.module, e)
+  if f.sum == "": return ""
+  let pre = ctx.importPrefix(f.sum)
+  if f.accessor != "": pre & f.accessor & "(" & ctx.genOdinExpr(e.receiver) & ")"
+  else: ctx.genOdinExpr(e.receiver) & ".(" & pre & f.sum & "_" & f.owner & ")." & e.fieldName
 
 proc leaseField(ctx: var OdinCodegenCtx, e: Expr): string =
   ## A Lease IS its buffer's address; `.release` is a fence.

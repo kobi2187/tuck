@@ -90,6 +90,24 @@ tuckˑtypeˑPlayerState_is_Ready :: proc(x: tuckˑtypeˑPlayerState) -> bool {
   return ok
 }
 
+tuckˑtypeˑPlayerStateˑconfigˑUnloaded :: proc(x: tuckˑtypeˑPlayerState) -> tuckˑtypeˑConfig {
+  #partial switch v in x {
+  case tuckˑtypeˑPlayerState_Unloaded: return v.config
+  case tuckˑtypeˑPlayerState_Loading: return v.config
+  case tuckˑtypeˑPlayerState_Ready: return v.config
+  }
+  unreachable()
+}
+
+tuckˑtypeˑPlayerStateˑconfigˑUnloaded_at :: proc(x: ^tuckˑtypeˑPlayerState) -> ^tuckˑtypeˑConfig {
+  #partial switch &v in x^ {
+  case tuckˑtypeˑPlayerState_Unloaded: return &v.config
+  case tuckˑtypeˑPlayerState_Loading: return &v.config
+  case tuckˑtypeˑPlayerState_Ready: return &v.config
+  }
+  unreachable()
+}
+
 tuckˑtypeˑPlayerState_drop :: proc(x: tuckˑtypeˑPlayerState) {
   #partial switch v in x {
   case tuckˑtypeˑPlayerState_Unloaded:
@@ -195,6 +213,22 @@ tuckˑtypeˑMqttSession_is_Connected :: proc(x: tuckˑtypeˑMqttSession) -> bool
 tuckˑtypeˑMqttSession_is_Subscribing :: proc(x: tuckˑtypeˑMqttSession) -> bool {
   _, ok := x.(tuckˑtypeˑMqttSession_Subscribing)
   return ok
+}
+
+tuckˑtypeˑMqttSessionˑsocketˑConnected :: proc(x: tuckˑtypeˑMqttSession) -> tuckˑtypeˑSocket {
+  #partial switch v in x {
+  case tuckˑtypeˑMqttSession_Connected: return v.socket
+  case tuckˑtypeˑMqttSession_Subscribing: return v.socket
+  }
+  unreachable()
+}
+
+tuckˑtypeˑMqttSessionˑsocketˑConnected_at :: proc(x: ^tuckˑtypeˑMqttSession) -> ^tuckˑtypeˑSocket {
+  #partial switch &v in x^ {
+  case tuckˑtypeˑMqttSession_Connected: return &v.socket
+  case tuckˑtypeˑMqttSession_Subscribing: return &v.socket
+  }
+  unreachable()
 }
 
 tuckˑtypeˑMqttSession_drop :: proc(x: tuckˑtypeˑMqttSession) {

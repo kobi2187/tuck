@@ -23,6 +23,7 @@
 # extracting by helper-kind rather than by feature is what produced its
 # shallowest modules. Marked instead.
 import ast, ast_ops, tables, sets, strutils
+import resolution
 import typecheck_util
 import typecheck_state
 from ast_query import implicitTailValue
@@ -114,6 +115,25 @@ proc variantsFromCall(tc: TypeChecker, typeName: string, e: Expr): seq[string] =
     return tc.fnReturnVariants(e.callee.name, typeName)
   @[]
 
+proc placePath*(e: Expr): string =
+  ## A name, or a field path of names (`w.c`, `r.value.c`), as text; "" for
+  ## anything read afresh each time: a call, an index, or a field reached
+  ## through a slab reference, whose cell others can write.
+  if e == nil: return ""
+  if e.kind == exkVar: return e.name
+  if e.kind != exkField or semLayer.slabDerefOf(e) != nil: return ""
+  let root = placePath(e.receiver)
+  if root == "": "" else: root & "." & e.fieldName
+
+proc stateKey*(tc: TypeChecker, e: Expr): string =
+  ## What `varVariants` files the place `e` under: its path, an owner's field
+  ## always as `self.f`, so that the bare `f` is the same place. "" for a value
+  ## that is not a place: a bare name nothing binds is a CALL, new each time.
+  result = placePath(e)
+  let root = result.split('.', 1)[0]
+  if root == "" or not tc.lookup(root).found: return ""
+  if tc.resolvesToOwnerField(root): result = "self." & result
+
 proc exprVariants*(tc: TypeChecker, typeName: string, e: Expr): seq[string] =
   ## The variants a value of sum `typeName` can hold after evaluating `e`:
   ## narrowed for constructions, traced fn calls and tracked vars, else every
@@ -126,10 +146,9 @@ proc exprVariants*(tc: TypeChecker, typeName: string, e: Expr): seq[string] =
   of exkCall:
     let vs = tc.variantsFromCall(typeName, e)
     if vs.len > 0: return vs
-  of exkVar:
-    if tc.varVariants.hasKey(e.name):
-      return tc.varVariants[e.name]
   else: discard
+  let key = tc.stateKey(e)
+  if key != "" and tc.varVariants.hasKey(key): return tc.varVariants[key]
   # NOT a gap: this is a classifier, not a walk. Every kind it does not name —
   # and every shape within the three it does — falls here to "could be any
   # variant", which is the conservative answer. Narrowing it would need
@@ -438,15 +457,18 @@ proc fnReturnVariants*(tc: TypeChecker, fnName, typeName: string): seq[string] =
 
 proc mergeVariants*(a, b: Table[string, seq[string]]): Table[string, seq[string]] =
   ## Unions two var -> variant-set tables, per var. Used where control flow
-  ## joins, so each var may hold anything either path gave it.
-  result = a
+  ## joins, so each var may hold anything either path gave it. A field path
+  ## (`w.c`) only one side knows about can hold anything after the join; a bare
+  ## name only one side has was bound there.
+  for k, v in a:
+    if '.' notin k or b.hasKey(k): result[k] = v
   for k, v in b:
     if result.hasKey(k):
       var merged = result[k]
       for x in v:
         if x notin merged: merged.add(x)
       result[k] = merged
-    else:
+    elif '.' notin k:
       result[k] = v
 
 proc sameVariants*(a, b: Table[string, seq[string]]): bool =
@@ -456,15 +478,19 @@ proc sameVariants*(a, b: Table[string, seq[string]]): bool =
     if k notin b or v.toHashSet != b[k].toHashSet: return false
   true
 
-proc movesTracked*(tc: TypeChecker, body: Expr): bool =
-  ## Does `body` reassign a var whose variant set is tracked?
-  if body == nil or tc.varVariants.len == 0: return false
+proc usesTracked*(tc: TypeChecker, body: Expr): bool =
+  ## Does `body` reassign a var whose variant set is tracked, or read a field
+  ## that only some states have? Then what it does depends on the states where
+  ## it runs.
+  if body == nil: return false
   var stack = @[body]
   while stack.len > 0:
     let n = stack.pop
     if n == nil: continue
     if n.kind == exkAssign and n.target != nil and n.target.kind == exkVar and
-       tc.varVariants.hasKey(n.target.name): return true
+       tc.varVariants.hasKey(tc.stateKey(n.target)): return true
+    if n.kind == exkField and n.receiver != nil and
+       tc.transType(semLayer.typeFor(n.receiver)) != "": return true
     for c in n.children: stack.add c
   false
 

@@ -9,7 +9,7 @@
 # dispatches, and Nim modules cannot import in a cycle. The same arrangement
 # as the Nim backend's nim_ctx.nim.
 import std/[tables, sets, strutils]
-import ../../[shape_pool, name_prefix, ast, ast_query, resolution, decl_index]
+import ../../[shape_pool, name_prefix, ast, ast_query, resolution, decl_index, codegen_common]
 
 const dPrims = {
   # Tuck int is 64-bit (ROADMAP 2026-08-25 ruling 1); D's `int` is 32-bit,
@@ -474,3 +474,11 @@ var dStmtGen*: proc(ctx: var DCodegenCtx, s: Expr): string {.nimcall.}
 proc genDStmt*(ctx: var DCodegenCtx, s: Expr): string =
   ## One statement inside a block: the dispatch in d_expr.nim.
   dStmtGen(ctx, s)
+
+proc sumFieldPlace*(ctx: DCodegenCtx, e: Expr, receiver: string): string =
+  ## `receiver.field` on a payload sum, `receiver` printed already: a place to
+  ## read or to write. "" when `e` is not one.
+  let f = sumFieldRead(ctx.res, ctx.module, e, ctx.matchNarrowed.getOrDefault(receiver))
+  if f.accessor != "": receiver & "." & f.accessor & "()"
+  elif f.owner != "": receiver & "." & sumPayloadField(f.owner) & "." & e.fieldName
+  else: ""

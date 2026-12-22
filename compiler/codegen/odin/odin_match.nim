@@ -32,13 +32,18 @@ proc armsHaveWild(e: Expr): bool =
     if arm.pattern != nil and arm.pattern.kind == pkWild: return true
 
 proc armsResetCapture(e: Expr): bool =
-  ## An arm that moves a field out resets it through the capture, which Odin
-  ## only lets a by-address capture do (#138). A moved-out LOCAL (`return xs`
+  ## An arm that writes its subject, or one of its fields, needs the capture to
+  ## be the subject itself: by value it is a copy that Odin will not assign to
+  ## and that goes stale. So does one that moves a field out, which resets it
+  ## through the capture (#138). A moved-out LOCAL (`return xs`
   ## of a `var`) is reset too, but it is not the capture and needs no address;
   ## only a field of the subject does.
   for arm in e.arms:
     if arm.body == nil: continue
     for n in arm.body.nodes:
+      if n.kind == exkAssign and not n.isDecl and
+         (let (t, s) = (pathOf(n.target), pathOf(e.subject));
+          s != "" and (t == s or t.startsWith(s & "."))): return true
       if n.kind == exkReset and n.resetPlace != nil and n.resetPlace.kind != exkVar:
         return true
 
@@ -71,10 +76,11 @@ proc genPayloadUnionMatch(ctx: var OdinCodegenCtx, e: Expr,
                     elif e.subject.kind == exkVar: e.subject.name
                     elif e.subject.kind == exkField: subjectStr
                     else: ""
-  ctx.unionBinds.add((subject: subjectName, bound: bindName))
+  ctx.unionBinds.add((subject: subjectName, bound: bindName, variant: ""))
   ctx.indent += 1
   for arm in e.arms:
     let patStr = genPatternStr(arm.pattern)
+    ctx.unionBinds[^1].variant = if patStr == "_": "" else: patStr
     let armVars = ctx.definedVars     # each arm is its own scope (#143)
     let bodyStr = ctx.genOdinExpr(arm.body)
     ctx.definedVars = armVars

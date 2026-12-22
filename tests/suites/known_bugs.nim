@@ -9235,4 +9235,195 @@ extern [c, header: "ccb.h", lib: "ccb.c"]:
   t.emitsD "A209: D gives the fn the C convention", "extern \\(C\\) int tuckˑfnˑaddTwo"
   t.runs "A209: the imported-callback program runs (1042 mod 256)", 18
 
+  # A210: a field several states share was read from the FIRST state that
+  # declares it, whatever the value was: a FieldDefect on Nim, a wrong value on
+  # D, no build on Odin (a `_` arm's binding is the whole union). The checker
+  # now records which states a read can find the field in
+  # (resolution.payloadOwners); more than one goes through a generated accessor.
+  # Found 2026-12-22, building spec "state contracts" step 1.
+  t.src """
+type Conn:
+  | Connected({fd: int})
+  | Authed({user: int, fd: int})
+  | Closed
+  transitions:
+    Connected -> Authed
+
+fn fdOf({c: Conn}) -> int:
+  match c:
+    Closed: return 0
+    _: return c.fd
+
+fn main() -> int:
+  let a = {fd: 3} Conn.Connected
+  let b = {user: 9, fd: 4} Conn.Authed
+  let x = {c: a} fdOf
+  let y = {c: b} fdOf
+  return x * 10 + y
+"""
+  t.hostRuns "A210: a field shared by states is read from the live one", 34
+
+  t.src """
+type Sh:
+  | Ci({r: int})
+  | Re({w: int, h: int})
+  | Bx({h: int, w: int, z: int})
+
+fn wide({s: Sh}) -> int:
+  match s:
+    Ci: return 0
+    _: return s.w
+
+fn main() -> int:
+  let a = {h: 1, w: 20, z: 3} Sh.Bx
+  let b = {w: 5, h: 6} Sh.Re
+  let x = {s: a} wide
+  let y = {s: b} wide
+  return x + y
+"""
+  t.hostRuns "A210: ...in a sum without `transitions:` too", 25
+
+  t.src """
+import sess
+
+fn main() -> int:
+  let a = {user: 3, fd: 40} Sess.Live
+  let b = {s0: a} bump
+  let x = {s: a} fdOf
+  match b:
+    Gone: return 1
+    rest: return x + rest.fd
+"""
+  t.addFile "sess.tuck", """
+type Sess:
+  | Fresh({fd: int})
+  | Live({user: int, fd: int})
+  | Gone
+  transitions:
+    Fresh -> Live
+
+fn fdOf({s: Sess}) -> int:
+  match s:
+    Gone: return 0
+    _: return s.fd
+
+fn bump({s0: Sess}) -> Sess:
+  var s = s0
+  match s:
+    Gone: discard
+    _: s.fd = s.fd + 1
+  return s
+"""
+  t.hostRuns "A210: ...from another module, and written", 81
+
+  # A211: writing a state's field (`c.user = 5`) did not build on Odin: a type
+  # assertion is a value there, and so is a `switch` capture. The write goes
+  # through the payload's address, and an arm that writes its subject captures
+  # by address, which also ends the arm reading a stale copy.
+  t.src """
+type Link:
+  port: int
+
+type Conn:
+  | Connected({link: Link})
+  | Authed({user: int, link: Link})
+  | Closed
+  transitions:
+    Connected -> Authed
+
+type Box:
+  c: Conn
+
+fn moved({b0: Box, port: int}) -> Box:
+  var b = b0
+  match b.c:
+    Closed: discard
+    _: b.c.link.port = port
+  return b
+
+fn main() -> int:
+  let l = {port: 10} Link
+  var c = {user: 5, link: l} Conn.Authed
+  c.user = 6
+  match c:
+    Authed:
+      c.user = c.user + 1
+      c = {user: c.user * 2, link: l} Conn.Authed
+      c.user = c.user + 1
+    _: return 0
+  let b = {c: c} Box
+  let b2 = {b0: b, port: 20} moved
+  match b2.c:
+    Closed: return 0
+    _: return b2.c.link.port + c.user
+"""
+  t.hostRuns "A211: a state's field is written in place", 35
+
+  # A212: growing a Seq held by a state (`c.log = {items: c.log, ...} push`)
+  # built on no backend: the in-place append printed its target as a bare path
+  # and the sum has no such field. It is printed as any assignment's target is.
+  t.src """
+import seq
+
+type Conn:
+  | Connected({log: Seq[int]})
+  | Authed({user: int, log: Seq[int]})
+  | Closed
+  transitions:
+    Connected -> Authed
+
+fn main() -> int:
+  var c = {user: 1, log: [1]} Conn.Authed
+  c.log = {items: c.log, value: 5} push
+  let keep = c.log
+  c.log = {items: c.log, value: 7} push
+  return c.log.len * 10 + keep.len
+"""
+  t.hostRuns "A212: a Seq inside a state grows in place", 32
+
+  # A213: a state given just before a `break` (or `continue`) was forgotten: a
+  # branch that leaves adds nothing to what follows IT, and nobody added it to
+  # what follows the LOOP. `Closed -> Authed` checked clean.
+  const loopMoves = """
+type Conn:
+  | Connected
+  | Authed
+  | Closed
+  transitions:
+    Connected -> Authed
+    Connected -> Closed
+
+fn main() -> int:
+  var c = Conn.Connected
+  for i in 0 .. 3:
+    if i == 1:
+      c = Conn.Closed
+      break
+  c = Conn.Authed
+  return 0
+"""
+  t.src loopMoves
+  t.quietly: t.badCheck "A213: the state left with a `break` is kept", "Closed -> Authed"
+  t.bugFixed "A213: the state left with a `break` is kept"
+
+  # A214: `var c: Conn = ...` was not tracked at all: a stated type is bound
+  # resolved, and the states go by the type's NAME. The same variable without
+  # the annotation was.
+  t.src """
+type Conn:
+  | Connected
+  | Authed
+  | Closed
+  transitions:
+    Connected -> Authed
+    Connected -> Closed
+
+fn main() -> int:
+  var c: Conn = Conn.Closed
+  c = Conn.Authed
+  return 0
+"""
+  t.quietly: t.badCheck "A214: a variable with a stated type is tracked", "Closed -> Authed"
+  t.bugFixed "A214: a variable with a stated type is tracked"
+
   t.finish()

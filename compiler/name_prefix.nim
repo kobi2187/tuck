@@ -59,7 +59,7 @@ type NameKind* = enum
   nkVariant = "variant"    ## the tag field of a payload-carrying sum variant
   nkModule = "mod"         ## the name an imported module is reached by
 
-const KindSeparator = "ˑ"   ## U+02D1: a letter to every host, never to Tuck
+const KindSeparator* = "ˑ"   ## U+02D1: a letter to every host, never to Tuck
 const MangledPrefix* = "tuck" & KindSeparator
   ## What every mangled name starts with, and no source name can.
 

@@ -54,6 +54,17 @@ proc genDInterface*(ctx: var DCodegenCtx, d: Decl): string =
   result.add("}\n")
   result.add(ctx.implVarDecls(d, sats))
 
+proc genDSharedFields(ctx: var DCodegenCtx, sum: string, body: Type): string =
+  ## A field several variants share, found in the live one, as a place (Nim's
+  ## and Odin's genSharedFields are its twins).
+  for f in sharedFields(body):
+    result.add("    ref inout(" & ctx.dType(f.typ) & ") " & sharedAccessor(sum, f) &
+               "() inout return {\n        switch (kind) {\n")
+    for o in f.owners:
+      result.add("        case " & sum & "Kind." & o & ": return " &
+                 sumPayloadField(o) & "." & f.name & ";\n")
+    result.add("        default: assert(0, \"unreachable variant\");\n        }\n    }\n")
+
 proc genDPayloadSum*(ctx: var DCodegenCtx, d: Decl, body: Type): string =
   ## A PAYLOAD-carrying sum: a discriminant plus one struct per variant,
   ## overlapped in a union.
@@ -121,7 +132,8 @@ proc genDPayloadSum*(ctx: var DCodegenCtx, d: Decl, body: Type): string =
     else:
       let f = sumPayloadField(v.name)
       res.add("        " & tag & "return " & f & " == o." & f & ";\n")
-  res.add("        }\n    }\n}\n")
+  res.add("        }\n    }\n")
+  res.add(ctx.genDSharedFields(d.name, body) & "}\n")
   res
 
 proc genDValidate*(ctx: var DCodegenCtx, d: Decl): string =

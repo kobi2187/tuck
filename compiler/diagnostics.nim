@@ -28,6 +28,7 @@
 #   RE  register     a memory-mapped register's layout or access mode (8.1)
 #   TM  timing       a static timing/space budget report, not a rejection
 #   CR  crash        a decoded post-mortem fault report, not a rejection
+#   SC  state        data or a move the states of a `transitions:` type do not allow
 #   LB  library      a library's C interface (`tuck iface`, docs/android/DESIGN.md)
 #
 # NUMBERS ARE PERMANENT. Once a code appears in a release it names that
@@ -286,6 +287,7 @@ type
     dcRsUnfinished = "TK-RS12"          ## a handle that can reach an exit open: not finished or handed on, on some path
     dcRsFinishedTwice = "TK-RS13"       ## `finish` of a handle that can be finished already
     dcRsUsedAfterFinish = "TK-RS14"     ## a use of a handle that can be finished
+    dcScNoStateData = "TK-SC01"         ## a field read or written where the value can be in a state without it
     dcTmCriticalNest = "TK-TM01"        ## `critical:` blocks nested inside each other
     dcTmStackDepth = "TK-TM02"          ## approximate worst-case stack, reported not rejected
     dcCrDecoded = "TK-CR01"             ## a decoded crash fault, reported post-mortem
@@ -332,6 +334,7 @@ proc categoryName*(d: DiagCode): string =
   of "BF": "Buffer"
   of "KN": "Kernel"
   of "SY": "System"
+  of "SC": "State"
   of "RE": "Register"
   of "TM": "Timing"
   of "CR": "Crash"
@@ -1502,6 +1505,16 @@ proc ruleExplanation(d: DiagCode): string =
     "it must declare an effect it reaches (spec §3.7 — explicit, not " &
     "inferred). Fix: add `[resource: k]` to this fn's own bracket, or " &
     "finish the handle here so it does not escape."
+  of dcScNoStateData:
+    "No state, no data. A sum type with `transitions:` holds a field only in " &
+    "the states that declare it, so the field may be read or written only " &
+    "where every state the value can be in has it, with one type. A `match` " &
+    "arm narrows the value; so does an assignment, and the `_` arm to what the " &
+    "arms before it left. A parameter, an element, an actor's field at the " &
+    "start of a handler and a call's result can be in any state. What is known " &
+    "of a field path (`self.c`, `w.c`) ends when something that can write it " &
+    "runs. Fix: `match` the value and use the field in the arm that has it; " &
+    "bind a call's result or an element to a name first."
   of dcTmCriticalNest:
     "A `critical:` block already disables interrupts for everything inside " &
     "it, so a `critical:` inside another adds nothing and hides the real " &

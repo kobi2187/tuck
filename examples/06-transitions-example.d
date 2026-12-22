@@ -57,5 +57,13 @@ struct tuckˑtypeˑPodcastPlayerLifecycle {
         case tuckˑtypeˑPodcastPlayerLifecycleKind.Ready: return tuckˑvariantˑready == o.tuckˑvariantˑready;
         }
     }
+    ref inout(tuckˑtypeˑConfig) tuckˑtypeˑPodcastPlayerLifecycleˑconfigˑUnloaded() inout return {
+        switch (kind) {
+        case tuckˑtypeˑPodcastPlayerLifecycleKind.Unloaded: return tuckˑvariantˑunloaded.config;
+        case tuckˑtypeˑPodcastPlayerLifecycleKind.Loading: return tuckˑvariantˑloading.config;
+        case tuckˑtypeˑPodcastPlayerLifecycleKind.Ready: return tuckˑvariantˑready.config;
+        default: assert(0, "unreachable variant");
+        }
+    }
 }
 

@@ -86,6 +86,24 @@ tuckˑtypeˑPodcastPlayerLifecycle_is_Ready :: proc(x: tuckˑtypeˑPodcastPlayer
   return ok
 }
 
+tuckˑtypeˑPodcastPlayerLifecycleˑconfigˑUnloaded :: proc(x: tuckˑtypeˑPodcastPlayerLifecycle) -> tuckˑtypeˑConfig {
+  #partial switch v in x {
+  case tuckˑtypeˑPodcastPlayerLifecycle_Unloaded: return v.config
+  case tuckˑtypeˑPodcastPlayerLifecycle_Loading: return v.config
+  case tuckˑtypeˑPodcastPlayerLifecycle_Ready: return v.config
+  }
+  unreachable()
+}
+
+tuckˑtypeˑPodcastPlayerLifecycleˑconfigˑUnloaded_at :: proc(x: ^tuckˑtypeˑPodcastPlayerLifecycle) -> ^tuckˑtypeˑConfig {
+  #partial switch &v in x^ {
+  case tuckˑtypeˑPodcastPlayerLifecycle_Unloaded: return &v.config
+  case tuckˑtypeˑPodcastPlayerLifecycle_Loading: return &v.config
+  case tuckˑtypeˑPodcastPlayerLifecycle_Ready: return &v.config
+  }
+  unreachable()
+}
+
 tuckˑtypeˑPodcastPlayerLifecycle_drop :: proc(x: tuckˑtypeˑPodcastPlayerLifecycle) {
   #partial switch v in x {
   case tuckˑtypeˑPodcastPlayerLifecycle_Unloaded:

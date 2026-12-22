@@ -15,7 +15,7 @@
 # is loaded. The concern modules (nim_calls, nim_ops, ...) import only this
 # file for it; nim_expr imports them all. genDecl is the same arrangement,
 # filled in by nim_decl.nim.
-import ../../[ast, ast_query, resolution, decl_index]
+import ../../[ast, ast_query, resolution, decl_index, codegen_common]
 import std/[tables, sets, strutils]
 import ./nim_type
 import ../../name_prefix
@@ -228,3 +228,11 @@ var nimDeclGen*: proc(ctx: var CodegenCtx, d: Decl): string {.nimcall.}
 proc genDecl*(ctx: var CodegenCtx, d: Decl): string =
   ## One declaration as Nim text: the dispatch in nim_decl.nim.
   nimDeclGen(ctx, d)
+
+proc sumFieldPlace*(ctx: CodegenCtx, e: Expr, receiver: string): string =
+  ## `receiver.field` on a payload sum, `receiver` printed already: a place to
+  ## read or to write. "" when `e` is not one.
+  let f = sumFieldRead(ctx.res, ctx.module, e, ctx.matchNarrowed.getOrDefault(receiver))
+  if f.accessor != "": f.accessor & "(" & receiver & ")"
+  elif f.owner != "": receiver & "." & sumPayloadField(f.owner) & "." & e.fieldName
+  else: ""

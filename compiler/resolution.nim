@@ -6,7 +6,7 @@
 # tree for its target without carrying (or losing) semantic residue: ids
 # survive the copy, so these lookups still resolve.
 
-import tables, sets, strutils, options, algorithm
+import tables, sets, strutils, options, algorithm, sequtils
 import ast
 import ssa_ir
 import name_prefix
@@ -136,6 +136,10 @@ type
       ## spec 4.4b: the variants a tracked var can hold at each READ of it,
       ## as the checker's flow knew them. The session check (system layer)
       ## reads a handle's state here at each device operation.
+    payloadOwners*: Table[NodeId, seq[string]]
+      ## The variants a payload-sum field access (keyed by the access) can find
+      ## the field in, as the checker's flow knew them. More than one when
+      ## several states share the field: each backend then asks the live one.
     bindVariants*: Table[NodeId, Table[string, seq[string]]]
       ## ...and just before each binding of a tracked var (keyed by the
       ## binding): what every other tracked var can hold there.
@@ -520,6 +524,7 @@ proc newResolution*(): Resolution =
              callParams: initTable[NodeId, seq[string]](),
              optWraps: initTable[NodeId, Type](),
              variantsAt: initTable[NodeId, seq[string]](),
+             payloadOwners: initTable[NodeId, seq[string]](),
              bindVariants: initTable[NodeId, Table[string, seq[string]]](),
              exitVariants: initTable[NodeId, seq[(int, Table[string, seq[string]])]](),
              satStores: initTable[NodeId, string](),
@@ -811,6 +816,18 @@ proc slabDerefOf*(r: Resolution, e: Expr): Decl =
   ## The slab whose cell the field access `e` goes through, or nil.
   if e == nil or not e.id.isSet: return nil
   r.slabDerefs.getOrDefault(e.id, nil)
+
+proc notePayloadOwners*(r: Resolution, e: Expr, owners: seq[string]) =
+  ## The access `e` finds its field in one of `owners` (see payloadOwners). A
+  ## body read more than once (a loop, a `defer:`) keeps every owner seen.
+  ensureId(e)
+  let known = r.payloadOwners.getOrDefault(e.id)
+  r.payloadOwners[e.id] = known & owners.filterIt(it notin known)
+
+proc payloadOwnersOf*(r: Resolution, e: Expr): seq[string] =
+  ## The variants `e`'s field can be found in, or empty when none is recorded.
+  if e == nil or not e.id.isSet: return
+  r.payloadOwners.getOrDefault(e.id)
 
 proc markOptWrap*(r: Resolution, e: Expr, place: Type) =
   ## `e`, a plain `T`, goes into the `?T` place `place` (see optWraps).

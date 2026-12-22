@@ -155,6 +155,19 @@ proc genSumIsProcs(d: Decl, ind: string): string =
                ") -> bool {\n" & ind & "  _, ok := x.(" & d.name & "_" & v.name &
                ")\n" & ind & "  return ok\n" & ind & "}\n")
 
+proc genSharedFields(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
+  ## Two accessors per field several variants share: the value, found in the
+  ## live variant, and its address (`_at`) for a write.
+  for f in sharedFields(d.typeBody):
+    let (name, typ) = (sharedAccessor(d.name, f), ctx.odinType(f.typ))
+    for (suffix, param, ret, sw, get) in [("", d.name, typ, "v in x", "v."),
+        ("_at", "^" & d.name, "^" & typ, "&v in x^", "&v.")]:
+      result.add("\n" & ind & name & suffix & " :: proc(x: " & param & ") -> " &
+                 ret & " {\n" & ind & "  #partial switch " & sw & " {\n")
+      for o in f.owners:
+        result.add(ind & "  case " & d.name & "_" & o & ": return " & get & f.name & "\n")
+      result.add(ind & "  }\n" & ind & "  unreachable()\n" & ind & "}\n")
+
 proc fieldDropLine(ctx: var OdinCodegenCtx, t: Type, path, ind: string): string =
   ## The line that releases one owned field of a variant, or "".
   if not ctx.res.owning(ctx.module, t): return ""
@@ -203,6 +216,7 @@ proc genSumType*(ctx: var OdinCodegenCtx, d: Decl): string =
              ind & d.name & " :: enum { " & variantTagList(d) & " }\n"
   if hasPayload: result.add(genSumEqProc(d, ind, sumNamesIn(ctx.module)))
   if hasPayload: result.add(genSumIsProcs(d, ind))
+  if hasPayload: result.add(ctx.genSharedFields(d, ind))
   if hasPayload and d.generics.len == 0: result.add(ctx.genSumDropProc(d, ind))
   if hasTransitions:
     # transition matrix: pure predicate + checked assignment

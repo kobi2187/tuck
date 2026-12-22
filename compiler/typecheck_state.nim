@@ -6,11 +6,16 @@
 # `var TypeChecker` threaded through their signatures, so this type and its core
 # operations live here for them to import.
 import resolution
-import ast, lowering, tables, sets, strutils
+import ast, lowering, tables, sets, strutils, sequtils
 import ast_query
 import typecheck_util
 
 type
+  LoopLeaves* = object
+    ## The variant sets a loop body is left with early (spec 4.4b): a `break`
+    ## joins what follows the loop, a `continue` the top of the next pass.
+    breaks*, continues*: seq[Table[string, seq[string]]]
+
   Binding* = tuple[typ: Type, isVar: bool, isParam: bool, narrowed: bool,
                    used: bool, errSeen: bool, span: Span, site: Expr]
     ## One name in scope: its type, what may be done with it, whether it has
@@ -249,6 +254,8 @@ type
     deferFrames*: seq[seq[Expr]]  # each open block's `defer:` bodies (A204):
                                   # their transitions happen when it ends
     loopDeferBase*: seq[int]      # deferFrames.len where each open loop began
+    loopScopeBase*: seq[int]      # shadowedVariants.len there
+    loopLeaves*: seq[LoopLeaves]  # the variant sets at its breaks/continues
     quietTransitions*: int        # > 0: a defer body checked where it is
                                   # written, for types only
     bodyGenerics*: Table[string, Type]  # the enclosing generic fn's `T` ->
@@ -357,6 +364,19 @@ proc pushScope*(tc: var TypeChecker) =
   tc.scopes.add(initTable[string, Binding]())
   tc.shadowedVariants.add(@[])
 
+proc dropPaths(tc: var TypeChecker, gone: proc (p: string): bool) =
+  ## Forget what is known of every field path `gone` answers for: that it was
+  ## guarded (`.ok`), and the variants it can hold (spec 4.4b).
+  for p in toSeq(tc.narrowedPaths):
+    if gone(p): tc.narrowedPaths.excl(p)
+  for p in toSeq(tc.varVariants.keys):
+    if '.' in p and gone(p): tc.varVariants.del(p)
+
+proc forgetPaths*(tc: var TypeChecker, prefix: string) =
+  ## Every path under `prefix` (`r` forgets `r.fault`, `r.a.b`): the value they
+  ## were proved on is gone.
+  tc.dropPaths(proc (p: string): bool = p.startsWith(prefix & "."))
+
 proc popScope*(tc: var TypeChecker) =
   ## Dropping a scope undoes the variant state of everything it BOUND.
   ##
@@ -369,27 +389,31 @@ proc popScope*(tc: var TypeChecker) =
   ## them), so a scope that merely reads or reassigns an outer var leaves its
   ## state alone — which is what keeps branch merging working.
   if tc.scopes.len == 0: return
-  discard tc.scopes.pop()
+  # A path (`w.c`) proved on a binding of this scope says nothing about an
+  # outer binding of the same name.
+  for name in toSeq(tc.scopes.pop().keys): tc.forgetPaths(name)
   if tc.shadowedVariants.len > 0:
     for (name, prev, had) in tc.shadowedVariants.pop():
       if had: tc.varVariants[name] = prev
       else: tc.varVariants.del(name)
 
-proc forgetPaths*(tc: var TypeChecker, prefix: string) =
-  ## Every guarded path under `prefix` (`r` forgets `r.fault`, `r.a.b`): the
-  ## value they were proved on is gone.
-  var gone: seq[string]
-  for p in tc.narrowedPaths:
-    if p.startsWith(prefix & "."): gone.add p
-  for p in gone: tc.narrowedPaths.excl(p)
+
+proc variantsOutside*(tc: TypeChecker, base: int): Table[string, seq[string]] =
+  ## The variant sets as the scopes opened since `base` leave them: what
+  ## `popScope` would restore, without closing any (a `break` jumps out of them
+  ## all).
+  result = tc.varVariants
+  for i in countdown(tc.shadowedVariants.high, base):
+    for (name, prev, had) in tc.shadowedVariants[i]:
+      if had: result[name] = prev else: result.del(name)
+      for p in toSeq(result.keys):
+        if p.startsWith(name & "."): result.del(p)
 
 proc forgetFieldPaths*(tc: var TypeChecker, field: string) =
-  ## Every guarded path through a field named `field`, on any root: a write
-  ## through a shared cell may have reached it by another name.
-  var gone: seq[string]
-  for p in tc.narrowedPaths:
-    if p.endsWith("." & field) or ("." & field & ".") in p: gone.add p
-  for p in gone: tc.narrowedPaths.excl(p)
+  ## Every path through a field named `field`, on any root: a write through a
+  ## shared cell may have reached it by another name.
+  tc.dropPaths(proc (p: string): bool =
+    p.endsWith("." & field) or ("." & field & ".") in p)
 
 proc bindName*(tc: var TypeChecker, name: string, typ: Type, isVar: bool,
                isParam = false, span = Span(), site: Expr = nil) =
@@ -402,6 +426,7 @@ proc bindName*(tc: var TypeChecker, name: string, typ: Type, isVar: bool,
     let had = tc.varVariants.hasKey(name)
     tc.shadowedVariants[^1].add((name,
                                  (if had: tc.varVariants[name] else: @[]), had))
+  tc.varVariants.del(name)   # the caller says what the NEW binding can hold
   tc.scopes[^1][name] = (typ, isVar, isParam, false, false, false, span, site)
   tc.forgetPaths(name)
 

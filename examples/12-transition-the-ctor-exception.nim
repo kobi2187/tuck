@@ -45,6 +45,18 @@ proc tuckDrop*(x: var tuckˑtypeˑPlayerState) =
   of Unloaded: tuckDrop(x.tuckˑvariantˑunloaded)
   of Loading: tuckDrop(x.tuckˑvariantˑloading)
   of Ready: tuckDrop(x.tuckˑvariantˑready)
+
+proc tuckˑtypeˑPlayerStateˑconfigˑUnloaded*(x: tuckˑtypeˑPlayerState): lent tuckˑtypeˑConfig {.inline.} =
+  case x.kind
+  of Unloaded: result = x.tuckˑvariantˑunloaded.config
+  of Loading: result = x.tuckˑvariantˑloading.config
+  of Ready: result = x.tuckˑvariantˑready.config
+
+proc tuckˑtypeˑPlayerStateˑconfigˑUnloaded*(x: var tuckˑtypeˑPlayerState): var tuckˑtypeˑConfig {.inline.} =
+  case x.kind
+  of Unloaded: result = x.tuckˑvariantˑunloaded.config
+  of Loading: result = x.tuckˑvariantˑloading.config
+  of Ready: result = x.tuckˑvariantˑready.config
 proc canTransition*(frm, to: tuckˑtypeˑPlayerStateKind): bool =
   case frm
   of Unloaded: to in {Loading}
@@ -87,6 +99,18 @@ proc tuckDrop*(x: var tuckˑtypeˑMqttSession) =
   of Connecting: tuckDrop(x.tuckˑvariantˑconnecting)
   of Connected: tuckDrop(x.tuckˑvariantˑconnected)
   of Subscribing: tuckDrop(x.tuckˑvariantˑsubscribing)
+
+proc tuckˑtypeˑMqttSessionˑsocketˑConnected*(x: tuckˑtypeˑMqttSession): lent tuckˑtypeˑSocket {.inline.} =
+  case x.kind
+  of Connected: result = x.tuckˑvariantˑconnected.socket
+  of Subscribing: result = x.tuckˑvariantˑsubscribing.socket
+  else: result = x.tuckˑvariantˑconnected.socket
+
+proc tuckˑtypeˑMqttSessionˑsocketˑConnected*(x: var tuckˑtypeˑMqttSession): var tuckˑtypeˑSocket {.inline.} =
+  case x.kind
+  of Connected: result = x.tuckˑvariantˑconnected.socket
+  of Subscribing: result = x.tuckˑvariantˑsubscribing.socket
+  else: result = x.tuckˑvariantˑconnected.socket
 proc canTransition*(frm, to: tuckˑtypeˑMqttSessionKind): bool =
   case frm
   of Disconnected: to in {Connecting}

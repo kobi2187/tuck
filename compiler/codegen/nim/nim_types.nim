@@ -107,6 +107,19 @@ proc genPayloadUnion(d: Decl, kindName: string): string =
       result.add("    of " & v.name & ": " & sumPayloadField(v.name) & "*: " &
                  sumPayloadType(d.name, v.name) & "\n")
 
+proc genSharedFields(d: Decl): string =
+  ## One accessor pair per field several variants share: `c.link` where `c` can
+  ## be in more than one of them finds it in the live one. The `var` form is
+  ## the place a write goes to.
+  for f in sharedFields(d.typeBody):
+    for (param, ret) in {d.name: "lent ", "var " & d.name: "var "}:
+      result.add("\nproc " & sharedAccessor(d.name, f) & "*(x: " & param & "): " &
+                 ret & genType(f.typ) & " {.inline.} =\n  case x.kind\n")
+      for o in f.owners:
+        result.add("  of " & o & ": result = x." & sumPayloadField(o) & "." & f.name & "\n")
+      if f.owners.len < d.typeBody.variants.len:   # the checker let none here
+        result.add("  else: result = x." & sumPayloadField(f.owners[0]) & "." & f.name & "\n")
+
 proc genSumType*(ctx: var CodegenCtx, d: Decl): string =
   ## A sum type as Nim: a plain `enum` when no variant has a payload, else a
   ## `<Name>Kind` enum plus a case object whose branches each hold one NAMED
@@ -138,6 +151,7 @@ proc genSumType*(ctx: var CodegenCtx, d: Decl): string =
   if hasPayload:
     res.add(genSumEquality(d))
     res.add(genSumDrop(d))
+    res.add(genSharedFields(d))
   if hasTransitions:
     # transition matrix: pure predicate + checked assignment
     res.add(genTransitionProcs(d, kindName, hasPayload, sharedTags(ctx.module)))

@@ -34,7 +34,7 @@
 # sizes — 32,000 lines still checks in about a third of a second. The fix, when
 # a real program makes it hurt, is a name -> decl table built once per module
 # and shared by every pass, not micro-optimizing the scan.
-import ast, ast_ops, strutils, tables, sets, options, algorithm
+import ast, ast_ops, strutils, tables, sets, options, algorithm, sequtils
 import resolution
 import name_prefix
 export strutils.repeat, strutils.capitalizeAscii
@@ -1292,6 +1292,47 @@ proc variantOwningField*(m: Module, typeName, fieldName: string): string =
       if f.name == fieldName: return v.name
   ""
 
+
+proc typesAlike*(a, b: Type): bool =
+  ## The same type, written the same way: names, applications, tuples and fn
+  ## types part by part. An inline sum or record is its own type at each place
+  ## it is written (each backend declares one there), so never alike.
+  if a == nil or b == nil or a.kind != b.kind: return a == nil and b == nil
+  proc alike(xs, ys: seq[Type]): bool =
+    xs.len == ys.len and zip(xs, ys).allIt(typesAlike(it[0], it[1]))
+  case a.kind
+  of tkNamed: a.name == b.name
+  of tkApp: typesAlike(a.base, b.base) and alike(a.args, b.args)
+  of tkTuple: alike(a.elems, b.elems)
+  of tkFunc: alike(a.params, b.params) and typesAlike(a.result, b.result)
+  of tkRecord, tkSum, tkUnion, tkEffect, tkRename: false
+
+type
+  SharedField* = object
+    ## A field several variants of a payload sum declare at one type, so one
+    ## access may find it in any of them.
+    name*: string
+    typ*: Type
+    owners*: seq[string]
+
+proc sharedFields*(body: Type): seq[SharedField] =
+  ## Every such field of the sum, in declaration order. One name at two types
+  ## makes two groups.
+  for v in body.variants:
+    for f in v.fields:
+      var known = false
+      for g in result.mitems:
+        if g.name == f.name and typesAlike(g.typ, f.typ):
+          g.owners.add v.name
+          known = true
+      if not known:
+        result.add SharedField(name: f.name, typ: f.typ, owners: @[v.name])
+  result.keepItIf(it.owners.len > 1)
+
+proc sharedAccessor*(sumName: string, f: SharedField): string =
+  ## The generated accessor that finds `f` in the live variant. Built with the
+  ## separator no Tuck name can hold, so it meets no other name.
+  sumName & KindSeparator & f.name & KindSeparator & f.owners[0]
 
 type
   BitFieldInfo* = object

@@ -841,6 +841,27 @@ when the checker can trace it to a construction site (a literal
 (e.g. relayed straight through from an untraceable source) yields the
 unnarrowed full-variant set at the call site.
 
+A `break` or `continue` carries its state to what runs next: after the
+loop, or its next round.
+
+**No state, no data** (TK-SC01; ruling S1, approved 2026-12-22). A payload
+field of a tracked type may be read or written only where every variant in
+the place's set declares it, at one type:
+
+```tuck
+fn whoIs({c: Conn}) -> int:
+  match c:                       # c: Conn@{Connected | Authed | Closed}
+    Authed: return c.user.id     # c: Conn@Authed
+    _: return 0                  # c: Conn@{Connected | Closed}
+```
+
+A `_` arm, and an arm binding the whole value, see the set less the variants
+matched above them. The set is kept per PLACE: a name, or a path of fields
+from one (`b.c`, `self.c`). Writing the place or anything it is part of ends
+what was known, and so does calling a member of its owner. A value that is no
+place (a call's result, an element) has the full set. Transitions are checked
+for names only so far. Sum types without `transitions:` are not covered.
+
 **No implicit runtime fallback, ever.** If the checker cannot determine a
 set precisely enough to prove a transition legal, it is a compile error —
 never a silent drop to a runtime check. (A future explicit escape hatch,

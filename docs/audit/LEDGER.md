@@ -104,6 +104,18 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | I: E18/M11 an error raised in an imported module by a whole-program check (name folding, generated names, registries) names that module's file (`semantics.inModule`); Y19 TK-TY41 keeps the sign, a value `if`/`match` with a returning branch says so; TK-EF02 fires for any declared I/O marker on a body that does none; a block-bodied `if` taken as a value (statement form by R2) is refused, where it built to a wrong value on Odin and D | A190 | |
 | M14 (end state) a clone of a library's interface-bounded generic calls the library's private fns and its own imports' fns, as written in the library's scope (`resolution.cloneReach`: named for the clone only, emitted exported, Nim imports the module `import nil`); the caller's own code still cannot name them. A requirement call in payload form inside a bounded generic is typed from the contract (A191) | A146, A191 | |
 
+**Ruled 2026-12-22: state contracts S1-S7**, all as proposed. S1: a field of a sum type may be
+used only in a state that has it, for types with `transitions:` first; other sum types after
+measuring what that refuses. S2: moves are checked in record and actor fields too. S3: a
+signature may state the states it takes (`c: Conn.Connected | Conn.Authed`); no `when:`/`then:`,
+no `@`. S4: returning a state is a move, returning nothing changes nothing. S5: edges may be
+named, by functions of the type's own module. S6: decision rows may name handlers, not mixed with
+value rows. S7: flat states now, combined states later. **Built:** S1's first half
+(`tests/suites/state_fields.nim`, TK-SC01). Measured for its second half: over the 328 `.tuck`
+files of `examples/`, `std/`, `stdlib-project/` and `benches/`, covering every sum type refuses
+one file (`stdlib-project/modules/std/encoding/toml.tuck`, `items` read off a `Json` call result).
+Found and fixed on the way: A210-A214.
+
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).
 A value `match` arm may not be an indented block, as a value `if` branch may not (R2/R3): it

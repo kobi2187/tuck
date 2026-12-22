@@ -623,6 +623,52 @@ flow analysis (`tests/suites/typecheck.nim`):
 | a fn returning a construction narrows its caller | ok |
 | a loop body ending where its start has no edge from | error (the body is checked to a fixpoint) |
 | a reassignment in `defer:` | checked where it runs: its block's end, a `return`, a `break` |
+| a state given just before a `break` or `continue` | kept for what follows the loop, and for the next round |
+
+### No state, no data (TK-SC01)
+
+A field of a type with `transitions:` may be used only where **every** state the
+value can be in has that field:
+
+```tuck
+type User:
+  id: int
+
+type Conn:
+  | Connected({fd: int})
+  | Authed({fd: int, user: User})
+  | Closed
+  transitions:
+    Connected -> Authed
+    Connected -> Closed
+    Authed -> Closed
+
+fn whoIs({c: Conn}) -> int:
+  match c:
+    Authed: return c.user.id     # the only state with `user`
+    Closed: return 0
+    _: return c.fd               # what is left has `fd`
+```
+
+`return c.user.id` straight from the parameter is refused, and the message
+names the way out (`tests/suites/state_fields.nim`):
+
+```
+`c.user` exists only in Conn.Authed, and here `c` can also be Connected or
+Closed. Fix: `match c` and use `user` in the Authed arm
+```
+
+- **What is known follows the place, not just the name**: `match b.c:` over a
+  record's field, `match self.c:` in an actor. It is lost when the place, or
+  anything holding it, is written, and when a member of its owner runs.
+- **A value with no name has no known state.** `authed.user` on a call's result
+  and `cs[0].user` on an element are refused; bind it and `match` it.
+- **Writing a field is using it**: `c.user = u` needs the state too.
+- A field several states share is one field if it has the same type in each.
+  At two types, a use that could be either is refused.
+- A sum type **without** `transitions:` is not covered yet (ruling S1).
+- The *moves* of a record's or actor's field are not checked against the edges
+  yet; those of a local variable are.
 
 ### `[sealed]`
 

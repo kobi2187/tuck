@@ -26,7 +26,9 @@ proc genAssignTarget*(ctx: var CodegenCtx, e: Expr): string =
     ctx.genExpr(e.brReceiver) & "[" &
       ctx.genExpr(e.brArgs[0]) & "]"
   of exkField:
-    ctx.genAssignTarget(e.receiver) & "." & e.fieldName
+    let base = ctx.genAssignTarget(e.receiver)
+    let inSum = ctx.sumFieldPlace(e, base)
+    if inSum != "": inSum else: base & "." & e.fieldName
   else: ctx.genExpr(e)
 
 proc genAppend*(ctx: var CodegenCtx, e: Expr): string =
@@ -40,13 +42,13 @@ proc genAppend*(ctx: var CodegenCtx, e: Expr): string =
   ## pushed element is stored by its bits: it is a value the rules moved or
   ## copied in.
   ##
-  ## The target is qualified here rather than taken as a bare name: the
+  ## The target is printed as any assignment's is, not as a bare path: the
   ## appended VALUE is built by the ordinary expression emitter, which does
   ## add the `self.`. An actor handler therefore emitted `xs.add(self.xs[...])`
   ## — bare on the left, qualified on the right — and Nim rejected it as an
-  ## undeclared identifier. The other two backends had the same hole. EV-9.
-  let t = e.appendTarget
-  let tgt = if ctx.res.isOwnerField(t): "self." & t.name else: pathOf(t)
+  ## undeclared identifier (EV-9), and a field inside a payload sum's state
+  ## (`c.log`) was no field of the sum. Both held on all three backends.
+  let tgt = ctx.genAssignTarget(e.appendTarget)
   let value = ctx.genExpr(e.appendValue)
   if e.appendsElement: "tuckPush(" & tgt & ", " & value & ")"
   else: "tuckStrAppend(" & tgt & ", " & value & ")"
