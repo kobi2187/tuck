@@ -9426,4 +9426,50 @@ fn main() -> int:
   t.quietly: t.badCheck "A120: a forbidden move of a typed local is refused", "Closed -> Authed"
   t.bugFixed "A120: a forbidden move of a typed local is refused"
 
+  # A214: a followed callee's `return c` was read with the CALLER's `c`, so
+  # `c = {c: d} same` took the state `c` already had for `d`'s, and any move
+  # passed. A callee is followed in its own names now (state_trace).
+  t.src """
+type Conn:
+  | Fresh
+  | Closed
+  transitions:
+    Fresh -> Closed
+
+fn same({c: Conn}) -> Conn:
+  return c
+
+fn main() -> int:
+  var c = Conn.Closed
+  let d = Conn.Fresh
+  c = {c: d} same
+  return 0
+"""
+  t.quietly: t.badCheck "A214: a callee's name is not the caller's", "Closed -> Fresh"
+  t.bugFixed "A214: a callee's name is not the caller's"
+
+  # A215: following a fn that calls itself never ended, and the compiler
+  # stopped on its call depth.
+  t.src """
+type Conn:
+  | Fresh
+  | Closed
+  transitions:
+    Fresh -> Closed
+
+fn down({n: int}) -> Conn:
+  if n > 0:
+    return {n: n - 1} down
+  return Conn.Closed
+
+fn main() -> int:
+  var c = Conn.Fresh
+  c = {n: 3} down
+  return match c:
+    Fresh: 1
+    Closed: 7
+"""
+  t.quietly: t.runs "A215: a recursive fn's states are followed", 7
+  t.bugFixed "A215: a recursive fn's states are followed"
+
   t.finish()

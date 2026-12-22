@@ -661,14 +661,59 @@ Closed. Fix: `match c` and use `user` in the Authed arm
 - **What is known follows the place, not just the name**: `match b.c:` over a
   record's field, `match self.c:` in an actor. It is lost when the place, or
   anything holding it, is written, and when a member of its owner runs.
-- **A value with no name has no known state.** `authed.user` on a call's result
-  and `cs[0].user` on an element are refused; bind it and `match` it.
+- **An element has no known state**: `cs[0].user` is refused; bind it and
+  `match` it. A call's result is known when the fn is this module's and every
+  state it can return has the field.
 - **Writing a field is using it**: `c.user = u` needs the state too.
 - A field several states share is one field if it has the same type in each.
   At two types, a use that could be either is refused.
 - A sum type **without** `transitions:` is not covered yet (ruling S1).
-- The *moves* of a record's or actor's field are not checked against the edges
-  yet; those of a local variable are.
+
+### Every move, wherever the state lives (TK-TR01)
+
+A record's field and an actor's or object's own field move by the table too
+(`tests/suites/state_moves.nim`). A field starts a handler in any state, so a
+move not every state allows goes in a `match` arm:
+
+```tuck
+type Conn:
+  | Fresh
+  | Live({user: int})
+  | Closed
+  transitions:
+    Fresh -> Live
+    Fresh -> Closed
+    Live -> Closed
+
+fn step({c: Conn}) -> Conn:
+  match c:
+    Fresh: return {user: 1} Conn.Live
+    _: return c
+
+actor Server:
+  c: Conn = Conn.Fresh
+  on login({user: int}):
+    match self.c:
+      Fresh: self.c = {user: user} Conn.Live
+      _: discard
+  on advance({n: int}):
+    self.c = {c: self.c} step     # followed from each state on its own
+  on hangUp({n: int}):
+    self.c = Conn.Closed          # every state may close
+```
+
+- **One state at a time.** `c = {c: c} step` is legal when, from *each* state
+  `c` can be in, `step` gives that state back or one an edge leads to. It holds
+  through a `let` (`let next = {c: c} step`, then `c = next`) until `c` is
+  written, through a decision table, and as `c ..step`. It is followed only
+  through fns of the same module.
+- **Another value is not a step**: `c = {c: other} step`, and putting a saved
+  `c` back after it closed, are checked from every state both can have.
+- `b ..c {v}` is the same move as `b.c = v`. A field's first value, on a record
+  built without it, is not a move.
+- **Not checked**: replacing a whole record (`b = other`, `b with {c: v}`), an
+  element of a collection (`cs[0] = v`), and a field reached through a slab
+  reference. No state is kept for these places.
 
 ### `[sealed]`
 

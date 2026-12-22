@@ -267,6 +267,16 @@ type
                                       # types (Type@Variant). Forked/unioned
                                       # at branches; reassignments checked
                                       # against the transition table.
+    pinned*: tuple[place, state: string]
+                                      # while a move is checked, the ONE state
+                                      # `place` is taken to be in: each state
+                                      # it can hold is followed separately
+    stateLinks*: Table[string, Table[string, seq[string]]]
+      ## `let want = {c: c} step`: for each state of `c`, what `want` is, so
+      ## `c = want` is checked as `c = {c: c} step` is. Filed under
+      ## `linkKey(place, let)`, and good only while `varVariants` holds that
+      ## key: it is a path below the place, so a write to the place drops it
+      ## and a branch that wrote it drops it at the join.
     shadowedVariants*: seq[seq[tuple[name: string, prev: seq[string],
                                      had: bool]]]
       ## Undo log for varVariants, one frame per open scope. Because

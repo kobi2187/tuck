@@ -81,6 +81,7 @@ import ssa
 import ssa_golden
 import stackless
 import state_fields
+import state_moves
 import std_text
 import stdlib_layers
 import stdlib_project
@@ -179,6 +180,7 @@ let registry: seq[Entry] = @[
   ("ssa_golden",          SuiteProc(ssa_golden.run),          false),
   ("stackless",           SuiteProc(stackless.run),           false),
   ("state_fields",        SuiteProc(state_fields.run),        true),
+  ("state_moves",         SuiteProc(state_moves.run),         true),
   ("std_text",            SuiteProc(std_text.run),            false),
   ("stdlib_layers",       SuiteProc(stdlib_layers.run),       false),
   ("stdlib_project",      SuiteProc(stdlib_project.run),      false),

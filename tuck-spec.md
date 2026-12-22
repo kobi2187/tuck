@@ -836,10 +836,18 @@ declared param/return type stays the general `Type` (no `@Variant` in
 signatures) — but the checker still knows, at each call site, which set
 the argument value carried, and checks any transition inside the callee's
 body against that set. A callee's return narrows the caller's result only
-when the checker can trace it to a construction site (a literal
-`{...} Type.Variant`, or a variable whose set is known); an opaque return
-(e.g. relayed straight through from an untraceable source) yields the
-unnarrowed full-variant set at the call site.
+when the checker can trace it: the callee, if it is a fn or decision table of
+the same module, is followed through its own body for the sets its arguments
+carry, recursion included. Any other call yields the unnarrowed full-variant
+set at the call site.
+
+**One state at a time** (ruling S2, approved 2026-12-22). `p = value` is
+checked once for each variant `p` can hold, with `p` read as that variant
+inside `value`; every variant `value` then has must be the same one or one an
+edge leads to. So `c = {c: c} step` is legal exactly when `step` only takes
+listed edges, although all of `step`'s results are not reachable from all of
+`c`'s variants. A `let` computed from `p` keeps this relation until `p` is
+written.
 
 A `break` or `continue` carries its state to what runs next: after the
 loop, or its next round.
@@ -858,9 +866,11 @@ fn whoIs({c: Conn}) -> int:
 A `_` arm, and an arm binding the whole value, see the set less the variants
 matched above them. The set is kept per PLACE: a name, or a path of fields
 from one (`b.c`, `self.c`). Writing the place or anything it is part of ends
-what was known, and so does calling a member of its owner. A value that is no
-place (a call's result, an element) has the full set. Transitions are checked
-for names only so far. Sum types without `transitions:` are not covered.
+what was known, and so does calling a member of its owner. An element of a
+collection, and a field behind a slab reference, are no places and have the
+full set. Transitions are checked at every place, fields included (ruling S2);
+replacing a whole record, or an element, is not checked. Sum types without
+`transitions:` are not covered.
 
 **No implicit runtime fallback, ever.** If the checker cannot determine a
 set precisely enough to prove a transition legal, it is a compile error —

@@ -214,6 +214,10 @@ proc markUninit*(t: Type, sp: Span): Type =
 
 proc typeNames(ts: seq[Type]): string
 
+proc orList*(names: seq[string]): string =
+  ## `A`, `A or B`, `A, B or C`.
+  if names.len < 2: names.join("") else: names[0 .. ^2].join(", ") & " or " & names[^1]
+
 proc typeName*(t: Type): string =
   ## A type as a diagnostic spells it — in source syntax where there is one:
   ## `(A, B)` for a tuple, `(A) -> R` for a fn type. A sum or union prints

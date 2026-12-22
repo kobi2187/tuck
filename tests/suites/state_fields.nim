@@ -82,10 +82,14 @@ proc theRule(t: var T) =
     "var c = b.c\nmatch c:\n  Authed:\n    c = Conn.Closed\n    return c.user.id\n  _: return 0\n")
   t.no "writing a field is using it", onBox(
     "var c = b.c\nc.user = {id: 1} User\nreturn 0\n")
-  t.no "a call's result", "fn f() -> int:\n  return authed.user.id\n",
+  const either = "fn either({n: int}) -> Conn:\n  if n > 0: return authed\n" &
+    "  return Conn.Closed\n\n"
+  t.no "a call's result", either & "fn f() -> int:\n  return ({n: 1} either).user.id\n",
     "bind the value to a name first"
   t.no "a call's result, matched and called again",
-    "fn f() -> int:\n  match authed:\n    Authed: return authed.user.id\n    _: return 0\n"
+    either & "fn f() -> int:\n  match ({n: 1} either):\n" &
+    "    Authed: return ({n: 1} either).user.id\n    _: return 0\n"
+  t.yes "a call that only ever gives that state", "fn f() -> int:\n  return authed.user.id\n"
   t.no "an element", "fn f({cs: Seq[Conn]}) -> int:\n  return cs[0].user.id\n"
   t.no "a loop's element",
     "fn f({cs: Seq[Conn]}) -> int:\n  for c in cs:\n    return c.user.id\n  return 0\n"

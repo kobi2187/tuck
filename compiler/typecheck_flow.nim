@@ -22,11 +22,10 @@
 # three would be under 40 lines, and the cluster's own history shows that
 # extracting by helper-kind rather than by feature is what produced its
 # shallowest modules. Marked instead.
-import ast, ast_ops, tables, sets, strutils
-import resolution
+import ast, ast_ops, tables, sets, strutils, sequtils
+import resolution, diagnostics, state_trace
 import typecheck_util
 import typecheck_state
-from ast_query import implicitTailValue
 
 
 
@@ -69,52 +68,6 @@ proc hasEdge(tc: TypeChecker, typeName, frm, to: string): bool =
     if tr.`from` == frm and tr.to == to: return true
   false
 
-proc checkTransSet*(tc: var TypeChecker, typeName: string,
-                   cur, next: seq[string], sp: Span) =
-  ## Checks an assignment moving a value from the variant set `cur` to `next`:
-  ## every target must be reachable from EVERY current variant, since the
-  ## checker cannot tell which one the value holds. Re-assigning the same
-  ## variant (a payload refresh) is always legal.
-  # legal iff every target is reachable from EVERY member of the current set
-  if tc.quietTransitions > 0: return   # a defer body where written (A204)
-  for to in next:
-    for frm in cur:
-      if frm == to: continue  # same-variant reassignment: payload refresh
-      if not tc.hasEdge(typeName, frm, to):
-        fail("Transition Error: " & typeName & " cannot go " & frm & " -> " &
-             to & " (value is " & typeName & "@{" & cur.join("|") &
-             "}; that edge is not in the transitions table)", sp)
-
-# Which variant set an RHS provides. Traceability is syntactic:
-# constructions give a singleton, var copies give the var's set, a fn whose
-# every return is a traceable construction gives their union — anything
-# else is the full set (all variants possible).
-proc fnReturnVariants*(tc: TypeChecker, fnName, typeName: string): seq[string]
-
-proc variantsFromField(tc: TypeChecker, typeName: string, e: Expr): seq[string] =
-  ## Extracts variants from a bare Type.Variant field access.
-  ## A bare `Type.Variant` (a payload-free construction) is exactly that one
-  ## variant; empty for anything else.
-  # bare Type.Variant (incl. [unsafe])
-  if e.receiver != nil and e.receiver.kind == exkVar and
-     e.receiver.name == typeName:
-    return @[e.fieldName]
-  @[]
-
-proc variantsFromCall(tc: TypeChecker, typeName: string, e: Expr): seq[string] =
-  ## Extracts variants from a call expression.
-  ## `{payload} Type.Variant` is that variant; a call to a fn of this module
-  ## is the union of its traceable returns. Empty when neither applies.
-  # {payload} Type.Variant
-  if e.callee != nil and e.callee.kind == exkField and
-     e.callee.receiver != nil and e.callee.receiver.kind == exkVar and
-     e.callee.receiver.name == typeName:
-    return @[e.callee.fieldName]
-  # {args} someFn — trace the callee's return sites
-  if e.callee != nil and e.callee.kind == exkVar:
-    return tc.fnReturnVariants(e.callee.name, typeName)
-  @[]
-
 proc placePath*(e: Expr): string =
   ## A name, or a field path of names (`w.c`, `r.value.c`), as text; "" for
   ## anything read afresh each time: a call, an index, or a field reached
@@ -134,55 +87,107 @@ proc stateKey*(tc: TypeChecker, e: Expr): string =
   if root == "" or not tc.lookup(root).found: return ""
   if tc.resolvesToOwnerField(root): result = "self." & result
 
-proc exprVariants*(tc: TypeChecker, typeName: string, e: Expr): seq[string] =
-  ## The variants a value of sum `typeName` can hold after evaluating `e`:
-  ## narrowed for constructions, traced fn calls and tracked vars, else every
-  ## variant (the conservative answer).
-  if e == nil: return tc.allVariants(typeName)
-  case e.kind
-  of exkField:
-    let vs = tc.variantsFromField(typeName, e)
-    if vs.len > 0: return vs
-  of exkCall:
-    let vs = tc.variantsFromCall(typeName, e)
-    if vs.len > 0: return vs
-  else: discard
-  let key = tc.stateKey(e)
-  if key != "" and tc.varVariants.hasKey(key): return tc.varVariants[key]
-  # NOT a gap: this is a classifier, not a walk. Every kind it does not name —
-  # and every shape within the three it does — falls here to "could be any
-  # variant", which is the conservative answer. Narrowing it would need
-  # evidence; widening the case would not change what this returns.
-  tc.allVariants(typeName)
+proc linkKey(place: string, site: Expr): string =
+  ## Where `varVariants` says that a `let` still answers for `place`.
+  place & ".<-" & $site.id
 
-proc scanReturns(tc: TypeChecker, typeName: string, e: Expr,
-                 acc: var seq[string], exact: var bool) =
-  ## Every `return` reachable from `e`, and which variant it yields.
-  ##
-  ## Walks EVERY child via ast.children. It used to list six kinds and
-  ## `else: discard`, so a return nested anywhere else went uncounted — and an
-  ## uncounted return makes the variant set look narrower than it is, which is
-  ## the unsafe direction for a transition check.
-  ##
-  ## Recursing into more places than the old list only ever finds MORE
-  ## returns; a `return` is a statement and cannot appear where the old walk
-  ## deliberately did not look (an `if` condition, say), so the extra reach
-  ## costs nothing and closes the gap.
-  if e == nil or not exact: return
-  if e.kind == exkReturn:
-    if e.returnVal == nil:
-      exact = false
-      return
-    let vs = tc.exprVariants(typeName, e.returnVal)
-    # only constructions count as traceable inside a body scan (var sets
-    # are flow-dependent and this is a syntactic pre-pass)
-    if vs.len == 1:
-      for v in vs:
-        if v notin acc: acc.add(v)
-    else:
-      exact = false
-    return
-  for c in e.children: tc.scanReturns(typeName, c, acc, exact)
+proc letSite(tc: TypeChecker, e: Expr): Expr =
+  ## The declaration of the `let` that `e` names, or nil.
+  if e == nil or e.kind != exkVar: return nil
+  let (found, b) = tc.lookup(e.name)
+  if found and not b.isVar and b.site != nil and b.site.id.isSet: b.site else: nil
+
+proc placeStates*(tc: TypeChecker, e: Expr): seq[string] =
+  ## What is known of the place `e` here, for `state_trace`; empty when it is
+  ## no place or can be anything. While a place is pinned, a `let` computed
+  ## from it is what it was for that state.
+  let key = tc.stateKey(e)
+  if key == "": return
+  if tc.pinned.place != "":
+    if key == tc.pinned.place: return @[tc.pinned.state]
+    let site = tc.letSite(e)
+    if site != nil:
+      let link = linkKey(tc.pinned.place, site)
+      if tc.varVariants.hasKey(link):
+        let known = tc.stateLinks[link].getOrDefault(tc.pinned.state)
+        if known.len > 0: return known
+  tc.varVariants.getOrDefault(key)
+
+proc binds*(tc: TypeChecker, name: string): bool = tc.lookup(name).found
+  ## Is `name` a variable here? For `state_trace`.
+
+proc exprVariants*(tc: TypeChecker, typeName: string, e: Expr): seq[string] =
+  ## The variants a value of sum `typeName` can hold after evaluating `e`
+  ## (state_trace says how), every variant when that is not known.
+  statesOf(newTracer(tc.module, typeName, tc.allVariants(typeName)), tc, e)
+
+proc exprVariantsIf(tc: var TypeChecker, typeName: string, e: Expr,
+                    place, state: string): seq[string] =
+  ## The same, were `place` in `state`.
+  let outer = tc.pinned
+  tc.pinned = (place, state)
+  result = tc.exprVariants(typeName, e)
+  tc.pinned = outer
+
+proc placesIn(tc: TypeChecker, typeName: string, e: Expr): seq[string] =
+  ## The places of the type that `e` reads, and those a `let` it reads was
+  ## computed from.
+  for n in e.nodes:
+    if n.kind notin {exkVar, exkField}: continue
+    let key = tc.stateKey(n)
+    if key != "" and key notin result and
+       tc.transType(semLayer.typeFor(n)) == typeName: result.add key
+    let site = tc.letSite(n)
+    if site == nil: continue
+    let mark = linkKey("", site)
+    for k in tc.varVariants.keys:
+      if k.endsWith(mark) and k[0 ..< ^mark.len] notin result:
+        result.add k[0 ..< ^mark.len]
+
+proc linkStates*(tc: var TypeChecker, typeName: string, e: Expr) =
+  ## `let want = <value>` (the declaration `e`): for each place the value
+  ## reads, what it is in each of that place's states.
+  for place in tc.placesIn(typeName, e.assignVal):
+    var each: Table[string, seq[string]]
+    let can = if tc.varVariants.hasKey(place): tc.varVariants[place]
+              else: tc.allVariants(typeName)
+    for s in can: each[s] = tc.exprVariantsIf(typeName, e.assignVal, place, s)
+    tc.stateLinks[linkKey(place, e)] = each
+    tc.varVariants[linkKey(place, e)] = @[]
+
+proc failMove(tc: TypeChecker, typeName, written, frm, to: string,
+              cur, next: seq[string], sp: Span) =
+  ## TK-TR01: the move, what the value can be here, and where it is allowed.
+  let from1 = tc.typeDecls[typeName].transitions.filterIt(it.to == to).mapIt(it.`from`)
+  let here = cur.filterIt(it == to or it in from1)     # or stay as it is
+  let fix =
+    if next.len > 1 and next.len == tc.allVariants(typeName).len:
+      "What is assigned can be in any state here. Fix: `match` it first, or " &
+        "build it in this module, where its states are followed"
+    elif here.len > 0 and from1.len > 0: "Fix: `match " & written & "` and make this move in the " &
+                       here.orList & " arm"
+    elif from1.len > 0: "Only " & from1.orList & " can go to " & to
+    else: "Nothing goes to " & to
+  fail(dcTrIllegal, typeName & " cannot go " & frm & " -> " & to &
+       " (value is " & typeName & "@{" & cur.join("|") &
+       "}; that edge is not in the transitions table). " & fix, sp)
+
+proc checkMove*(tc: var TypeChecker, typeName, place, written: string,
+                value: Expr, sp: Span): seq[string] =
+  ## `place = value` moves what `place` holds: from each state it can be in,
+  ## followed separately, the value must be in the same state (a payload
+  ## refresh) or one the transitions table leads to. Gives the states the
+  ## place can be in afterwards; the caller files them, once what was known of
+  ## the place is dropped.
+  let cur = if tc.varVariants.hasKey(place): tc.varVariants[place]
+            else: tc.allVariants(typeName)
+  for s in cur:
+    let next = tc.exprVariantsIf(typeName, value, place, s)
+    for to in next:
+      # A defer body is checked where it runs, not where it is written (A204).
+      if to != s and tc.quietTransitions == 0 and not tc.hasEdge(typeName, s, to):
+        tc.failMove(typeName, written, s, to, cur, next, sp)
+      if to notin result: result.add to
 
 
 # --- GROUP 2: callee scanning, for the <uninit> rule -----------------------
@@ -407,53 +412,6 @@ proc returnHoles*(tc: TypeChecker, fnName: string,
     # A local built by a construction: what it listed, and what was set since.
     for f in declared:
       if f notin written: result.incl f
-
-proc addTailValue(tc: TypeChecker, typeName: string, v: Expr,
-                  acc: var seq[string], exact: var bool) =
-  ## One value the body can fall off the end with. Exactly one variant is
-  ## counted; anything else makes the fn's answer inexact.
-  let vs = tc.exprVariants(typeName, v)
-  if vs.len == 1:
-    for x in vs:
-      if x notin acc: acc.add(x)
-  else:
-    exact = false
-
-proc checkImplicitTailReturn(tc: TypeChecker, typeName: string, fnBody: Expr,
-                             acc: var seq[string], exact: var bool) =
-  ## The variants a body's implicit tail value adds — the same tail lowering
-  ## turns into a `return` (ast_query.implicitTailValue). A tail `match`
-  ## yields each arm's value; an arm whose body is a block is not traced and
-  ## makes the answer inexact. Ignoring the tail match altogether, as this
-  ## once did, made the traced set too NARROW — the unsafe direction for a
-  ## transition check.
-  let tail = implicitTailValue(fnBody)
-  if tail == nil: return
-  if tail.kind != exkMatch:
-    tc.addTailValue(typeName, tail, acc, exact)
-    return
-  for arm in tail.arms:
-    if arm.body == nil or arm.body.kind == exkBlock:
-      exact = false
-      return
-    tc.addTailValue(typeName, arm.body, acc, exact)
-
-proc fnReturnVariants*(tc: TypeChecker, fnName, typeName: string): seq[string] =
-  ## The variants fn `fnName` can return as sum `typeName`: the union of its
-  ## return sites when every one is a traceable construction, else all of
-  ## them. Only fns declared in this module are traced.
-  for d in tc.module.decls:
-    if d != nil and d.kind == dkFn and d.name == fnName and
-       d.fnReturnType != nil and d.fnReturnType.kind == tkNamed and
-       d.fnReturnType.name == typeName and d.fnBody != nil:
-      var acc: seq[string]
-      var exact = true
-      tc.scanReturns(typeName, d.fnBody, acc, exact)
-      tc.checkImplicitTailReturn(typeName, d.fnBody, acc, exact)
-      if exact and acc.len > 0: return acc
-      return tc.allVariants(typeName)
-  tc.allVariants(typeName)
-
 
 proc mergeVariants*(a, b: Table[string, seq[string]]): Table[string, seq[string]] =
   ## Unions two var -> variant-set tables, per var. Used where control flow

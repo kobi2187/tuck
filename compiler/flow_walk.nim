@@ -15,6 +15,7 @@
 #   step(w, e, s, handled): E     the check's own statements; set `handled`
 #                                 or the walk flows the node's children
 #   narrowIf(w, cond, s): (E, E)  optional: the states on `then` and `else`
+#   atArm(w, e, i, s): E          optional: the states inside arm `i` of match `e`
 #   atExit(w, s, line)            optional: the end of a path of the ROOT body
 #   onReturn(w, e, s): E          optional: what returning `e` does
 #   afterBlock(w, e, s): E        optional: what the end of block `e` does
@@ -83,6 +84,14 @@ proc ifFlow[W, E](w: var W, e: Expr, s: E): E =
   result = w.flow(e.thenBranch, onThen).join(
     if e.elseBranch != nil: w.flow(e.elseBranch, onElse) else: onElse)
 
+proc armEntry[W, E](w: var W, e: Expr, i: int, s: E): E =
+  ## The states an arm starts with: the subject's, or what the check narrows
+  ## them to.
+  mixin isDead, atArm
+  result = s
+  when compiles(w.atArm(e, i, s)):
+    if not s.isDead: result = w.atArm(e, i, s)
+
 proc loopFlow[W, E](w: var W, s: E, cond, body: Expr, exitsAtCond: bool): E =
   ## Zero or more iterations, to a fixpoint; `break` leaves, `continue` goes
   ## round again.
@@ -137,7 +146,7 @@ proc flow*[W, E](w: var W, e: Expr, s: E): E =
   of exkMatch:
     let c = w.flow(e.subject, s)
     result = deadOf(E)
-    for arm in e.arms: result = result.join(w.flow(arm.body, c))
+    for i, arm in e.arms: result = result.join(w.flow(arm.body, w.armEntry(e, i, c)))
   of exkSelect:
     result = deadOf(E)
     for arm in e.selArms: result = result.join(w.flow(arm.body, s))

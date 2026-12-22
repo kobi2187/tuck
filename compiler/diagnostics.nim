@@ -943,7 +943,16 @@ proc ruleExplanation(d: DiagCode): string =
   of dcStTopLevel:
     "A module's top level is declarations; the runnable program is `fn main`."
   of dcStDuplicateDecl: "Two declarations share one name."
-  of dcTrIllegal: "The type does not allow this state transition."
+  of dcTrIllegal:
+    "A place that holds a sum type with `transitions:` moves only along the " &
+    "listed edges; staying in the same state is always allowed. This covers a " &
+    "variable, a record's field and an actor's or object's own field, and " &
+    "`..c {v}` and `..step` as well as `=`. Each state the place can be in is " &
+    "followed on its own, so `c = {c: c} step` is legal when `step` gives " &
+    "back, for every one of them, that state or one an edge leads to. A field " &
+    "at the start of a handler can be in any state, and so can the result of " &
+    "another module's fn. Fix: `match` the place and make the move in the arm " &
+    "of a state that allows it, or add the edge if the type should have it."
   of dcCnNotConst: "A `const` must be compile-time data."
   of dcEfBudget:
     "A callee's effects must fit inside its caller's declared budget: a pure " &
@@ -1511,7 +1520,8 @@ proc ruleExplanation(d: DiagCode): string =
     "where every state the value can be in has it, with one type. A `match` " &
     "arm narrows the value; so does an assignment, and the `_` arm to what the " &
     "arms before it left. A parameter, an element, an actor's field at the " &
-    "start of a handler and a call's result can be in any state. What is known " &
+    "start of a handler and the result of another module's fn can be in any " &
+    "state; a fn of this module is followed to the states it returns. What is known " &
     "of a field path (`self.c`, `w.c`) ends when something that can write it " &
     "runs. Fix: `match` the value and use the field in the arm that has it; " &
     "bind a call's result or an element to a name first."

@@ -171,11 +171,21 @@ handleMsg_tuckˑactorˑPipeline :: proc(self: ^tuckˑactorˑPipeline, msg: tuck�
         self.configured = true
         self.state = tuckˑtypeˑDecoderState.Configured
     case tuckˑtypeˑAction.decode:
-        self.state = tuckˑtypeˑDecoderState.Decoding
-        self.decoded = (self.decoded + 1)
+        #partial switch (self.state)
+        {
+        case tuckˑtypeˑDecoderState.Idle: self.dropped = (self.dropped + 1);
+        case:
+            self.state = tuckˑtypeˑDecoderState.Decoding
+            self.decoded = (self.decoded + 1)
+        }
     case tuckˑtypeˑAction.flushThenDecode:
-        self.state = tuckˑtypeˑDecoderState.Draining
-        self.decoded = (self.decoded + 1)
+        #partial switch (self.state)
+        {
+        case tuckˑtypeˑDecoderState.Decoding:
+            self.state = tuckˑtypeˑDecoderState.Draining
+            self.decoded = (self.decoded + 1)
+        case: self.dropped = (self.dropped + 1);
+        }
     case tuckˑtypeˑAction.skip:
         self.dropped = (self.dropped + 1)
     }

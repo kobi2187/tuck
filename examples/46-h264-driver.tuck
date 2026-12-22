@@ -99,12 +99,21 @@ actor Pipeline [queue: 8]:
       configure:
         self.configured = true
         self.state = DecoderState.Configured
+      # The field moves by the table too, from whatever state it is in: an
+      # `Idle` decoder has no parameters and cannot decode, and only one that
+      # is decoding has anything to flush.
       decode:
-        self.state = DecoderState.Decoding
-        self.decoded = self.decoded + 1
+        match self.state:
+          Idle: self.dropped = self.dropped + 1
+          _:
+            self.state = DecoderState.Decoding
+            self.decoded = self.decoded + 1
       flushThenDecode:
-        self.state = DecoderState.Draining
-        self.decoded = self.decoded + 1
+        match self.state:
+          Decoding:
+            self.state = DecoderState.Draining
+            self.decoded = self.decoded + 1
+          _: self.dropped = self.dropped + 1
       skip:
         self.dropped = self.dropped + 1
 

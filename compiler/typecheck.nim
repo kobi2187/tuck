@@ -749,10 +749,6 @@ proc receiverVariants(tc: TypeChecker, recv: Expr): (bool, seq[string]) =
     return (vs.len > 0, vs)
   (true, @[])
 
-proc orList(names: seq[string]): string =
-  ## `A`, `A or B`, `A, B or C`.
-  if names.len < 2: names.join("") else: names[0 .. ^2].join(", ") & " or " & names[^1]
-
 proc failNoStateData(tn: string, e: Expr, place: string, has, can: seq[string]) =
   ## No state, no data (TK-SC01): `c.user` where `c` can be in a state that
   ## has no `user`. Says who has it, what the value can be here, and the way in.
@@ -2824,6 +2820,14 @@ proc failIfMutatingLet(tc: var TypeChecker, e: Expr) =
           else: "a field of '" & base.name & "'") &
          " with '..' — it was declared with 'let'; use 'var'", e.span)
 
+type ChainMoves = Table[string, seq[string]]
+  ## The states a chain's steps leave places in, filed once the chain is done
+  ## and what was known under its base is dropped.
+
+proc heldType(tc: TypeChecker, place: Expr): string =
+  ## The `transitions:` type a place already typed holds, or "".
+  tc.transType(semLayer.typeFor(place))
+
 proc checkFieldSet(tc: var TypeChecker, step: ChainStep, f: FieldDef,
                    recvT: Type) =
   ## `..name {value}` — set a field to one bare value.
@@ -2877,18 +2881,37 @@ proc mutatorReturnType(tc: var TypeChecker, step: var ChainStep, base: Expr,
   if step.arg != nil: semLayer.typeFor(sc) else: tc.synthesize(sc)
 
 proc checkMutatorTransition(tc: var TypeChecker, step: ChainStep, base: Expr,
-                            baseT: Type) =
-  ## spec 4.4b: a mutator reassignment on a tracked var is a transition.
-  if base == nil or base.kind != exkVar: return
+                            baseT: Type, moves: var ChainMoves) =
+  ## spec 4.4b: a mutator reassignment of a tracked place is a transition, and
+  ## may write any field of a record it is given.
+  let place = tc.stateKey(base)
+  if place == "": return
   let tn = tc.transType(baseT)
-  if tn == "": return
-  let cur = tc.exprVariants(tn, base)
-  let next = tc.fnReturnVariants(stepMember(step), tn)
-  tc.checkTransSet(tn, cur, next, step.span)
-  tc.varVariants[tc.stateKey(base)] = next
+  let next = if tn == "": @[]
+             else: tc.checkMove(tn, place, placePath(base),
+                                semLayer.stepCall(step), step.span)
+  tc.forgetPaths(place)
+  moves.clear()
+  if tn != "":
+    tc.varVariants[place] = next
+    moves[place] = next
+
+proc checkFieldMove(tc: var TypeChecker, step: ChainStep, f: FieldDef,
+                    base: Expr, moves: var ChainMoves) =
+  ## `b ..c {v}` moves `b.c` exactly as `b.c = v` does.
+  let tn = tc.transType(f.typ)
+  let target = Expr(span: step.span, kind: exkField, receiver: base,
+                    fieldName: f.name)
+  let place = tc.stateKey(target)
+  if tn == "" or place == "": return
+  let next = tc.checkMove(tn, place, placePath(target), soleFieldValue(step.arg),
+                          step.span)
+  tc.forgetPaths(place)
+  tc.varVariants[place] = next
+  moves[place] = next
 
 proc checkMutatorCall(tc: var TypeChecker, step: var ChainStep, e: Expr,
-                      baseT, recvT: Type) =
+                      baseT, recvT: Type, moves: var ChainMoves) =
   ## `..fn {args}` — the receiver rides as the first parameter and the result
   ## is reassigned into the base var, so the fn must return the receiver's type.
   let retT = tc.mutatorReturnType(step, e.base, recvT)
@@ -2899,20 +2922,23 @@ proc checkMutatorCall(tc: var TypeChecker, step: var ChainStep, e: Expr,
     fail("Type Error: cannot assign " & typeName(retT) & " to " &
          typeName(baseT) & " — a '..' mutator must return the receiver's type",
          step.span)
-  tc.checkMutatorTransition(step, e.base, baseT)
+  tc.checkMutatorTransition(step, e.base, baseT, moves)
 
 proc tryFieldSet(tc: var TypeChecker, member: string, fields: seq[FieldDef],
-                 step: var ChainStep, recvT: Type, baseName: string): bool =
+                 step: var ChainStep, recvT: Type, base: Expr,
+                 moves: var ChainMoves): bool =
   ## Try to find and set a field. Returns true if found and handled.
   for f in fields:
     if f.name == member:
       tc.checkFieldSet(step, f, recvT)
-      if baseName != "": tc.clearUninit(baseName, member)
+      tc.checkFieldMove(step, f, base, moves)      # a hole's first value is no move
+      if base != nil and base.kind == exkVar: tc.clearUninit(base.name, member)
       return true
   false
 
 proc checkChainStep(tc: var TypeChecker, step: var ChainStep, e: Expr,
-                    baseT, recvT: Type, fields: seq[FieldDef]) =
+                    baseT, recvT: Type, fields: seq[FieldDef],
+                    moves: var ChainMoves) =
   ## One `..name {args}` step: either it SETS a field or it calls a mutator.
   ## Both fill holes — a field set fills its own, and a mutator fills the ones
   ## its body provably assigns, which is why `c ..configure` works without
@@ -2923,10 +2949,10 @@ proc checkChainStep(tc: var TypeChecker, step: var ChainStep, e: Expr,
   let key = if qualified and step.target.modulePath.len > 0:
               step.target.modulePath[0] & "::" & member
             else: member
-  if not qualified and tc.tryFieldSet(member, fields, step, recvT, base):
+  if not qualified and tc.tryFieldSet(member, fields, step, recvT, e.base, moves):
     return
   if tc.fnSigs.hasKey(key) or tc.fnSigs.hasKey(member):
-    tc.checkMutatorCall(step, e, baseT, recvT)
+    tc.checkMutatorCall(step, e, baseT, recvT, moves)
     if base != "":
       for f in tc.mutatorFillsFields(member):
         tc.clearUninit(base, f)
@@ -2955,15 +2981,15 @@ proc synthChain(tc: var TypeChecker, e: Expr): Type =
   tc.failIfRegisterAccess(e)   # spec 8.1: no writing a [read] field
   let recvT = tc.resolve(result)
   let fields = tc.fieldsOf(recvT)
+  var moves: ChainMoves
   for step in e.steps.mitems:
-    tc.checkChainStep(step, e, result, recvT, fields)
+    tc.checkChainStep(step, e, result, recvT, fields, moves)
   # `x ..fault {none}` rewrites x's fields: nothing proved under x still holds.
   let key = guardKey(e.base)
   if key != "": tc.forgetPaths(key)
   let place = tc.stateKey(e.base)
-  if place != "":
-    tc.forgetPaths(place)
-    if '.' in place: tc.varVariants.del(place)
+  if place != "": tc.forgetPaths(place)
+  for p, states in moves: tc.varVariants[p] = states
   # `self ..slot {none}` writes the field a bare `slot` names (audit T3).
   if key == "self":
     for step in e.steps:
@@ -5749,6 +5775,7 @@ proc synthDeclAssign(tc: var TypeChecker, e: Expr) =
     ensureId(e)
     semLayer.bindVariants[e.id] = tc.varVariants     # the others, read by `[exclusive]`
     tc.varVariants[e.target.name] = holds
+    if not e.isMutable: tc.linkStates(tn, e)
   if isWrapper(valT):
     tc.rememberErrTypes(e.target.name, e.assignVal)
 
@@ -5846,27 +5873,47 @@ proc constructionSite(v: Expr): NodeId =
     return v.callee.id
   NodeId(0)
 
+proc movedType(tc: TypeChecker, target: Expr, targetT: Type): string =
+  ## The `transitions:` type the assigned place holds, or "".
+  if target == nil: return ""
+  if target.kind == exkField: tc.heldType(target) else: tc.transType(targetT)
+
+proc movedPlace(tc: TypeChecker, target: Expr, targetT: Type): string =
+  ## The place whose state an assignment to `target` changes, or "": a
+  ## variable, or a field path from one. An element, and a field reached
+  ## through a slab reference, are no place a state is kept for.
+  if tc.movedType(target, targetT) == "": "" else: tc.stateKey(target)
+
+proc fillsHole(tc: TypeChecker, target: Expr): bool =
+  ## Is `target` a field its record was built without? Its first value is
+  ## where the field starts, not a move.
+  if target == nil or target.kind != exkField or target.receiver == nil or
+     target.receiver.kind != exkVar: return false
+  let (found, b) = tc.lookup(target.receiver.name)
+  found and target.fieldName in holesOf(b.typ)
+
 proc synthAssignVal(tc: var TypeChecker, e: Expr, targetT: Type): Type =
   ## spec 4.4b: the RHS of a checked transition assignment may construct a
   ## non-initial sealed variant — the transition IS the legal path (static
   ## analogue of the old transitionTo-chain exemption).
-  let tracked = e.target != nil and e.target.kind == exkVar and
-                tc.transType(targetT) != ""
+  let tracked = tc.movedPlace(e.target, targetT) != ""
   let prevSite = tc.transitionSite
   if tracked: tc.transitionSite = constructionSite(e.assignVal)
   tc.withExpected(targetT):
     result = tc.synthesize(e.assignVal)
   tc.transitionSite = prevSite
 
-proc checkTransition(tc: var TypeChecker, e: Expr, targetT: Type) =
-  ## spec 4.4b: a reassignment that changes variant IS a transition —
-  ## checked against the table, no user-written transitionTo needed.
-  if e.target == nil or e.target.kind != exkVar: return
-  let tn = tc.transType(targetT)
-  if tn == "": return
-  let next = tc.exprVariants(tn, e.assignVal)
-  tc.checkTransSet(tn, tc.exprVariants(tn, e.target), next, e.span)
-  tc.varVariants[tc.stateKey(e.target)] = next
+proc checkTransition(tc: var TypeChecker, e: Expr, targetT: Type,
+                     filling: bool): seq[string] =
+  ## spec 4.4b: a reassignment that changes variant IS a transition, of a
+  ## variable and of a record's or an actor's field alike (ruling S2) —
+  ## checked against the table, no user-written transitionTo needed. Gives the
+  ## states the place is left in; empty when it is no tracked place.
+  let place = tc.movedPlace(e.target, targetT)
+  if place == "": return
+  let tn = tc.movedType(e.target, targetT)
+  if filling: tc.exprVariants(tn, e.assignVal)
+  else: tc.checkMove(tn, place, placePath(e.target), e.assignVal, e.span)
 
 proc isRegisterField(e: Expr): bool =
   ## `REG.FIELD` — a field of a `register` declaration.
@@ -5910,16 +5957,6 @@ proc noteVarGiven(tc: var TypeChecker, e: Expr, targetT, valT: Type) =
   # iteration. A plain T assigned in is present, and keeps it narrowed.
   if isWrapper(valT) and tc.isNarrowed(name): tc.setNarrowed(name, false)
 
-proc noteStateWritten(tc: var TypeChecker, e: Expr) =
-  ## spec 4.4b: what is known below the place written is gone, and a field
-  ## given a new state holds that one (a bare name's: checkTransition).
-  let place = tc.stateKey(e.target)
-  if place == "": return
-  tc.forgetPaths(place)
-  if e.target.kind != exkField: return
-  let tn = tc.transType(semLayer.typeFor(e.target))
-  if tn != "": tc.varVariants[place] = tc.exprVariants(tn, e.assignVal)
-
 proc forgetGuardsUnder(tc: var TypeChecker, e: Expr, valT: Type) =
   ## Whatever was proved UNDER the place written (`r = ...` forgets
   ## `r.fault`; `r.cfg = ...` forgets `r.cfg.port`), and a field path's own
@@ -5928,7 +5965,8 @@ proc forgetGuardsUnder(tc: var TypeChecker, e: Expr, valT: Type) =
   if key != "":
     tc.forgetPaths(key)
     if '.' in key and isWrapper(valT): tc.setNarrowed(key, false)
-  tc.noteStateWritten(e)
+  let place = tc.stateKey(e.target)
+  if place != "": tc.forgetPaths(place)      # its fields' states, spec 4.4b
   # A write into a slab cell reaches every reference to that cell: `b = a;
   # b.next = none` changed `a.next` too, and a guard on `a.next` said nothing
   # about it any more (audit T2). Which references alias is not known here,
@@ -5955,6 +5993,7 @@ proc synthReassign(tc: var TypeChecker, e: Expr) =
   # clearing afterwards would make the statement that fixes the hole the one
   # that reports it. (The RHS is synthesized separately below, so reading the
   # hole on the right of its own assignment is still caught.)
+  let filling = tc.fillsHole(e.target)
   if e.target != nil and e.target.kind == exkField and
      e.target.receiver != nil and e.target.receiver.kind == exkVar:
     tc.clearUninit(e.target.receiver.name, e.target.fieldName)
@@ -5968,10 +6007,11 @@ proc synthReassign(tc: var TypeChecker, e: Expr) =
   if not tc.compatible(valT, targetT):
     fail("Type Error: cannot assign " & typeName(valT) & " to " &
          typeName(targetT), e.span)
-  tc.checkTransition(e, targetT)
+  let states = tc.checkTransition(e, targetT, filling)
   if e.target != nil and e.target.kind == exkVar:
     tc.noteVarGiven(e, targetT, valT)
   tc.forgetGuardsUnder(e, valT)
+  if states.len > 0: tc.varVariants[tc.stateKey(e.target)] = states
 
 proc blockValueSpan(v: Expr): Span =
   ## Where a value `if` or `match` holds an indented block as a branch or
