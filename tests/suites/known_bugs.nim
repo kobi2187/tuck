@@ -9643,12 +9643,12 @@ fn main() -> int:
 """
   t.quietly: t.hostRuns "A221: an element store of a value still in use copies it", 30
   t.bugFixed "A221: an element store of a value still in use copies it"
-  t.emits "A221: ...the copy is printed", "tuckSetAt(tuckˑvˑall, 0, tuckCopy(tuckˑvˑs))"
+  t.emits "A221: ...the copy is printed", "tuckSetAt\\(tuckˑvˑall, 0, tuckCopy\\(tuckˑvˑs\\)\\)"
 
   # A222: an importer sees another module's object with its members as
   # signatures, and a callee without a body borrows. So a member that keeps its
   # argument freed what the caller still held.
-  t.srcNamed "a.tuck", """
+  t.src """
 import lib
 import seq
 
@@ -9856,7 +9856,7 @@ fn main() -> int:
 
   # A226: a `Seq` of an object that holds a sum of a module this one does not
   # import: Nim found neither that sum's drop nor its `==`.
-  t.srcNamed "top.tuck", """
+  t.src """
 import lb
 import lc
 
