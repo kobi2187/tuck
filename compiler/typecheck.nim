@@ -1138,6 +1138,11 @@ proc failIfNoSuchMember(tc: TypeChecker, e: Expr, recvT: Type) =
        e.fieldName & "' (another object declares one; this one does not)",
        e.span)
 
+proc hasMember(tc: TypeChecker, recvT: Type, name: string): bool =
+  ## Is `recvT` an object that declares a member `name`?
+  recvT != nil and recvT.kind == tkNamed and tc.objDecls.hasKey(recvT.name) and
+    findObjectMember(tc.objDecls[recvT.name], name) != nil
+
 proc asFnByName(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   ## Not a field: `x.name` resolves to a fn by LOOKUP rather than syntax.
   ## `.fn {args}` is the method form (receiver first, args fill the rest);
@@ -1155,9 +1160,13 @@ proc asFnByName(tc: var TypeChecker, e: Expr, recvT: Type): Type =
          e.span)
   tc.failIfNoSuchMember(e, recvT)
   tc.recordMemberCall(e, recvT)
-  if e.dotArg != nil:
-    let mc = tc.synthMethodCall(e.fieldName, e.receiver, recvT,
-                                e.dotArg, e.span)
+  # `o.a.stop`: the receiver's own member, though it is given nothing. Called as
+  # a bare name it was whichever `stop` the module saw last (A220).
+  let given = if e.dotArg == nil and tc.hasMember(recvT, e.fieldName):
+                Expr(span: e.span, kind: exkStruct)
+              else: e.dotArg
+  if given != nil:
+    let mc = tc.synthMethodCall(e.fieldName, e.receiver, recvT, given, e.span)
     setCall(semLayer, e, mc)
     return semLayer.typeFor(mc)
   let bc = Expr(span: e.span, kind: exkCall, args: @[e.receiver],

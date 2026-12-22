@@ -619,5 +619,6 @@ proc writeRules*(res: Resolution, m: Module) =
     w.liftAll(d)
     w.writeCopies(d)
     sources[d.id] = w.rulesDrops(d)
+  shareElementCalls(res, m)     # the copies written under a bracket are printed
   materializeDropsFrom(res, m, proc (d: Decl): DropSource =
     sources.getOrDefault(d.id))

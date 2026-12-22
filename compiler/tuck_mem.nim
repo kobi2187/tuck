@@ -89,7 +89,33 @@ proc tuckDrop*[T](x: var T) =
     when not supportsCopyMem(typeof(x[0])):
       for e in x.mitems: tuckDrop(e)
   else:
-    for f in fields(x): tuckDrop(f)
+    # On a case object (a payload sum) `fields` walks the live branch, and the
+    # discriminator, which cannot be passed as a `var`. This is the drop found
+    # for a sum whose own module the caller does not import (A226).
+    for f in fields(x):
+      when not ownsNothingToFree(typeof(f)): tuckDrop(f)
+
+proc tuckEqual*[T](a, b: T): bool =
+  ## Do two values hold the same thing, at any depth? Nim's own `==` will not
+  ## walk two case objects side by side, and the one a payload sum comes with is
+  ## seen only by the modules that import it (A226). The discriminator is a
+  ## field like any other and comes first, so past it both hold one branch.
+  when T is seq:
+    if a.len != b.len: return false
+    for i in 0 ..< a.len:
+      if not tuckEqual(a[i], b[i]): return false
+    true
+  elif T is array:
+    for i in low(a) .. high(a):
+      if not tuckEqual(a[i], b[i]): return false
+    true
+  elif T is object or T is tuple:
+    for na, fa in fieldPairs(a):
+      for nb, fb in fieldPairs(b):
+        when na == nb:
+          if not tuckEqual(fa, fb): return false
+    true
+  else: a == b
 
 proc tuckCopy*[T](x: T): T {.inline.} =
   ## A value sharing nothing with `x`: Nim's own assignment, which under

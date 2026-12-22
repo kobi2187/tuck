@@ -44,8 +44,11 @@ proc armsResetCapture(e: Expr): bool =
       if n.kind == exkAssign and not n.isDecl and
          (let (t, s) = (pathOf(n.target), pathOf(e.subject));
           s != "" and (t == s or t.startsWith(s & "."))): return true
-      if n.kind == exkReset and n.resetPlace != nil and n.resetPlace.kind != exkVar:
-        return true
+      # Emptying a field of ANOTHER place (`c.name` in a match on `l`) needs
+      # no address either, and a parameter has none to take (A224).
+      if n.kind == exkReset and n.resetPlace != nil and n.resetPlace.kind != exkVar and
+         (let (t, s) = (pathOf(n.resetPlace), pathOf(e.subject));
+          s == "" or t == "" or t.startsWith(s & ".")): return true
 
 # exkMatch in statement position: a real switch statement.
 proc genPayloadUnionMatch(ctx: var OdinCodegenCtx, e: Expr,

@@ -9562,4 +9562,415 @@ decision route({m: Msg, n: int}) -> int:
   t.quietly: t.badCheck "A219: a misspelt variant beside an int is refused", "not a value of Msg"
   t.bugFixed "A219: a misspelt variant beside an int is refused"
 
+  # A220: `self.a.stop`, a member that is given nothing, called on a field, was
+  # looked up by its bare name, so it was whichever object's `stop` was declared
+  # last: refused here, where `self.a.stop {}` was accepted. Found by the Mumble
+  # port.
+  t.src """
+object In:
+  n: int
+  fn stop({self: Self}) -> void:
+    self.n = 42
+
+object Out:
+  a: In
+  fn stop({self: Self, k: int}) -> void:
+    self.a.stop
+
+fn main() -> int:
+  let i = {n: 1} In
+  var o = {a: i} Out
+  o.stop {k: 0}
+  return o.a.n
+"""
+  t.quietly: t.hostRuns "A220: a field's own member, though another object has one", 42
+  t.bugFixed "A220: a field's own member, though another object has one"
+
+  # A221: the call `xs[i] = v` stands for held the checker's nodes, not the
+  # nodes of the tree the ownership rules write in, so the copy they made was
+  # never printed: `v` and `xs[i]` were one buffer, freed twice. A crash on Nim;
+  # the right exit code, by luck, on Odin and D.
+  t.src """
+type Sess:
+  name: str
+  tags: Seq[str]
+
+fn same({s: Sess}) -> Sess:
+  return s
+
+object Srv:
+  all: Seq[Sess]
+  fn put({self: Self, i: int, s: Sess}) -> int:
+    self.all[i] = s
+    return s.name.len
+
+fn whole({all0: Seq[Sess]}) -> int:
+  var all = all0
+  let s = {name: "a" + "b", tags: ["t" + "u"]} Sess
+  all[0] = s
+  all[1] = s
+  return all.len + s.name.len + s.tags.len
+
+fn part({all0: Seq[Sess]}) -> int:
+  var all = all0
+  let n = "x" + "yz"
+  all[0] = {name: n, tags: []} Sess
+  all[1] = {name: n, tags: [n]} Sess
+  return n.len + all[0].name.len + all[1].tags[0].len
+
+fn swap({all0: Seq[Sess]}) -> int:
+  var all = all0
+  all[0] = all[1]
+  all[1].name = "changed" + "!"
+  return all[0].name.len
+
+fn passed({all0: Seq[Sess]}) -> int:
+  var all = all0
+  let s = {name: "a" + "b", tags: ["t" + "u"]} Sess
+  all[0] = {s: s} same
+  return s.name.len + all[0].name.len
+
+fn main() -> int:
+  let a = {name: "aaaa" + "", tags: []} Sess
+  let l = [a, a]
+  var v = {all: l} Srv
+  let k = v.put {i: 0, s: a}
+  let w = {all0: l} whole
+  let p = {all0: l} part
+  let s = {all0: l} swap
+  let q = {all0: l} passed
+  return k + w + p + s + q + v.all[0].name.len
+"""
+  t.quietly: t.hostRuns "A221: an element store of a value still in use copies it", 30
+  t.bugFixed "A221: an element store of a value still in use copies it"
+  t.emits "A221: ...the copy is printed", "tuckSetAt(tuckˑvˑall, 0, tuckCopy(tuckˑvˑs))"
+
+  # A222: an importer sees another module's object with its members as
+  # signatures, and a callee without a body borrows. So a member that keeps its
+  # argument freed what the caller still held.
+  t.srcNamed "a.tuck", """
+import lib
+import seq
+
+object Srv:
+  all: Seq[Sess]
+  fn deliver({self: Self, i: int, m: Msg}) -> int:
+    var s = self.all[i]
+    let e = s.hear {m: m}
+    self.all[i] = s
+    return 1
+
+fn main() -> int:
+  let s = {name: "a"} Sess
+  var v = {all: [s]} Srv
+  let m = {text: "hi" + "x"} Msg.Text
+  var n = 0
+  for i in 0 ..< 20:
+    n = n + v.deliver {i: 0, m: m}
+  return n + v.all[0].name.len
+"""
+  t.addFile "lib.tuck", """
+type Msg:
+  | Text({text: str})
+  | Ping
+
+type Eff:
+  | Say({m: Msg})
+  | Bye
+
+fn keep({m: Msg}) -> Eff:
+  return {m: m} Eff.Say
+
+object Sess:
+  name: str
+  fn hear({self: Self, m: Msg}) -> Eff:
+    self.name = self.name + "!"
+    return {m: m} keep
+"""
+  t.quietly: t.hostRuns "A222: an imported object's member that keeps its argument", 41
+  t.bugFixed "A222: an imported object's member that keeps its argument"
+
+  # ...and in one module: Nim's own copy of a member's declaration had lost which
+  # parameters its body owns, and did not build.
+  t.src """
+import seq
+type Msg:
+  | Text({text: str})
+  | Ping
+
+type Eff:
+  | Say({m: Msg})
+  | Bye
+
+fn keep({m: Msg}) -> Eff:
+  return {m: m} Eff.Say
+
+object Sess:
+  name: str
+  fn hear({self: Self, m: Msg}) -> Eff:
+    self.name = self.name + "!"
+    return {m: m} keep
+
+
+
+object Srv:
+  all: Seq[Sess]
+  fn deliver({self: Self, i: int, m: Msg}) -> int:
+    var s = self.all[i]
+    let e = s.hear {m: m}
+    self.all[i] = s
+    return 1
+
+fn main() -> int:
+  let s = {name: "a"} Sess
+  var v = {all: [s]} Srv
+  let m = {text: "hi" + "x"} Msg.Text
+  var n = 0
+  for i in 0 ..< 20:
+    n = n + v.deliver {i: 0, m: m}
+  return n + v.all[0].name.len
+"""
+  t.quietly: t.hostRuns "A222: a member that keeps its argument, in one module", 41
+  t.bugFixed "A222: a member that keeps its argument, in one module"
+
+  # A223: the reset after `c.name` moved out of a `Conn.Ready` named the field in
+  # the sum's FIRST variant that has one. Nim and Odin stopped at run time, and D
+  # wrote over another field.
+  t.src """
+type Conn:
+  | Hello({name: str})
+  | Ready({id: int, name: str, tokens: Seq[int]})
+  | Gone
+  transitions:
+    Hello -> Ready
+    Ready -> Ready
+
+fn setTokens({c: Conn.Ready, tokens: Seq[int]}) -> Conn.Ready:
+  return {id: c.id, name: c.name, tokens: tokens} Conn.Ready
+
+fn main() -> int:
+  let c = {id: 3, name: "al" + "ice", tokens: [1]} Conn.Ready
+  let d = {c: c, tokens: [1, 2]} setTokens
+  return match d:
+    Ready: d.name.len + d.tokens.len
+    _: 0
+"""
+  t.quietly: t.hostRuns "A223: a name two states share, moved out of the second", 7
+  t.bugFixed "A223: a name two states share, moved out of the second"
+
+  # A224: `return {.. name: c.name ..}` inside `match l`, both of them
+  # parameters: Odin took the address of `l` because something was emptied in the
+  # arm, and a parameter has none.
+  t.src """
+type Conn:
+  | Hello({name: str})
+  | Ready({id: int, name: str, tokens: Seq[int]})
+  | Gone
+  transitions:
+    Hello -> Ready
+    Ready -> Ready
+    Hello -> Gone
+    Ready -> Gone
+
+type Login:
+  | Yes({who: str})
+  | No
+
+fn again({c: Conn.Hello | Conn.Ready, l: Login}) -> Conn.Ready | Conn.Gone:
+  match l:
+    Yes:
+      return {id: 1, name: c.name, tokens: []} Conn.Ready
+    _: return Conn.Gone
+
+fn steal({c: Conn.Hello | Conn.Ready, l: Login}) -> Conn.Ready | Conn.Gone:
+  match l:
+    Yes:
+      return {id: 1, name: l.who, tokens: [c.name.len]} Conn.Ready
+    _: return Conn.Gone
+
+fn size({c: Conn}) -> int:
+  return match c:
+    Ready: c.name.len + c.tokens.len
+    _: 0
+
+fn main() -> int:
+  let c = {id: 3, name: "al" + "ice", tokens: [1]} Conn.Ready
+  let h = {name: "bo" + "b"} Conn.Hello
+  let y = {who: "ma" + "ry"} Login.Yes
+  let a = {c: c, l: y} again
+  let b = {c: h, l: y} again
+  let d = {c: h, l: y} steal
+  let e = {c: c, l: Login.No} steal
+  return {c: a} size + {c: b} size * 10 + {c: d} size * 2 + {c: e} size
+"""
+  t.quietly: t.hostRuns "A224: a field of one parameter moved out in a match on another", 45
+  t.bugFixed "A224: a field of one parameter moved out in a match on another"
+
+  # A225: `==` on a sum whose payload holds a sum or a record, and on a record
+  # that holds a sum or a Seq, did not build on Odin.
+  t.src """
+type Msg:
+  | Text({t: str, n: int})
+  | Many({xs: Seq[str]})
+  | Nil
+
+type Rec:
+  m: Msg
+  tags: Seq[int]
+
+type Eff:
+  | Send({to0: int, m: Msg})
+  | Rows({r: Rec, all: Seq[Rec]})
+  | Quiet
+
+fn b({x: bool}) -> int:
+  if x: return 1
+  return 0
+
+fn main() -> int:
+  let t1 = {t: "a" + "b", n: 1} Msg.Text
+  let t2 = {t: "ab", n: 1} Msg.Text
+  let t3 = {xs: ["q"]} Msg.Many
+  let t4 = {xs: ["q" + ""]} Msg.Many
+  let s1 = {to0: 1, m: t1} Eff.Send
+  let s2 = {to0: 1, m: t2} Eff.Send
+  let s3 = {to0: 1, m: t3} Eff.Send
+  let r1 = {m: t3, tags: [1, 2]} Rec
+  let r2 = {m: t4, tags: [1, 2]} Rec
+  let r3 = {m: t4, tags: [1, 3]} Rec
+  let e1 = {r: r1, all: [r1, r3]} Eff.Rows
+  let e2 = {r: r2, all: [r2, r3]} Eff.Rows
+  let e3 = {r: r2, all: [r2, r2]} Eff.Rows
+  var n = 0
+  if s1 == s2: n = n + 1
+  if s1 != s3: n = n + 2
+  if e1 == e2: n = n + 4
+  if e1 != e3: n = n + 8
+  if r1 == r2: n = n + 16
+  if r1 != r3: n = n + 32
+  if [r1] == [r2]: n = n + 64
+  return n - 100
+"""
+  t.quietly: t.hostRuns "A225: equality looks inside whatever a payload holds", 27
+  t.bugFixed "A225: equality looks inside whatever a payload holds"
+
+  # A226: a `Seq` of an object that holds a sum of a module this one does not
+  # import: Nim found neither that sum's drop nor its `==`.
+  t.srcNamed "top.tuck", """
+import lb
+import lc
+
+fn grow({ss0: Seq[Sess], s: Sess}) -> Seq[Sess]:
+  var ss = ss0
+  ss[0] = s
+  return ss
+
+fn main() -> int:
+  let s = {n: 4} fresh
+  let t = {n: 4} fresh
+  let g = {ss0: [s], s: t} grow
+  if s == t: return g.len + 40
+  return g.len
+"""
+  t.addFile "la.tuck", """
+type Conn:
+  | Up({name: str})
+  | Mid({n: int, name: str})
+
+type Msg:
+  | Text({t: str})
+  | Nil
+"""
+  t.addFile "lb.tuck", """
+import la
+
+object Sess:
+  c: Conn
+
+type Eff:
+  | Send({to0: int, m: Msg})
+  | Quiet
+"""
+  t.addFile "lc.tuck", """
+import la
+import lb
+
+fn fresh({n: int}) -> Sess:
+  let c = {name: "x" + "y"} Conn.Up
+  return {c: c} Sess
+"""
+  t.quietly: t.hostRuns "A226: a sum reached only through another module", 41
+  t.bugFixed "A226: a sum reached only through another module"
+
+  # A227: two members that call each other: the second was undeclared on Nim,
+  # which declared only top-level fns ahead.
+  t.src """
+object Srv:
+  n: int
+  fn ping({self: Self, k: int}) -> void:
+    self.n = self.n + 1
+    if k > 0: self.pong {k: k - 1}
+  fn pong({self: Self, k: int}) -> void:
+    self.n = self.n + 10
+    if k > 0: self.ping {k: k - 1}
+
+fn main() -> int:
+  var s = {n: 0} Srv
+  s.ping {k: 3}
+  return s.n
+"""
+  t.quietly: t.hostRuns "A227: members that call each other", 22
+  t.bugFixed "A227: members that call each other"
+
+  # A228: as A222, for an actor's member: the declaration each backend prints
+  # it from had lost which parameters the body owns. Nim did not build.
+  t.src """
+import scheduler
+
+type Msg:
+  | Text({text: str})
+  | Ping
+
+type Eff:
+  | Say({m: Msg})
+  | Bye
+
+fn keep({m: Msg}) -> Eff:
+  return {m: m} Eff.Say
+
+fn size({e: Eff}) -> int:
+  match e:
+    Say:
+      let m = e.m
+      match m:
+        Text: return m.text.len
+        _: return 0
+    _: return 0
+
+actor Desk[queue: 8]:
+  total: int = 0
+
+  fn note({m: Msg}) -> Eff:
+    return {m: m} keep
+
+  on Post({text: str}):
+    let m = {text: text + "!"} Msg.Text
+    let a = {m: m} note
+    let b = {m: m} note
+    let n = {e: a} size
+    let k = {e: b} size
+    total = total + n + k
+
+fn enough() -> bool:
+  return Desk.total >= 14
+
+fn main() -> int:
+  Desk send Post {text: "abc"}
+  Desk send Post {text: "de"}
+  Desk.waitUntil {pred: :enough}
+  return Desk.total
+"""
+  t.quietly: t.hostRuns "A228: an actor's member that keeps its argument", 14
+  t.bugFixed "A228: an actor's member that keeps its argument"
+
   t.finish()

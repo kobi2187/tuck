@@ -20,7 +20,8 @@ proc genOdinActorMemberFn*(ctx: var OdinCodegenCtx, m: Decl,
                   name: memberProcName(actorName, m.name),
                   fnParams: @[actorSelfParam("^" & actorName, m)] & m.fnParams,
                   fnReturnType: m.fnReturnType, fnBody: m.fnBody,
-                  fnEffects: m.fnEffects, fnDepth: m.fnDepth)
+                  fnEffects: m.fnEffects, fnDepth: m.fnDepth,
+                  ownedParams: m.ownedParams)
   ctx.genOdinDecl(copy)
 
 proc mailboxSize*(m: Module, d: Decl): string =

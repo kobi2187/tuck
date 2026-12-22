@@ -47,7 +47,7 @@ tuckˑtypeˑPodcastPlayerLifecycle_eq :: proc(a, b: tuckˑtypeˑPodcastPlayerLif
     bv, bok := b.(tuckˑtypeˑPodcastPlayerLifecycle_Unloaded)
     _ = bv
     if !bok { return false }
-    if av.config != bv.config { return false }
+    if !rt.tuckEqual(av.config, bv.config) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑPodcastPlayerLifecycle_Loading); aok {
@@ -55,7 +55,7 @@ tuckˑtypeˑPodcastPlayerLifecycle_eq :: proc(a, b: tuckˑtypeˑPodcastPlayerLif
     bv, bok := b.(tuckˑtypeˑPodcastPlayerLifecycle_Loading)
     _ = bv
     if !bok { return false }
-    if av.config != bv.config { return false }
+    if !rt.tuckEqual(av.config, bv.config) { return false }
     if av.progress != bv.progress { return false }
     return true
   }
@@ -64,8 +64,8 @@ tuckˑtypeˑPodcastPlayerLifecycle_eq :: proc(a, b: tuckˑtypeˑPodcastPlayerLif
     bv, bok := b.(tuckˑtypeˑPodcastPlayerLifecycle_Ready)
     _ = bv
     if !bok { return false }
-    if av.config != bv.config { return false }
-    if av.feed != bv.feed { return false }
+    if !rt.tuckEqual(av.config, bv.config) { return false }
+    if !rt.tuckEqual(av.feed, bv.feed) { return false }
     return true
   }
   return false

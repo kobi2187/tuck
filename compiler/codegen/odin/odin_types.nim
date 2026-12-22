@@ -6,7 +6,7 @@
 
 import std/[strutils, sets]
 import ../../[ast, ast_query, codegen_common]
-from ../../ownership_elab import owning, dropsDeep
+from ../../ownership_elab import owning, dropsDeep, comparedDeep
 import ./odin_ctx, ./odin_expr
 import ./odin_fns
 
@@ -98,14 +98,20 @@ proc sumNamesIn(m: Module): HashSet[string] =
        sumHasPayload(d.typeBody):
       result.incl(d.name)
 
-proc odinFieldNeq(f: FieldDef, ind: string, sums: HashSet[string]): string =
+proc odinFieldNeq(ctx: OdinCodegenCtx, f: FieldDef, ind: string,
+                  sums: HashSet[string]): string =
   ## The lines that return false when this field differs.
   ##
   ## Odin will not compare anything holding a dynamic array — not the union,
   ## not the variant struct, not the array — so a Seq field is compared
   ## element by element, and an element that is itself a payload sum goes
-  ## through that sum's own generated `_eq`.
+  ## through that sum's own generated `_eq`. Any other field that owns storage
+  ## (a sum, a record holding one, a Seq of either) is walked by the runtime
+  ## (`tuckEqual`): `!=` on it did not build (A225).
   let elem = seqElem(f.typ)
+  if elem == nil and ctx.res.comparedDeep(ctx.module, f.typ):
+    return ind & "if !rt.tuckEqual(av." & f.name & ", bv." & f.name &
+           ") { return false }\n"
   if elem == nil:
     return ind & "if av." & f.name & " != bv." & f.name & " { return false }\n"
   result = ind & "if len(av." & f.name & ") != len(bv." & f.name &
@@ -116,11 +122,14 @@ proc odinFieldNeq(f: FieldDef, ind: string, sums: HashSet[string]): string =
   if elem.kind == tkNamed and elem.name in sums:
     result.add(ind & "  if !" & elem.name & "_eq(" & a & ", " & b &
                ") { return false }\n")
+  elif ctx.res.comparedDeep(ctx.module, elem):
+    result.add(ind & "  if !rt.tuckEqual(" & a & ", " & b &
+               ") { return false }\n")
   else:
     result.add(ind & "  if " & a & " != " & b & " { return false }\n")
   result.add(ind & "}\n")
 
-proc genSumEqProc(d: Decl, ind: string, sums: HashSet[string]): string =
+proc genSumEqProc(ctx: OdinCodegenCtx, d: Decl, ind: string, sums: HashSet[string]): string =
   ## Structural `==` for a payload sum, as a PROC: Odin has no operator
   ## overloading, so odin_ops.genBinary routes `==`/`!=` here.
   ##
@@ -140,7 +149,7 @@ proc genSumEqProc(d: Decl, ind: string, sums: HashSet[string]): string =
     result.add(ind & "    _ = bv\n")
     result.add(ind & "    if !bok { return false }\n")
     for f in v.fields:
-      result.add(odinFieldNeq(f, ind & "    ", sums))
+      result.add(ctx.odinFieldNeq(f, ind & "    ", sums))
     result.add(ind & "    return true\n")
     result.add(ind & "  }\n")
   result.add(ind & "  return false\n" & ind & "}\n")
@@ -214,7 +223,7 @@ proc genSumType*(ctx: var OdinCodegenCtx, d: Decl): string =
              ctx.genPayloadUnion(d, kindName, hasTransitions, ind)
            else:
              ind & d.name & " :: enum { " & variantTagList(d) & " }\n"
-  if hasPayload: result.add(genSumEqProc(d, ind, sumNamesIn(ctx.module)))
+  if hasPayload: result.add(ctx.genSumEqProc(d, ind, sumNamesIn(ctx.module)))
   if hasPayload: result.add(genSumIsProcs(d, ind))
   if hasPayload: result.add(ctx.genSharedFields(d, ind))
   if hasPayload and d.generics.len == 0: result.add(ctx.genSumDropProc(d, ind))

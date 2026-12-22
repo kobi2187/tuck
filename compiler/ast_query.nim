@@ -851,6 +851,18 @@ proc taskCallee*(res: Resolution, m: Module, call: Expr): Decl =
   if call.callee == nil or call.callee.kind != exkVar: return nil
   m.findDecl(dkTask, call.callee.name)
 
+proc withBody(res: Resolution, m: Module, recvT: Type, member: Decl): Decl =
+  ## The declaration of `member` that has its body. An importer's copy of an
+  ## object holds its members as signatures (`modules.importedCopy`), and the
+  ## ownership rules read a body-less callee as one that borrows: a member that
+  ## keeps an argument freed what its caller in another module still held (A222).
+  if member.fnBody != nil: return member
+  let owner = m.findDecl(dkObject, memberOwner(m, recvT))
+  if owner == nil or not isImportedCopy(owner): return member
+  let whole = res.memberBody(nameOf(owner.origin), writtenName(owner),
+                              writtenName(member))
+  if whole != nil: whole else: member
+
 proc calleeDecl*(res: Resolution, m: Module, call: Expr): Decl =
   ## THE answer to "which declaration does this call reach", for every pass
   ## that needs one: the ownership rules, slab ownership, the mock surface.
@@ -862,14 +874,15 @@ proc calleeDecl*(res: Resolution, m: Module, call: Expr): Decl =
   ##     local, imported, qualified, extern (`assertCallEdges` holds it to
   ##     that);
   ##  2. a member call, by its receiver's type — never by the bare name,
-  ##     which a top-level fn may share (#50);
+  ##     which a top-level fn may share (#50), and with its body when the
+  ##     object is another module's (`withBody`);
   ##  3. a call lowering built after the check, which carries no edge: the
   ##     module's own fn by name, then the program's by its call key.
   if call == nil or call.kind != exkCall: return nil
   result = res.declFor(call)
   if result != nil: return
   result = memberCallDecl(res, m, call)
-  if result != nil: return
+  if result != nil: return res.withBody(m, memberRecvType(res, call), result)
   let key = callKey(call.callee)
   if key.len == 0: return nil
   if call.callee.kind == exkVar: result = m.findFn(key)

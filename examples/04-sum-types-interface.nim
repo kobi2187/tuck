@@ -6,6 +6,8 @@ proc tuckDrop*(x: var tuckˑtypeˑPodcastPlayerLifecycle)
 
 proc tuckˑfnˑloadEpisode*(self: tuckˑobjectˑPodcastApp, episode: tuckˑtypeˑEpisode): tuckˑobjectˑPodcastApp
 proc tuckˑfnˑstartAudio*(self: tuckˑobjectˑPodcastApp): void
+proc tuckˑobjectˑPodcastAppˑsetMany*(self: tuckˑobjectˑPodcastApp, pairs: seq[tuckˑtypeˑPair]): TuckResult[tuple[]]
+proc tuckˑobjectˑPodcastAppˑplay*(self: var tuckˑobjectˑPodcastApp, episode: tuckˑtypeˑEpisode): void
 
 type tuckˑtypeˑConfig* = object
   url*: string

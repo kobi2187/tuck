@@ -51,7 +51,7 @@ tuckˑtypeˑPlayerState_eq :: proc(a, b: tuckˑtypeˑPlayerState) -> bool {
     bv, bok := b.(tuckˑtypeˑPlayerState_Unloaded)
     _ = bv
     if !bok { return false }
-    if av.config != bv.config { return false }
+    if !rt.tuckEqual(av.config, bv.config) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑPlayerState_Loading); aok {
@@ -59,7 +59,7 @@ tuckˑtypeˑPlayerState_eq :: proc(a, b: tuckˑtypeˑPlayerState) -> bool {
     bv, bok := b.(tuckˑtypeˑPlayerState_Loading)
     _ = bv
     if !bok { return false }
-    if av.config != bv.config { return false }
+    if !rt.tuckEqual(av.config, bv.config) { return false }
     if av.progress != bv.progress { return false }
     return true
   }
@@ -68,8 +68,8 @@ tuckˑtypeˑPlayerState_eq :: proc(a, b: tuckˑtypeˑPlayerState) -> bool {
     bv, bok := b.(tuckˑtypeˑPlayerState_Ready)
     _ = bv
     if !bok { return false }
-    if av.config != bv.config { return false }
-    if av.feed != bv.feed { return false }
+    if !rt.tuckEqual(av.config, bv.config) { return false }
+    if !rt.tuckEqual(av.feed, bv.feed) { return false }
     return true
   }
   return false
