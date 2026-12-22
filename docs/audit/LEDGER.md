@@ -109,12 +109,19 @@ used only in a state that has it, for types with `transitions:` first; other sum
 measuring what that refuses. S2: moves are checked in record and actor fields too. S3: a
 signature may state the states it takes (`c: Conn.Connected | Conn.Authed`); no `when:`/`then:`,
 no `@`. S4: returning a state is a move, returning nothing changes nothing. S5: edges may be
-named, by functions of the type's own module. S6: decision rows may name handlers, not mixed with
-value rows. S7: flat states now, combined states later. **Built:** S1's first half
+named, by functions of the type's own module. S6: first approved as decision rows that
+name handlers; replaced the same day, see below. S7: flat states now, combined states later. **Built:** S1's first half
 (`tests/suites/state_fields.nim`, TK-SC01). Measured for its second half: over the 328 `.tuck`
 files of `examples/`, `std/`, `stdlib-project/` and `benches/`, covering every sum type refuses
 one file (`stdlib-project/modules/std/encoding/toml.tuck`, `items` read off a `Json` call result).
 Found and fixed on the way: A210-A214.
+
+**Ruled 2026-12-22: S6 replaced.** A decision table returns data, as today: no `:handler` rows and
+no new syntax. Its result is an enum, which is `match`ed, and the arms call the handling fns. The
+state a value starts in is stated in the fn's parameters (S3: `fn whenAuthenticated({c:
+Conn.Authenticated, m: Msg})`), so the compiler does not infer states back from a table's rows.
+Whoever holds a value in any state, such as an actor's field, `match`es it once and calls the fn
+for that state. Left of step 5: tables with an input that carries data build on no backend.
 
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).
