@@ -166,9 +166,16 @@ rebuilt from its own elements may still take one of them twice under two index n
 and `xs[j]`), which is not seen; a fn that can't be read (extern, generic, a fn
 value, one that calls itself) gives back what it was given and keeps nothing. `check` loads the bodies
 of a program's imports when it has such a type.
-**Open, on `main` too:** a `match` on a field whose two arms each rewrite it from itself
-(`Open: a.c = {link: a.c.link, user: "x"} P.Authed`, `Authed: a.c = {link: a.c.link} P.Open`) stops the
-compiler in `assertSsaWellFormed` ("the mirror misses 2 final use(s)"); no `transitions:` needed.
+**Fixed:** a field rebuilt from its own fields (`a.c = {link: a.c.link, user: "x"} P.Authed`) stopped the
+compiler or gave empty values, on `main` too and with no `transitions:` (A229, A230).
+
+**Ruled 2026-12-23: `identity:`.** Owner: "the user defines which parts of the type are essential - must be
+explicit, no compiler guesses", as "an identity: line, with listing the field names". Version one promises
+only that the listed fields never change for the life of the object. **Built** (`tests/suites/identity.nim`,
+`compiler/typecheck_identity.nim`, `compiler/state_trace.nim`, TK-TR04, TK-TR05): over the same 328 files
+it refuses none, and `mumble-server` took it on three types with no change of code. As built: a fn of another
+module that does not state its result is not known to carry it over; an element replaced whole is not followed;
+an `object` has no such line. Not in it: tying one type to another, moving a whole object, uniqueness.
 
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).

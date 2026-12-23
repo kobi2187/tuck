@@ -16,6 +16,7 @@ type Account:
   admin: bool
 
 type Login:
+  identity: session, name
   | Asked({session: int, name: str, password: str})
   | Accepted({session: int, name: str, userId: int, admin: bool})
   | Refused({session: int, kind: RejectType, reason: str})

@@ -26,7 +26,7 @@ import ast, ast_ops, tables, sets, strutils, sequtils
 import resolution, diagnostics, state_trace
 export placePath
 import typecheck_util
-import typecheck_state
+import typecheck_state, typecheck_identity
 
 
 
@@ -141,35 +141,42 @@ proc placeStates*(tc: TypeChecker, e: Expr, path: string): seq[string] =
   key = under(key, path)
   if tc.pinned.place != "":
     if key == tc.pinned.place: return @[tc.pinned.state]
+    result = tc.pinned.ids.ofAnother(tc.varVariants.getOrDefault(key))
     let (site, at) = tc.letSite(e)
     if site != nil:
       let link = linkKey(tc.pinned.place, site, under(at, path))
       if tc.varVariants.hasKey(link):
         let known = tc.stateLinks[link].getOrDefault(tc.pinned.state)
         if known.len > 0: return known
-  tc.varVariants.getOrDefault(key)
+  else: result = tc.varVariants.getOrDefault(key)
 
 proc binds*(tc: TypeChecker, name: string): bool = tc.lookup(name).found
   ## Is `name` a variable here? For `state_trace`.
 
-proc tracer*(tc: TypeChecker, typeName: string): Tracer =
+proc tracer*(tc: TypeChecker, typeName: string, ids = default(Identity)): Tracer =
   ## Follows values of the sum `typeName` from this module.
   newTracer(tc.module, typeName, tc.allVariants(typeName), tc.edgesOf(typeName),
-            tc.recordsHolding(typeName))
+            tc.recordsHolding(typeName), ids)
 
 proc exprVariants*(tc: TypeChecker, typeName: string, e: Expr,
                    path = ""): seq[string] =
   ## The variants that `e`, or what it holds at `path`, a value of the sum
   ## `typeName`, can be (state_trace says how); every one when not known.
-  statesOf(tc.tracer(typeName), tc, e, path)
+  statesOf(tc.tracer(typeName, tc.pinned.ids), tc, e, path)
+
+proc exprMarkedIf(tc: var TypeChecker, part: StatePart, e: Expr,
+                  place, state: string): seq[string] =
+  ## The same, were `place` in `state`; marked for each identity field that is
+  ## not the one of `place`.
+  let outer = tc.pinned
+  tc.pinned = (place, state, tc.identityOf(part.sum))
+  result = tc.exprVariants(part.sum, e, part.path)
+  tc.pinned = outer
 
 proc exprVariantsIf*(tc: var TypeChecker, part: StatePart, e: Expr,
                     place, state: string): seq[string] =
-  ## The same, were `place` in `state`.
-  let outer = tc.pinned
-  tc.pinned = (place, state)
-  result = tc.exprVariants(part.sum, e, part.path)
-  tc.pinned = outer
+  ## The variants alone.
+  tc.exprMarkedIf(part, e, place, state).bare
 
 proc statesAt*(tc: TypeChecker, place, typeName: string): seq[string] =
   ## The states `place` can be in here.
@@ -194,16 +201,30 @@ proc placesIn(tc: TypeChecker, typeName: string, e: Expr): seq[string] =
         if k.endsWith(mark) and k[0 ..< ^mark.len] notin result:
           result.add k[0 ..< ^mark.len]
 
+proc link(tc: var TypeChecker, key: string, each: Table[string, seq[string]]) =
+  tc.stateLinks[key] = each
+  tc.varVariants[key] = @[]
+
 proc linkStates(tc: var TypeChecker, part: StatePart, e: Expr) =
   ## `let want = <value>` (the declaration `e`): for each place the value
   ## reads, what it is in each of that place's states.
   for place in tc.placesIn(part.sum, e.assignVal):
     var each: Table[string, seq[string]]
     for s in tc.statesAt(place, part.sum):
-      each[s] = tc.exprVariantsIf(part, e.assignVal, place, s)
-    let link = linkKey(place, e, part.path)
-    tc.stateLinks[link] = each
-    tc.varVariants[link] = @[]
+      each[s] = tc.exprMarkedIf(part, e.assignVal, place, s)
+    tc.link(linkKey(place, e, part.path), each)
+
+proc linkIdentity(tc: var TypeChecker, e: Expr) =
+  ## `let l = c.link`: while `c` is the same thing, `l` is its link.
+  let v = e.assignVal
+  if v == nil or v.kind != exkField: return
+  let place = tc.stateKey(v.receiver)
+  let sum = tc.transType(semLayer.typeFor(v.receiver))
+  if place == "" or sum == "": return
+  var each: Table[string, seq[string]]
+  for s, fields in tc.identityOf(sum):
+    if v.fieldName in fields: each[s] = @[v.fieldName]
+  if each.len > 0: tc.link(linkKey(place, e, samePath(v.fieldName)), each)
 
 proc statesGiven*(tc: TypeChecker, t: Type, value: Expr): StateMoves =
   ## The states a new name is given with `value`, by path. Asked before the
@@ -219,6 +240,7 @@ proc noteDeclared*(tc: var TypeChecker, e: Expr, t: Type, given: StateMoves) =
   ## The declaration `e` is bound: its states are those it was given.
   for (path, states) in given: tc.varVariants[under(e.target.name, path)] = states
   if e.isMutable: return
+  tc.linkIdentity e
   for part in tc.stateParts(t):
     if not part.hole: tc.linkStates(part, e)
 
@@ -241,14 +263,19 @@ proc moveFix(tc: TypeChecker, part: StatePart, written, to: string,
   else: "Nothing goes to " & to
 
 proc checkMove(tc: var TypeChecker, part: StatePart, place, written: string,
-               value: Expr, sp: Span): seq[string] =
+               value: Expr, sp: Span): StateMoves =
   ## The state at `place` is replaced by the one `value` holds: from each state
   ## it can be in, followed separately, the new one must be the same (a payload
-  ## refresh) or one the transitions table leads to. Gives the states the place
-  ## can be in afterwards.
+  ## refresh) or one the transitions table leads to, and it must be the same
+  ## thing. Gives the states the place can be in afterwards, and each `let` of
+  ## its identity that still is.
   let cur = tc.statesAt(place, part.sum)
+  let ids = tc.identityOf(part.sum)
+  var after: seq[string]
+  var kept = tc.typeDecls[part.sum].identity
   for s in cur:
-    let next = tc.exprVariantsIf(part, value, place, s)
+    let marked = tc.exprMarkedIf(part, value, place, s)
+    let next = marked.bare
     for to in next:
       # A defer body is checked where it runs, not where it is written (A204).
       if to != s and tc.quietTransitions == 0 and not tc.hasEdge(part.sum, s, to):
@@ -257,7 +284,15 @@ proc checkMove(tc: var TypeChecker, part: StatePart, place, written: string,
              " (value is " & part.sum & "@{" & cur.join("|") & "}; that edge " &
              "is not in the transitions table). " & whole &
              tc.moveFix(part, written, to, cur, next), sp)
-      if to notin result: result.add to
+      if to notin after: after.add to
+    for to in marked:
+      if tc.quietTransitions == 0:
+        tc.failIfAnother(ids, part.sum, s, to, written, sp)
+      kept.keepItIf(ids.carried(s, to, it))
+  result.add (place, after)
+  for key in tc.varVariants.keys:
+    if key.startsWith(place & ".<-") and
+       kept.anyIt(key.endsWith("/" & samePath(it))): result.add (key, @[])
 
 proc checkMoves*(tc: var TypeChecker, target: Expr, targetT, valT: Type,
                  value: Expr, sp: Span, filling = false,
@@ -281,8 +316,8 @@ proc checkMoves*(tc: var TypeChecker, target: Expr, targetT, valT: Type,
            "record that replaces it has none: a state is not dropped to start " &
            "over. Fix: give the new record a `" & part.path & "`, or bind it " &
            "to a new name", sp)
-    result.add (at, if first: tc.exprVariants(part.sum, value, part.path)
-                    else: tc.checkMove(part, at, written, value, sp))
+    if first: result.add (at, tc.exprVariants(part.sum, value, part.path))
+    else: result.add tc.checkMove(part, at, written, value, sp)
 
 
 # --- GROUP 2: callee scanning, for the <uninit> rule -----------------------

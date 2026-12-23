@@ -172,6 +172,8 @@ type
     dcTrIllegal = "TK-TR01"             ## a transition the type does not allow
     dcTrNotNamed = "TK-TR02"            ## a state made, moved to or rewritten by a fn its edge does not name
     dcTrNotOwn = "TK-TR03"              ## a state given to another object than the one it is in
+    dcTrIdentity = "TK-TR04"            ## a field of the type's `identity:` line given another value
+    dcTrBadIdentity = "TK-TR05"         ## an `identity:` line that names no field, or not one field
     dcCnNotConst = "TK-CN01"            ## `const` initialised at runtime
     dcEfBudget = "TK-EF01"              ## callee's effects exceed the caller's
     dcEfUnused = "TK-EF02"              ## a declared [io] nothing in the body needs
@@ -978,6 +980,19 @@ proc ruleExplanation(d: DiagCode): string =
     "and putting it back: `var s = xs[i]`, then `xs[i] = s`. Plain data in a " &
     "state (`a.c.user`) is only data. Fix: change the state the object has " &
     "(`a.c = {c: a.c} step`), or make a new one for it."
+  of dcTrIdentity:
+    "`identity: link` says which one a thing is by its `link`: set when it is " &
+    "made, and never changed after. A transition carries it over from the same " &
+    "place: `a.c = {link: a.c.link, user: u} Conn.Authed`, a `let` of it, or a " &
+    "fn that does so (`a.c = {c: a.c} login`). A field that first appears in a " &
+    "later state is set there. A state without it (`Closed`) ends that thing, " &
+    "and what follows is a new one. Of a plain record, the field is not " &
+    "written; copying it, whole or `with` another identity, is free. For a " &
+    "new thing use a new name. `Conn.Authed [unsafe]` is for data read back."
+  of dcTrBadIdentity:
+    "Each name on an `identity:` line is a field of the type: of the record, " &
+    "or of at least one state, with the same type in every state that has it. " &
+    "It is named once."
   of dcCnNotConst: "A `const` must be compile-time data."
   of dcEfBudget:
     "A callee's effects must fit inside its caller's declared budget: a pure " &

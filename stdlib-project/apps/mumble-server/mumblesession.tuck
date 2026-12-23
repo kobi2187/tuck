@@ -64,6 +64,7 @@ decision admit({mode: Mode, c: Conn, m: Msg}) -> Entry:
 # Being logged in is not being allowed to kick. A `Granted` permit names one
 # target, and only `checkKick` makes one.
 type KickPermit:
+  identity: target
   | Unchecked({target: int})
   | Granted({target: int, by: int})
   | Denied

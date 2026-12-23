@@ -19,7 +19,7 @@
 import strutils, sequtils, tables, sets
 import ast, ast_ops, diagnostics, resolution, state_trace
 import ast_query
-import typecheck_util, typecheck_state, typecheck_flow, typecheck_edges
+import typecheck_util, typecheck_state, typecheck_flow, typecheck_edges, typecheck_identity
 
 proc stated(t: Type): seq[string] =
   if t != nil and t.kind == tkNamed: t.states else: @[]
@@ -166,8 +166,10 @@ proc checkReturnedFrom(tc: TypeChecker, d: Decl, sole: int, given: seq[seq[strin
   ## Every value `d` returns, its params in the states `given`: in a stated
   ## state, and one the sole param's leads to.
   let ret = d.fnReturnType
-  let t = tc.tracer(ret.name)
-  for (v, states) in t.returnSites(d, given):
+  let ids = tc.identityOf(ret.name)
+  let t = tc.tracer(ret.name, ids)
+  for (v, marked) in t.returnSites(d, given):
+    let states = marked.bare
     let seen = if v.id.isSet: tc.returnFlow.getOrDefault(v.id) else: @[]
     let can = if seen.len == 0: states else: states.filterIt(it in seen)
     let bad = can.filterIt(it notin ret.states)
@@ -187,6 +189,9 @@ proc checkReturnedFrom(tc: TypeChecker, d: Decl, sole: int, given: seq[seq[strin
                d.fnParams[sole].name & "`, take only states that lead to " & to &
                ", or return a state " & s & " leads to", v.span)
         tc.failReturnedMove(d, d.fnParams[sole].name, ret.name, s, to, v)
+      for to in marked:
+        if to.bare in can:
+          tc.failIfAnother(ids, ret.name, s, to, d.fnParams[sole].name, v.span)
 
 proc checkStatedReturns*(tc: TypeChecker, d: Decl) =
   ## The body keeps what its signature says of the result.

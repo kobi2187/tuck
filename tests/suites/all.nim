@@ -82,6 +82,7 @@ import slabs
 import ssa
 import ssa_golden
 import stackless
+import identity
 import state_edges
 import state_fields
 import state_moves
@@ -186,6 +187,7 @@ let registry: seq[Entry] = @[
   ("ssa",                 SuiteProc(ssa.run),                 false),
   ("ssa_golden",          SuiteProc(ssa_golden.run),          false),
   ("stackless",           SuiteProc(stackless.run),           false),
+  ("identity",            SuiteProc(identity.run),            true),
   ("state_edges",         SuiteProc(state_edges.run),         true),
   ("state_fields",        SuiteProc(state_fields.run),        true),
   ("state_moves",         SuiteProc(state_moves.run),         true),

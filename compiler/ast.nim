@@ -222,6 +222,8 @@ type
     ## user wrote.
     attrs*: seq[TypeAttr]
     sourceName*: Option[string]  ## see SourceName note below
+    identity*: seq[string]       ## a record's or a sum's `identity:` line: the
+                                 ## fields that say which one it is (spec 4.4c)
     case kind*: TypeKind
     of tkNamed:
       name*: string

@@ -279,6 +279,27 @@ proc parseTransition*(p: var Parser): Transition =
   if p.current().kind == tkNewline: discard p.advance()
   Transition(`from`: fromState, to: toState, by: by, span: tSp)
 
+proc isIdentityLine*(p: Parser): bool =
+  ## `identity: link, session` in a type's body.
+  p.current().kind == tkIdent and p.current().value == "identity" and
+    p.peek(1).kind == tkColon
+
+proc parseIdentityLine(p: var Parser, identity: var seq[string]) =
+  ## The fields that say which one a thing is. The checker finds them.
+  if identity.len > 0:
+    p.reportError("a type has one `identity:` line: name every field on it, " &
+                  "`identity: link, session`")
+  discard p.advance()          # `identity`
+  discard p.expect(tkColon)
+  identity.add p.expectName("Expected the name of a field after `identity:`").value
+  while p.current().kind == tkComma:
+    discard p.advance()
+    identity.add p.expectName("Expected a field's name after ','").value
+  if p.current().kind != tkNewline:
+    p.reportError("`identity:` lists the names of fields, `identity: link, " &
+                  "session`, and nothing else")
+  discard p.advance()
+
 proc parseTypeField*(p: var Parser): FieldDef =
   ## `name: Type`, or `name: Type = value` — one field of a record or actor
   ## body. The initialiser is KEPT (#87, as in parseObjectField); only an
@@ -1169,9 +1190,10 @@ proc parseRegistryDecl*(p: var Parser, sp: Span): Decl =
 
 proc parseTypeBodyLine*(p: var Parser, variants: var seq[VariantDef],
                        transitions: var seq[Transition],
-                       fields: var seq[FieldDef], members: var seq[Decl]) =
+                       fields: var seq[FieldDef], members: var seq[Decl],
+                       identity: var seq[string]) =
   ## One line of a type body: the unwritten-body marker, a variant, the
-  ## transitions block, an invariant, or a field.
+  ## transitions block, the identity line, an invariant, or a field.
   ##
   ## `...` is accepted here for the same reason `object`, `actor` and `mixin`
   ## accept it — they share parseObjectBodyLine, and `type` is the one
@@ -1194,6 +1216,8 @@ proc parseTypeBodyLine*(p: var Parser, variants: var seq[VariantDef],
     variants.add(p.parseVariant(""))
   elif p.current().kind == tkIdent and p.current().value == "transitions":
     p.parseTransitionsBlock(transitions)
+  elif p.isIdentityLine():
+    p.parseIdentityLine(identity)
   elif p.current().kind == tkAttr and p.current().value == "invariant":
     p.parseInvariantBlock(members)
   else:
@@ -1315,14 +1339,16 @@ proc parseTypeDecl*(p: var Parser, sp: Span): Decl =
   var transitions: seq[Transition]
   var fields: seq[FieldDef]
   var members: seq[Decl]
+  var identity: seq[string]
   p.indentedBlock:
-    p.parseTypeBodyLine(variants, transitions, fields, members)
+    p.parseTypeBodyLine(variants, transitions, fields, members, identity)
   let bodyType =
     if variants.len > 0:
       Type(span: sp, kind: tkSum, variants: variants,
            transitions: transitions, attrs: attrs)
     else:
       Type(span: sp, kind: tkRecord, fields: fields, attrs: attrs)
+  bodyType.identity = identity
   Decl(span: sp, kind: dkType, name: name, generics: generics,
        typeBody: bodyType, typeMembers: members)
 

@@ -798,10 +798,10 @@ proc substType*(t: Type, subs: Table[string, Type]): Type =
          params: substAll(t.params, subs), result: substType(t.result, subs),
          paramNames: t.paramNames, funcEffects: t.funcEffects)
   of tkRecord:
-    Type(span: t.span, kind: tkRecord, attrs: t.attrs,
+    Type(span: t.span, kind: tkRecord, attrs: t.attrs, identity: t.identity,
          fields: substFields(t.fields, subs))
   of tkSum:
-    Type(span: t.span, kind: tkSum, attrs: t.attrs,
+    Type(span: t.span, kind: tkSum, attrs: t.attrs, identity: t.identity,
          variants: substVariants(t.variants, subs),
          transitions: t.transitions, recursive: t.recursive)
   of tkUnion:

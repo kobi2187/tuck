@@ -8,6 +8,7 @@
 import mumblelogin
 
 type Conn:
+  identity: link, session
   | Connected({link: int})
   | Authenticating({link: int, session: int, name: str})
   | Authenticated({link: int, session: int, name: str, userId: int, admin: bool, tokens: Seq[str]})

@@ -194,7 +194,7 @@ proc stripUninit*(t: Type): Type =
   var fs: seq[FieldDef]
   for f in t.fields:
     fs.add(FieldDef(name: f.name, typ: stripUninit(f.typ), span: f.span))
-  Type(span: t.span, kind: tkRecord, fields: fs)
+  Type(span: t.span, kind: tkRecord, fields: fs, identity: t.identity)
 
 proc anyUninit*(t: Type): bool =
   ## Does this record carry a hole, at any depth? Recursive, so an Outer whose

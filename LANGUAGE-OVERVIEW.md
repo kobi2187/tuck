@@ -608,6 +608,15 @@ type PlayerState:
     Loading  -> Unloaded     # cancel
 ```
 
+**In three sentences**, for a type with `transitions:`:
+
+1. **It only changes the ways you listed.** (`transitions:`, below)
+2. **It stays the same one.** (`identity:`)
+3. **Its story is its own.** You can't give one connection's login to another.
+
+Look at it, print it and pass it around as you like. A type that has neither line
+has none of these rules.
+
 **Reassignment IS the transition, and it is checked statically.** This is real
 flow analysis (`tests/suites/typecheck.nim`):
 
@@ -882,6 +891,57 @@ let session = {socket, keepalive: 60} MqttSession.Connected [unsafe]
 ```
 
 ---
+
+### Which one it is: `identity:` (TK-TR04, TK-TR05)
+
+A type can name the fields that say **which one** a thing is
+(`tests/suites/identity.nim`):
+
+```tuck
+type Conn:
+  identity: link            # which one it is: never changes
+  | Open({link: int})
+  | Authed({link: int, user: str})
+  | Closed
+  transitions:              # what can happen to it
+    Open -> Authed
+    Authed -> Closed
+    Closed -> Open
+
+fn login({c: Conn}) -> Conn:
+  match c:
+    Open: return {link: c.link, user: "ann"} Conn.Authed   # carried over
+    _: return c
+
+fn step({c0: Conn}) -> Conn:
+  var c = c0
+  c = {c: c} login
+  match c:
+    Authed:
+      # c.link = 5                          refused: it says which one this is
+      # c = {link: 5, user: "x"} Conn.Authed    refused: that is another one
+      c = Conn.Closed                       # this one ends
+      c = {link: 5} Conn.Open               # and a new one starts
+    _: discard
+  return c
+```
+
+- **Set once.** A field that first appears in a later state is set there, and
+  stays from then on. A state without it (`Closed`) ends that thing.
+- **Carried over from the same place**: `c.link`, a `let` of it, or a fn that is
+  given `c` or `c.link` and does so. Another object's field of the same name is not
+  it, and nor is a number that happens to be equal.
+- **Several fields** go on the one line: `identity: link, session`.
+- **A plain record may have one too.** Its field can't be written
+  (`m.id = 4`, `m = m with {id: 4}`); copying it, whole or as
+  `let k = m with {id: 4}`, is free.
+- **You say so; nothing is guessed**, neither from a field's name nor from its
+  being in every state. Without the line nothing changes.
+- `{link: 5} Conn.Open [unsafe]` is for data read back.
+- An element is a slot, not a thing: `xs[i] = {link: 9} Conn.Open` puts a new one
+  in it. Take it out (`var c = xs[i]`) and it is followed.
+- It does not stop two things from being made with one number, and does not tie one
+  type to another: `session` in a `Login` and in a `Conn` are two fields.
 
 ## 7. Numeric behaviour is always named
 

@@ -160,6 +160,7 @@ export typecheck_util
 import typecheck_state
 export typecheck_state
 import typecheck_flow
+import typecheck_identity       # spec 4.4c `identity:` lines
 import typecheck_edges          # spec 4.4b edges that name their fns
 import typecheck_stated         # spec 4.4b states in signatures
 export typecheck_flow
@@ -2940,11 +2941,16 @@ proc tryFieldSet(tc: var TypeChecker, member: string, fields: seq[FieldDef],
       return true
   false
 
-proc checkStepWrites(tc: var TypeChecker, step: ChainStep, base: Expr, recvT: Type) =
+proc checkStepWrites(tc: var TypeChecker, step: ChainStep, base: Expr,
+                     recvT: Type, fields: seq[FieldDef]) =
   ## A `..` step writes its base, and the field of a state it may name: neither
-  ## in a state only others make (TK-TR02).
+  ## in a state only others make (TK-TR02), nor what says which one it is
+  ## (TK-TR04), unless it was built without.
   tc.checkGuardedWrite(base)
+  tc.checkIdentityWrite(base)
   let member = stepMember(step)
+  if not fields.anyIt(it.name == member and isUninit(it.typ)):
+    tc.failIfIdentity(recvT, member, step.span)
   if recvT.kind == tkSum and payloadFields(recvT, member).len > 0:
     tc.checkGuardedWrite(Expr(span: step.span, kind: exkField, receiver: base,
                               fieldName: member))
@@ -2958,7 +2964,7 @@ proc checkChainStep(tc: var TypeChecker, step: var ChainStep, e: Expr,
   ## pretending a mutator touched fields it never mentions.
   let base = if e.base != nil and e.base.kind == exkVar: e.base.name else: ""
   let member = stepMember(step)
-  tc.checkStepWrites(step, e.base, recvT)
+  tc.checkStepWrites(step, e.base, recvT, fields)
   let qualified = step.target != nil and step.target.kind == exkQualified
   let key = if qualified and step.target.modulePath.len > 0:
               step.target.modulePath[0] & "::" & member
@@ -4602,7 +4608,10 @@ proc constructedType(tc: var TypeChecker, e: Expr, calleeName: string): Type =
   var holes = false
   var fs: seq[FieldDef]
   for d in declared: fs.add(constructedField(d, supplied, e.span, holes))
-  if holes: Type(span: e.span, kind: tkRecord, fields: fs) else: nominal
+  if not holes: return nominal
+  let body = tc.typeDecls.getOrDefault(calleeName)
+  Type(span: e.span, kind: tkRecord, fields: fs,
+       identity: if body == nil: @[] else: body.identity)
 
 const ParenBuiltinNames = ["sizeof", "alignof", "offsetof"]
   ## Mirrors parser_expr.ParenBuiltins (not imported here — the checker
@@ -6004,6 +6013,8 @@ proc synthReassign(tc: var TypeChecker, e: Expr) =
   let moves = tc.checkMoves(e.target, targetT, valT, e.assignVal, e.span, filling)
   tc.checkNamedMoves(e.target, targetT, valT, e.assignVal, e.span, filling)
   tc.checkGuardedWrite(e.target)
+  tc.checkIdentityWrite(e.target, filling)
+  tc.checkIdentityWith(e.target, targetT, e.assignVal)
   if e.target != nil and e.target.kind == exkVar:
     tc.noteVarGiven(e, targetT, valT)
   tc.forgetGuardsUnder(e, valT)
@@ -6840,6 +6851,7 @@ proc synthBracketAssign(tc: var TypeChecker, e: Expr): Type =
   tc.failIfMutatingIndexTarget(e)
   let recvT = tc.synthesize(br.brReceiver)
   tc.checkGuardedWrite(br.brReceiver)
+  tc.checkIdentityWrite(br.brReceiver)
   let ac = tc.resolveIndex(br, e.brValue, recvT, e.span)
   setCall(semLayer, e, ac)
   # Same as synthBracket: a Seq write is checked against the element type
@@ -7419,6 +7431,7 @@ proc checkDecl(tc: var TypeChecker, d: Decl) =
     if d.typeBody != nil and d.typeBody.kind == tkRecord:
       failIfFieldInit(d.typeBody.fields, d.name)
     checkTransitions(tc.module, d)
+    checkIdentityLine(d)
     tc.checkInvariants(d)
   of dkRegister: checkRegisterDecl(d)
   of dkBuffer: checkBufferDecl(d)

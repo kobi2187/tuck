@@ -942,6 +942,35 @@ is module-local (a cross-module call yields the full set, or the states its
 signature names); match-arm bodies
 are single-line today, which constrains narrowing blocks.
 
+### 4.4c Which One It Is — `identity:`
+
+```
+identity-line := 'identity' ':' field (',' field)*
+```
+
+One line in the body of a sum or a record type. Ruled 2026-12-23: *the listed
+fields never change for the life of the object* (TK-TR04). It is declared, never
+inferred. Each name is a field of the record, or of at least one variant with one
+type in all that have it, and is named once (TK-TR05).
+
+**A write** to such a field, at any depth (`p.f = v`, `p ..f {v}`, `xs[i].f = v`), is
+refused, except the first value of a field its record was built without.
+`p = p with {f: v}` is a write of `p.f`. Any other replacement of a plain record is
+a copy, and free.
+
+**A move** `p = value`, for a type with `transitions:`, is checked for each variant
+`p` can hold and each that `value` then has (4.4b). Every identity field that both
+variants have must come from `p`: read from it, from a `let` made from it while it
+was that thing, or carried over by a fn given `p` or that field. The states of a
+fn's one parameter of the type are followed so through its body; a fn with stated
+states is held to it where it is declared, for callers in any module, and an
+`extern` is trusted. A variant without the field ends the thing: nothing is asked
+of what follows. Where `p` is an element (`xs[i] = value`) no move is followed, as
+in 4.4b.
+
+`T.V [unsafe]` is taken to carry it over. The line promises nothing of two objects
+made with equal values, and relates no two types.
+
 ### 4.5 Type Composition
 
 Types are composed via set union. There is no inheritance:

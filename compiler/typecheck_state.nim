@@ -5,7 +5,7 @@
 # field lists). The synthesis, flow, and validation modules all operate on a
 # `var TypeChecker` threaded through their signatures, so this type and its core
 # operations live here for them to import.
-import resolution
+import resolution, state_trace
 import ast, lowering, tables, sets, strutils, sequtils
 import ast_query
 import typecheck_util
@@ -269,10 +269,12 @@ type
                                       # types (Type@Variant). Forked/unioned
                                       # at branches; reassignments checked
                                       # against the transition table.
-    pinned*: tuple[place, state: string]
+    pinned*: tuple[place, state: string, ids: Identity]
                                       # while a move is checked, the ONE state
                                       # `place` is taken to be in: each state
-                                      # it can hold is followed separately
+                                      # it can hold is followed separately.
+                                      # `ids`: its type's identity fields, to
+                                      # tell a value that is another thing
     currentDecl*: Decl
       ## The fn whose body is being checked, for the edges that name one; nil in
       ## a task, an initialiser or a select arm.
@@ -530,7 +532,7 @@ proc filled*(t: Type, field: string): Type =
     if field == "" or f.name == field:
       fs.add(FieldDef(name: f.name, typ: unwrapUninit(f.typ), span: f.span))
     else: fs.add(f)
-  Type(span: t.span, kind: tkRecord, fields: fs)
+  Type(span: t.span, kind: tkRecord, fields: fs, identity: t.identity)
 
 proc clearUninit*(tc: var TypeChecker, name: string, field = "") =
   ## A write filled one of `name`'s holes — rebuild its type without the
@@ -566,7 +568,7 @@ proc unfilled*(t: Type, field: string): Type =
   for f in t.fields:
     if f.name == field: fs.add(FieldDef(name: f.name, typ: markUninit(f.typ, f.span), span: f.span))
     else: fs.add(f)
-  Type(span: t.span, kind: tkRecord, fields: fs)
+  Type(span: t.span, kind: tkRecord, fields: fs, identity: t.identity)
 
 proc setBindingType*(tc: var TypeChecker, name: string, t: Type) =
   ## The innermost binding of `name` now holds a value of type `t`.

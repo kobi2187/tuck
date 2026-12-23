@@ -27,6 +27,14 @@
 # through `placeStates(places, e, path)` (an empty answer is "not known") and
 # `binds(places, name)`, found by `mixin`. It needs nothing else of the
 # checker and sits below it.
+#
+# WHICH ONE. A type may say what makes a value this one and not another
+# (`identity:`, spec 4.4c). A move then asks more: is what comes back still the
+# same thing? So while one place is followed, a state also carries a mark for
+# each identity field that did NOT come from that place: `Authed!link` is an
+# Authed with another link. The place starts with no mark, every other value
+# with all of them. `Tracer.ids` is empty when nobody asks, and then no state
+# is marked.
 import tables, sets, strutils, sequtils
 import ast, ast_ops, flow_walk, resolution
 import call_args, module_ids
@@ -43,6 +51,9 @@ type
 
   Edges* = seq[tuple[frm, to: string]]   ## the type's `transitions:`
 
+  Identity* = Table[string, seq[string]]
+    ## The identity fields each variant has.
+
   ReturnSite* = tuple[value: Expr, states: StateNames]
     ## A value a body returns, and what it can be.
 
@@ -57,6 +68,8 @@ type
     m: Module
     typ: string              ## the sum type's name
     all: StateNames          ## its variants
+    ids: Identity            ## empty unless identity is followed
+    unknown: StateNames      ## any variant, of any other thing
     edges: Edges
     records: Records         ## the record types that hold it
     allPaths: seq[string]    ## every path of theirs, and "" for the value
@@ -80,14 +93,43 @@ type
     tails: seq[Expr]         ## the values the body can fall off its end with
     returned: seq[ReturnSite]
 
-const MaxFollowed = 12       ## calls deep; past it, every variant
+const
+  MaxFollowed = 12           ## calls deep; past it, every variant
+  Mark = '!'
+  Same = "="                 ## the path at which a plain value is known to be
+                             ## an identity field of the place followed
+
+proc bare*(state: string): string =
+  ## The state without its marks.
+  let at = state.find(Mark)
+  if at < 0: state else: state[0 ..< at]
+
+proc bare*(states: StateNames): StateNames = states.mapIt(it.bare).deduplicate
+
+proc marks(state: string): seq[string] = state.split(Mark)[1 .. ^1]
+
+proc isOther*(state, field: string): bool = field in state.marks
+  ## Is `field` of a value in `state` not the one of the place followed?
+
+proc marked(ids: Identity, state: string, fields: seq[string]): string =
+  ## `state`, with a mark for those of `fields` that it has.
+  result = state
+  for f in ids.getOrDefault(state.bare):
+    if f in fields and not state.isOther(f): result.add Mark & f
+
+proc ofAnother*(ids: Identity, states: StateNames): StateNames =
+  ## The same states, of a thing that is not the one followed.
+  states.mapIt(ids.marked(it, ids.getOrDefault(it.bare)))
+
+proc samePath*(field: string): string = Same & field
+  ## Where a place that is no state but the identity `field` itself is noted.
 
 proc newTracer*(m: Module, typ: string, variants: StateNames, edges: Edges,
-                records: Records): Tracer =
+                records: Records, ids = default(Identity)): Tracer =
   ## Follows values of the sum type `typ` in the module `m`, alone or inside
-  ## one of `records`.
+  ## one of `records`; with `ids`, which one they are as well.
   result = Tracer(m: m, typ: typ, all: variants, edges: edges,
-                  records: records,
+                  ids: ids, unknown: ids.ofAnother(variants), records: records,
                   allPaths: @[""], reached: high(int))
   for info in records[].values:
     for p in info.paths:
@@ -246,15 +288,35 @@ proc argOf*(call: Expr, params: seq[Param], i: int, typ: Type): Expr =
 
 proc fnResult(t: Tracer, d: Decl, given: seq[Given], path: string): StateNames
 
+proc isSame[P](t: Tracer, places: P, v: Expr, field: string): bool =
+  ## Is `v` the identity `field` of the place followed: read from it, or from
+  ## what a step that kept it made of it, or a name given that?
+  mixin placeStates
+  if v == nil or v.kind notin {exkVar, exkField}: return false
+  if placeStates(places, v, samePath(field)).len > 0: return true
+  if v.kind != exkField or v.fieldName != field: return false
+  let states = t.statesOf(places, v.receiver)
+  states.len > 0 and not states.anyIt(it.isOther(field))
+
+proc identityIn[P](t: Tracer, places: P, v: Expr): Given =
+  ## The identity fields that `v`, a value of any type, is known to be.
+  var seen: seq[string]
+  for fields in t.ids.values:
+    for f in fields:
+      if f in seen: continue
+      seen.add f
+      if t.isSame(places, v, f): result.add (samePath(f), @[Same])
+
 proc handed[P](t: Tracer, places: P, p: Param, arg: Expr): Given =
   ## What the argument `arg` gives the param `p`; anything when it is nil.
   for path in t.pathsIn(p.typ):
-    var states = if arg == nil: t.all else: t.statesOf(places, arg, path)
+    var states = if arg == nil: t.unknown else: t.statesOf(places, arg, path)
     # A state the param does not take is refused at the call.
     if path == "" and p.typ.states.len > 0:
-      states = states.filterIt(it in p.typ.states)
-      if states.len == 0: states = p.typ.states
+      states = states.filterIt(it.bare in p.typ.states)
+      if states.len == 0: states = t.ids.ofAnother(p.typ.states)
     result.add (path, states)
+  result.add t.identityIn(places, arg)
 
 proc fieldOf*(payload: Expr, name: string): Expr =
   ## The value a payload literal gives `name`, or nil.
@@ -291,28 +353,47 @@ proc statedResult(t: Tracer, d: Decl, given: seq[Given]): StateNames =
   if i < 0 or i >= given.len or given[i].len != 1: return
   var near: StateNames
   for to in result:
-    if given[i][0].states.anyIt(t.leadsTo(it, to)): near.add to
+    if given[i][0].states.anyIt(t.leadsTo(it.bare, to)): near.add to
   if near.len > 0: result = near
+
+proc statedUnread(t: Tracer, d: Decl, given: seq[Given]): StateNames =
+  ## The same of a fn whose body is not followed. Its own module held it to
+  ## giving back the thing it was given, so what comes back is that one.
+  let i = d.soleParam(t.typ)
+  if i < 0 or i >= given.len or given[i].len != 1:
+    return t.ids.ofAnother(t.statedResult(d, given))
+  var other: seq[string]
+  for s in given[i][0].states: other.add s.marks
+  t.statedResult(d, given).mapIt(t.ids.marked(it, other))
 
 proc callResult(t: Tracer, d: Decl, given: seq[Given], path: string): StateNames =
   ## What a call of `d` gives, by its body, its signature, or both.
-  if path notin t.pathsIn(d.fnReturnType): return t.all
-  result = if d.fnBody != nil and t.m.decls.anyIt(it == d): t.fnResult(d, given, path)
-           else: t.all
-  if path == "" and d.fnReturnType.states.len > 0:
+  if path notin t.pathsIn(d.fnReturnType): return t.unknown
+  let states = path == "" and d.fnReturnType.states.len > 0
+  if d.fnBody == nil or not t.m.decls.anyIt(it == d):
+    return if states: t.statedUnread(d, given) else: t.unknown
+  result = t.fnResult(d, given, path)
+  if states:
     let stated = t.statedResult(d, given)
-    result = result.filterIt(it in stated)
-    if result.len == 0: result = stated
+    result = result.filterIt(it.bare in stated)
+    if result.len == 0: result = t.statedUnread(d, given)
+
+proc builtAs[P](t: Tracer, places: P, state: string, call: Expr): string =
+  ## `{link: l} Conn.Open`: that state, of the thing whose link `l` is.
+  if call.callee.ctorUnsafe: return state
+  let payload = if call.args.len == 1: call.args[0] else: nil
+  t.ids.marked(state, t.ids.getOrDefault(state).filterIt(
+    not t.isSame(places, payload.fieldOf(it), it)))
 
 proc callStates[P](t: Tracer, places: P, call: Expr, path: string): StateNames =
   let c = call.callee
   let built = t.variantNamed(c)
-  if built != "" and path == "": return @[built]
+  if built != "" and path == "": return @[t.builtAs(places, built, call)]
   let name = c.calleeText
   if path != "" and call.args.len == 1 and t.records[].hasKey(name):
     return t.partStates(places, call.args[0], path)
   let d = t.calleeOf(places, call)
-  if d == nil: return t.all
+  if d == nil: return t.unknown
   let lone = if call.args.len == 1: t.valueType(places, call.args[0]) else: nil
   var given: seq[Given]
   for i, p in d.fnParams:
@@ -323,7 +404,7 @@ proc nameStates[P](t: Tracer, places: P, e: Expr, path: string): StateNames =
   ## A bare name that is no known place: a call of a fn given nothing.
   let d = t.calleeOf(places, Expr(span: e.span, kind: exkCall, callee: e))
   result = if d != nil and d.fnParams.len == 0: t.callResult(d, @[], path)
-           else: t.all
+           else: t.unknown
 
 proc receiverArg(t: Tracer, s: Locals, e: Expr, d: Decl): Expr =
   ## `b.bump`: `b`, when it is `bump`'s first param as it stands and not a
@@ -344,13 +425,13 @@ proc postfixStates[P](t: Tracer, places: P, e: Expr, path: string): StateNames =
               callee: Expr(span: e.span, kind: exkVar, name: e.fieldName)))
     if d != nil:
       let first = t.receiverArg(places, e, d)
-      if first == nil or d.fnParams.len > 1 and e.dotArg == nil: return t.all
+      if first == nil or d.fnParams.len > 1 and e.dotArg == nil: return t.unknown
       var given: seq[Given]
       for i, p in d.fnParams:
         given.add t.handed(places, p, if i == 0: first else: e.dotArg.fieldOf(p.name))
       return t.callResult(d, given, path)
-  if placePath(e) != "" or e.receiver == nil: return t.all
-  if semLayer.slabDerefOf(e) != nil: return t.all
+  if placePath(e) != "" or e.receiver == nil: return t.unknown
+  if semLayer.slabDerefOf(e) != nil: return t.unknown
   t.statesOf(places, e.receiver, under(e.fieldName, path))
 
 proc armStates(t: Tracer, subject: StateNames, arms: seq[MatchArm],
@@ -363,11 +444,9 @@ proc armStates(t: Tracer, subject: StateNames, arms: seq[MatchArm],
     result = if n.startsWith(t.typ & "."): n[t.typ.len + 1 .. ^1] else: n
     if result notin t.all: result = ""
   let mine = named(arms[i])
-  if mine != "": return (if mine in subject: @[mine] else: @[])
-  result = subject
-  for a in arms[0 ..< i]:
-    let n = result.find(named(a))
-    if n >= 0: result.delete n
+  if mine != "": return subject.filterIt(it.bare == mine)
+  let before = arms[0 ..< i].mapIt(named(it))
+  subject.filterIt(it.bare notin before)
 
 proc branchStates[P](t: Tracer, places: P, e: Expr, path: string): StateNames =
   ## A value `if` or `match`: what any of its branches gives.
@@ -376,11 +455,11 @@ proc branchStates[P](t: Tracer, places: P, e: Expr, path: string): StateNames =
     result.addNew t.statesOf(places, e.elseBranch, path)
   else:
     for a in e.arms: result.addNew t.statesOf(places, a.body, path)
-    if result.len == 0: result = t.all
+    if result.len == 0: result = t.unknown
 
 proc withStates[P](t: Tracer, places: P, e: Expr, path: string): StateNames =
   ## `b with {c: v}`: the fields it names are new, the others are `b`'s.
-  if e.comb != ckWith: return t.all
+  if e.comb != ckWith: return t.unknown
   if e.combArg.fieldOf(splitHead(path).head) != nil:
     t.partStates(places, e.combArg, path)
   else: t.statesOf(places, e.combRecv, path)
@@ -389,7 +468,7 @@ proc statesOf*[P](t: Tracer, places: P, e: Expr, path = ""): StateNames =
   ## The variants of the type followed that `e`, or what `e` holds at `path`,
   ## can be.
   mixin placeStates
-  if e == nil: return t.all
+  if e == nil: return t.unknown
   case e.kind
   of exkCall: t.callStates(places, e, path)
   of exkVar, exkField:
@@ -400,8 +479,8 @@ proc statesOf*[P](t: Tracer, places: P, e: Expr, path = ""): StateNames =
     else: t.postfixStates(places, e, path)
   of exkIf, exkMatch: t.branchStates(places, e, path)
   of exkCombinator: t.withStates(places, e, path)
-  of exkStruct: (if path == "": t.all else: t.partStates(places, e, path))
-  else: t.all     # not a gap: a classifier, whose safe answer is every variant
+  of exkStruct: (if path == "": t.unknown else: t.partStates(places, e, path))
+  else: t.unknown # not a gap: a classifier, whose safe answer is every variant
 
 # --- following a body ------------------------------------------------------
 
@@ -473,7 +552,9 @@ proc holds(w: BodyWalk, s: Locals, v: Expr): Given =
   ## any is not worth a note inside a record, whose type is not known here.
   for path in w.t.allPaths:
     let states = w.t.statesOf(s, v, path)
-    if path == "" or states.len < w.t.all.len: result.add (path, states)
+    if path == "" or states.len < w.t.all.len or states != w.t.unknown:
+      result.add (path, states)
+  result.add w.t.identityIn(s, v)
 
 proc sites(w: BodyWalk, s: Locals, v: Expr): ReturnSite = (v, w.t.statesOf(s, v, w.path))
 
@@ -575,7 +656,7 @@ proc rowReaches(t: Tracer, d: Decl, row: Expr, given: seq[Given]):
     if c == nil or c.kind == pkWild: continue
     if i < given.len and given[i].len == 1 and given[i][0].path == "" and
        c.kind == pkVar:
-      let can = given[i][0].states
+      let can = given[i][0].states.bare
       if c.name.split('.')[^1] notin can: return (false, false)
       if can.len > 1: result.always = false
     else: result.always = false
@@ -615,17 +696,18 @@ proc fnResult(t: Tracer, d: Decl, given: seq[Given], path: string): StateNames =
   let at = t.active.len
   if at >= MaxFollowed:
     t.reached = -1        # cut short, not the answer: nothing over it is kept
-    return t.all
+    return t.unknown
   t.active.add (key, @[])
   let outer = t.reached
   t.reached = high(int)
-  for _ in 0 .. t.all.len:
+  while true:
     var next: StateNames
     for site in t.returns(d, given, path): next.addNew site.states
-    if next.len == t.active[at].soFar.len: break
+    let known = t.active[at].soFar.len
     t.active[at].soFar.addNew next
+    if t.active[at].soFar.len == known: break
   result = t.active.pop.soFar
   # Nothing at all: it never returns, or only through a call still open.
-  if result.len == 0 and at == 0: result = t.all
+  if result.len == 0 and at == 0: result = t.unknown
   if t.reached >= at: t.memo[key] = result
   t.reached = min(outer, if t.reached >= at: high(int) else: t.reached)
