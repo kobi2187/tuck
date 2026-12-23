@@ -5373,8 +5373,19 @@ proc determineListBase(tc: var TypeChecker, e: Expr, elemT: var Type):
   failIfArrayLengthMismatched(tc.module, want.args[0], e)
   ("Array", want.args[0])
 
+proc constructionName(tc: TypeChecker, t: Type): string
+
+proc namedConstruction(tc: TypeChecker, root: string): string =
+  ## What a bare literal at a place of the type called `root` is built as.
+  if tc.objDecls.hasKey(root): return root
+  let d = tc.typeDecls.getOrDefault(root, nil)
+  if d == nil: ""
+  elif d.kind == tkRecord: root
+  elif d.kind == tkApp and d.attrs.len == 0: tc.constructionName(d)   # `type IB = Box[int]`
+  else: ""
+
 proc constructionName(tc: TypeChecker, t: Type): string =
-  ## The record type a bare literal at a place of type `t` is built as, or ""
+  ## The record or object a bare literal at a place of type `t` is built as, or ""
   ## when the place names none.
   if t == nil: return ""
   if t.kind == tkApp and t.base != nil and t.base.kind == tkNamed:
@@ -5385,12 +5396,7 @@ proc constructionName(tc: TypeChecker, t: Type): string =
     # goes (the expected type) gives the arguments (#241).
     if tc.typeGenerics.hasKey(t.base.name): return tc.constructionName(t.base)
   if t.kind != tkNamed or t.qualifier.len > 0: return ""
-  let root = tc.aliasRoot(t).name         # `type Q = P`: built as a `P` (#263)
-  let d = tc.typeDecls.getOrDefault(root, nil)
-  if d == nil: ""
-  elif d.kind == tkRecord: root
-  elif d.kind == tkApp and d.attrs.len == 0: tc.constructionName(d)   # `type IB = Box[int]`
-  else: ""
+  tc.namedConstruction(tc.aliasRoot(t).name)     # `type Q = P`: a `P` (#263)
 
 proc constructedAs(tc: TypeChecker, v: Expr, t: Type): Expr =
   ## `v`, a bare record literal where named record type `t` is stated, as
@@ -7718,7 +7724,7 @@ proc checkFieldInits(tc: var TypeChecker, d: Decl) =
   ## field with neither started at the host's zero value — a record holding
   ## a Seq, a handle, an enum's first variant — and a handler reading it
   ## before anything wrote it read that zero as data (#85).
-  for f in d.actorFields:
+  for f in d.actorFields.mitems:
     if f.default == nil:
       if not absenceIsDeclared(f.typ):
         fail(dcTyActorFieldNoInit,
@@ -7731,6 +7737,7 @@ proc checkFieldInits(tc: var TypeChecker, d: Decl) =
     # enum (`state: {Red, Green} = Red`) resolves as it does in an assignment.
     let saved = tc.expectedType
     tc.expectedType = f.typ
+    f.default = tc.constructedAs(f.default, f.typ)   # `r: R = {x: 1}`, as in a `let`
     let vt = tc.synthesize(f.default)
     tc.expectedType = saved
     if vt == nil or f.typ == nil or tc.compatible(vt, f.typ): continue

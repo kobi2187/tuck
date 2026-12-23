@@ -12164,4 +12164,46 @@ fn main() -> int:
   t.quietly: t.hostRuns "A308: reads in conditions keep their order", 112
   t.bugFixed "A308: reads in conditions keep their order"
 
+  # A309 (#276): a bare record literal is the construction of the type its place
+  # states. An actor's field did not say so to the backends...
+  t.src """
+type R = {a: str, b: int}
+type Q = {r: R, xs: Seq[R]}
+
+actor Log [queue: 64]:
+  r: R = {a: "a", b: 3}
+  q: Q = {r: {a: "x", b: 4}, xs: [{a: "y", b: 5}]}
+  on add({v: int}):
+    r = {a: "p", b: v}
+
+fn main() -> int:
+  let z: R = {a: "z", b: 1}
+  return Log.r.b + z.b + Log.q.r.b
+"""
+  t.quietly: t.hostRuns "A309: an actor field starts as a bare literal of its type", 8
+  t.bugFixed "A309: an actor field starts as a bare literal of its type"
+
+  # ...nor did any place whose type is an object.
+  t.src """
+type R = {a: int}
+
+object Keep:
+  c: R
+  n: int
+
+  fn size({self: Self}) -> int:
+    return self.n + self.c.a
+
+type H = {k: Keep}
+
+fn mk() -> Keep:
+  return {c: {a: 1}, n: 2}
+
+fn main() -> int:
+  let k: Keep = {c: {a: 1}, n: 2}
+  return k.size
+"""
+  t.quietly: t.hostRuns "A309: a bare literal builds the object its place states", 3
+  t.bugFixed "A309: a bare literal builds the object its place states"
+
   t.finish()
