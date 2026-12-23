@@ -73,8 +73,8 @@ fn checkRoundTrip({codec: Codec, name: str, key: str, val: str}) -> void [io]:
   {text: name + " roundtrip(" + key + ", " + val + ") -> " + encoded + " -> ok=" + ok.toStr} printLine
 
 fn main() -> void [io]:
-  let kv = KvCodec
-  let csv = CsvCodec
+  let kv = KvCodec {}
+  let csv = CsvCodec {}
   {codec: kv, name: "kv", key: "title", val: "hello world"} checkRoundTrip
   {codec: csv, name: "csv", key: "author", val: "kobi"} checkRoundTrip
 

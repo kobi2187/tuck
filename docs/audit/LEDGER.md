@@ -121,6 +121,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | Odin: a match arm read its payload from a stale copy after a member call | A305 | `odin_match.callsChangeIt`: the capture is taken by address |
 | GitHub #257: a store into a variant's field | A306 | fixed earlier; now pinned |
 | Nim lost the text `echo` makes, and a copy made when a value enters an interface | A307 | `tuckEcho`; `nim_expr` wraps the value's own bits |
+| GitHub #274: a text, list or slab read was taken after the call on its right, and on Odin and D could be freed by it | A308 | `eval_order`: such a read is bound ahead of its statement, or copied where nothing can stand ahead |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

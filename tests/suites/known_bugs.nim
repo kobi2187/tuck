@@ -11635,8 +11635,6 @@ fn main() -> int [io]:
   t.quietly: t.hostRuns "A302: checked `+` reads its left operand first", 21
   t.bugFixed "A302: checked `+` reads its left operand first"
 
-  t.finish()
-
   # A303 (#267): the rest of A231's class. A store into PART of a place
   # frees what was there: a field of a field, in a member...
   t.src """
@@ -11986,3 +11984,184 @@ fn main() -> int:
   t.src "fn main() -> void [io]:\n  let n = 5\n  n echo\n"
   t.quietly: t.emits "A307: Nim frees the text it echoes", "tuckEcho\\("
   t.bugFixed "A307: Nim frees the text it echoes"
+
+  # A308 (#274): a left operand is the value from before the call on its right.
+  # A text or a list is a pointer, and the call may free what it points at: a
+  # member that replaces the field...
+  t.src """
+import str
+import seq
+
+type R = {s: str, n: int}
+
+object Keep:
+  c: R
+  xs: Seq[str]
+
+  fn turn({self: Self}) -> str:
+    self.c = {s: "xyz" + "w", n: 5} R
+    self.xs = ["qqq" + "q"]
+    return "a" + "b"
+
+  fn both({self: Self}) -> int:
+    let t = self.c.s + self.turn
+    return t.len
+
+fn mk() -> Keep:
+  let c = {s: "m" + "n", n: 1} R
+  return {c: c, xs: ["p" + "p"]} Keep
+
+fn join({a: str, n: int, b: str}) -> int:
+  return a.len * 100 + n * 10 + b.len
+
+fn main() -> int:
+  var k = {} mk
+  let a = k.c.s + k.turn
+  var j = {} mk
+  let b = j.xs[0] + j.turn
+  var h = {} mk
+  let c = h.c.n + h.turn.len
+  var f = {} mk
+  let e = f.both
+  if a.len != 4: return 1
+  if b.len != 4: return 2
+  if c != 3: return 3
+  if e != 4: return 5
+  return 0
+"""
+  t.quietly: t.odinTracked "A308: a read before a member call that replaces it, nothing freed twice", 0
+  t.bugFixed "A308: a read before a member call that replaces it, nothing freed twice"
+  t.quietly: t.hostRuns "A308: a read before a member call that replaces it", 0
+  t.bugFixed "A308: a read before a member call that replaces it"
+
+  # ...a fn that changes a slab's cell...
+  t.src """
+import str
+
+type Node:
+  name: str
+  n: int
+
+slab Nodes = Node
+
+fn poke({r: NodesRef}) -> str:
+  r.name = "long" + "er"
+  r.n = 7
+  return "a" + "b"
+
+fn main() -> int:
+  let r = Nodes.new {name: "x" + "y", n: 1}
+  let a = r.name + {r: r} poke
+  let q = Nodes.new {name: "x" + "y", n: 1}
+  let b = q.n + ({r: q} poke).len
+  Nodes.reset
+  return a.len * 10 + b
+"""
+  t.quietly: t.hostRuns "A308: a read before a call that changes a slab", 43
+  t.bugFixed "A308: a read before a call that changes a slab"
+
+  # ...a wait in which an actor takes a message...
+  t.src """
+import time
+
+actor Counter [queue: 8]:
+  t: str = "a"
+  n: int = 1
+  on bump():
+    t = t + "b"
+    n = n + 1
+
+fn nap({ms: u32}) -> str [io]:
+  {ms: ms} time::sleepMs
+  return "c" + "d"
+
+task bumper({k: int}) -> {r: int} [io]:
+  Counter send bump {}
+  return {r: 0}
+
+task paths({k: int}) -> {r: int} [io]:
+  {k: 1} bumper
+  let c = Counter.t + {ms: 30} nap
+  {k: 1} bumper
+  let d = Counter.n + ({ms: 30} nap).len
+  return {r: c.len * 10 + d}
+
+fn main() -> int [io]:
+  let r = {k: 1} paths
+  return r.r
+"""
+  t.quietly: t.hostRuns "A308: a read before a wait", 34
+  t.bugFixed "A308: a read before a wait"
+
+  # ...and in conditions, where nothing can stand ahead of the expression.
+  t.src """
+import str
+import seq
+
+type R = {s: str, n: int}
+
+object Keep:
+  c: R
+  n: int
+
+  fn turn({self: Self}) -> str:
+    self.c = {s: "xyz" + "w", n: 5} R
+    self.n = self.n + 1
+    return "a" + "b"
+
+  fn bump({self: Self}) -> int:
+    self.n = self.n + 1
+    self.c.s = self.c.s + "q"
+    return self.n
+
+  fn add({self: Self, v: int}) -> int:
+    self.n = self.n + v
+    return self.n
+
+  fn label({self: Self}) -> str:
+    return self.c.s + "!"
+
+fn join({a: str, b: str}) -> int:
+  return a.len * 10 + b.len
+
+fn mk() -> Keep:
+  let c = {s: "m" + "n", n: 1} R
+  return {c: c, n: 1} Keep
+
+fn cond() -> int:
+  var k = {} mk
+  var i = 0
+  for k.c.s == "m" + "n" and k.c.s + k.turn == "mnab":
+    i += 1
+  if k.n == 9:
+    return 9
+  elif k.c.s + k.turn != "xyzwab":
+    return 8
+  elif k.n + k.bump != 7:
+    return 7
+  var t = 0
+  for k.n + k.bump < 12:
+    t += 1
+  return i * 10 + t
+
+fn main() -> int:
+  var k = {} mk
+  let a = k.n + k.bump
+  let b = k.n * 10 + k.bump * k.n
+  let c = {a: k.c.s, b: k.turn} join
+  let d = k.label.len + k.turn.len
+  let e = k.c.s + k.label + k.turn
+  let f = k.add {v: k.n}
+  if a != 3: return 1
+  if b != 29: return b
+  if c != 42: return c
+  if d != 7: return 4
+  if e.len != 11: return 5
+  if f != 12: return 6
+  if k.c.s.len + k.bump + k.c.s.len != 22: return 7
+  return 100 + {} cond
+"""
+  t.quietly: t.hostRuns "A308: reads in conditions keep their order", 112
+  t.bugFixed "A308: reads in conditions keep their order"
+
+  t.finish()

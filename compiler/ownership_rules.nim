@@ -218,8 +218,14 @@ proc isPlaceRead*(res: Resolution, e: Expr): bool =
   ## resolved in its place: one written as a field (`a.total`), or a nullary
   ## fn named bare (`emptyChain`), or a construction written as a field with
   ## its payload (`Expr.Neg {operand: e}`).
-  e.kind in {exkVar, exkField} and pathOf(e).len > 0 and not res.hasCall(e) and
-    (e.kind != exkField or e.dotArg == nil)
+  ## Every link counts: `k.label.len` reads what the member `label` returns.
+  if e.kind notin {exkVar, exkField} or pathOf(e).len == 0: return false
+  var x = e
+  while true:
+    if res.hasCall(x): return false
+    if x.kind != exkField: return true
+    if x.dotArg != nil: return false
+    x = x.receiver
 
 type
   ArgOf* = tuple[call: Expr, index: int, name: string]

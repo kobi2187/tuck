@@ -40,6 +40,7 @@ import tables, sets, strutils
 import ast, ast_ops, ast_query
 import resolution
 import ownership_rules, ownership_elab, ownership_nodes, ownership_views
+import eval_order
 from twin_calls import markBuilt
 from ssa_ir import rootOf
 
@@ -169,6 +170,37 @@ proc writeCopies(w: var Writer, d: Decl) =
       n.appendFreesOld = not w.res.isOwnerField(n.appendTarget) and
         (w.ps.owns(root) or root == "self" and w.res.writesSelf(d))
 
+# --- one-statement branches ------------------------------------------------------
+
+const ArmStatements = {exkReturn, exkRaise, exkAssign, exkBreak, exkContinue}
+  ## What a branch or arm may be without a block: one statement.
+
+proc asBlock(e: Expr): Expr =
+  ## A branch or arm that is one statement, given a block of its own, so a
+  ## rule can put a statement before or after it.
+  if e == nil or e.kind notin ArmStatements:
+    return e
+  result = Expr(span: e.span, kind: exkBlock, stmts: @[e])
+  fillIdsIn(result)
+  markBuilt(result)
+
+iterator armSlots(body: Expr): var Expr =
+  ## Every branch and arm under `body`: a place a single statement can stand
+  ## without a block of its own.
+  var parents: seq[Expr]
+  for n in body.nodes:
+    if n.kind in {exkIf, exkMatch, exkFor, exkWhile}: parents.add n
+  for n in parents:
+    case n.kind
+    of exkIf:
+      yield n.thenBranch
+      yield n.elseBranch
+    of exkMatch:
+      for arm in n.arms.mitems: yield arm.body
+    of exkFor: yield n.body
+    of exkWhile: yield n.whileBody
+    else: discard
+
 # --- an argument that shares its storage with `self` ----------------------------
 
 proc sharesWith(res: Resolution, arg, receiver: Expr): bool =
@@ -182,6 +214,27 @@ proc copyShared(w: Writer, a: var Expr, receiver: Expr) =
     for f in a.fields.mitems: w.copyShared(f.value, receiver)
   elif w.res.sharesWith(a, receiver) and w.owns(w.res.typeFor(a)):
     a = w.copyNode(a, w.res.copyKindOf(w.m, w.res.typeFor(a)))
+
+proc holdReads(w: Writer, d: Decl) =
+  ## Every statement's reads taken before a call in it that may change them
+  ## (eval_order). A branch that is one statement gets a block only if needed.
+  w.res.holdInConditions(w.m, d.fnBody)
+  for slot in d.fnBody.armSlots:
+    if slot == nil or slot.kind notin ArmStatements: continue
+    let held = w.res.heldAhead(w.m, slot)
+    if held.len > 0:
+      slot = asBlock(slot)
+      slot.stmts = held & slot.stmts
+  var blocks: seq[Expr]
+  for n in d.fnBody.nodes:
+    if n.kind == exkBlock: blocks.add n
+  for b in blocks:
+    var stmts: seq[Expr]
+    for s in b.stmts:
+      let held = w.res.heldAhead(w.m, s)
+      stmts.add held
+      stmts.add s
+    b.stmts = stmts
 
 proc separateFromSelf(w: Writer, d: Decl) =
   ## A member that changes its object frees what it replaces, and an argument
@@ -201,31 +254,6 @@ proc ownInitials(w: var Writer) =
         w.visit(f.default, uSink, NoArg)
 
 # --- names for values a rule needs to see bound -------------------------------
-
-var tmpCount: int
-  ## Numbers the bindings this pass makes, unique in a build.
-
-proc bindHere(res: Resolution, n: Expr): Expr =
-  ## `n` becomes a read of a new local, and the binding of what `n` was is
-  ## returned. The value keeps its node's id, so its type and every fact
-  ## recorded against it follow it; the read is its local's only one, so it
-  ## is final.
-  inc tmpCount
-  let name = "tuckOwnTmp" & $tmpCount
-  let t = res.typeFor(n)
-  let val = Expr()
-  val[] = n[]
-  n[] = Expr(span: val.span, kind: exkVar, name: name)[]
-  res.setType(n, t)
-  res.markLastUseId(n.id)
-  let target = res.typed(Expr(span: val.span, kind: exkVar, name: name), t)
-  result = Expr(span: val.span, kind: exkAssign, target: target,
-                assignVal: val, isDecl: true)
-  # `[]` says nothing about its element type; Nim cannot infer it for a temp.
-  if val.kind == exkList and val.items.len == 0: result.declType = t
-  fillIdsIn(result)
-  markBuilt(result)
-  markBuilt(n)
 
 proc isTemporary(w: Writer, n: Expr): bool =
   ## A value no place holds: a call's result, a construction, a list, an
@@ -253,13 +281,6 @@ proc pure(w: Writer, n: Expr): bool =
   for x in d.fnBody.nodes:
     if x.kind == exkSend: return false
   true
-
-proc conditional(n: Expr): bool =
-  ## Evaluated on some paths only, or more than once: nothing in it moves
-  ## ahead of its statement.
-  n.kind in {exkIf, exkMatch, exkBlock, exkSelect, exkFor, exkWhile,
-             exkDefer} or
-    (n.kind == exkBinary and n.binOp in {boAnd, boOr})
 
 proc readsLocal(w: Writer, n: Expr, name: string): tuple[reads, final: bool] =
   ## Does `n` read local `name`, and is one of those reads its final one?
@@ -377,35 +398,6 @@ proc liftStatement(w: var Writer, s: Expr): seq[Expr] =
   of exkWhile, exkBlock, exkDefer, exkSelect, exkBreak, exkContinue: discard
   else: w.lift(s, uNone, NoArg, L, own = true)
   L.lifted
-
-const ArmStatements = {exkReturn, exkRaise, exkAssign, exkBreak, exkContinue}
-  ## What a branch or arm may be without a block: one statement.
-
-proc asBlock(e: Expr): Expr =
-  ## A branch or arm that is one statement, given a block of its own, so a
-  ## rule can put a statement before or after it.
-  if e == nil or e.kind notin ArmStatements:
-    return e
-  result = Expr(span: e.span, kind: exkBlock, stmts: @[e])
-  fillIdsIn(result)
-  markBuilt(result)
-
-iterator armSlots(body: Expr): var Expr =
-  ## Every branch and arm under `body`: a place a single statement can stand
-  ## without a block of its own.
-  var parents: seq[Expr]
-  for n in body.nodes:
-    if n.kind in {exkIf, exkMatch, exkFor, exkWhile}: parents.add n
-  for n in parents:
-    case n.kind
-    of exkIf:
-      yield n.thenBranch
-      yield n.elseBranch
-    of exkMatch:
-      for arm in n.arms.mitems: yield arm.body
-    of exkFor: yield n.body
-    of exkWhile: yield n.whileBody
-    else: discard
 
 proc redefinedBy(w: Writer, b: Expr, i: int): string =
   ## `v = a.w` as statement `i` of `b`, where `a.w` never reads `v`: the value
@@ -648,6 +640,7 @@ proc writeRules*(res: Resolution, m: Module) =
     for p in d.fnParams:
       if res.owning(m, p.typ) and res.consumes(m, d, p.name, w.memo):
         d.ownedParams.add p.name
+    w.holdReads(d)
     w.separateFromSelf(d)
     res.markViews(m, d, w.memo)
     w.liftAll(d)
