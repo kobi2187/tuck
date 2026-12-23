@@ -1,0 +1,93 @@
+# 49 — a chat server's front door, with its rules in the types.
+#
+# The program of docs/safer-logic.md. Who may talk, who is waiting, and which
+# connection is which are written as types; the fns below cannot break them.
+import seq
+
+# What somebody has shown us. The one place that decides who gets in.
+type Login:
+  identity: link
+  | Asked({link: int, name: str})
+  | Accepted({link: int, name: str, user: int})
+  | Refused({link: int})
+  transitions:
+    Asked -> Accepted: checkKey
+    Asked -> Refused: checkKey
+
+# One connection's life. `Authed` has a user; nothing else does.
+type Conn:
+  identity: link
+  | Open({link: int})
+  | Authed({link: int, user: int})
+  | Closed
+  transitions:
+    Open -> Authed: finishLogin
+    Open -> Closed
+    Authed -> Closed
+
+type Session:
+  conn: Conn
+  said: int
+
+fn checkKey({l: Login.Asked, key: int}) -> Login.Accepted | Login.Refused:
+  if key != 42:
+    return {link: l.link} Login.Refused
+  return {link: l.link, name: l.name, user: 7} Login.Accepted
+
+# Two types meet here, so here is where they are tied together: a verdict for
+# another connection lets nobody in.
+fn finishLogin({c: Conn.Open, l: Login.Accepted | Login.Refused}) -> Conn.Authed | Conn.Closed:
+  match l:
+    Accepted:
+      if l.link != c.link:
+        return Conn.Closed
+      return {link: c.link, user: l.user} Conn.Authed
+    _: return Conn.Closed
+
+# A connection and the key it gave: what it is afterwards.
+fn login({c: Conn, key: int}) -> Conn:
+  match c:
+    Open:
+      let asked = {link: c.link, name: "ann"} Login.Asked
+      let verdict = {l: asked, key: key} checkKey
+      return {c: c, l: verdict} finishLogin
+    _: return c
+
+fn say({c: Conn.Authed, text: str}) -> int:
+  return c.user + text.len
+
+object Server:
+  waiting: Seq[Session?]
+  active: Seq[Session]
+
+  # From the waiting list to the active one. `@s` is the session itself.
+  fn admit({self: Self, i: int, key: int}) -> bool:
+    var @s = {items: self.waiting, index: i} takeOut
+    if not s.ok:
+      return false                       # nobody there: nothing in our hand
+    s.value.conn = {c: s.value.conn, key: key} login
+    match s.value.conn:
+      Authed:
+        self.active = {items: self.active, value: @s.value} push
+        return true
+      _:
+        discard @s                       # wrong key: it goes no further
+        return false
+
+fn main() -> int:
+  let a = {link: 1} Conn.Open
+  let b = {link: 2} Conn.Open
+  let sa = {conn: a, said: 0} Session
+  let sb = {conn: b, said: 0} Session
+  var s = {waiting: [sa, sb], active: []} Server
+  let wrong = s.admit {i: 0, key: 9}     # let go
+  let right = s.admit {i: 1, key: 42}    # now active
+  let again = s.admit {i: 1, key: 42}    # its place is empty
+  var score = 0
+  if right and not wrong and not again:
+    score = 10
+  let who = s.active[0]
+  match who.conn:
+    Authed: score = score + ({c: who.conn, text: "hi!"} say)
+    _: score = 1
+  return score + s.waiting.len

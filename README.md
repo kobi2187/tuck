@@ -90,6 +90,8 @@ type PlayerLifecycle:
     Ready    -> Unloaded   # reset
 ```
 
+Functions can ask for a state (`c: Conn.Authed`), a move can name who may make it, and one object's state can't be given to another: "handled before the login" doesn't compile. The guide is [`docs/safer-logic.md`](docs/safer-logic.md).
+
 **Decision tables.** Missing combinations and dead rows are reported with their concrete values:
 
 ```tuck

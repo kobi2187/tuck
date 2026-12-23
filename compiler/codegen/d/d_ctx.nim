@@ -448,18 +448,23 @@ proc newDCtx*(m: Module, realModules: ModuleMap,
   if res.programErrPolicy != "": result.errPolicy = res.programErrPolicy
 
 proc genDParams*(ctx: var DCodegenCtx, params: seq[Param],
-                refSelf = false): string =
+                refSelf = false, templated = false): string =
   ## `refSelf`: inside an object member, `self` is D's `ref` — the identical
   ## construct to the `self: var T` the Nim backend emits (verified: two
   ## bumps on one var really accumulate there, so the mutation must reach
   ## the caller's value).
+  ## `templated`: D finds a template's `T` through `TuckResult!(T)`, but not
+  ## through `rt.TuckResult!(T)` (A233), so a `T?` param is written by an alias.
   var parts: seq[string]
   for p in params:
     if refSelf and p.name == "self":
       parts.add("ref " & ctx.dType(p.typ) & " " & p.name)
     else:
       parts.add(ctx.dType(p.typ) & " " & p.name)
-  parts.join(", ")
+  result = parts.join(", ")
+  if templated and "rt.TuckResult!(" in result:
+    result = result.replace("rt.TuckResult!(", "TuckResult!(")
+    ctx.used.templateAliases["TuckResult"] = "rt.TuckResult"
 
 var dExprGen*: proc(ctx: var DCodegenCtx, e: Expr): string {.nimcall.}
   ## The expression dispatch, installed by d_expr.nim at load.

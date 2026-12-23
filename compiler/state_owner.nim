@@ -12,6 +12,9 @@
 #   var s = xs[i] ... xs[i] = s               taken out, changed, put back
 #   a.c = b.c      xs[0] = xs[1]              refused: another object's
 #
+#   let @s = {items: xs, index: i} takeOut
+#   ys = {items: ys, value: @s} push          moved: it left `xs` (4.4d)
+#
 # HOW. Every state a value holds has ORIGINS: the places it may have come from.
 # None at all is a state made on the spot. A local is a working copy: it may
 # hold anything, and what it holds keeps its origins, so the question is asked
@@ -41,6 +44,11 @@ type
     loose: bool        ## not kept anywhere yet
     part: bool         ## read out of an object as a field: that object's
     twice: bool        ## in one value two times over
+    held: string       ## what `takeOut` gave, read by its name without `@`
+    moved, taker: string
+      ## Taken out of a list in the local `taker`, a working copy of a kept
+      ## place: `moved` is where in that copy the list is, `waiting[*].c`.
+    less: string       ## in a list that `takeOut` took from: that local
 
   Origins = seq[Origin]
   Val = OrderedTable[string, Origins]
@@ -247,6 +255,8 @@ proc element(v: Val, index: string): Val =
       it.key = if o.key.endsWith(path):
                  o.key[0 ..< o.key.len - path.len] & ("[" & index & "]").onto(rest)
                else: o.key & "@" & index
+      it.moved = ""
+      it.less = ""
       result.mgetOrPut(rest, @[]).addNew @[it]
 
 proc namesType(w: Walk, e: Expr, s: Env): bool =
@@ -268,8 +278,9 @@ proc fieldOfVal(v: Val, name: string, bundle: bool): Val =
   ## The field `name` of `v`. A `bundle` is no object, only values together.
   for path, os in v:
     let (yes, rest) = path.below(name)
-    if yes: result[rest] = os.mapIt(Origin(key: it.key, param: it.param,
-      loose: it.loose, part: it.part or not bundle, twice: it.twice))
+    if not yes: continue
+    result[rest] = os
+    for o in result[rest].mitems: o.part = o.part or not bundle
 
 proc fieldVal(w: Walk, e: Expr, s: Env): Val =
   if w.namesType(e.receiver, s): return      # `Conn.Closed`: made here
@@ -284,6 +295,13 @@ proc isSame(a, b: string): bool =
   ## Are the two places one, or one an element of all the other stands for?
   a == b or All in a and b.anyIndex == a or All in b and a.anyIndex == b
 
+proc isOneThing(a, b: Origin): bool =
+  ## Are the two the same state? What `takeOut` took is no longer in its list,
+  ## and two that it took are two.
+  a.key.isSame(b.key) and
+    not (a.taker != "" and (b.less == a.taker or b.moved != "" and b.taker == a.taker)) and
+    not (b.taker != "" and a.less == b.taker)
+
 proc together(vals: openArray[(string, Val)]): Val =
   ## One value made of several, each at its place. What is in two of them is in
   ## the whole twice.
@@ -294,7 +312,7 @@ proc together(vals: openArray[(string, Val)]): Val =
         var it = o
         for others in result.mvalues:
           for other in others.mitems:
-            if other.key.isSame(it.key):
+            if other.isOneThing(it):
               other.twice = true
               it.twice = true
         this.mgetOrPut(at.onto(path), @[]).addNew @[it]
@@ -317,6 +335,25 @@ proc storageVal(w: Walk, e: Expr): Val =
   let ps = if w.partsOf(e).len > 0: w.partsOf(e)
            else: w.partsOf(if e.kind == exkSlabOp: e.slabValue else: e.poolValue)
   placeVal(ps, store.refName & "[" & cell.indexText & "]")
+
+# --- a place in a local --------------------------------------------------------
+
+proc localRoot(w: Walk, e: Expr, s: Env): (string, string) =
+  ## The local a place is in, and where in it; "" for a place that is kept.
+  var at = e
+  var path = ""
+  while at != nil:
+    case at.kind
+    of exkField:
+      # `s.value` of a `T?` is the `T` in it, as `parts` has it.
+      if not isWrapper(w.p.res.typeFor(at.receiver)): path = at.fieldName.onto(path)
+      at = at.receiver
+    of exkBracket:
+      path = All.onto(path)
+      at = at.brReceiver
+    of exkVar:
+      return if at.name in s.home and at.name != "self": (at.name, path) else: ("", "")
+    else: return
 
 # --- calls ------------------------------------------------------------------
 
@@ -371,10 +408,14 @@ proc fromCaller(o: Origin, given: Given): Origins =
   let path = rest.anyIndex
   for a in given.vals.getOrDefault(root).getOrDefault(path):
     var it = a
+    it.less = ""
+    if o.held == "" and o.moved != "":
+      it.moved = o.moved
+      it.taker = o.taker
     it.part = a.part or o.part
     it.twice = a.twice or o.twice
     if path != rest:
-      it.loose = false
+      it.loose = a.loose and it.moved != "" and it.moved == o.moved
       it.key = if a.key.endsWith(path):
                  a.key[0 ..< a.key.len - path.len] & rest.placeHere(given)
                else: a.key.replace(All, "[?]")
@@ -411,6 +452,27 @@ proc isReadable(p: Program, d: Decl): bool =
   d != nil and d.kind in {dkFn, dkTask} and d.fnBody != nil and d.fnGenerics.len == 0 and
     not d.isDecision and p.homeOf.hasKey(d.id)
 
+proc takenFrom(w: Walk, call: Expr, d: Decl, s: Env): Val =
+  ## What `takeOut` gives. From a kept place it has left, so it is as good as
+  ## new. From a local, a working copy, it moved within that copy only.
+  let items = w.p.res.writtenArg(call, d, "items")
+  let (root, at) = w.localRoot(items, s)
+  if root == "": return
+  for path, os in w.eval(items, s):
+    let (yes, rest) = path.below(All)
+    if not yes: continue
+    for o in os:
+      let place = at.onto(path)
+      if o.loose and not o.param and o.key.endsWith(place): continue   # new
+      var it = o
+      it.less = ""
+      it.part = false
+      if o.key.endsWith(place):
+        it.key = o.key[0 ..< o.key.len - path.len] & "[?]".onto(rest)
+        it.moved = place
+        it.taker = root
+      result.mgetOrPut(rest, @[]).addNew @[it]
+
 proc callVal(w: Walk, call: Expr, outs: seq[Part], s: Env): Val =
   let c = call.callee
   let d = calleeDecl(w.p.res, w.m, call)
@@ -418,6 +480,7 @@ proc callVal(w: Walk, call: Expr, outs: seq[Part], s: Env): Val =
                    c != nil and c.kind == exkField and w.namesType(c.receiver, s)):
     # `{...} Session`, `{...} Conn.Authed`: the states in it are its fields'.
     return if call.args.len == 1: w.eval(call.args[0], s) else: Val()
+  if isTakeOut(d): return w.takenFrom(call, d, s)
   if w.p.isReadable(d):
     let sum = w.p.summaryOf(d)
     if sum != nil: return sum.gives.resultFrom(w.handedTo(call, d, s))
@@ -440,7 +503,12 @@ proc eval(w: Walk, e: Expr, s: Env): Val =
     let call = w.p.res.call(e)
     return if call.kind == exkCall: w.callVal(call, w.partsOf(e), s) else: w.eval(call, s)
   case e.kind
-  of exkVar: w.nameVal(e, s)
+  of exkVar:
+    var v = w.nameVal(e, s)
+    if e.handsOver:
+      for os in v.mvalues:
+        for o in os.mitems: o.held = ""
+    v
   of exkField: w.fieldVal(e, s)
   of exkBracket: w.eval(e.brReceiver, s).element(e.brArgs[0].indexText)
   of exkCall: w.callVal(e, w.partsOf(e), s)
@@ -455,6 +523,9 @@ proc eval(w: Walk, e: Expr, s: Env): Val =
 
 proc refuse(o: Origin, place, sum: string, sp: Span) =
   let whose = o.key.shown
+  if o.held != "":
+    fail(dcTrTaken, "`" & o.held & "` only looks at what you took out. To put it in `" &
+         place & "`, write `@" & o.held & "`", sp)
   if o.twice:
     fail(dcTrNotOwn, "This puts the " & sum & " of `" & whose & "` in `" & place &
          "` twice. Each " & sum & " keeps its own story, so it is in one place. " &
@@ -474,6 +545,11 @@ proc comesHome(o: Origin, targets: Origins, all: Origins): bool =
 proc isOwn(o: Origin, targets, all: Origins): bool =
   "[?]" notin o.key and targets.anyIt(it.key == o.key) or o.comesHome(targets, all)
 
+proc cameAlong(o: Origin, whole: string): bool =
+  ## Was `o` moved from one list to another inside the thing that is put back at
+  ## `whole`? Then the list it left is put back too, without it.
+  whole != "" and o.moved != "" and o.key.anyIndex.below(whole.anyIndex)[0]
+
 proc give(s: var Env, o: Origin, targets: Origins, place: string, inLocal = false) =
   ## The loose state `o` is kept now: every local that holds it holds what is
   ## the keeper's. A keeper that is itself a local (`inLocal`) may be moved on;
@@ -487,14 +563,23 @@ proc give(s: var Env, o: Origin, targets: Origins, place: string, inLocal = fals
       for x in os.mitems:
         if x.key == o.key: x = kept
 
+proc askCaller(w: var Walk, o: Origin, targets: Origins, place, sum: string) =
+  ## Whether a param's state may be kept there is the caller's to say. A move
+  ## within a copy here does not vouch for another place.
+  var value = o
+  value.moved = ""
+  value.taker = ""
+  w.sum.keeps.add Kept(value: value, targets: targets, place: place, sum: sum)
+
 proc keep(w: var Walk, s: var Env, os, targets: Origins, place, sum: string,
-          sp: Span) =
-  ## The states `os` are kept where `targets` are.
+          sp: Span, whole = "") =
+  ## The states `os` are kept where `targets` are; `whole` is the place that
+  ## gets a new value.
   for o in os:
-    if o.twice: refuse(o, place, sum, sp)
-    if o.isOwn(targets, os): continue
+    if o.twice or o.held != "": refuse(o, place, sum, sp)
+    if o.isOwn(targets, os) or o.cameAlong(whole): continue
     if not o.loose or o.part: refuse(o, place, sum, sp)
-    if o.param: w.sum.keeps.add Kept(value: o, targets: targets, place: place, sum: sum)
+    if o.param: w.askCaller(o, targets, place, sum)
     s.give(o, targets, place)
 
 proc renameKeys(s: var Env, rename: proc (key: string): string) =
@@ -520,22 +605,6 @@ proc staleElements(s: var Env, targets: Origins) =
       else: key
 
 # --- statements -------------------------------------------------------------
-
-proc localRoot(e: Expr, s: Env): (string, string) =
-  ## The local a place is in, and where in it; "" for a place that is kept.
-  var at = e
-  var path = ""
-  while at != nil:
-    case at.kind
-    of exkField:
-      path = at.fieldName.onto(path)
-      at = at.receiver
-    of exkBracket:
-      path = All.onto(path)
-      at = at.brReceiver
-    of exkVar:
-      return if at.name in s.home and at.name != "self": (at.name, path) else: ("", "")
-    else: return
 
 proc named(v: Val, ps: seq[Part], root: string): Val =
   ## `v`, with what is new in it called after the local that holds it.
@@ -571,6 +640,9 @@ proc declare(w: var Walk, e: Expr, s: var Env) =
   let whose = w.buildsWithOther(e.assignVal, v, s)
   if whose != "": w.strays.add (name, e, whose)
   s.vals[name] = v.named(ps, root)
+  if e.takes:
+    for os in s.vals[name].mvalues:
+      for o in os.mitems: o.held = name
   s.home[name] = s.vals[name]
 
 type Spot = object
@@ -584,13 +656,18 @@ proc atHome(s: Env): Env =
   result = s
   result.vals = s.home
 
+proc placeText(e: Expr): string =
+  ## The place as it was written, an element on the way too: `self.xs[i].c`.
+  if e.kind == exkBracket: e.brReceiver.placeText & "[" & e.brArgs[0].indexText & "]"
+  elif e.kind == exkField and pathOf(e) == "": e.receiver.placeText & "." & e.fieldName
+  else: e.textOf
+
 proc spotOf(w: Walk, target: Expr, s: Env, sub = ""): Spot =
-  (result.root, result.path) = target.localRoot(s)
+  (result.root, result.path) = w.localRoot(target, s)
   result.ps = w.partsOf(target)
   result.now = w.eval(target, s)
   if result.root != "": result.first = w.eval(target, s.atHome)
-  result.text = if target.kind == exkBracket: target.brReceiver.textOf & "[" &
-                  target.brArgs[0].indexText & "]" else: target.textOf
+  result.text = target.placeText
   if sub != "":
     result.path = result.path.onto(sub)
     result.now = result.now.fieldOfVal(sub, bundle = true)
@@ -612,25 +689,44 @@ proc storeWhole(w: Walk, s: var Env, at: Spot, v: Val, site: Expr) =
   w.failIfTwice(v, at.ps, at.text, site)
   s.vals[at.root] = v.named(at.ps, at.root & "#" & $site.id)
 
+proc staysIn(o: Origin, at: Spot, targets, all: Origins): bool =
+  ## Is `o` this place's own, or moved here from another list of the same copy?
+  o.isOwn(targets, all) or o in targets or o.taker == at.root and not o.part
+
+proc backIn(o: Origin, there: Origins): Origin =
+  ## `s.c = {c: s.c} login`: what was read out of `s` is in `s` again, as it was.
+  result = o
+  for t in there:
+    if t.key == o.key: return t
+
+proc failIfNotFree(o: Origin, own, inHand: bool, place, sum: string, sp: Span) =
+  ## A state goes into a place that is not its own only when it is in no other.
+  if o.held != "" and not (own and inHand) or not own and (o.part or not o.loose or o.twice):
+    refuse(o, place, sum, sp)
+
 proc storePart(w: var Walk, s: var Env, at: Spot, v: Val, site: Expr) =
   ## A local's own field or element holds something else: not kept yet, but no
   ## other object's either.
   let made = v.named(at.ps, at.root & "#" & $site.id & "." & at.path)
   for (p, sum) in at.ps:
     let targets = at.targetsAt(p)
+    let there = s.vals[at.root].getOrDefault(at.path.onto(p))
     var held: Origins
     for o in made[p]:
-      let own = o.isOwn(targets, made[p])
-      if not own and (o.part or not o.loose or o.twice):
-        refuse(o, at.text, sum, site.span)
+      let own = o.staysIn(at, targets, made[p])
+      o.failIfNotFree(own, o.held == at.root, at.text, sum, site.span)
       if own:
-        if All notin at.path: held.addNew @[o]
+        if All notin at.path: held.addNew @[o.backIn(there)]
       elif o.param and targets.anyIt(it.param):
-        w.sum.keeps.add Kept(value: o, targets: targets, place: at.text, sum: sum)
+        w.askCaller(o, targets, at.text, sum)
         if All notin at.path: held.addNew targets
       else:
         s.give(o, targets, at.text, inLocal = true)
         held.addNew @[o]
+    # What is in the hand stays in it, changed or not.
+    for o in at.first.getOrDefault(p):
+      if o.held != "":
+        for x in held.mitems: x.held = o.held
     let path = at.path.onto(p)
     if All in at.path: s.vals[at.root].mgetOrPut(path, @[]).addNew held
     else: s.vals[at.root][path] = held
@@ -638,7 +734,10 @@ proc storePart(w: var Walk, s: var Env, at: Spot, v: Val, site: Expr) =
 proc storeKept(w: var Walk, s: var Env, at: Spot, v: Val, site: Expr) =
   for (p, sum) in at.ps:
     let targets = at.targetsAt(p)
-    w.keep(s, v.getOrDefault(p), targets, at.text, sum, site.span)
+    let whole = if targets.len > 0 and targets[0].key.endsWith(p):
+                  targets[0].key[0 ..< targets[0].key.len - p.len].strip(leading = false, chars = {'.'})
+                else: ""
+    w.keep(s, v.getOrDefault(p), targets, at.text, sum, site.span, whole)
     s.staleElements targets
     w.sum.rebuilds.addNew targets.filterIt(it.param and All in it.key)
 
@@ -670,13 +769,58 @@ proc handOver(w: var Walk, e: Expr, s: var Env) =
   for (path, sum) in w.partsOf(value):
     w.keep(s, held.getOrDefault(path), there.getOrDefault(path), place, sum, e.span)
 
+proc listEffects(w: var Walk, call: Expr, d: Decl, s: var Env) =
+  ## std/seq's fns that change a list in place. `setAt` is `xs[i] = v`; after
+  ## the others an element may be at another index.
+  if d.externWrites != @["items"]: return
+  let items = w.p.res.writtenArg(call, d, "items")
+  if items == nil: return
+  if d.name == "setAt":
+    let index = w.p.res.writtenArg(call, d, "index")
+    let value = w.p.res.writtenArg(call, d, "value")
+    let slot = Expr(span: call.span, kind: exkBracket, brReceiver: items, brArgs: @[index])
+    w.store(slot, w.eval(value, s), s, call)
+    return
+  let (root, _) = w.localRoot(items, s)
+  for os in w.eval(items, s).values:
+    s.staleElements os
+    w.sum.rebuilds.addNew os.filterIt(it.param and All in it.key)
+  if root == "" or not isTakeOut(d): return
+  for os in s.vals[root].mvalues:
+    for o in os.mitems:
+      if All in o.key: o.less = root
+
+proc handedOver(e: Expr): Expr =
+  ## The `@s` in `@s` or `@s.value`, or nil.
+  result = if e != nil and e.kind == exkField and e.fieldName == "value": e.receiver else: e
+  if result != nil and (result.kind != exkVar or not result.handsOver): result = nil
+
+proc passesOn(sum: Summary, param: string): bool =
+  ## Does the fn keep what `param` holds, or give it back?
+  for k in sum.keeps:
+    if k.value.key.rootOf == param: return true
+  for os in sum.gives.values:
+    for o in os:
+      if o.param and o.key.rootOf == param: return true
+
+proc checkPutSomewhere(w: Walk, call: Expr, d: Decl, sum: Summary) =
+  ## `{s: @s} f`, where `f` only looks: what was taken out would be lost.
+  for p in d.fnParams:
+    let a = w.p.res.writtenArg(call, d, p.name).handedOver
+    if a != nil and w.p.parts(p.typ).len > 0 and not sum.passesOn(p.name):
+      fail(dcTrTaken, "`" & d.name & "` only looks at `" & a.name & "` and does not keep " &
+           "it, so it would be lost. Fix: write `" & a.name & "` here, and store `@" &
+           a.name & "`", a.span)
+
 proc callEffects(w: var Walk, call: Expr, s: var Env) =
   ## What the callee keeps of its arguments, and the collections it replaces.
   if call.kind in {exkSlabOp, exkPoolOp}: w.handOver(call, s)
   let d = calleeDecl(w.p.res, w.m, call)
+  if d != nil and d.fnBody == nil: w.listEffects(call, d, s)
   if not w.p.isReadable(d): return
   let sum = w.p.summaryOf(d)
   if sum == nil: return
+  w.checkPutSomewhere(call, d, sum)
   let given = w.handedTo(call, d, s)
   for k in sum.keeps:
     var targets: Origins

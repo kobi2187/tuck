@@ -168,7 +168,7 @@ proc genDExternFwd*(ctx: var DCodegenCtx, mem: Decl): string =
              "(" & args.join(", ") & ")"
   let body = if retStr == "void": call else: "return " & call
   retStr & " " & mem.name & tmplParams & "(" &
-    ctx.genDParams(mem.fnParams) & ") {\n" & "    " & body & ";\n" & "}\n"
+    ctx.genDParams(mem.fnParams, templated = mem.fnGenerics.len > 0) & ") {\n" & "    " & body & ";\n" & "}\n"
 
 proc genDExternBlock*(ctx: var DCodegenCtx, d: Decl): string =
   ## An `extern` block: C structs and callback signatures become D types, and

@@ -309,6 +309,25 @@ void tuckSetAt(T)(ref T[] items, long index, T value, string file = __FILE_FULL_
 
 void setAt(T)(ref T[] items, long index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__) { tuckSetAt(items, index, value, file, line); }
 
+/// std/seq's `takeOut`: the element at `index`, moved out; `none` is left.
+TuckResult!T takeOut(T)(TuckResult!T[] items, long index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+{
+    tuckSeqBounds(index, cast(long) items.length, "takeOut", file, line);
+    TuckResult!T value = items[cast(size_t) index];
+    items[cast(size_t) index] = tnone!T();
+    return value;
+}
+
+/// std/seq's `swap`: two elements trade places; nothing is copied.
+void swap(T)(T[] items, long a, long b, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+{
+    tuckSeqBounds(a, cast(long) items.length, "swap", file, line);
+    tuckSeqBounds(b, cast(long) items.length, "swap", file, line);
+    T t = items[cast(size_t) a];
+    items[cast(size_t) a] = items[cast(size_t) b];
+    items[cast(size_t) b] = t;
+}
+
 T tuckArrayAt(T, size_t N)(T[N] items, long index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
     tuckSeqBounds(index, cast(long) N, "at", file, line);

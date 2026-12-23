@@ -10110,4 +10110,36 @@ fn main() -> int:
   t.quietly: t.hostRuns "A228: an actor's member that keeps its argument", 14
   t.bugFixed "A228: an actor's member that keeps its argument"
 
+  # A232: a plain `T` goes into a `T?` place, and a `Seq[T?]` is made of them,
+  # but it did not go into one: a list literal and `xs[i] = v` checked clean and
+  # built on no backend, and `push` was refused ("bound to both ?int and int").
+  const intoOptional: array[3, (string, string)] = [
+    ("a list literal", "  let xs: Seq[int?] = [4, 5]\n"),
+    ("`push`", "  var xs: Seq[int?] = [4]\n  xs = {items: xs, value: 5} push\n"),
+    ("`xs[i] = v`", "  var xs: Seq[int?] = [4, none]\n  xs[1] = 5\n")]
+  for (how, code) in intoOptional.items:
+    t.src "import seq\n\nfn main() -> int:\n" & code &
+      "  var sum = 0\n  for x in xs:\n    if x.ok:\n" &
+      "      sum = sum * 10 + x.value\n  return sum\n"
+    t.quietly: t.hostRuns "A232: a plain value into a `Seq[T?]`, by " & how, 45
+    t.bugFixed "A232: a plain value into a `Seq[T?]`, by " & how
+
+  # A233: D could not find a generic fn's `T` through a `T?` param, written
+  # `rt.TuckResult!(T)`: no such fn built there.
+  t.src """
+fn orZero[T]({x: T?, other: T}) -> T:
+  if x.ok:
+    return x.value
+  return other
+
+fn main() -> int:
+  let a: int? = 5
+  let b: int? = none
+  let c = {x: a, other: 3} orZero
+  let d = {x: b, other: 3} orZero
+  return c * 10 + d
+"""
+  t.quietly: t.hostRuns "A233: a generic fn takes a `T?`", 53
+  t.bugFixed "A233: a generic fn takes a `T?`"
+
   t.finish()

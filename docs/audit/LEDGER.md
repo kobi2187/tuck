@@ -161,7 +161,7 @@ from that same place or be newly made; no `Seq` special case, no `[affine]`, no 
 refuses none, `mumble-server` included. As built: a local is a working copy and may hold anything, the
 question is asked where a value is kept, or when a local's own field or element is written; an index is
 compared by its text, so `xs[i]` goes back to `xs[i]` until `i` or `xs` is written, and `xs[j]` with
-`j == i` is refused; swapping two elements is refused; a list
+`j == i` is refused; swapping two by hand is refused (`swap`, below, does it); a list
 rebuilt from its own elements may still take one of them twice under two index names (`ys` pushed `xs[i]`
 and `xs[j]`), which is not seen; a fn that can't be read (extern, generic, a fn
 value, one that calls itself) gives back what it was given and keeps nothing. `check` loads the bodies
@@ -175,7 +175,7 @@ only that the listed fields never change for the life of the object. **Built** (
 `compiler/typecheck_identity.nim`, `compiler/state_trace.nim`, TK-TR04, TK-TR05): over the same 328 files
 it refuses none, and `mumble-server` took it on three types with no change of code. As built: a fn of another
 module that does not state its result is not known to carry it over; an element replaced whole is not followed;
-an `object` has no such line. Not in it: tying one type to another, moving a whole object, uniqueness.
+an `object` has no such line. Not in it: tying one type to another, moving a whole object (ruled next), uniqueness.
 
 **Ruled 2026-12-23: moving a whole object, `takeOut` and `@`.** `let @s = {items: xs, index: i} takeOut`
 takes an element out of a container and leaves `none` in its place, so the list keeps its length and must be a
@@ -186,6 +186,7 @@ it"): `@` marks the thing itself on the move, a name without it only looks. What
 element holds a type with `transitions:`. On every path where there is something in it, `@s` is stored or
 `discard`ed. Reading `s` is free before and after. A newly made object needs no `@`. No `owned`, `move` or
 `borrow`, and nothing in a signature. `{items: xs, a: 0, b: 1} swap` trades two elements in place.
+*Built: `compiler/taken.nim`, `state_owner.nim`, TK-TR06, `tests/suites/take_out.nim`; guide `docs/safer-logic.md`.*
 
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).

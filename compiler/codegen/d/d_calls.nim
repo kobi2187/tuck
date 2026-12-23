@@ -215,7 +215,7 @@ const RtByPointer = ["alloc", "reset", "enqueue",
   ## reference. D takes `ref`, so the call site passes the value as-is —
   ## unlike Odin, which needs an explicit `&`.
 
-const RtByValue = ["at", "setAt", "tuckAt", "tuckSetAt", "tuckArrayAt",
+const RtByValue = ["at", "setAt", "takeOut", "swap", "tuckAt", "tuckSetAt", "tuckArrayAt",
                    "toStr", "tuckConcat", "errCode", "push", "joinStr",
                    "fromBytes", "bitAnd", "bitOr", "bitXor", "bitNot",
                    "shiftLeft", "shiftRight",

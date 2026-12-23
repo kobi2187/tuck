@@ -888,6 +888,10 @@ proc calleeDecl*(res: Resolution, m: Module, call: Expr): Decl =
   if call.callee.kind == exkVar: result = m.findFn(key)
   if result == nil: result = res.programFn(key)
 
+proc isTakeOut*(d: Decl): bool =
+  ## std/seq's `takeOut`: its result has left the list (`[writes: items]`).
+  d != nil and d.name == "takeOut" and d.fnBody == nil and d.externWrites.len > 0
+
 proc memberCallShape(e: Expr): bool =
   ## Is `e` NOT a call with a named callee and a receiver in args[0]?
   e == nil or e.kind != exkCall or e.callee == nil or

@@ -93,7 +93,7 @@ import compiler/droid_doctor   # `tuck droid doctor`
 import compiler/droid_app      # `tuck droid new | app.tuck`: the Gradle envelope
 import compiler/kernel_rules   # what a kernel module may not contain
 import compiler/system_check   # the system layer: device / system / fulfils
-import compiler/system_protocol, compiler/system_lease, compiler/state_owner, compiler/system_pins, compiler/system_manifest, compiler/system_session, compiler/system_owner, compiler/system_share, compiler/system_super  # ...and its protocol order (TK-SY15)
+import compiler/system_protocol, compiler/system_lease, compiler/taken, compiler/state_owner, compiler/system_pins, compiler/system_manifest, compiler/system_session, compiler/system_owner, compiler/system_share, compiler/system_super  # ...and its protocol order (TK-SY15)
 import compiler/event_audit # `tuck audit --events`: the event surface
 import compiler/timing_report  # `tuck timing`: stack + critical-section reports
 import compiler/report_format  # JSON + SARIF emitters for reports
@@ -1291,6 +1291,7 @@ proc checkProgram(path: string, needBodies = false,
   checkSystemLayer(path, result)
   checkLeaseRules(result)
   try:
+    checkTaken(semLayer, result.mapIt((it.path, it.m)))
     checkStateOwners(semLayer, result.mapIt((it.path, it.m)))
     gateIsrShared(result)
     if kernelBuildTarget != ktNone:

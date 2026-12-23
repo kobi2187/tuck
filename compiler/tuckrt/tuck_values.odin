@@ -359,6 +359,22 @@ tuckSetAt :: proc{tuckSetAt_slice, tuckSetAt_dyn}
 
 setAt :: proc{tuckSetAt_slice, tuckSetAt_dyn}
 
+// std/seq's `takeOut`: the element at `index`, moved out; `none` is left. By
+// value, as `setAt`: the length does not change.
+takeOut :: proc(items: [dynamic]TuckResult($T), index: int, loc := #caller_location) -> TuckResult(T) {
+	if index < 0 || index >= len(items) { tuckOutOfBounds(index, len(items), "takeOut", loc) }
+	value := items[index]
+	items[index] = TuckResult(T){status = .Absent}
+	return value
+}
+
+// std/seq's `swap`: two elements trade places; nothing is copied.
+swap :: proc(items: [dynamic]$T, a, b: int, loc := #caller_location) {
+	if a < 0 || a >= len(items) { tuckOutOfBounds(a, len(items), "swap", loc) }
+	if b < 0 || b >= len(items) { tuckOutOfBounds(b, len(items), "swap", loc) }
+	items[a], items[b] = items[b], items[a]
+}
+
 // `Array[N, T]` needs its OWN pair, separate from tuckAt/tuckSetAt above.
 // core.array's `at`/`setAt` cannot be plain Tuck functions using `items[i]`:
 // the bracket-index dispatch routes to whatever `fn at` is in scope, which —

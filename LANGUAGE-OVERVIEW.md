@@ -943,6 +943,55 @@ fn step({c0: Conn}) -> Conn:
 - It does not stop two things from being made with one number, and does not tie one
   type to another: `session` in a `Login` and in a `Conn` are two fields.
 
+### Moving a whole thing: `takeOut` and `@` (TK-TR06)
+
+`takeOut` takes an element out of a list and leaves `none` in its place, so the
+list is a `Seq[T?]`. `@` marks the thing itself on the move; the name without it
+only looks (`tests/suites/take_out.nim`):
+
+```tuck
+import seq
+
+type Conn:
+  | Open({link: int})
+  | Closed
+  transitions:
+    Open -> Closed
+
+type Session:
+  conn: Conn
+  id: int
+
+object Server:
+  waiting: Seq[Session?]
+  active: Seq[Session]
+
+  fn admit({self: Self, i: int}) -> void:
+    let @s = {items: self.waiting, index: i} takeOut
+    if s.ok:
+      self.active = {items: self.active, value: @s.value} push
+      let id = s.value.id        # looking is free, before and after
+```
+
+- **`@s` (or `@s.value`) hands it over, once**: stored, sent, returned, or given
+  to a fn that keeps it. A second time is refused.
+- **It is not lost by accident.** On every way through where there is something
+  in `s`, it is handed over, or let go with `discard @s`. Where `s.ok` is false
+  there is nothing to do.
+- **Plain `s` only looks.** Storing it is refused where `T` holds a type with
+  `transitions:`. A `Seq[int?]` has the same marks, but its `n` may be copied.
+- **`var @s`** may be changed on the way: `s.value.conn = {c: s.value.conn} login`.
+- **What you have just made needs no `@`**, and nor does a fn's result.
+- **From a copy, it moves within the copy**: `var r = room`, take from
+  `r.waiting`, store in `r.active`, and put the whole of `r` back.
+- `{items: xs, a: 0, b: 1} swap` trades two elements in place.
+- Drop the empty places with a loop that keeps what is `.ok` and stores the new
+  list back.
+- **Not checked**: that a fn given `@n`, a plain value, does anything with it.
+
+The reasons for all of this, and how the parts work together:
+`docs/safer-logic.md`.
+
 ## 7. Numeric behaviour is always named
 
 ### Division (ruling R1)
@@ -2133,7 +2182,7 @@ Queries that ask the AST a question live in `codegen_common.nim` and are shared.
 Emitters, which interleave traversal with target syntax, stay twinned and
 diffable.
 
-Current coverage: **47 compile-gated** examples, 44 Odin compiles, 46 D compiles, 23 Odin runs and 22 D runs pinned to exact exit codes. (Every number here is checked against the suite's own gate lists by `tests/suites/examples.nim`, so they cannot drift silently.)
+Current coverage: **48 compile-gated** examples, 45 Odin compiles, 47 D compiles, 24 Odin runs and 23 D runs pinned to exact exit codes. (Every number here is checked against the suite's own gate lists by `tests/suites/examples.nim`, so they cannot drift silently.)
 
 Nim-only so far: `42-net-echo` and `14-task`. Task select/timeouts (29, 30)
 are no longer on that list — both are run-gated on Odin and D as well.

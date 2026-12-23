@@ -159,6 +159,13 @@ proc tuckMove*[T](x: var T): T {.inline.} =
   fastCopy(addr result, addr x, sizeof(T))
   fastZero(addr x, sizeof(T))
 
+proc tuckSwap*[T](a, b: var T) {.inline.} =
+  ## Two places trade values, as bytes: nothing is copied or dropped.
+  var t {.noinit.}: array[sizeof(T), byte]
+  fastCopy(addr t, addr a, sizeof(T))
+  fastCopy(addr a, addr b, sizeof(T))
+  fastCopy(addr b, addr t, sizeof(T))
+
 proc tuckPushGrow[T](xs: var seq[T], v: T) {.noinline.} =
   ## The slow half of `tuckPush`: a block that is not the seq's own, or has no
   ## room. A block that had to move is freed (Nim's own `add` leaves it behind).

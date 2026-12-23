@@ -971,6 +971,30 @@ in 4.4b.
 `T.V [unsafe]` is taken to carry it over. The line promises nothing of two objects
 made with equal values, and relates no two types.
 
+### 4.4d Moving a Whole Thing — `takeOut` and `@`
+
+```
+binding    := ('let' | 'var') '@'? name (':' type)? '=' expr
+hand-over  := '@' name | '@' name '.' 'value'
+let-go     := 'discard' '@' name | '@' name 'discard'
+```
+
+`{items: xs, index: i} takeOut` gives the element at `i` of a `Seq[T?]` as a `T?`
+and leaves `none` there; the length does not change. An index out of range is a
+program error. Only a container has it (ruled 2026-12-23).
+
+*What `takeOut` gave is in one hand until it is in one place* (TK-TR06). It is
+bound with `@`, and `@` binds nothing else. On every path on which it can hold
+something it is handed over exactly once; a path on which `s.ok` is false holds
+nothing. `@s` may stand where a value is given away: a payload or construction
+field, a list item, the right side of a store, a message, `return`, `discard`. A fn
+that takes it must keep it or give it back, where `T` holds a state (4.4b).
+
+For the rule of 4.4b, an element taken from a kept place is as newly made: it is in
+no other. One taken from a list in a local, which is a working copy, is allowed in
+the lists of that same local, and becomes kept when the whole of the copy goes back
+where it came from. The name without `@` is a copy that only looks.
+
 ### 4.5 Type Composition
 
 Types are composed via set union. There is no inheritance:

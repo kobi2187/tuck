@@ -97,6 +97,14 @@ proc building(t: var T) =
   t.no "one new state is not given to two objects",
     uses(Many, Xs & "let c = {link: 1} Conn.Open\nlet s = {c: c, id: 1} Sess\n" &
          "let r = {c: c, id: 2} Sess\nxs[0] = s\nxs[1] = r")
+  t.no "the place is named, an element on the way too",
+    uses(Many, Xs & "xs[1].c = xs[0].c"), "to `xs\\[1\\]\\.c`"
+  t.yes "a new object is changed, then kept",
+    uses(Many, Xs & "let c = {link: 1} Conn.Open\nvar s = {c: c, id: 1} Sess\n" &
+         "s.c = {c: s.c} login\nxs = {items: xs, value: s} push")
+  t.no "...once",
+    uses(Many, Xs & "let c = {link: 1} Conn.Open\nvar s = {c: c, id: 1} Sess\n" &
+         "s.c = {c: s.c} login\nxs[0] = s\nxs[1] = s")
   t.yes "...one each is fine",
     uses(Many, Xs & "let c = {link: 1} Conn.Open\nlet d = {link: 2} Conn.Open\n" &
          "let s = {c: c, id: 1} Sess\nlet r = {c: d, id: 2} Sess\nxs[0] = s\nxs[1] = r")

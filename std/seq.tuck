@@ -12,6 +12,11 @@ extern:
   # in place (`[writes: items]`: it must be a `var`). Everything else is read.
   fn at[T]({items: Seq[T], index: int}) -> T [view: items, pure, no_alloc]
   fn setAt[T]({items: Seq[T], index: int, value: T}) -> void [writes: items, keeps: value, no_alloc]
+  # `takeOut` takes the element out of its place and leaves `none` there, so the
+  # list keeps its length and must be of `T?`: `let @s = {items: xs, index: i}
+  # takeOut`. `@s` hands it over, once (TK-TR06). `swap` trades two elements.
+  fn takeOut[T]({items: Seq[T?], index: int}) -> T? [writes: items, no_alloc]
+  fn swap[T]({items: Seq[T], a: int, b: int}) -> void [writes: items, no_alloc]
   # `push` returns the grown seq rather than mutating `items` in place —
   # `at`/`setAt` mutate through a receiver the caller already owns as a
   # `var`, but growing can reallocate, so there is no shared backing store

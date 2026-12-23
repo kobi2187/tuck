@@ -179,7 +179,7 @@ const RtByPointer = ["alloc", "reset", "enqueue",
   ## by-value `[N]T` parameter would mutate a copy and the caller would
   ## never see it.
 
-const RtByValue = ["at", "setAt", "tuckAt", "tuckSetAt", "tuckArrayAt",
+const RtByValue = ["at", "setAt", "takeOut", "swap", "tuckAt", "tuckSetAt", "tuckArrayAt",
                    "toStr", "tuckConcat", "errCode", "push", "joinStr",
                    "fromBytes", "bitAnd", "bitOr", "bitXor", "bitNot",
                    "shiftLeft", "shiftRight",

@@ -623,6 +623,7 @@ type
       litValue*: string
     of exkVar:
       name*: string
+      handsOver*: bool  # written `@s`: what `takeOut` gave, handed over (§4.4d)
     of exkField:
       receiver*: Expr
       fieldName*: string
@@ -701,6 +702,7 @@ type
     of exkAssign:
       target*, assignVal*: Expr
       isDecl*: bool     # true for `let x = ...` / `var x = ...`
+      takes*: bool      # `let @x = ...`: what `takeOut` gives (§4.4d)
       dropsOld*: bool   # prepared only (ownership_nodes): the target's old
                         # value is released after the new one is built and
                         # before it is stored — drop-and-replace (rules D and

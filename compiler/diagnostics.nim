@@ -174,6 +174,7 @@ type
     dcTrNotOwn = "TK-TR03"              ## a state given to another object than the one it is in
     dcTrIdentity = "TK-TR04"            ## a field of the type's `identity:` line given another value
     dcTrBadIdentity = "TK-TR05"         ## an `identity:` line that names no field, or not one field
+    dcTrTaken = "TK-TR06"               ## what `takeOut` gave, not marked, handed over twice or lost
     dcCnNotConst = "TK-CN01"            ## `const` initialised at runtime
     dcEfBudget = "TK-EF01"              ## callee's effects exceed the caller's
     dcEfUnused = "TK-EF02"              ## a declared [io] nothing in the body needs
@@ -993,6 +994,16 @@ proc ruleExplanation(d: DiagCode): string =
     "Each name on an `identity:` line is a field of the type: of the record, " &
     "or of at least one state, with the same type in every state that has it. " &
     "It is named once."
+  of dcTrTaken:
+    "`{items: xs, index: i} takeOut` takes an element out of a list and gives " &
+    "it to you, leaving `none` in its place, so the list is a `Seq[T?]`. `@` " &
+    "marks the thing itself on the move: `let @s = {items: self.waiting, index: " &
+    "i} takeOut`, then `if s.ok:` and `self.active = {items: self.active, " &
+    "value: @s.value} push`. The name without `@` only looks: read it, print it, " &
+    "pass it to a fn, before and after. On each way through the code where there " &
+    "is something in `s`, `@s` is written once, where it is stored, sent, " &
+    "returned or given to a fn that keeps it; `discard @s` lets it go. Something " &
+    "you have just made needs no `@`."
   of dcCnNotConst: "A `const` must be compile-time data."
   of dcEfBudget:
     "A callee's effects must fit inside its caller's declared budget: a pure " &

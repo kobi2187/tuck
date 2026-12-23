@@ -3071,6 +3071,11 @@ proc bindNamedParam(tc: TypeChecker, paramName: string, actual: Type,
   ## Bind a generic type parameter by name if it matches a generic parameter.
   if paramName notin generics: return
   if bindings.hasKey(paramName):
+    # `{items: xs, value: a} push` on a `Seq[S?]`: `T` is `S?`, and the plain `S`
+    # goes in as it does into any `S?` place (markIfPlainIntoOptional).
+    let bound = bindings[paramName]
+    if absenceIsDeclared(bound) and not isWrappedType(actual) and
+       tc.compatible(actual, bound.args[0]): return
     if not tc.compatible(actual, bindings[paramName]) or
        not tc.compatible(bindings[paramName], actual):
       fail("Type Error: generic parameter '" & paramName & "' of '" &
@@ -3863,8 +3868,17 @@ proc checkNamedField(tc: var TypeChecker, fnName: string, p: Param,
     tc.checkIfaceArg(iname, af.typ, payloadFieldExpr(e, af.name), what)
     return
   if not tc.compatible(af.typ, p.typ):
+    # The one param of std/seq written `Seq[T?]`: say why it is.
+    let elem = seqElem(af.typ)
+    let why = if fnName == "takeOut" and elem != nil:
+                ": `takeOut` leaves `none` in the place, so the list must be able " &
+                "to hold it. Fix: declare it `Seq[" & typeName(elem) & "?]`"
+              else: ""
     fail("Type Error: field '" & p.name & "' of call to '" & fnName &
-         "' expects " & typeName(p.typ) & " but got " & typeName(af.typ), af.span)
+         "' expects " & typeName(p.typ) & " but got " & typeName(af.typ) & why, af.span)
+  # `T` may have turned out to be a `S?` (`push` on a `Seq[S?]`).
+  let v = payloadFieldExpr(e, af.name)
+  if v != nil: tc.markIfPlainIntoOptional(v, af.typ, p.typ)
   tc.failIfAnonymousForNamed(payloadFieldExpr(e, af.name), af.typ, p.typ, what)
   tc.failIfCalleeReadsHole(fnName, p.name, af)
 
@@ -5213,6 +5227,11 @@ proc synthList(tc: var TypeChecker, e: Expr): Type =
       tc.withExpected(elemWant): t = tc.synthesize(item)
     else:
       t = tc.synthesize(item)
+    if elemWant != nil and absenceIsDeclared(elemWant) and
+       (isWrappedType(t) or tc.compatible(t, elemWant.args[0])):
+      # A list of `S?`: a plain item is present in it.
+      tc.markIfPlainIntoOptional(item, t, elemWant)
+      t = elemWant
     if isFlexible(elemT): elemT = t
   let (baseName, sizeArg) = tc.determineListBase(e, elemT)
   if isFlexible(elemT) and e.items.len == 0:
