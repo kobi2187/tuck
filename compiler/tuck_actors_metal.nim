@@ -98,7 +98,7 @@ proc actorFrameStage(env: pointer): TuckHop {.nimcall.} =
   while slot.drain(): discard
   tuckNoStep
 
-proc tuckStartActorFrame*(drain: DrainProc): pointer {.discardable.} =
+proc tuckStartActorFrame*(drain: DrainProc, name = ""): pointer {.discardable.} =
   ## Called once per actor, before main.
   if actorSlotCount >= tuckMaxActors:
     tuckFatal("more actors than -d:tuckMaxActors")
@@ -193,11 +193,14 @@ proc tuckIdle*(pred: proc (): bool {.nimcall.}) =
     if not tuckSlHasReady() and not pred(): tuckPlatformIdle()
     tuckIrqOn(saved)
 
-proc tuckWaitOn*(handle: pointer, pred: proc (): bool {.nimcall.}) =
+proc tuckWaitOn*(handle: pointer, pred: proc (): bool {.nimcall.},
+                 reads: varargs[string]) =
   ## `Actor.waitUntil {pred: :p}`: main runs the scheduler until `p` holds.
   ## With nothing ready, a program that binds interrupt lines sleeps until
   ## one fires (WFI); one that binds none can never become ready again, so a
-  ## false condition stops loudly rather than spinning.
+  ## false condition stops loudly rather than spinning. `reads`, the other
+  ## actors `pred` reads, matters only where actors have threads: here `pred`
+  ## is tested between any two steps.
   discard handle
   while not pred():
     if not tuckSlRunOne():

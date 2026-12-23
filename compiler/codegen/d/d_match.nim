@@ -26,9 +26,28 @@ proc dPatternStr(ctx: var DCodegenCtx, pat: Pattern): string =
   let tag = ctx.qualifyEnumTag(raw)
   if tag != "": tag else: raw
 
+proc isFloatMatch(ctx: DCodegenCtx, e: Expr): bool =
+  ## Is the subject a float? D's `switch` takes integers, strings and enums
+  ## only, so such a match switches on the matching arm's NUMBER (#264).
+  isFloatType(ctx.module, ctx.res.typeFor(e.subject))
+
+proc dArmLabel(ctx: var DCodegenCtx, e: Expr, i: int): string =
+  ## Arm `i`'s case label: its pattern, or its number in a float match.
+  if ctx.isFloatMatch(e): $i else: ctx.dPatternStr(e.arms[i].pattern)
+
+proc dFloatArmNumber(ctx: var DCodegenCtx, e: Expr): string =
+  ## The number of the first arm whose pattern equals the subject, -1 for
+  ## none. A lambda, so the subject is evaluated once.
+  var tests = ""
+  for i, arm in e.arms:
+    if arm.pattern != nil and arm.pattern.kind != pkWild:
+      tests.add "v == " & ctx.dPatternStr(arm.pattern) & " ? " & $i & " : "
+  "(v => " & tests & "-1)(" & ctx.genDExpr(e.subject) & ")"
+
 proc dMatchSubject(ctx: var DCodegenCtx, e: Expr): string =
   ## A PAYLOAD sum emits as a tagged struct, so a match dispatches on the
   ## discriminant. A payload-free sum is a plain enum and matches directly.
+  if ctx.isFloatMatch(e): return ctx.dFloatArmNumber(e)
   let base = ctx.genDExpr(e.subject)
   if payloadSumTypeName(ctx.module, ctx.res.typeFor(e.subject)) != "":
     base & ".kind"
@@ -44,12 +63,13 @@ proc endsInExit(body: Expr): bool =
     last = last.stmts[^1]
   last != nil and last.kind in {exkReturn, exkRaise}
 
-proc genDMatchArm(ctx: var DCodegenCtx, arm: MatchArm, narrowKey = ""): string =
+proc genDMatchArm(ctx: var DCodegenCtx, e: Expr, i: int, narrowKey = ""): string =
   ## `case LABEL:` plus its body, indented one level in. Every arm breaks:
   ## D switch cases fall through by default where Tuck's arms never do, so
   ## the break is the semantics, not decoration. (A body ending in `return`
   ## makes it unreachable, so it is omitted there.)
-  let label = ctx.dPatternStr(arm.pattern)
+  let arm = e.arms[i]
+  let label = ctx.dArmLabel(e, i)
   let isWild = arm.pattern != nil and arm.pattern.kind == pkWild
   let head = if isWild: ctx.indD & "default:\n"
              else: ctx.indD & "case " & label & ":\n"
@@ -99,8 +119,8 @@ proc genDMatchStmt*(ctx: var DCodegenCtx, e: Expr): string =
   let kw = if hasWildArm(e) or errM: "switch" else: "final switch"
   let narrowKey = ctx.genDExpr(e.subject)
   result = ctx.indD & kw & " (" & ctx.dMatchSubject(e) & ") {\n"
-  for arm in e.arms:
-    result.add(ctx.genDMatchArm(arm, narrowKey))
+  for i in 0 ..< e.arms.len:
+    result.add(ctx.genDMatchArm(e, i, narrowKey))
   if errM and not hasWildArm(e):
     ctx.indent += 1
     result.add(ctx.indD & "default: break;  // no arm; the fn falls through\n")
@@ -122,8 +142,8 @@ proc genDMatchExpr*(ctx: var DCodegenCtx, e: Expr): string =
   let saved = ctx.indent
   ctx.indent = 1
   var arms = ""
-  for arm in e.arms:
-    let label = ctx.dPatternStr(arm.pattern)
+  for i, arm in e.arms:
+    let label = ctx.dArmLabel(e, i)
     let isWild = arm.pattern != nil and arm.pattern.kind == pkWild
     let head = if isWild: ctx.indD & "default: "
                else: ctx.indD & "case " & label & ": "

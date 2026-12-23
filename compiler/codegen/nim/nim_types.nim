@@ -317,9 +317,16 @@ proc genInterfaceType*(ctx: var CodegenCtx, d: Decl): string =
   result.add("\nproc tuckDrop*(x: var " & d.name & ") =\n  case x.tag\n")
   for s in sats:
     result.add("  of " & d.name & "_is_" & s.name & ": tuckDrop(x." & s.name & "Val)\n")
+  # And its `==`, for the reason a payload sum has one (above): a sum holding
+  # an interface compares it (#262).
+  result.add("\nproc `==`*(a, b: " & d.name & "): bool {.noSideEffect.} =\n" &
+             "  if a.tag != b.tag: return false\n  case a.tag\n")
+  for s in sats:
+    result.add("  of " & d.name & "_is_" & s.name & ": a." & s.name & "Val == b." &
+               s.name & "Val\n")
   result.add(ctx.implVarDecls(d, sats))
 
-proc sumEqForwardDecls*(m: Module): string =
+proc sumEqForwardDecls*(ctx: var CodegenCtx, m: Module): string =
   ## The generated `==` operators, forward-declared for the same reason the
   ## fns below are: two sums that hold each other need each other's `==`, and
   ## whichever is emitted second is undeclared at the first one's use. Mutual
@@ -337,4 +344,8 @@ proc sumEqForwardDecls*(m: Module): string =
     # where it is first used, so a sum's drop has to be visible before any
     # sum that holds it is defined.
     result.add("proc tuckDrop*(x: var " & d.name & ")\n")
+  # An interface's `==` too: a sum that holds one is defined before it (#262).
+  for d in m.decls(dkInterface):
+    if d.origin == NoModule and ctx.satisfiersOf(d.name).len > 0:
+      result.add("proc `==`*(a, b: " & d.name & "): bool {.noSideEffect.}\n")
   if result.len > 0: result.add("\n")

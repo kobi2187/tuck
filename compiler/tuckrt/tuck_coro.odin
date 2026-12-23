@@ -648,6 +648,12 @@ ActorSlot :: struct {
 	                 // whole fast path of a send, so it must be per-actor
 	                 // rather than a global anything.
 	waiters: [dynamic]^Waiter,
+	// A predicate may read SEVERAL actors (#221). It runs on the one it was
+	// handed to, so the others tell that one when they change.
+	name:     string,               // when some predicate reads this actor
+	watchers: [dynamic]^ActorSlot,  // who to wake after each message, one
+	                                // entry per wait; guarded by gSlotsLock
+	watchNew: bool,                 // one came since the last pass; gSlotsLock
 	// The liveness channel (`Actor.pingUs` / `Actor.alive`). NOT a message: a
 	// probe is a word in the slot, so it passes whatever waits in the mailbox
 	// and runs no handler.
@@ -714,6 +720,67 @@ checkWaiters :: proc(slot: ^ActorSlot) {
 }
 
 @(private)
+wakeActor :: proc(slot: ^ActorSlot) {
+	sync.lock(&slot.lock)
+	slot.pending = true
+	sync.cond_signal(&slot.cond)
+	sync.unlock(&slot.lock)
+}
+
+@(private)
+wakeWatchers :: proc(slot: ^ActorSlot) {
+	// This actor's state changed, and a predicate handed to another actor
+	// reads it: have that actor test the predicate again. The lock taken here
+	// is what makes the change visible to it, so whichever actor changes last,
+	// a test that sees every change follows. Nobody watching: one compare.
+	if len(slot.watchers) == 0 do return
+	sync.lock(&gSlotsLock)
+	slot.watchNew = false
+	for home in slot.watchers do wakeActor(home)
+	sync.unlock(&gSlotsLock)
+}
+
+@(private)
+isWatched :: proc(slot: ^ActorSlot, names: []string) -> bool {
+	// Does a predicate reading the actors `names` read this one? `*` is a
+	// predicate the compiler could not see into: it may read any.
+	for n in names do if n == "*" || n == slot.name do return true
+	return false
+}
+
+@(private)
+watchOthers :: proc(home: ^ActorSlot, names: []string) {
+	// Register `home` with every other actor its new predicate reads. Each
+	// then makes one pass, so a change made meanwhile counts.
+	if len(names) == 0 do return
+	context.allocator = tuckRuntimeAllocator()
+	sync.lock(&gSlotsLock)
+	for s in gActorSlots {
+		if s == home || !isWatched(s, names) do continue
+		append(&s.watchers, home)
+		s.watchNew = true
+		wakeActor(s)
+	}
+	sync.unlock(&gSlotsLock)
+}
+
+@(private)
+unwatchOthers :: proc(home: ^ActorSlot, names: []string) {
+	// The wait is over: take back the entries watchOthers made, one each.
+	if len(names) == 0 do return
+	sync.lock(&gSlotsLock)
+	for s in gActorSlots {
+		if s == home || !isWatched(s, names) do continue
+		for w, i in s.watchers {
+			if w != home do continue
+			unordered_remove(&s.watchers, i)
+			break
+		}
+	}
+	sync.unlock(&gSlotsLock)
+}
+
+@(private)
 nowNs :: proc() -> i64 {
 	return time.tick_now()._nsec
 }
@@ -737,6 +804,7 @@ tuckCheckWaiters :: proc() {
 	if gMySlot != nil {
 		answerProbe(gMySlot)
 		checkWaiters(gMySlot)
+		wakeWatchers(gMySlot)
 	}
 }
 
@@ -756,6 +824,7 @@ actorMain :: proc(t: ^thread.Thread) {
 		if slot.drain() do continue
 		answerProbe(slot)   // a ping that found the actor idle or spinning
 		checkWaiters(slot)
+		if slot.watchNew do wakeWatchers(slot)
 		// Spin for as long as spinning has been paying. A producer still
 		// running hands over more work within nanoseconds, while a park costs
 		// a futex sleep here and a wake at the next sender. `working` stays
@@ -917,7 +986,7 @@ startSingle :: proc(drain: DrainProc, asFrame: bool) -> rawptr {
 	return rawptr(slot)
 }
 
-tuckStartActor :: proc(drain: DrainProc) -> rawptr {
+tuckStartActor :: proc(drain: DrainProc, name := "") -> rawptr {
 	when TUCK_ACTORS_SINGLE { return startSingle(drain, false) }
 	// Detached by design: actors are daemons with no termination condition, so
 	// there is nothing to join. The process exits and they go with it — and
@@ -925,6 +994,7 @@ tuckStartActor :: proc(drain: DrainProc) -> rawptr {
 	context.allocator = tuckRuntimeAllocator()
 	slot := new(ActorSlot)
 	slot.drain = drain
+	slot.name = name
 	slot.pending = true      // drain once before the first wait: a send may
 	slot.working = true      // already be queued by the time we get here
 	sync.lock(&gSlotsLock)
@@ -936,10 +1006,12 @@ tuckStartActor :: proc(drain: DrainProc) -> rawptr {
 	return rawptr(slot)
 }
 
-tuckWaitOn :: proc(handle: rawptr, pred: proc() -> bool) {
+tuckWaitOn :: proc(handle: rawptr, pred: proc() -> bool, reads: ..string) {
 	// `Actor.waitUntil {pred: :p}` — register with THAT actor and block.
 	// The predicate is evaluated on the actor's thread, so the answer is
-	// neither racy nor stale.
+	// neither racy nor stale. `reads` names the OTHER actors it reads
+	// (compiler/actor_watch): each wakes this one after every message until
+	// the wait is over (#221).
 	if handle == nil do return
 	// EVERYTHING this thread staged: the predicate may read another actor.
 	when TUCK_ACTORS_BATCH { tuckFlushStaged() }
@@ -959,6 +1031,7 @@ tuckWaitOn :: proc(handle: rawptr, pred: proc() -> bool) {
 	// deadlock this branch exists to avoid.
 	linux.pipe2(&fds, {.NONBLOCK})
 	w.doneFd = fds[1]
+	watchOthers(slot, reads)
 	sync.lock(&slot.lock)
 	append(&slot.waiters, w)
 	slot.pending = true      // evaluate ONCE IMMEDIATELY: the condition may
@@ -983,6 +1056,7 @@ tuckWaitOn :: proc(handle: rawptr, pred: proc() -> bool) {
 		}
 	}
 	linux.close(fds[0])
+	unwatchOthers(slot, reads)
 }
 
 // `Actor.pingUs {withinMs: n}` — the delay from this call to the moment the
@@ -1288,7 +1362,7 @@ tuckSlReleaseWorkers :: proc() {
 // A pure actor (no handler can pause, #216): under --actors:single it runs as
 // a frame — the slot IS the frame. Thread mode starts it as any actor: a
 // handler runs on the actor's own thread there.
-tuckStartActorFrame :: proc(drain: DrainProc) -> rawptr {
+tuckStartActorFrame :: proc(drain: DrainProc, name := "") -> rawptr {
 	when TUCK_ACTORS_SINGLE { return startSingle(drain, true) }
-	return tuckStartActor(drain)
+	return tuckStartActor(drain, name)
 }

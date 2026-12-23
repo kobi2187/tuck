@@ -75,7 +75,7 @@ actorFrameStage :: proc(env: rawptr) -> TuckHop {
 }
 
 // Called once per actor, before main. Every actor is a frame on a board.
-tuckStartActorFrame :: proc(drain: DrainProc) -> rawptr {
+tuckStartActorFrame :: proc(drain: DrainProc, name := "") -> rawptr {
 	if actorSlotCount >= TUCK_MAX_ACTORS do tuckFatal("more actors than TUCK_MAX_ACTORS")
 	slot := &actorSlots[actorSlotCount]
 	actorSlotCount += 1
@@ -86,7 +86,7 @@ tuckStartActorFrame :: proc(drain: DrainProc) -> rawptr {
 	return slot
 }
 
-tuckStartActor :: proc(drain: DrainProc) -> rawptr { return tuckStartActorFrame(drain) }
+tuckStartActor :: proc(drain: DrainProc, name := "") -> rawptr { return tuckStartActorFrame(drain) }
 
 // After a send: put the actor on the ready list unless it already is.
 tuckNotifySend :: proc "contextless" (handle: rawptr) {
@@ -171,7 +171,8 @@ tuckIdleUnless :: proc(pred: proc() -> bool) {
 
 // `Actor.waitUntil {pred: :p}`: main runs the scheduler until `p` holds,
 // sleeping until an interrupt when nothing is ready and a line is bound.
-tuckWaitOn :: proc(handle: rawptr, pred: proc() -> bool) {
+// `reads`, the other actors `p` reads, matters only where actors have threads.
+tuckWaitOn :: proc(handle: rawptr, pred: proc() -> bool, reads: ..string) {
 	for !pred() {
 		if !tuckSlRunOne() {
 			if tuck_bind_count == 0 {

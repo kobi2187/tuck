@@ -126,12 +126,6 @@ const ActorPrograms = ["examples/26-actor-run.tuck", "examples/27-actor-select.t
   ## Under --actors:single, an actor whose handlers wait only on mailboxes
   ## runs as a FRAME under stackless (phase 5): no coroutine, no stack.
 
-const BatchPrograms = ActorPrograms[0 .. ^2]
-  ## mixed_actors waits on a predicate over a SECOND actor's state, which is
-  ## re-tested only when the first one handles a message: under batch the
-  ## second's messages cross after that last test, and the wait never ends
-  ## — on Nim as on the others, so it is the program's race, not a backend's.
-
 proc label(b: Backend): string =
   case b
   of bNim: "Nim"
@@ -146,7 +140,7 @@ proc actorModes(t: var T, others: seq[Backend]) =
     # batch at 4 against the programs' 2-deep mailboxes: runs both fill and flush
     let flags = if mode == "batch": @["--actors:batch", "--batch-count:4"]
                 else: @["--actors:single"]
-    for p in (if mode == "batch": @BatchPrograms else: @ActorPrograms):
+    for p in ActorPrograms:
       t.src readFile(p)
       let reference = t.buildRun("stackful", bNim, flags)
       if mode == "batch":

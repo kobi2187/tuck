@@ -1,5 +1,7 @@
 {.experimental: "codeReordering".}
 
+proc `==`*(a, b: Animal): bool {.noSideEffect.}
+
 proc tuckˑfnˑcount*(xs: seq[tuckˑobjectˑDog]): int
 proc tuckˑfnˑmain*(): int
 proc tuckˑobjectˑDogˑnoise*(self: tuckˑobjectˑDog): int
@@ -22,6 +24,12 @@ proc tuckDrop*(x: var Animal) =
   case x.tag
   of Animal_is_tuckˑobjectˑCat: tuckDrop(x.tuckˑobjectˑCatVal)
   of Animal_is_tuckˑobjectˑDog: tuckDrop(x.tuckˑobjectˑDogVal)
+
+proc `==`*(a, b: Animal): bool {.noSideEffect.} =
+  if a.tag != b.tag: return false
+  case a.tag
+  of Animal_is_tuckˑobjectˑCat: a.tuckˑobjectˑCatVal == b.tuckˑobjectˑCatVal
+  of Animal_is_tuckˑobjectˑDog: a.tuckˑobjectˑDogVal == b.tuckˑobjectˑDogVal
 
 proc tuckˑobjectˑDogˑnoise*(self: tuckˑobjectˑDog): int =
   return 1

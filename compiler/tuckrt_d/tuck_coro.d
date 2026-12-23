@@ -837,6 +837,12 @@ private struct ActorSlot
     bool retiring;        /// set once, at exit: leave the loop, do not park
     Thread thread;        /// kept so the exit drain can join it
     Waiter*[] waiters;
+    // A predicate may read SEVERAL actors (#221). It runs on the one it was
+    // handed to, so the others tell that one when they change.
+    string name;          /// when some predicate reads this actor
+    ActorSlot*[] watchers;/// who to wake after each message, one entry per
+                          /// wait; guarded by gSlotsLock
+    bool watchNew;        /// one came since the last pass; gSlotsLock
     // The liveness channel (`Actor.pingUs` / `Actor.alive`). NOT a message: a
     // probe is a word in the slot, so it passes whatever waits in the mailbox
     // and runs no handler.
@@ -914,6 +920,70 @@ private void checkWaiters(ActorSlot* slot)
     tuckFreeBlock(cast(void*) woken.ptr);
 }
 
+private void wakeActor(ActorSlot* slot)
+{
+    slot.lock.lock();
+    slot.pending = true;
+    slot.cond.notify();
+    slot.lock.unlock();
+}
+
+/// This actor's state changed, and a predicate handed to another actor reads
+/// it: have that actor test the predicate again. The lock taken here is what
+/// makes the change visible to it, so whichever actor changes last, a test
+/// that sees every change follows. Nobody watching costs one compare.
+private void wakeWatchers(ActorSlot* slot)
+{
+    if (slot.watchers.length == 0) return;
+    gSlotsLock.lock();
+    slot.watchNew = false;
+    foreach (home; slot.watchers) wakeActor(home);
+    gSlotsLock.unlock();
+}
+
+/// Does a predicate reading the actors `names` read this one? `*` is a
+/// predicate the compiler could not see into: it may read any.
+private bool isWatched(ActorSlot* slot, scope const(string)[] names)
+{
+    foreach (n; names) if (n == "*" || n == slot.name) return true;
+    return false;
+}
+
+/// Register `home` with every other actor its new predicate reads. Each then
+/// makes one pass, so a change made meanwhile counts.
+private void watchOthers(ActorSlot* home, scope const(string)[] names)
+{
+    if (names.length == 0) return;
+    gSlotsLock.lock();
+    foreach (s; gActorSlots)
+    {
+        if (s is home || !isWatched(s, names)) continue;
+        tuckPushPtr(s.watchers, home);
+        s.watchNew = true;
+        wakeActor(s);
+    }
+    gSlotsLock.unlock();
+}
+
+/// The wait is over: take back the entries watchOthers made, one each.
+private void unwatchOthers(ActorSlot* home, scope const(string)[] names)
+{
+    if (names.length == 0) return;
+    gSlotsLock.lock();
+    foreach (s; gActorSlots)
+    {
+        if (s is home || !isWatched(s, names)) continue;
+        foreach (i, w; s.watchers)
+        {
+            if (w !is home) continue;
+            s.watchers[i] = s.watchers[$ - 1];
+            s.watchers = s.watchers[0 .. $ - 1];
+            break;
+        }
+    }
+    gSlotsLock.unlock();
+}
+
 private long nowNs()
 {
     import core.time : MonoTime, convClockFreq;
@@ -943,6 +1013,7 @@ void tuckCheckWaiters()
     {
         answerProbe(gMySlot);
         checkWaiters(gMySlot);
+        wakeWatchers(gMySlot);
     }
 }
 
@@ -956,6 +1027,7 @@ private void actorMain(ActorSlot* slot)
         if (slot.drain()) continue;
         answerProbe(slot);   // a ping that found the actor idle or spinning
         checkWaiters(slot);
+        if (slot.watchNew) wakeWatchers(slot);
         // Spin for as long as spinning has been paying. A producer that is
         // still running hands over more work within nanoseconds, while a
         // park costs a futex sleep here and a wake at the next sender.
@@ -1130,17 +1202,18 @@ private void* startSingle(DrainProc drain, bool asFrame)
     return cast(void*) slot;
 }
 
-void* tuckStartActor(DrainProc drain)
+void* tuckStartActor(DrainProc drain, string name = "")
 {
     static if (tuckSingle) return startSingle(drain, false);
-    else return startThread(drain);
+    else return startThread(drain, name);
 }
 
-private void* startThread(DrainProc drain)
+private void* startThread(DrainProc drain, string name)
 {
     if (gSlotsLock is null) gSlotsLock = new Mutex();
     auto slot = new ActorSlot();
     slot.drain = drain;
+    slot.name = name;
     slot.lock = new Mutex();
     slot.cond = new Condition(slot.lock);
     slot.pending = true;      // drain once before the first wait: a send may
@@ -1160,8 +1233,10 @@ private void* startThread(DrainProc drain)
 
 /// `Actor.waitUntil {pred: :p}` — register with THAT actor and block. The
 /// predicate is evaluated on the actor's thread, so the answer is neither
-/// racy nor stale.
-void tuckWaitOn(void* handle, bool function() pred)
+/// racy nor stale. `reads` names the OTHER actors it reads
+/// (compiler/actor_watch): each wakes this one after every message until the
+/// wait is over (#221).
+void tuckWaitOn(void* handle, bool function() pred, scope string[] reads...)
 {
     if (handle is null) return;
     // EVERYTHING this thread staged: the predicate may read another actor.
@@ -1175,10 +1250,10 @@ void tuckWaitOn(void* handle, bool function() pred)
             else pumpOnce();
         }
     }
-    else waitOnThread(handle, pred);
+    else waitOnThread(handle, pred, reads);
 }
 
-private void waitOnThread(void* handle, bool function() pred)
+private void waitOnThread(void* handle, bool function() pred, scope string[] reads)
 {
     auto slot = cast(ActorSlot*) handle;
     auto w = new Waiter();
@@ -1186,6 +1261,7 @@ private void waitOnThread(void* handle, bool function() pred)
     int[2] fds;
     pipe(fds);
     w.doneFd = fds[1];
+    watchOthers(slot, reads);
     slot.lock.lock();
     tuckPushPtr(slot.waiters, w);
     slot.pending = true;      // evaluate ONCE IMMEDIATELY: it may already hold
@@ -1215,6 +1291,7 @@ private void waitOnThread(void* handle, bool function() pred)
     }
     close(fds[0]);
     tuckFreeBlock(cast(void*) w);      // it was only ever ours and the actor's
+    unwatchOthers(slot, reads);
 }
 
 /// Wait for every actor to empty its mailbox, then retire its thread.
@@ -1475,8 +1552,8 @@ TuckHop tuckSlOnStack(TuckFrameHdr* f, TuckStageFn next, void function(void*) bo
 /// A pure actor (no handler can pause, #216): under --actors:single it runs
 /// as a frame — the slot IS the frame. Thread mode starts it as any actor: a
 /// handler runs on the actor's own thread there.
-void* tuckStartActorFrame(DrainProc drain)
+void* tuckStartActorFrame(DrainProc drain, string name = "")
 {
     static if (tuckSingle) return startSingle(drain, true);
-    else return tuckStartActor(drain);
+    else return tuckStartActor(drain, name);
 }

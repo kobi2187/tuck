@@ -107,6 +107,11 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #249 a match pattern may be a negative literal | A291 | one rule, `ast_query.patternLit` |
 | GitHub #250 a float division by a constant zero builds on Odin, as it did on Nim and D | A292 | |
 | GitHub #242, #244 a backend's clone of the tree lowers the operands its calls hold, not a second copy of them | A293, A234 | `backend_prepare.relinkCalls`; `assertTreeIds` caught it |
+| GitHub #262 an object into an interface field, of a record, an object or a variant: wrapped as an argument is | A294 | one question, `typecheck.entersIfaceSlot` |
+| GitHub #263 a construction through a type alias builds the type it names | A295 | |
+| GitHub #264 D: a match on a float switches on the arm's number | A296 | |
+| GitHub #265 a member called without its argument names the argument, not `self` | A297 | |
+| GitHub #221 a `waitUntil` predicate over several actors is tested again when any of them changes | A298 | `actor_watch.nim`; `stackless` runs `mixed_actors` in every actor mode |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

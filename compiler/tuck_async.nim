@@ -858,6 +858,12 @@ type
                         ## per-actor, so senders to different actors never
                         ## share the line.
     waiters: seq[ptr Waiter]   ## the registered predicates; guarded by `lock`
+    # A predicate may read SEVERAL actors (#221). It runs on the one it was
+    # handed to, so the others tell that one when they change.
+    name: string        ## the actor's name, when some predicate reads it
+    watchers: seq[ptr ActorSlot]  ## who to wake after each message, one entry
+                        ## per wait; guarded by gSlotsLock
+    watchNew: bool      ## a watcher came since the last pass; gSlotsLock
     thr: Thread[ptr ActorSlot]
     co: Coroutine       ## single mode only: this actor's coroutine. A raw
                         ## ptr, so it is safe in allocShared'd memory.
@@ -991,6 +997,51 @@ proc checkWaiters(slot: ptr ActorSlot) =
     discard close(fd)
   tuckDrop(woken)
 
+proc wakeWatchers(slot: ptr ActorSlot) =
+  ## This actor's state changed, and a predicate handed to another actor reads
+  ## it: have that actor test the predicate again. The lock taken here is what
+  ## makes the change visible to it, so whichever actor changes last, a test
+  ## that sees every change follows. Nobody watching costs one compare.
+  if slot.watchers.len == 0: return
+  acquire(gSlotsLock)
+  slot.watchNew = false
+  for home in slot.watchers:
+    acquire(home.lock)
+    home.pending = true
+    signal(home.cond)
+    release(home.lock)
+  release(gSlotsLock)
+
+proc isWatched(slot: ptr ActorSlot, names: openArray[string]): bool =
+  ## Does a predicate reading the actors `names` read this one? `*` is a
+  ## predicate the compiler could not see into: it may read any.
+  names.len > 0 and (names[0] == "*" or slot.name in names)
+
+proc watchOthers(home: ptr ActorSlot, names: openArray[string]) =
+  ## Register `home` with every other actor its new predicate reads. Each then
+  ## makes one pass, so a change it made while this was happening counts.
+  if names.len == 0: return
+  acquire(gSlotsLock)
+  for s in gActorSlots:
+    if s == home or not s.isWatched(names): continue
+    tuckPush(s.watchers, home)
+    s.watchNew = true
+    acquire(s.lock)
+    s.pending = true
+    signal(s.cond)
+    release(s.lock)
+  release(gSlotsLock)
+
+proc unwatchOthers(home: ptr ActorSlot, names: openArray[string]) =
+  ## The wait is over: take back the entries `watchOthers` made, one each.
+  if names.len == 0: return
+  acquire(gSlotsLock)
+  for s in gActorSlots:
+    if s == home or not s.isWatched(names): continue
+    let i = s.watchers.find(home)
+    if i >= 0: s.watchers.del(i)
+  release(gSlotsLock)
+
 proc nowNs(): int64 {.inline.} = getMonoTime().ticks
 
 proc answerProbe(slot: ptr ActorSlot) {.inline.} =
@@ -1016,6 +1067,7 @@ proc tuckCheckWaiters*() =
     if gMySlot != nil:
       answerProbe(gMySlot)
       checkWaiters(gMySlot)
+      wakeWatchers(gMySlot)
 
 proc actorMain(slot: ptr ActorSlot) {.thread.} =
   ## One actor, forever. Its own scheduler and reactor, so an `[io]` call in a
@@ -1035,6 +1087,7 @@ proc actorMain(slot: ptr ActorSlot) {.thread.} =
     answerProbe(slot)         # a ping that found the actor idle or spinning
     checkWaiters(slot)        # also after a pass that did nothing: a predicate
                               # registered while idle must be answered
+    if slot.watchNew: wakeWatchers(slot)
     # Spin before committing to the park, for as long as spinning has been
     # paying (see ActorSpinMax above). A producer that is still running hands
     # over more work within a few hundred nanoseconds, while a park costs a
@@ -1102,7 +1155,7 @@ proc actorMain(slot: ptr ActorSlot) {.thread.} =
     slot.working = true
     release(slot.lock)
 
-proc tuckStartActor*(drain: DrainProc): pointer {.discardable.} =
+proc tuckStartActor*(drain: DrainProc, name = ""): pointer {.discardable.} =
   ## Register + start a declared actor (emitted once per actor, from the entry
   ## point before main runs).
   ##
@@ -1116,6 +1169,7 @@ proc tuckStartActor*(drain: DrainProc): pointer {.discardable.} =
     gSlotsReady = true
   let slot = cast[ptr ActorSlot](allocShared0(sizeof(ActorSlot)))
   slot.drain = drain
+  slot.name = name
   when TuckActorsSingle:
     # A coroutine on main's thread. It drains, and when there is nothing left
     # it marks itself un-queued and hands control back; a send puts it in the
@@ -1169,7 +1223,7 @@ proc actorFrameStage(env: pointer): TuckHop {.nimcall.} =
   slot.queued = false
   tuckNoStep
 
-proc tuckStartActorFrame*(drain: DrainProc): pointer {.discardable.} =
+proc tuckStartActorFrame*(drain: DrainProc, name = ""): pointer {.discardable.} =
   ## Start an actor none of whose handlers can pause (the colouring decides,
   ## compiler/frames.nim). Under `--actors:single` it is a FRAME on main's
   ## scheduler; under thread and batch it is started as any actor, since a
@@ -1186,7 +1240,7 @@ proc tuckStartActorFrame*(drain: DrainProc): pointer {.discardable.} =
     tuckSlReady(addr slot.frame)
     cast[pointer](slot)
   else:
-    tuckStartActor(drain)
+    tuckStartActor(drain, name)
 
 proc wakeSlot(s: ptr ActorSlot) {.inline.} =
   ## Marks the actor pending and signals its condition, so a parked actor
@@ -1266,7 +1320,8 @@ proc tuckAwaitRoom*(handle: pointer, actor: string) =
     elif hasPending(): discard runNext()
     else: discard posix.sched_yield()
 
-proc tuckWaitOn*(handle: pointer, pred: proc(): bool) =
+proc tuckWaitOn*(handle: pointer, pred: proc(): bool,
+                 reads: varargs[string]) =
   ## `Actor.waitUntil {pred: :p}` — hand `pred` to that actor and block until it
   ## holds.
   ##
@@ -1279,6 +1334,9 @@ proc tuckWaitOn*(handle: pointer, pred: proc(): bool) =
   ## `pending` is set so the actor wakes and evaluates ONCE IMMEDIATELY: the
   ## condition may already hold, and a waiter that registered against an
   ## already-true predicate must not sleep until the next unrelated message.
+  ##
+  ## `reads` names the OTHER actors the predicate reads (compiler/actor_watch):
+  ## each wakes this one after every message until the wait is over (#221).
   ##
   ## SINGLE MODE answers the same question without any of that. The actor is a
   ## coroutine on this very thread, so there is no other thread to register
@@ -1305,6 +1363,7 @@ proc tuckWaitOn*(handle: pointer, pred: proc(): bool) =
   # generated code that would have to acquire it for every user predicate.
   w.pred = cast[proc(): bool {.gcsafe.}](pred)
   w.doneFd = fds[1]
+  watchOthers(slot, reads)
   acquire(slot.lock)
   tuckPush(slot.waiters, w)
   slot.pending = true
@@ -1332,6 +1391,7 @@ proc tuckWaitOn*(handle: pointer, pred: proc(): bool) =
       discard pumpOnce()   # runs a task, or polls the reactor for 1ms
   discard close(fds[0])
   deallocShared(w)
+  unwatchOthers(slot, reads)
 
 proc pingStep() =
   ## One step of a client waiting on a probe: let something else run, the way

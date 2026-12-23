@@ -631,7 +631,7 @@ private TuckHop actorFrameStage(void* env)
     return TuckHop.init;
 }
 
-void* tuckStartActorFrame(DrainProc drain)
+void* tuckStartActorFrame(DrainProc drain, string name = "")
 {
     if (actorSlotCount >= tuckMaxActors) tuckFatal("more actors than the runtime's 16 slots");
     auto slot = &actorSlots[actorSlotCount++];
@@ -642,7 +642,7 @@ void* tuckStartActorFrame(DrainProc drain)
     return cast(void*) slot;
 }
 
-void* tuckStartActor(DrainProc drain) { return tuckStartActorFrame(drain); }
+void* tuckStartActor(DrainProc drain, string name = "") { return tuckStartActorFrame(drain); }
 
 void tuckNotifySend(void* handle)
 {
@@ -725,7 +725,9 @@ private void tuckIdleUnless(bool function() pred)
     tuck_irq_restore(saved);
 }
 
-void tuckWaitOn(void* handle, bool function() pred)
+/// `reads`, the other actors `pred` reads, matters only where actors have
+/// threads: here `pred` is tested between any two steps.
+void tuckWaitOn(void* handle, bool function() pred, scope string[] reads...)
 {
     while (!pred())
     {

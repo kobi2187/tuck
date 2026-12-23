@@ -52,6 +52,7 @@ import compiler/validate   # the spec-side grammar, for `tuck validate`
 import compiler/resolution   # the semantic layer, handed to each emit stage
 import compiler/semantics
 import compiler/slab_owner  # who may touch a slab (TK-AC08/09), after typecheck
+import compiler/actor_watch  # the other actors a waitUntil predicate reads (#221)
 import compiler/ssa_liveness
 import compiler/ssa_query, compiler/ssa_cache, compiler/ssa_ir
 import compiler/complexity
@@ -991,6 +992,9 @@ proc checkOrDie(path: string, loaded: var seq[LoadedModule],
     # because it reads the checker's stamps (slab ops, slab derefs, callee
     # decls), which typecheckProgram resets on entry.
     checkSlabOwnership(loaded)
+    # Which other actors each `waitUntil` predicate reads (#221): the same
+    # stamps, the same whole program.
+    markWatchedActors(loaded)
     # A handle only ever tested with `.ok` (TK-RS12): the entry module only,
     # as warnings are printed against its path. Reads the checker's types.
     warnUnfinishedHandles(loaded[^1].m, programKinds)

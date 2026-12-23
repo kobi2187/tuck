@@ -11364,4 +11364,188 @@ fn main() -> int:
   t.quietly: t.hostRuns "A289: a wider record still fills parameters by name", 12
   t.bugFixed "A289: a wider record still fills parameters by name"
 
+  # A294 (#262): an object goes into an interface FIELD as it goes into an
+  # argument: held to `satisfies`, and wrapped. A record's field, an object's,
+  # a list of them, a variant's.
+  t.src """
+interface G:
+  fn get({self: Self}) -> int
+
+object In:
+  satisfies G
+  n: int
+  fn get({self: In}) -> int:
+    return self.n
+
+object Two:
+  satisfies G
+  n: int
+  fn get({self: Two}) -> int:
+    return self.n * 2
+
+type Holder = {g: G, k: int}
+type Many = {gs: Seq[G]}
+type S:
+  | One({g: G})
+  | Nope
+
+object Ob:
+  g: G
+  fn go({self: Ob}) -> int:
+    return self.g.get
+
+fn sum({s: S}) -> int:
+  match s:
+    One: return s.g.get
+    Nope: return 0
+
+fn main() -> int:
+  let i = {n: 3} In
+  let two = {n: 4} Two
+  let five = {n: 5} Two
+  let small = {n: 2} In
+  let o = {g: i, k: 1} Holder
+  let b = {g: two} Ob
+  let m = {gs: [i, five]} Many
+  let s = S.One {g: small}
+  var t = 0
+  for g in m.gs:
+    t = t + g.get
+  return o.g.get + b.go + t + {s: s} sum
+"""
+  t.quietly: t.hostRuns "A294: an object fills an interface field on every backend", 26
+  t.bugFixed "A294: an object fills an interface field on every backend"
+  t.src """
+interface G:
+  fn get({self: Self}) -> int
+
+object In:
+  satisfies G
+  n: int
+  fn get({self: In}) -> int:
+    return self.n
+
+object Two:
+  n: int
+  fn get({self: Two}) -> int:
+    return self.n * 2
+
+type Holder = {g: G, k: int}
+type Many = {gs: Seq[G]}
+type S:
+  | One({g: G})
+  | Nope
+
+object Ob:
+  g: G
+  fn go({self: Ob}) -> int:
+    return self.g.get
+
+fn sum({s: S}) -> int:
+  match s:
+    One: return s.g.get
+    Nope: return 0
+
+fn main() -> int:
+  let i = {n: 3} In
+  let two = {n: 4} Two
+  let five = {n: 5} Two
+  let small = {n: 2} In
+  let o = {g: i, k: 1} Holder
+  let b = {g: two} Ob
+  let m = {gs: [i, five]} Many
+  let s = S.One {g: small}
+  var t = 0
+  for g in m.gs:
+    t = t + g.get
+  return o.g.get + b.go + t + {s: s} sum
+"""
+  t.quietly: t.badCheck "A294: ...and one that does not declare `satisfies` is refused", "does not declare `satisfies G`"
+  t.bugFixed "A294: ...and one that does not declare `satisfies` is refused"
+
+  # A295 (#263): `type Q = P` and `type IB = Box[int]` name the type; building
+  # through the alias builds it.
+  t.src """
+type P = {a: int, b: int}
+type Q = P
+type R = Q
+type Box[T] = {v: T}
+type IB = Box[int]
+object Ob:
+  n: int
+type Al = Ob
+
+fn mk() -> R:
+  return {a: 1, b: 2}
+
+fn main() -> int:
+  let q = {a: 1, b: 2} Q
+  let r: R = {a: 3, b: 4}
+  let r2 = {a: 1, b: 0} R
+  let o = {n: 20} Al
+  let x: IB = {v: 7}
+  return q.a * 10 + q.b + r.a + r2.a + o.n + mk.b + x.v
+"""
+  t.quietly: t.hostRuns "A295: a construction through an alias, and a literal at one", 45
+  t.bugFixed "A295: a construction through an alias, and a literal at one"
+  t.src """
+type Box[T] = {v: T}
+type IB = Box[int]
+
+fn main() -> int:
+  let y = {v: 7} IB
+  return y.v
+"""
+  t.quietly: t.hostRuns "A295: ...and through an alias of a generic applied", 7
+  t.bugFixed "A295: ...and through an alias of a generic applied"
+
+  # A296 (#264): D's `switch` takes no float; the match switches on its arm.
+  t.src """
+fn f({x: f64}) -> int:
+  match x:
+    1.5: return 1
+    2.5: return 3
+    _: return 2
+
+fn g({x: f32}) -> int:
+  let r = match x:
+    0.5: 10
+    _: 20
+  return r
+
+fn main() -> int:
+  var n = 0
+  for i in 0 ..< 3:
+    match 0.25:
+      0.25: n = n + 1
+      _: n = n + 100
+  return {x: 1.5} f + {x: 2.5} f + {x: 9.0} f + {x: 0.5} g + {x: 0.75} g + n
+"""
+  t.quietly: t.hostRuns "A296: a match on a float, as a statement and a value", 39
+  t.bugFixed "A296: a match on a float, as a statement and a value"
+
+  # A297 (#265): the receiver is `self`; what is missing is the argument.
+  t.src """
+object In:
+  n: int
+  fn grow({self: Self, k: int}) -> void:
+    self.n = self.n + k
+
+fn main() -> int:
+  var i = {n: 4} In
+  i.grow
+  return i.n
+"""
+  t.quietly: t.badCheck "A297: a member called without its argument names the argument", "missing required field 'k: int'"
+  t.bugFixed "A297: a member called without its argument names the argument"
+
+  # A298 (#221): the predicate reads Log, but waits on Tally, whose last
+  # message comes first. Log has to have it tested again. Batch mode is where
+  # it always hung; the actor programs of `stackless` run all three modes.
+  t.src readFile("tests/stackless/mixed_actors.tuck")
+  t.quietly: t.hostRuns "A298: a waitUntil over two actors ends whichever changes last", 27
+  t.bugFixed "A298: a waitUntil over two actors ends whichever changes last"
+  t.quietly: t.emits "A298: ...the one read is started by name", "\"Log\"\\)"
+  t.bugFixed "A298: ...the one read is started by name"
+
   t.finish()

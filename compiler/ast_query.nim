@@ -445,6 +445,18 @@ iterator sumTypes*(m: Module): Decl =
   for d in m.decls(dkType):
     if d.typeBody != nil and d.typeBody.kind == tkSum: yield d
 
+proc isFloatType*(m: Module, t: Type): bool =
+  ## Is `t` a float: `f64`, `f32`, or a type declared as one (`type Metres =
+  ## distinct f64`)?
+  var t = t
+  for _ in 0 .. 10:
+    if t == nil or t.kind != tkNamed: return false
+    if t.name in ["f64", "f32", "float"]: return true
+    let d = m.findDecl(dkType, t.name)
+    if d == nil: return false
+    t = d.typeBody
+  false
+
 proc isRecordType*(m: Module, name: string): bool =
   ## `{fields} TypeName` — construction of a declared record type. An OBJECT
   ## constructs the same way (named fields, not positional), so it answers true

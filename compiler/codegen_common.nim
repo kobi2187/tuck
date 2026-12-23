@@ -509,6 +509,17 @@ proc actorMemberRt*(e: Expr): string =
      e.args[0].kind != exkActorRef: return ""
   ActorMembers.getOrDefault(e.callee.name)
 
+proc actorMemberReads*(e: Expr): string =
+  ## The last arguments of a `waitUntil`: `, "Log"` for each other actor its
+  ## predicate reads (actor_watch). String literals are one spelling on all
+  ## three backends, and each runtime takes any number of them.
+  for name in e.args[0].refReads: result.add ", \"" & name & "\""
+
+proc actorStartName*(d: Decl): string =
+  ## The last argument an actor is started with: `, "Log"`, only when some
+  ## other actor's `waitUntil` predicate reads it.
+  if d != nil and d.actorWatched: ", \"" & d.writtenName & "\"" else: ""
+
 proc msgVariantName*(handlerName: string): string =
   ## The message-enum tag a handler receives on — `msgAdd` for `on add`. The
   ## envelope and the send helpers must agree on it, on every backend.
