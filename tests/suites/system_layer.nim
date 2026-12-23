@@ -400,8 +400,12 @@ actor Worker [queue: 4, fulfils: work]:
 fn reboot() [fulfils: boss]:
   restart work
 
+fn bumped() -> bool:
+  return Worker.n == 13
+
 fn main() -> int [fulfils: board]:
-  Worker.n = 50
+  Worker send bump
+  Worker.waitUntil {pred: :bumped}
   reboot
   return Worker.n
 """

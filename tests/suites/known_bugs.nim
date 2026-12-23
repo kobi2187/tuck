@@ -13000,4 +13000,110 @@ fn main() -> int:
   t.quietly: t.hostRuns "A318: a field and its record in one call, read again later", 14
   t.bugFixed "A318: a field and its record in one call, read again later"
 
+  # A319 (#289): `xs[c.next] += 5` ran its index twice, for the read and the store.
+  t.src """
+object Cur:
+  i: int
+  fn next() -> int:
+    self.i = self.i + 1
+    return self.i
+
+type P = {n: int, ys: Array[3, int]}
+
+fn main() -> int:
+  var xs = [10, 20, 30, 40, 50]
+  var ps = [{n: 1, ys: [1, 2, 3]} P, {n: 2, ys: [4, 5, 6]} P, {n: 3, ys: [7, 8, 9]} P]
+  var c: Cur = {i: 0}
+  xs[c.next] += 5
+  if c.i == 1: xs[c.next] *= 2
+  c.i = 0
+  ps[c.next].n += 10
+  c.i = 2
+  xs[c.next - 1] -= xs[0]
+  return xs[1] + xs[2] + ps[1].n + c.i
+"""
+  t.quietly: t.odinTracked "A319: an index with a call in a compound assignment runs once", 90
+  t.bugFixed "A319: an index with a call in a compound assignment runs once"
+  t.quietly: t.hostRuns "A319: an index with a call in a compound assignment runs once, on every backend", 90
+  t.bugFixed "A319: an index with a call in a compound assignment runs once, on every backend"
+
+  # A320 (#291): a member that changes an object in a contiguous slab's cell wrote
+  # into the old cell once the slab had grown under it.
+  t.src """
+object Box:
+  n: int
+  s: str
+  fn fill() -> void:
+    for i in 0 ..< 3000:
+      let b: Box = {n: i, s: "x"}
+      let q = Nodes.new {box: b, k: i}
+  fn grow({k: int}) -> int:
+    self.fill
+    self.n = k
+    self.s = "go" + "od"
+    return k
+  fn quiet() -> void:
+    self.fill
+    self.n = self.n + 1
+  fn upTo({k: int}) -> bool:
+    self.fill
+    self.n = self.n + 1
+    return self.n < k
+
+type Node:
+  box: Box
+  k: int
+
+slab Nodes = Node [storage: contiguous]
+
+fn main() -> int:
+  let b: Box = {n: 1, s: "a" + "b"}
+  var r = Nodes.new {box: b, k: 1}
+  let a = r.box.grow {k: 7}
+  var t = r.box.n + r.box.s.len
+  r.box.quiet
+  t = t + r.box.n
+  if t > 0: r.box.quiet
+  t = t + r.box.n
+  for r.box.upTo {k: 12}:
+    t = t + 1
+  if t > 900: t = 0
+  elif r.box.upTo {k: 99}: t = t + r.box.n
+  Nodes.reset
+  return t
+"""
+  t.quietly: t.odinTracked "A320: a member grows the slab its object lies in", 43
+  t.bugFixed "A320: a member grows the slab its object lies in"
+  t.quietly: t.hostRuns "A320: a member grows the slab its object lies in, on every backend", 43
+  t.bugFixed "A320: a member grows the slab its object lies in, on every backend"
+
+  # A321 (#283): code outside an actor wrote its fields, racing with its thread.
+  for (how, stmt) in [("an assignment", "Log.name = \"zz\""),
+                      ("a compound one", "Log.n += 1"),
+                      ("an element", "Log.xs[0] = 1"),
+                      ("a part of a record", "Log.b.n = 1"),
+                      ("a member that writes its object", "{self: Log.b} up")]:
+    t.src """
+object Box:
+  n: int
+  fn up() -> void:
+    self.n = self.n + 1
+
+actor Log [queue: 8]:
+  name: str = "a"
+  n: int = 0
+  xs: Array[2, int] = [1, 2]
+  b: Box = {n: 0}
+  on add({v: int}):
+    b.up
+    Log.n = v
+
+fn main() -> int [io]:
+  """ & stmt & """
+
+  return Log.n
+"""
+    t.quietly: t.badCheck "A321: " & how & " from outside an actor", "TK-AC14"
+    t.bugFixed "A321: " & how & " from outside an actor"
+
   t.finish()

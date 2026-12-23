@@ -51,6 +51,7 @@ import compiler/describe
 import compiler/validate   # the spec-side grammar, for `tuck validate`
 import compiler/resolution   # the semantic layer, handed to each emit stage
 import compiler/semantics
+import compiler/actor_writes  # an actor's field written from outside it
 import compiler/arm_subject   # a match arm's subject, replaced while the arm reads it
 import compiler/cell_changes  # what may change in a slab while a value is lent from it
 import compiler/slab_owner  # who may touch a slab (TK-AC08/09), after typecheck
@@ -998,8 +999,11 @@ proc checkOrDie(path: string, loaded: var seq[LoadedModule],
     noteCellChanges(loaded)
     # No arm reads its variant's fields once its subject may be another's
     # (#284): asks the facts just noted, and who writes `self`.
+    # Only an actor writes its own fields (#283): asks who writes `self` too.
     for lm in loaded:
-      try: checkArmSubjects(semLayer, lm.m)
+      try:
+        checkActorWrites(semLayer, lm.m)
+        checkArmSubjects(semLayer, lm.m)
       except SemanticError as err: dieSemanticError(lm.path, err)
     # Which other actors each `waitUntil` predicate reads (#221): the same
     # stamps, the same whole program.
@@ -2489,7 +2493,7 @@ when isMainModule:
           for a in actorNames: boot.add("  registerActor" & a & "()\n")
         if usesRuntime and not freestandingMode:
           let asyncImp = relativePath(getAppDir() / "compiler" / "tuck_async", outDir).replace('\\', '/')
-          writeFile(mainNim, "import " & asyncImp & "\n" & readFile(mainNim))
+          writeFile(mainNim, "import \"" & asyncImp & "\"\n" & readFile(mainNim))
           asyncInit = "  tuckAsyncInit()\n"
           # `registerActor<Name>` lives in the actor's module, so the entry
           # names that module even when only another module imports it (A18).

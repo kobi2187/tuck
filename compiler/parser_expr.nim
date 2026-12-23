@@ -1192,9 +1192,9 @@ proc parseExpr*(p: var Parser): Expr =
     let opKind = p.current().kind
     discard p.advance()
     let right = p.parseExpr()
-    # ponytail: `xs[i] += v` expands to `xs[i] = xs[i] + v`, so the receiver
-    # and index are evaluated twice. Fine for vars; bind to a temp if a
-    # side-effecting receiver ever needs to work here.
+    # `xs[i] += v` expands to `xs[i] = xs[i] + v`. An index that makes a call
+    # is bound to one local for both (eval_order.indexOnce, #289), which knows
+    # the pair by the span they share.
     let value = if opKind == tkAssign: right
                 else: Expr(span: sp, kind: exkBinary, binOp: compoundOps[opKind],
                            left: deepCopy(left), right: right)

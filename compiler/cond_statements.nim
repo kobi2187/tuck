@@ -31,6 +31,8 @@ proc builds(res: Resolution, m: Module, e: Expr): bool =
   if e == nil: return false
   if res.lendsChanging(m, e): return true
   for n in e.printed(res):
+    if n.kind == exkCall and res.writesSelf(memberCallDecl(res, m, n)) and
+       res.movesUnder(m, n, res.receiverOf(n)): return true
     if n.kind in {exkCall, exkIfaceCall, exkList, exkFill, exkBinary} and
        res.owning(m, res.typeFor(n)) and not res.readsElement(m, n):
       return true

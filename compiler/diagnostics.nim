@@ -222,6 +222,7 @@ type
     dcAcArmShape = "TK-AC11"            ## an `on select` arm longer than one line or call
     dcAcArmReturn = "TK-AC12"           ## an `on select` arm that `return`s
     dcAcUrgentPlace = "TK-AC13"         ## `[urgent]` on anything but an actor's `on` handler
+    dcAcOutsideWrite = "TK-AC14"        ## an actor's field written by code outside it
     dcMeSizeCount = "TK-ME01"           ## a pool/arena size or count is not positive
     dcMeArenaInert = "TK-ME02"          ## RETIRED 2026-10-04: the arena is built
     dcMeSlabInValue = "TK-ME03"         ## a slab declared inside an object or mixin
@@ -1257,6 +1258,12 @@ proc ruleExplanation(d: DiagCode): string =
     "actor's `on` handler receives messages, so only it may carry the " &
     "marker; on a fn, a member or a task it would mean nothing. Fix: remove " &
     "it, or move the work into an `on` handler of the actor."
+  of dcAcOutsideWrite:
+    "An actor's fields belong to its own thread. Code outside the actor may " &
+    "read them, but a write would race with the message being handled. Fix: " &
+    "give the actor an `on` handler that makes the change, and send it: " &
+    "`Log send rename {name: \"zz\"}`. A plain fn counts as outside even when " &
+    "only the actor calls it; an actor's own member `fn` is inside."
   of dcAcArmReturn:
     "An `on select` arm is void and ends nothing: an actor has no listening " &
     "loop for it to leave and no caller to hand a value to (a message is " &

@@ -173,6 +173,4 @@ before on each backend.
 
 Single numbers read across threads stay as they are.
 
-A contiguous slab that grows while a member writes an object in one of its cells
-still loses that write (#291). A guard (`if r.o.ok:`) still survives a call that
-clears the field (#290).
+A guard (`if r.o.ok:`) still survives a call that clears the field (#290).

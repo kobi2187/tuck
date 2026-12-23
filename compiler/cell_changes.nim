@@ -213,6 +213,16 @@ proc ranBy*(res: Resolution, m: Module, n: Expr): Keys =
   let c = if n.kind == exkCall: n else: res.call(n)
   if c != nil and c.kind == exkCall: result.incl res.bodyChanges(m, c)
 
+proc movesUnder*(res: Resolution, m: Module, call, place: Expr): bool =
+  ## May the fns `call` runs move the cell `place` is in? A contiguous slab
+  ## moves its cells when it grows.
+  let changed = res.bodyChanges(m, call)
+  if changed.len == 0: return false
+  for k in res.cellKeys(place):
+    for d in res.slabNames.values:
+      if slabId(d) == k.slab and d.slabStorage == ssContiguous and
+         (slab: k.slab, field: "") in changed: return true
+
 iterator run(res: Resolution, e: Expr): Expr =
   ## Every node evaluating `e` runs, a chain's steps included.
   for n in e.printed(res):

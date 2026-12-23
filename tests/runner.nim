@@ -313,15 +313,15 @@ proc secs(t0: MonoTime): string =
 proc tuckIsStale(): bool =
   ## Is ./tuck older than any source it is built from?
   ##
-  ## Exact rather than approximate: the binary comes from tuck.nim, lexer.nim
-  ## and compiler/*.nim, and nothing else reaches it. A missing binary is
-  ## stale by definition.
+  ## Its sources are tuck.nim, lexer.nim, config.nims and every .nim under
+  ## compiler/, the backends' folders included (#294). A missing binary is stale
+  ## by definition.
   if not fileExists("tuck"): return true
   let built = getLastModificationTime("tuck")
-  for f in ["tuck.nim", "lexer.nim"]:
+  for f in ["tuck.nim", "lexer.nim", "config.nims"]:
     if fileExists(f) and getLastModificationTime(f) > built: return true
-  for f in walkFiles("compiler/*.nim"):
-    if getLastModificationTime(f) > built: return true
+  for f in walkDirRec("compiler"):
+    if f.endsWith(".nim") and getLastModificationTime(f) > built: return true
   false
 
 when isMainModule:
@@ -391,9 +391,8 @@ when isMainModule:
   # `--check` pass (~4.5s) spent proving the compiler is already built. An
   # mtime test answers the same question in microseconds.
   #
-  # The dependency set is exact — tuck.nim, lexer.nim and compiler/*.nim are
-  # what the binary is built from — so a skip is a fact, not an optimism. Any
-  # doubt, delete ./tuck and it rebuilds.
+  # `tuckIsStale` looks at every source the binary is built from. Any doubt,
+  # delete ./tuck and it rebuilds.
   let mustBuild = tuckIsStale()
   echo(if mustBuild: "== stage 1: nim builds tuck =="
        else: "== stage 1: tuck is current, not rebuilt ==")

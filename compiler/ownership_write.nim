@@ -178,17 +178,20 @@ proc writeCopies(w: var Writer, d: Decl) =
 
 # --- one-statement branches ------------------------------------------------------
 
-const ArmStatements = {exkReturn, exkRaise, exkAssign, exkBreak, exkContinue}
+const ArmStatements = {exkReturn, exkRaise, exkAssign, exkBracketAssign, exkAppend,
+                       exkBreak, exkContinue}
   ## What a branch or arm may be without a block: one statement.
 
-proc asBlock(e: Expr): Expr =
-  ## A branch or arm that is one statement, given a block of its own, so a
-  ## rule can put a statement before or after it.
-  if e == nil or e.kind notin ArmStatements:
-    return e
+proc blockOf(e: Expr): Expr =
+  ## A block of its own for the one statement `e`.
   result = Expr(span: e.span, kind: exkBlock, stmts: @[e])
   fillIdsIn(result)
   markBuilt(result)
+
+proc asBlock(e: Expr): Expr =
+  ## A branch or arm that is one statement, given a block, so a rule can put a
+  ## statement before or after it.
+  if e == nil or e.kind notin ArmStatements: e else: blockOf(e)
 
 iterator armSlots(body: Expr): var Expr =
   ## Every branch and arm under `body`: a place a single statement can stand
@@ -226,10 +229,11 @@ proc holdReads(w: Writer, d: Decl) =
   ## (eval_order). A branch that is one statement gets a block only if needed.
   w.res.holdInConditions(w.m, d.fnBody)
   for slot in d.fnBody.armSlots:
-    if slot == nil or slot.kind notin ArmStatements: continue
+    if slot == nil or slot.kind notin ArmStatements and
+       not (slot.kind in {exkCall, exkField} and w.res.isVoid(slot)): continue
     let held = w.res.heldAhead(w.m, slot)
     if held.len > 0:
-      slot = asBlock(slot)
+      slot = blockOf(slot)
       slot.stmts = held & slot.stmts
   var blocks: seq[Expr]
   for n in d.fnBody.nodes:

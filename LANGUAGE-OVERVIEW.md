@@ -1257,6 +1257,9 @@ Counter send add {n: i}          # send
 Counter.total                    # read public state
 ```
 
+**Only the actor writes its fields** (TK-AC14, ruled 2026-12-23). `Counter.total
+= 0` from outside is refused: give the actor a handler that does it, and send.
+
 **A send into a full mailbox WAITS, unless the actor says otherwise**
 (`[on_full: wait | drop | assert]`, ruled 2026-09-28, #7). Every send used to
 drop silently. `wait` holds the sender until the actor has made room; `drop`

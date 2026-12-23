@@ -41,11 +41,11 @@ proc rfind(hits: seq[bool], what: bool): int =
   result = hits.high
   while result >= 0 and hits[result] != what: dec result
 
-proc bindHere*(res: Resolution, n: Expr): Expr =
+proc bindHere*(res: Resolution, n: Expr, final = true): Expr =
   ## `n` becomes a read of a new local, and the binding of what `n` was is
   ## returned. The value keeps its node's id, so its type and every fact
   ## recorded against it follow it; the read is its local's only one, so it
-  ## is final.
+  ## is final, unless the caller adds another.
   inc tmpCount
   let name = "tuckOwnTmp" & $tmpCount
   let t = res.typeFor(n)
@@ -53,7 +53,7 @@ proc bindHere*(res: Resolution, n: Expr): Expr =
   val[] = n[]
   n[] = Expr(span: val.span, kind: exkVar, name: name)[]
   res.setType(n, t)
-  res.markLastUseId(n.id)
+  if final: res.markLastUseId(n.id)
   let target = res.typed(Expr(span: val.span, kind: exkVar, name: name), t)
   result = Expr(span: val.span, kind: exkAssign, target: target,
                 assignVal: val, isDecl: true)
@@ -227,21 +227,84 @@ proc scanConditional(o: var Order, n: Expr) =
       inner.scan(c)
       if n.kind != exkBinary: inner.seen.setLen(0)
 
+proc placeCopy(o: Order, place: Expr, name: string): (Expr, Expr) =
+  ## `var name = <copy of place>`, and `place = name` for afterwards.
+  let t = o.res.typeFor(place)
+  proc local(): Expr =
+    result = o.res.typed(Expr(span: place.span, kind: exkVar, name: name), t)
+    fillIdsIn(result)
+    markBuilt(result)
+  let taken = o.res.freshCopy(place)
+  if o.res.owning(o.m, t): o.copyInPlace(taken)
+  let final = local()
+  o.res.markLastUseId(final.id)
+  result = (Expr(span: place.span, kind: exkAssign, target: local(), assignVal: taken,
+                 isDecl: true, isMutable: true),
+            Expr(span: place.span, kind: exkAssign, target: o.res.freshCopy(place),
+                 assignVal: final))
+  for s in [result[0], result[1]]:
+    fillIdsIn(s)
+    markBuilt(s)
+
+proc isVoid*(res: Resolution, e: Expr): bool =
+  ## Does `e` give nothing to bind?
+  let t = res.typeFor(e)
+  t == nil or t.kind == tkNamed and t.name in ["void", "unit"]
+
+proc movesItsObject(o: Order, call: Expr): bool =
+  ## May the member `call` runs move the slab cell its object lies in?
+  if call == nil or call.kind != exkCall or call.args.len == 0 or
+     not o.res.writesSelf(memberCallDecl(o.res, o.m, call)): return false
+  let place = o.res.receiverOf(call)
+  place != nil and place.kind != exkVar and o.res.movesUnder(o.m, call, place)
+
+proc spellOut(o: Order, n: Expr) =
+  ## `r.box.quiet`, a call written as a field, becomes that call where `onCopy`
+  ## must put something in its place.
+  if n.kind == exkCall or not o.movesItsObject(o.res.call(n)): return
+  let t = o.res.typeFor(n)
+  n[] = o.res.call(n)[]
+  if t != nil: o.res.setType(n, t)
+
+proc onCopy(o: var Order, n: Expr) =
+  ## `r.box.grow` changes its object where it lies in a contiguous slab's cell,
+  ## and may move that cell by growing the slab: the write was lost (#291). It
+  ## runs on a copy, which is stored back once it is done.
+  if o.fixed or n.kind != exkCall or not o.movesItsObject(n): return
+  let place = o.res.receiverOf(n)
+  inc tmpCount
+  let (taken, back) = o.placeCopy(place, "tuckOwnBox" & $tmpCount)
+  place[] = o.res.freshCopy(taken.target)[]
+  o.ahead.add taken
+  if o.res.isVoid(n):
+    let ran = Expr()              # nothing to bind: the call, then the store
+    ran[] = n[]
+    n[] = back[]
+    o.ahead.add ran
+  else:
+    o.ahead.add o.res.bindHere(n)
+    o.ahead.add back
+
+proc scanOperands(o: var Order, n: Expr, start: int) =
+  ## What `n` reads, then, when it is a call, what must be taken before it runs.
+  for (c, u) in o.res.uses(n):
+    if c == nil or u in InPlace: continue
+    if n.kind == exkCall and (c == n.callee or o.changedInPlace(n, c)): continue
+    o.scan(c)
+  if n.kind != exkCall: return
+  o.keepLent(n, start)
+  o.keepBefore(n, start)
+  if o.res.slabNames.len > 0: o.onCopy(n)
+
 proc scan(o: var Order, n: Expr) =
   ## `n`'s operands in the order they run, then `n`.
   if n == nil or n.kind == exkLit: return
   let start = o.seen.len
+  if o.res.slabNames.len > 0 and not o.fixed: o.spellOut(n)
   if conditional(n):
     o.scanConditional(n)
   elif n.kind == exkIfaceCall: o.scanDispatch(n)
-  elif not o.res.isPlaceRead(n):
-    for (c, u) in o.res.uses(n):
-      if c == nil or u in InPlace: continue
-      if n.kind == exkCall and (c == n.callee or o.changedInPlace(n, c)): continue
-      o.scan(c)
-    if n.kind == exkCall:
-      o.keepLent(n, start)
-      o.keepBefore(n, start)
+  elif not o.res.isPlaceRead(n): o.scanOperands(n, start)
   # A literal's items stay apart: it may have no type of its own.
   if n.kind notin {exkStruct, exkList}:
     o.seen.setLen(min(start, o.seen.len))
@@ -277,10 +340,43 @@ proc valueFirst(o: var Order, s: Expr) =
   if overlap(o.res.changedBy(o.m, value[]), o.res.cellKeys(place)):
     o.ahead.add o.res.bindHere(value[])
 
+proc indices(place: Expr): seq[Expr] =
+  ## The index expressions on the way to `place`, the outermost first.
+  var x = place
+  while x != nil:
+    case x.kind
+    of exkField: x = x.receiver
+    of exkBracket:
+      for i in x.brArgs: result.add i
+      x = x.brReceiver
+    else: break
+
+proc calls(o: Order, e: Expr): bool =
+  for n in e.printed(o.res):
+    if n.kind in {exkCall, exkIfaceCall} or o.res.call(n) != nil: return true
+
+proc indexOnce(o: var Order, s: Expr) =
+  ## `xs[c.next] += 5` is written with one index and runs it once: the store and
+  ## the read it was parsed into (parser_expr) share a local (#289).
+  let (place, value) = s.storedSlot
+  if place == nil or value[] == nil or value[].kind != exkBinary or
+     value[].left == nil or value[].left.span != place.span: return
+  let stored = place.indices
+  let read = value[].left.indices
+  if stored.len != read.len: return
+  for i in countdown(stored.high, 0):
+    if not o.calls(stored[i]): continue
+    let t = o.res.typeFor(stored[i])
+    o.ahead.add o.res.bindHere(stored[i], final = false)
+    read[i][] = Expr(span: read[i].span, kind: exkVar, name: stored[i].name)[]
+    o.res.setType(read[i], t)
+    markBuilt(read[i])
+
 proc heldAhead*(res: Resolution, m: Module, s: Expr): seq[Expr] =
   ## The bindings statement `s` needs before it, for its reads to be the
   ## values they had when they were reached.
   var o = Order(res: res, m: m)
+  o.indexOnce(s)
   o.scan(s.valueOf)
   o.valueFirst(s)
   o.ahead

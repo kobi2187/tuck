@@ -132,6 +132,9 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #286: a store was lost when its value moved the cell | A316 | `eval_order.valueFirst` |
 | GitHub #288: an actor reached main's slab through a raised event | A317 | `slab_owner`: a raise has an edge to each handler |
 | GitHub #292: `{p: r.p, r: r} f`, with `r` read later, stopped the compiler | A318 | `analysis_liveness.stampSites` counts a whole read of a name that is still live |
+| GitHub #289: `xs[c.next] += 5` ran its index twice | A319 | `eval_order.indexOnce` binds an index that makes a call |
+| GitHub #291: a write was lost when a contiguous slab grew under a member | A320 | `eval_order.onCopy`: the member runs on a copy, stored back after it |
+| GitHub #283: code outside an actor wrote its fields | A321 | `actor_writes` refuses it (TK-AC14) |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |
