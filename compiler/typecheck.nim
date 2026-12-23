@@ -5365,6 +5365,13 @@ proc failIfItemMismatched(tc: TypeChecker, item: Expr, t, held: Type,
        "interface, state it where the list is bound (`let xs: Seq[Shape] = " &
        "[...]`)", item.span)
 
+proc asPresentItem(tc: var TypeChecker, item: Expr, t, elemWant: Type): Type =
+  ## The type of a list's item: in a list of `S?`, a plain one is present in it.
+  if elemWant == nil or not absenceIsDeclared(elemWant): return t
+  if not (isWrappedType(t) or tc.compatible(t, elemWant.args[0])): return t
+  tc.markIfPlainIntoOptional(item, t, elemWant)
+  elemWant
+
 proc synthList(tc: var TypeChecker, e: Expr): Type =
   ## A list literal takes its element type from its first item — or, when it
   ## has no items, from the place it is GOING: the expected-type channel
@@ -5389,11 +5396,7 @@ proc synthList(tc: var TypeChecker, e: Expr): Type =
     item = tc.constructedAs(item, expected)
     var t: Type
     tc.withExpected(expected): t = tc.synthesize(item)
-    if elemWant != nil and absenceIsDeclared(elemWant) and
-       (isWrappedType(t) or tc.compatible(t, elemWant.args[0])):
-      # A list of `S?`: a plain item is present in it.
-      tc.markIfPlainIntoOptional(item, t, elemWant)
-      t = elemWant
+    t = tc.asPresentItem(item, t, elemWant)
     tc.failIfItemMismatched(item, t, if stated: elemWant else: elemT, stated)
     if isFlexible(elemT): elemT = t
   let (baseName, sizeArg) = tc.determineListBase(e, elemT)
