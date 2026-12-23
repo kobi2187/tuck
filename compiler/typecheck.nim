@@ -7049,6 +7049,7 @@ proc synthBracketAssign(tc: var TypeChecker, e: Expr): Type =
   let recvT = tc.synthesize(br.brReceiver)
   tc.checkGuardedWrite(br.brReceiver)
   tc.checkIdentityWrite(br.brReceiver)
+  failIfTargetIsCall(br, e.span)
   let ac = tc.resolveIndex(br, e.brValue, recvT, e.span)
   setCall(semLayer, e, ac)
   # Same as synthBracket: a Seq write is checked against the element type
