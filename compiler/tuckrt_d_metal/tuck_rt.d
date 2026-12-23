@@ -131,7 +131,7 @@ struct TuckUnit {}
 struct TuckResult(T)
 {
     TuckStatus status;
-    ushort err;
+    uint err;
     T value;
 }
 
@@ -141,7 +141,7 @@ TuckResult!T tok(T)(T v) { return TuckResult!T(TuckStatus.Ok, 0, v); }
 
 TuckResult!TuckUnit tokVoid() { return TuckResult!TuckUnit(TuckStatus.Ok); }
 
-TuckResult!T terr(T)(ushort code)
+TuckResult!T terr(T)(uint code)
 {
     TuckResult!T r;
     r.status = TuckStatus.Err;
@@ -156,7 +156,7 @@ TuckResult!T tnone(T)()
     return r;
 }
 
-TuckResult!T tfwd(T)(TuckStatus status, ushort err)
+TuckResult!T tfwd(T)(TuckStatus status, uint err)
 {
     TuckResult!T r;
     r.status = status;
