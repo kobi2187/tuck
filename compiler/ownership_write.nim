@@ -112,6 +112,10 @@ proc operands(w: Writer, e: Expr, use: Use, arg: ArgOf): seq[Operand] =
   var argNo = 0
   for (c, u) in w.res.uses(e):
     var a = NoArg
+    if u == uProject and use in {uSink, uArg} and not w.owns(w.res.typeFor(e)):
+      # `k.label.len` stored: the number is kept, the text only looked at.
+      result.add (c, uBorrow, NoArg)
+      continue
     if u in {uThrough, uProject}: a = arg
     elif u == uArg and e.kind == exkCall:
       a = argOf(e, argNo)

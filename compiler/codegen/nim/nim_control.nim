@@ -5,6 +5,8 @@
 
 import std/[strutils, sets, tables]
 import ../../[bounds_guard, ast, resolution, ast_query, codegen_common]
+from ../../ownership_rules import isPlaceRead
+from ../../ownership_elab import owning
 import ./nim_type, ./nim_ctx
 import ./nim_stmts
 
@@ -220,12 +222,21 @@ proc genUnindented(ctx: var CodegenCtx, e: Expr): string =
   result = ctx.genExpr(e)
   ctx.indent = saved
 
+proc genChosen(ctx: var CodegenCtx, e: Expr): string =
+  ## A branch's value. Nim copies a literal or a place into the temporary that
+  ## holds the choice, and nothing frees that copy: its own bits go in instead.
+  ## Where the choice is to own its value, the rules wrote the copy or the move.
+  result = ctx.genUnindented(e)
+  if ctx.res.owning(ctx.module, ctx.res.typeFor(e)) and
+     (e.kind == exkLit or ctx.res.isPlaceRead(e) and not e.movedOut):
+    result = "tuckBits(" & result & ")"
+
 proc genValueIf(ctx: var CodegenCtx, e: Expr, condStr: string): string =
   ## R2: an if whose branches are single expressions (not blocks) IS a value.
   ## Nim spells that `if c: a else: b` on one line; the indented statement form
   ## would emit a nested block where an expression is expected.
-  "(if " & condStr & ": " & ctx.genUnindented(e.thenBranch) & " else: " &
-    ctx.genUnindented(e.elseBranch) & ")"
+  "(if " & condStr & ": " & ctx.genChosen(e.thenBranch) & " else: " &
+    ctx.genChosen(e.elseBranch) & ")"
 
 proc genIf*(ctx: var CodegenCtx, e: Expr, ind: string): string =
   ## An `if`: an if-expression in value position, otherwise a statement with

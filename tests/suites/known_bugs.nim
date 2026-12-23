@@ -12161,6 +12161,8 @@ fn main() -> int:
   if k.c.s.len + k.bump + k.c.s.len != 22: return 7
   return 100 + {} cond
 """
+  t.quietly: t.odinTracked "A308: reads in conditions keep their order, nothing leaked", 112
+  t.bugFixed "A308: reads in conditions keep their order, nothing leaked"
   t.quietly: t.hostRuns "A308: reads in conditions keep their order", 112
   t.bugFixed "A308: reads in conditions keep their order"
 
@@ -12205,5 +12207,75 @@ fn main() -> int:
 """
   t.quietly: t.hostRuns "A309: a bare literal builds the object its place states", 3
   t.bugFixed "A309: a bare literal builds the object its place states"
+
+  # A310 (#275): a text built in a loop's condition, an `elif` or the right side
+  # of `and`/`or` had no statement to be freed in...
+  t.src """
+fn mk({n: int}) -> str:
+  return "ab" + (if n > 2: "c" else: "d")
+
+fn yes({t: str}) -> bool:
+  return t == "abc"
+
+fn pick({i: int}) -> int:
+  if i == 9:
+    return 1
+  elif {n: i} mk == "abd":
+    return 2
+  elif i > 5 or {n: i} mk == "abd":
+    return 4
+  else:
+    return 3
+
+fn count() -> int:
+  var i = 0
+  var odd = 0
+  for i < 8 and ({n: i} mk).len == 3:
+    i += 1
+    if i % 2 == 0 and not (i == 6 and {n: i} mk == "abc"):
+      continue
+    if i == 7 or {n: i} mk == "zz":
+      break
+    odd += 1
+  return i * 10 + odd
+
+fn main() -> int:
+  var i = 0
+  for {n: i} mk != "abc":
+    i += 1
+  let both = i > 0 and {n: i} mk == "abc"
+  let t = if both and {n: i} mk != "q": 10 else: 20
+  let a = {i: 1} pick
+  let b = {i: 3} pick
+  return ({} count) + i + t + a + b
+"""
+  t.quietly: t.odinTracked "A310: a text built in a condition is freed", 92
+  t.bugFixed "A310: a text built in a condition is freed"
+  t.quietly: t.hostRuns "A310: a text built in a condition is freed, on every backend", 92
+  t.bugFixed "A310: a text built in a condition is freed, on every backend"
+
+  # ...nor in the condition of an `if` used as a value.
+  t.src """
+fn mk({n: int}) -> str:
+  return "ab" + (if n > 2: "c" else: "d")
+
+fn pre({a: str, n: int}) -> str:
+  return "x" + (if n > 2: a else: "d")
+
+fn main() -> int:
+  let w = {n: 3} mk
+  let a = if {n: 3} mk == "abc": 1 else: 2
+  let b = if a == 1 and {n: 1} mk == "abc": 10 else: 20
+  let c = if a == 2: "p" + "q" else: w
+  let p = {a: w, n: 5} pre
+  let n = ({n: 4} mk).len
+  return if not ({n: 3} mk == "z") and c == "abc" and p.len == 4: a + b + n else: 9
+"""
+  t.quietly: t.odinTracked "A310: a text built to choose a value is freed", 24
+  t.bugFixed "A310: a text built to choose a value is freed"
+  t.quietly: t.hostRuns "A310: a text built to choose a value is freed, on every backend", 24
+  t.bugFixed "A310: a text built to choose a value is freed, on every backend"
+  t.quietly: t.emits "A310: Nim lends a chosen text its own bits", "tuckBits\\(\"d\"\\)"
+  t.bugFixed "A310: Nim lends a chosen text its own bits"
 
   t.finish()

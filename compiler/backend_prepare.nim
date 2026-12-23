@@ -74,6 +74,7 @@ import twin_calls
 import call_args
 import ownership_nodes
 from ownership_elab import uniqueNames
+import cond_statements
 import append_fill, bounds_guard, arith_fits
 import ownership_check
 import ownership_write
@@ -218,6 +219,7 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
     # 7. DECISIONS BECOME NODES. Last, because every pass above reads the
     # statements they replace; an emitter then prints the node instead of
     # re-deciding from a predicate.
+    splitConditions(semLayer, lm.m)            # one that builds a text (#275)
     uniqueNames(semLayer, lm.m)                # a shadowing local is renamed
     materializeAppends(semLayer, lm.m)
     markFills(semLayer, lm.m)                  # a counted loop that pushes (#210)

@@ -479,6 +479,8 @@ and a test can assert on it. The decisions come from the ownership rules
 - the elaborator (`ownership_elab`) answers rules P (which parameters a fn
   consumes), S (which sinks copy), D and M (where each owned place is dropped
   and reset) and G (what owning, dropping and copying a type means);
+- `cond_statements` runs first: a condition that builds a text becomes the
+  statements it stands for, so the text has a scope to be freed in;
 - `eval_order` runs ahead of them: a read whose value a later call in the
   same expression may change is bound to a local first, so hoisting that call,
   or the call freeing what the read points at, cannot change the answer;
