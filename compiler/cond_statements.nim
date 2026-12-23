@@ -19,14 +19,17 @@
 import ast, ast_ops, ast_query
 import resolution
 import ownership_rules, ownership_elab
+import cell_changes
 from twin_calls import markBuilt
 
 var condCount: int
   ## Numbers the flags this pass makes, unique in a build.
 
 proc builds(res: Resolution, m: Module, e: Expr): bool =
-  ## Does evaluating `e` build a value that must be freed?
+  ## Does evaluating `e` build a value that must be freed, or need a value
+  ## from a slab's cell taken before a call (cell_changes)?
   if e == nil: return false
+  if res.lendsChanging(m, e): return true
   for n in e.printed(res):
     if n.kind in {exkCall, exkIfaceCall, exkList, exkFill, exkBinary} and
        res.owning(m, res.typeFor(n)) and not res.readsElement(m, n):

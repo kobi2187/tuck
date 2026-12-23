@@ -124,6 +124,14 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #274: a text, list or slab read was taken after the call on its right, and on Odin and D could be freed by it | A308 | `eval_order`: such a read is bound ahead of its statement, or copied where nothing can stand ahead |
 | GitHub #276: a bare literal for an actor field, or for an object, checked but built nowhere | A309 | `checkFieldInits` uses `constructedAs`; `constructionName` knows objects |
 | GitHub #275: a text built in a condition was never freed | A310 | `cond_statements` gives the condition statements of its own; `nim_control.genChosen` |
+| GitHub #281: a value lent from a slab's cell was read after the cell changed | A311 | `cell_changes` finds which field of which slab each fn may change, by a call or while it waits; `eval_order.keepLent` and `walkCopies` take the value first |
+| GitHub #277 (slab half): what a cell's field held was never freed when replaced | A312 | `ownership_write.replacesInCell`; Nim's `set` is `tuckReplace` |
+| GitHub #284: an arm read its variant's field after its subject was replaced | A313 | `arm_subject` refuses it (TK-SC05), after the checker, over the whole program |
+| GitHub #287: a text or list built in an interface call's argument was never freed | A314 | `eval_order.scanDispatch`: the arguments are the call's operands, taken once for every arm |
+| GitHub #285: `n += f()` was lost when `f` changes `n` | A315 | `parser_expr`: the operand is a node of its own |
+| GitHub #286: a store was lost when its value moved the cell | A316 | `eval_order.valueFirst` |
+| GitHub #288: an actor reached main's slab through a raised event | A317 | `slab_owner`: a raise has an edge to each handler |
+| GitHub #292: `{p: r.p, r: r} f`, with `r` read later, stopped the compiler | A318 | `analysis_liveness.stampSites` counts a whole read of a name that is still live |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

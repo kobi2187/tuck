@@ -241,6 +241,13 @@ the slabs the checker MADE for arenas (one per element type) into their
 arena's module (`resolution.placeArenaSlabs`), so everything after typecheck
 finds them as declared slabs.
 
+Two more passes follow it on the same call graph. **`cell_changes`** records,
+for every fn, which *field* of which slab running it may change, by itself, by
+what it calls, or because it waits and another task runs. The ownership rules
+ask it whether a value lent from a cell must be copied first. **`arm_subject`**
+refuses a `match` arm that reads its variant's fields after something may have
+replaced the subject (TK-SC05).
+
 ---
 
 ## Stage 6 — Mangling: making names safe
@@ -483,7 +490,10 @@ and a test can assert on it. The decisions come from the ownership rules
   statements it stands for, so the text has a scope to be freed in;
 - `eval_order` runs ahead of them: a read whose value a later call in the
   same expression may change is bound to a local first, so hoisting that call,
-  or the call freeing what the read points at, cannot change the answer;
+  or the call freeing what the read points at, cannot change the answer. A
+  call's own argument, lent from a slab's cell that the call may change
+  (`cell_changes`), is bound first too, and so is a value whose computing may
+  change the place it is stored in;
 - `ownership_write` writes them into the one tree every backend prints
   (`backend_prepare.prepareCommon`, which takes no backend): the bindings
   that name temporaries, the copies (`exkCopy`), the drops (`exkDrop`,

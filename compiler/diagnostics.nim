@@ -299,6 +299,7 @@ type
     dcScStateNotTaken = "TK-SC02"       ## an argument that can be in a state the param does not take
     dcScStateNotReturned = "TK-SC03"    ## a value returned in a state the signature does not name
     dcScBadStates = "TK-SC04"           ## states written where, or of a type for which, none are kept
+    dcScArmReplaced = "TK-SC05"         ## a match arm reads its variant's field after its subject may have been replaced
     dcTmCriticalNest = "TK-TM01"        ## `critical:` blocks nested inside each other
     dcTmStackDepth = "TK-TM02"          ## approximate worst-case stack, reported not rejected
     dcCrDecoded = "TK-CR01"             ## a decoded crash fault, reported post-mortem
@@ -1626,6 +1627,15 @@ proc ruleExplanation(d: DiagCode): string =
     "handler, a `fnsig`, an interface or group member and a fn used as a value " &
     "(`:f`) take none: whoever calls through them cannot see the state asked " &
     "for. Fix: take the plain type and `match` it inside."
+  of dcScArmReplaced:
+    "An arm of `match k.sh:` may read the fields of the variant it is for, " &
+    "because the match has just checked it. That holds until something may " &
+    "put another value there: an assignment to `k.sh` or to `k`, a member of " &
+    "`k` that writes `sh`, a call that replaces the slab cell it is in, or " &
+    "another task while a call waits. After that the arm no longer knows the " &
+    "variant. Fix: read what you need into a `let` first, or `match` the " &
+    "value again. Storing the arm's own variant (`k.sh = {w: \"x\"} Sh.Box`) " &
+    "keeps it known."
   of dcTmCriticalNest:
     "A `critical:` block already disables interrupts for everything inside " &
     "it, so a `critical:` inside another adds nothing and hides the real " &

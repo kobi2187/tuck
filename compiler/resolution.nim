@@ -19,6 +19,19 @@ type
     aaSaturates   ## it answers a question about a range (bounds_guard) and
                   ## must neither stop the program nor wrap into a yes
 
+  CellKey* = tuple[slab: int, field: string]
+    ## One field in every cell of a slab (the slab's declaration, by address);
+    ## "" is the whole cell.
+
+  CellFacts* = object
+    ## What the fns of a program change in its slabs (cell_changes): by a call
+    ## of their own, or by letting another task run.
+    known*: HashSet[NodeId]            ## every fn the scan saw
+    byFn*: Table[NodeId, HashSet[CellKey]]   ## what running it may change
+    whileWaiting*: HashSet[CellKey]    ## what other tasks change meanwhile
+    bySlot*: HashSet[CellKey]          ## a call through a fn value
+    byRaise*: Table[string, HashSet[CellKey]]  ## a raise, by its raise proc's name
+
   Resolution* = ref object
     ## A REF, so it can be handed from stage to stage rather than reached for.
     ## As a plain object every `proc(res: Resolution)` would have copied a
@@ -143,6 +156,8 @@ type
       ## A field read or written THROUGH a slab reference (`r.data`), keyed by
       ## the field access, holding the slab. lowering_slab routes each one
       ## through the checked cell.
+    cellChanges*: CellFacts
+      ## Which slab cells each fn may change (cell_changes).
     variantsAt*: Table[NodeId, seq[string]]
       ## spec 4.4b: the variants a tracked var can hold at each READ of it,
       ## as the checker's flow knew them. The session check (system layer)

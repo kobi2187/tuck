@@ -1197,7 +1197,10 @@ proc parseExpr*(p: var Parser): Expr =
     # side-effecting receiver ever needs to work here.
     let value = if opKind == tkAssign: right
                 else: Expr(span: sp, kind: exkBinary, binOp: compoundOps[opKind],
-                           left: left, right: right)
+                           left: deepCopy(left), right: right)
+    # The read is a node of its own: shared with the target, a pass that binds
+    # the read ahead of the statement (eval_order) rebound the target too, and
+    # `n += f()`, where `f` changes `n`, stored into the temporary.
     if left.kind == exkBracket:
       return Expr(span: sp, kind: exkBracketAssign,
                   brTarget: left, brValue: value)

@@ -11894,7 +11894,9 @@ fn main() -> int:
   match h.sh:
     Box:
       h = {sh: k.sh, n: 2} H
-      return a * 10 + b + h.sh.w.len
+      match h.sh:              # any variant now: asked again (A313)
+        Box: return a * 10 + b + h.sh.w.len
+        Dot: return 1
     Dot: return 0
 """
   t.quietly: t.odinTracked "A305: a match arm in a member sees it too", 85
@@ -12277,5 +12279,555 @@ fn main() -> int:
   t.bugFixed "A310: a text built to choose a value is freed, on every backend"
   t.quietly: t.emits "A310: Nim lends a chosen text its own bits", "tuckBits\\(\"d\"\\)"
   t.bugFixed "A310: Nim lends a chosen text its own bits"
+
+  # A311 (#281): a value lent from a slab's cell is taken first where the cell
+  # may change before its last read. Into a call that replaces it: directly,
+  # through a fn value, an interface, a member, a raised event; a plain record
+  # too, which goes by its address.
+  t.src """
+fnsig Act = {t: str, r: NodesRef} -> int
+
+registry Ev:
+  | Gone({k: int})
+
+type P:
+  a: int
+  b: int
+  c: int
+  d: int
+  e: int
+
+type Node:
+  name: str
+  p: P
+
+slab Nodes = Node
+
+interface Job:
+  fn go({t: str, r: NodesRef}) -> int
+
+object Wipe:
+  satisfies Job
+  n: int
+  fn go({t: str, r: NodesRef}) -> int:
+    return {t: t, r: r} show
+
+object Keep:
+  satisfies Job
+  n: int
+  fn go({t: str, r: NodesRef}) -> int:
+    return t.len
+
+on Ev.Gone({k: int}):
+  Nodes.reset
+
+fn show({t: str, r: NodesRef}) -> int:
+  r.name = "ZZ" + "ZZ"
+  let other = "QQ" + "QQ"
+  if t == "good": return other.len
+  return 0
+
+fn first({p: P, r: NodesRef}) -> int:
+  r.p = {a: 9, b: 9, c: 9, d: 9, e: 9} P
+  return p.a
+
+fn through({act: Act, r: NodesRef}) -> int:
+  return {t: r.name, r: r} act
+
+fn raised({t: str}) -> int:
+  Ev.raise Gone {k: 1}
+  let other = "QQ" + "QQ"
+  if t == "good": return other.len
+  return 0
+
+fn does({j: Job, r: NodesRef}) -> int:
+  return j.go {t: r.name, r: r}
+
+fn main() -> int:
+  let p = {a: 1, b: 2, c: 3, d: 4, e: 5} P
+  let r = Nodes.new {name: "go" + "od", p: p}
+  let a = {t: r.name, r: r} show
+  r.name = "go" + "od"
+  let b = {act: :show, r: r} through
+  r.name = "go" + "od"
+  let w: Wipe = {n: 1}
+  let c = {j: w, r: r} does
+  r.name = "go" + "od"
+  let d = w.go {t: r.name, r: r}
+  r.name = "go" + "od"
+  let e = {p: r.p, r: r} first
+  let f = {t: r.name} raised
+  return a + b + c + d + e * 100 + f
+"""
+  t.quietly: t.odinTracked "A311: a value lent from a cell the call replaces", 120
+  t.bugFixed "A311: a value lent from a cell the call replaces"
+  t.quietly: t.hostRuns "A311: a value lent from a cell the call replaces, on every backend", 120
+  t.bugFixed "A311: a value lent from a cell the call replaces, on every backend"
+
+  # ...walked by a loop whose body replaces it (a list, a plain array), and in
+  # conditions, which have no statement of their own to take it in.
+  t.src """
+type Node:
+  name: str
+  kids: Seq[str]
+  pos: Array[3, int]
+
+slab Nodes = Node
+
+fn clear({r: NodesRef}) -> int:
+  r.kids = ["zz" + "zz"]
+  r.pos = [5, 5, 5]
+  return 1
+
+fn same({t: str, r: NodesRef}) -> bool:
+  r.name = "zz" + "zz"
+  let other = "yy" + "yy"
+  return t == "good" and other.len == 4
+
+fn main() -> int:
+  let a = "aa" + "aa"
+  let r = Nodes.new {name: "go" + "od", kids: [a, a, a], pos: [1, 1, 1]}
+  var t = 0
+  for k in r.kids:
+    let c = {r: r} clear
+    if k == "aaaa": t += 1
+  r.pos = [1, 1, 1]
+  for n in r.pos:
+    let c = {r: r} clear
+    t += n * 10
+  for {t: r.name, r: r} same:
+    t += 100
+  if t == 0: t = 1
+  elif {t: r.name, r: r} same: t = 2
+  Nodes.reset
+  return t
+"""
+  t.quietly: t.odinTracked "A311: a loop over a cell its body replaces", 133
+  t.bugFixed "A311: a loop over a cell its body replaces"
+  t.quietly: t.hostRuns "A311: a loop over a cell its body replaces, on every backend", 133
+  t.bugFixed "A311: a loop over a cell its body replaces, on every backend"
+
+  # ...and only there: a call or a body that changes ANOTHER field of the cell
+  # leaves the lent one alone, and a tree is walked without a copy per node.
+  t.src """
+type Node:
+  depth: int
+  label: str
+  kids: Seq[NodesRef]
+
+slab Nodes = Node
+
+fn mark({r: NodesRef, d: int}) -> int:
+  r.depth = d
+  var t = 1
+  for c in r.kids:
+    let k = {r: c, d: d + 1} mark
+    t += k
+  return t
+
+fn tag({s: str, r: NodesRef}) -> int:
+  r.depth = 7
+  return s.len
+
+fn main() -> int:
+  let a = Nodes.new {depth: 0, label: "a" + "b", kids: []}
+  let b = Nodes.new {depth: 0, label: "a" + "b", kids: [a]}
+  let k = {r: b, d: 0} mark
+  let j = {s: b.label, r: b} tag
+  Nodes.reset
+  return k * 10 + j
+"""
+  t.quietly: t.omits "A311: another field's change copies nothing", "tuckOwnTmp|tuckWalk|tuckCopy"
+  t.bugFixed "A311: another field's change copies nothing"
+  t.quietly: t.odinTracked "A311: another field's change copies nothing, and it runs", 22
+  t.bugFixed "A311: another field's change copies nothing, and it runs"
+
+  # A raise lends its payload to the handlers, and they may free the cell. One
+  # with a delivery kind runs them at once too, on a hosted build.
+  t.src """
+registry Ev:
+  | Gone({t: str})
+  | Late({k: int}) [latest]
+
+type Node:
+  name: str
+
+slab Nodes = Node
+
+on Ev.Gone({t: str}):
+  Nodes.reset
+  let o = "QQ" + "QQ"
+  if t != "good": Ev.raise Late {k: 1}
+
+on Ev.Late({k: int}):
+  Nodes.reset
+
+fn late({t: str}) -> int:
+  Ev.raise Late {k: 1}
+  let o = "QQ" + "QQ"
+  if t == "good": return o.len
+  return 0
+
+fn main() -> int:
+  let r = Nodes.new {name: "go" + "od"}
+  Ev.raise Gone {t: r.name}
+  let n = Nodes.count
+  let s = Nodes.new {name: "go" + "od"}
+  return {t: s.name} late * 10 + n
+"""
+  t.quietly: t.odinTracked "A311: a raise lent a cell its handler frees", 40
+  t.bugFixed "A311: a raise lent a cell its handler frees"
+  t.quietly: t.hostRuns "A311: a raise lent a cell its handler frees, on every backend", 40
+  t.bugFixed "A311: a raise lent a cell its handler frees, on every backend"
+
+  # A312 (#277): what a cell's field held is freed when it is replaced, a
+  # record's and a sum's too, and by `set`.
+  t.src """
+import seq
+
+type Sh:
+  | Box({w: str})
+  | Num({n: int})
+
+type In:
+  t: str
+  u: Seq[str]
+
+type Node:
+  name: str
+  items: Seq[str]
+  at1: In
+  sh: Sh
+
+slab Nodes = Node
+
+fn main() -> int:
+  let u = ["p" + "q"]
+  let i = {t: "a" + "b", u: u} In
+  let b = {w: "go" + "od"} Sh.Box
+  var r = Nodes.new {name: "g", items: u, at1: i, sh: b}
+  let s = r
+  for k in 0 ..< 4:
+    r.name = r.name + "x"
+    r.name = "<" + r.name
+    r.name += "y"
+    s.name = r.name
+    r.items = {items: r.items, value: "z" + "z"} push
+    r.items[0] = r.items[1] + "!"
+    r.at1 = {t: s.at1.t + "c", u: u} In
+    let c = {n: k} Sh.Num
+    r.sh = c
+    r.sh = b
+  let v = {name: r.name, items: u, at1: r.at1, sh: b} Node
+  Nodes.set {r: r, value: v}
+  let n = r.name.len * 10 + r.at1.t.len
+  Nodes.free {r: r}
+  return n
+"""
+  t.quietly: t.odinTracked "A312: what a cell held is freed when it is replaced", 136
+  t.bugFixed "A312: what a cell held is freed when it is replaced"
+  t.quietly: t.hostRuns "A312: what a cell held is freed when it is replaced, on every backend", 136
+  t.bugFixed "A312: what a cell held is freed when it is replaced, on every backend"
+  t.quietly: t.emits "A312: Nim's set frees the old value", "tuckReplace\\(tuckSlabCell\\([^)]*\\)\\.value, "
+  t.bugFixed "A312: Nim's set frees the old value"
+
+  # A313 (#284, ruled 2026-12-23): an arm reads its variant's fields only while
+  # nothing may have replaced the subject.
+  const Subject = """
+type Sh:
+  | Box({w: str})
+  | Num({n: int})
+
+type Node:
+  sh: Sh
+  n: int
+
+slab Nodes = Node
+
+fn num({k: int}) -> Sh:
+  return {n: k} Sh.Num
+
+fn wipe({r: NodesRef}) -> int:
+  r.sh = {k: 7} num
+  return 1
+
+fn touch({r: NodesRef}) -> int:
+  r.n = r.n + 1
+  return 1
+
+object K:
+  sh: Sh
+  n: int
+  fn bump() -> int:
+    self.n = self.n + 1
+    return self.n
+  fn turn() -> int:
+    self.sh = {k: 9} num
+    return 1
+  fn deep() -> int:
+    return self.turn
+  fn same() -> int:
+    self.sh = {w: "zz" + "zz"} Sh.Box
+    return 1
+
+fn main() -> int:
+  let b = {w: "go" + "od"} Sh.Box
+  var k: K = {sh: b, n: 1}
+  let r = Nodes.new {sh: b, n: 1}
+  match PLACE:
+    Box:
+BODY
+      return PLACE.w.len
+    Num: return 0
+"""
+  for (name, place, body) in [
+      ("a member that writes it", "k.sh", "      let j = k.deep"),
+      ("a store to it", "k.sh", "      k.sh = {k: 9} num"),
+      ("a store to what holds it", "k.sh", "      let o: K = {sh: b, n: 3}\n      k = o"),
+      ("a call that replaces its cell", "r.sh", "      let j = {r: r} wipe"),
+      ("another reference to its cell", "r.sh", "      let s = r\n      s.sh = {k: 9} num"),
+      ("one branch", "k.sh", "      if k.n > 0:\n        let j = k.turn"),
+      ("the turn of a loop before", "k.sh",
+       "      for i in 0 ..< 2:\n        let l = k.sh.w.len\n        let j = k.turn"),
+      ("a match in between", "k.sh",
+       "      let j = k.turn\n      match k.sh:\n        Box: k.n = 2\n        Num: k.n = 3")]:
+    t.src Subject.replace("PLACE", place).replace("BODY", body)
+    t.quietly: t.badCheck "A313: an arm's field after " & name, "TK-SC05.*may have replaced"
+    t.bugFixed "A313: an arm's field after " & name
+  for (name, place, body) in [
+      ("a change to another field", "k.sh", "      let j = k.bump\n      k.n = 5"),
+      ("a change to another field of its cell", "r.sh", "      let j = {r: r} touch\n      r.n = 8"),
+      ("a member that stores its own variant", "k.sh", "      let j = k.same"),
+      ("its own variant stored again", "k.sh", "      let c = {w: \"x\" + \"yyy\"} Sh.Box\n      k.sh = c"),
+      ("a branch that left", "k.sh", "      if k.n > 5:\n        return k.turn")]:
+    t.src Subject.replace("PLACE", place).replace("BODY", body)
+    t.quietly: t.hostRuns "A313: an arm's field after " & name & " is read", 4
+    t.bugFixed "A313: an arm's field after " & name & " is read"
+
+  # The object is another module's: its members are read there, by `check` too,
+  # which otherwise loads signatures alone.
+  t.src """
+import holder
+
+fn main() -> int:
+  var k = {w: "good"} make
+  match k.sh:
+    Box:
+      let n = k.turn
+      return k.sh.w.len + n
+    Num: return 0
+"""
+  t.addFile "holder.tuck", """
+type Sh:
+  | Box({w: str})
+  | Num({n: int})
+
+object K:
+  sh: Sh
+  fn turn() -> int:
+    let b = {n: 9} Sh.Num
+    self.sh = b
+    return 1
+
+fn make({w: str}) -> K:
+  let b = {w: w} Sh.Box
+  let k: K = {sh: b}
+  return k
+"""
+  t.quietly: t.badCheck "A313: a member of another module's object replaces it", "TK-SC05"
+  t.bugFixed "A313: a member of another module's object replaces it"
+  t.quietly: t.badCheck "A313: and with that module's signatures cached", "TK-SC05"
+  t.bugFixed "A313: and with that module's signatures cached"
+
+  # A314 (#287): a text or list built in an interface call's argument is freed.
+  t.src """
+interface Act:
+  fn go({t: str, k: int, u: Seq[str]}) -> str
+
+object Wipe:
+  satisfies Act
+  n: int
+  fn go({t: str, k: int, u: Seq[str]}) -> str:
+    return t
+
+object Keep:
+  satisfies Act
+  n: int
+  fn go({t: str, k: int, u: Seq[str]}) -> str:
+    return u[0] + "k"
+
+fn run({a: Act, s: str}) -> int:
+  var k = 0
+  for i in 0 ..< 3:
+    let p = a.go {t: s + "x", k: i, u: ["ab" + s]}
+    k += p.len
+    let q = a.go {t: s, k: i, u: [s, s]}
+    k += q.len
+    if i > 0 and (a.go {t: s + "zz", k: k, u: ["z" + s]}) == "goodzz": k += 100
+    let z = a.go {t: a.go {t: s + "x", k: 1, u: [s + "1"]}, k: 2, u: ["w" + "w"]}
+    k += z.len
+  return k
+
+fn main() -> int:
+  let w: Wipe = {n: 1}
+  let e: Keep = {n: 1}
+  let x = {a: w, s: "go" + "od"} run
+  let y = {a: e, s: "go" + "od"} run
+  return x % 100 + y
+"""
+  t.quietly: t.odinTracked "A314: an interface call's arguments are freed", 87
+  t.bugFixed "A314: an interface call's arguments are freed"
+  t.quietly: t.hostRuns "A314: an interface call's arguments are freed, on every backend", 87
+  t.bugFixed "A314: an interface call's arguments are freed, on every backend"
+
+  # A315 (#285): `n += f()` stored into a temporary when `f` changes `n`: the
+  # target and the operand were one node.
+  t.src """
+type Node:
+  n: int
+
+slab Nodes = Node
+
+fn bump({r: NodesRef}) -> int:
+  r.n = 100
+  return 5
+
+object Acc:
+  n: int
+  fn more({k: int}) -> int:
+    self.n = 50
+    return k
+  fn twice({k: int}) -> int:
+    self.n += self.more {k: k}
+    return self.n
+
+fn main() -> int:
+  let r = Nodes.new {n: 1}
+  r.n += {r: r} bump
+  var a: Acc = {n: 1}
+  let x = a.twice {k: 3}
+  let v = r.n * 10 + x
+  Nodes.reset
+  return v
+"""
+  t.quietly: t.hostRuns "A315: `n += f()` is stored when `f` changes `n`", 64
+  t.bugFixed "A315: `n += f()` is stored when `f` changes `n`"
+
+  # A316 (#286): a value that moves the cell it is stored in is computed before
+  # the cell is found.
+  t.src """
+type Node:
+  name: str
+  n: int
+  xs: Seq[str]
+  pos: Array[3, int]
+
+slab Nodes = Node [storage: contiguous]
+
+fn grow({k: int}) -> int:
+  for i in 0 ..< 2000:
+    let r = Nodes.new {name: "f" + "f", n: i, xs: [], pos: [1, 2, 3]}
+  return k
+
+fn named({k: int}) -> str:
+  let g = {k: k} grow
+  return "good" + "!"
+
+fn main() -> int:
+  var r = Nodes.new {name: "a" + "b", n: 1, xs: ["q" + "q"], pos: [1, 2, 3]}
+  r.n = {k: 40} grow
+  r.n += {k: 2} grow
+  r.pos[1] = {k: 7} grow
+  r.xs[0] = {k: 1} named
+  r.name += {k: 1} named
+  let v = r.n * 2 + r.name.len + r.pos[1] + r.xs[0].len
+  Nodes.reset
+  return v
+"""
+  t.quietly: t.odinTracked "A316: a store whose value moves the cell", 103
+  t.bugFixed "A316: a store whose value moves the cell"
+  t.quietly: t.hostRuns "A316: a store whose value moves the cell, on every backend", 103
+  t.bugFixed "A316: a store whose value moves the cell, on every backend"
+
+  # A317 (#288): a raise runs its handlers there and then, so an actor that
+  # raises reaches what they reach.
+  t.src """
+registry Ev:
+  | Gone({k: int})
+
+type Node:
+  name: str
+
+slab Nodes = Node
+
+on Ev.Gone({k: int}):
+  Nodes.reset
+
+actor A [queue: 4]:
+  n: int = 0
+  on go({k: int}):
+    Ev.raise Gone {k: k}
+
+fn main() -> int:
+  let r = Nodes.new {name: "go" + "od"}
+  A send go {k: 1}
+  return 0
+"""
+  t.quietly: t.badCheck "A317: a slab reached through a raised event", "TK-AC08.*on Ev.Gone"
+  t.bugFixed "A317: a slab reached through a raised event"
+
+  # ...and so does an event with a delivery kind: only a board queues it.
+  t.src """
+registry Ev:
+  | Gone({k: int}) [latest]
+
+type Node:
+  name: str
+
+slab Nodes = Node
+
+on Ev.Gone({k: int}):
+  Nodes.reset
+
+actor A [queue: 4]:
+  n: int = 0
+  on go({k: int}):
+    Ev.raise Gone {k: k}
+    n = k
+
+fn main() -> int:
+  let r = Nodes.new {name: "go" + "od"}
+  A send go {k: 1}
+  return r.name.len
+"""
+  t.quietly: t.badCheck "A317: a slab reached through a `[latest]` event", "TK-AC08.*on Ev.Gone"
+  t.bugFixed "A317: a slab reached through a `[latest]` event"
+
+  # A318 (#292): the check of the final-use marks took `r.p` in `{p: r.p, r: r}`
+  # for a final read when `r` was read again later, and stopped the compiler.
+  t.src """
+type P:
+  a: int
+  b: int
+
+type Node:
+  name: str
+  p: P
+
+fn first({p: P, r: Node}) -> int:
+  return p.a
+
+fn sized({t: str}) -> int:
+  return t.len
+
+fn main() -> int:
+  let p = {a: 1, b: 2} P
+  let r = {name: "go" + "od", p: p} Node
+  let e = {p: r.p, r: r} first
+  let f = {t: r.name} sized
+  return e * 10 + f
+"""
+  t.quietly: t.hostRuns "A318: a field and its record in one call, read again later", 14
+  t.bugFixed "A318: a field and its record in one call, read again later"
 
   t.finish()

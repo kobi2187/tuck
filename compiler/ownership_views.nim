@@ -30,6 +30,7 @@ import tables
 import ast, ast_ops, ast_query
 import resolution
 import ownership_rules, ownership_elab
+import cell_changes
 import call_args  # writtenArg: the argument an extern changes in place
 import twin_calls  # markBuilt: a node made after `prepare`
 from ssa_ir import rootOf
@@ -170,6 +171,11 @@ proc walkCopies(res: Resolution, m: Module, d: Decl, memo: var ConsumeMemo) =
          res.owning(m, res.typeFor(s.iterable)):
         let root = rootName(s.iterable)
         if root.len > 0 and res.writes(m, memo, s.body, root):
+          blk.stmts.insert(res.walkCopy(s.iterable), i)
+          inc i
+      elif s.kind == exkFor and s.iterable != nil and s.iterable.kind != exkVar:
+        # The same for a collection in a slab's cell (#281), a plain array too.
+        if overlap(res.cellsRead(s.iterable), res.changedBy(m, s.body)):
           blk.stmts.insert(res.walkCopy(s.iterable), i)
           inc i
       inc i

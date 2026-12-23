@@ -1,8 +1,14 @@
 # Freeing a value that others may be reading (#277, #281, audit C2)
 
-Status: proposal, 2026-12-23. Ruled by the owner the same day: code outside an
-actor may not write its fields (#283); reading a public field from outside is
-allowed and takes no lock. One question is left, at the end.
+Status: Part 1 (slab cells) is built, 2026-12-23. Part 2 (actor fields) is next.
+
+Ruled by the owner the same day:
+- code outside an actor may not write its fields (#283);
+- reading a public field from outside is allowed and takes no lock;
+- reading a text, list or record of another actor may wait until that actor
+  finishes its current message; a number never waits;
+- a match arm that reads the old variant's fields after its subject may have been
+  replaced is refused (#284).
 
 ## The rule
 
@@ -59,7 +65,19 @@ outside are a plain number or `bool`. Two are not: an enum, and the order book i
   statement, and an actor is meant to need no locks.
 - **Publish a copy after each message.** Copies the whole order book per order.
 
-## Part 1: slab cells (#281, half of #277)
+## Part 1: slab cells (#281, half of #277) — built
+
+What building it changed in the plan below:
+
+- **The question is asked per field, not per slab** (`compiler/cell_changes.nim`).
+  A tree walk that sets `r.depth` does not make `for c in r.kids` copy its list.
+- **Plain records and arrays need the copy too.** A record of five numbers goes to
+  a fn by its address, so Nim and Odin read the replaced one (9 instead of 1).
+- **Matches are refused, not copied** (step 4; `compiler/arm_subject.nim`,
+  TK-SC05). The same goes for a store in the arm itself, which read rubbish on
+  Odin and D.
+- **A value that may move or replace the place it is stored in is computed first**
+  (#286), and an interface call's arguments are taken once for all its arms (#287).
 
 A cell lent to a call, a loop or a match is **copied first if, before the lend
 ends, something may change that slab, or the task may wait.** Otherwise it is
@@ -155,7 +173,6 @@ before on each backend.
 
 Single numbers read across threads stay as they are.
 
-## Question for the owner
-
-May reading a **text, list or record** from another actor wait until that actor
-finishes its current message? Suggested: yes. Numbers never wait.
+A contiguous slab that grows while a member writes an object in one of its cells
+still loses that write (#291). A guard (`if r.o.ok:`) still survives a call that
+clears the field (#290).

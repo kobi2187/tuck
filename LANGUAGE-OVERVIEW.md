@@ -377,6 +377,20 @@ and each counts towards covering the subject. A name there is tested, never
 bound, and `_` is an arm of its own. A payload field every named variant has can
 be read in the arm. Decision table rows do not take brackets.
 
+**An arm reads its variant's fields only while nothing may have replaced the
+subject** (TK-SC05, ruled 2026-12-23). After a store to it, a member that writes
+it, or a call that may change the slab cell it is in, the arm no longer knows the
+variant. Read what you need first, or `match` again:
+
+```tuck
+match k.sh:
+  Box:
+    let w = k.sh.w       # before the call
+    let n = k.turn       # may store another variant in k.sh
+    return w.len + n     # `k.sh.w` here is refused
+  Num: return 0
+```
+
 **Exhaustiveness is enforced** over any closed domain: a missing variant errors
 naming it (`tests/suites/typecheck.nim`); `_` satisfies it. `match` is an expression and
 nests.
@@ -1901,7 +1915,14 @@ whose `new` is `?NodesRef`; `[storage: contiguous]` one growable array.
 The element may be a generic record, `slab Ints = Link[int, IntsRef]`; its
 type arguments come from the declaration.
 Identical on all three backends (`tests/suites/slabs.nim`); on Odin, a value
-that owns a `Seq` is deleted by the slab's own `free`/`set`/`reset`.
+that owns a `Seq` is deleted by the slab's own `free`/`set`/`reset`. Replacing a
+field (`r.name = ..`) frees what it held.
+
+**A value read from a cell is the value as it was when it was read.** In
+`{t: r.name, r: r} show`, `show` may replace `r.name` and still read `t`; a loop
+over `r.items` walks the list it started with. The compiler copies such a value
+only where that field may change meanwhile, by a call or by another task during
+a wait, so walking a structure costs no copies.
 `examples/48-slab-references.tuck` sets a doubly linked list, a tree with
 parent links and a graph with a cycle against their C and Rust forms.
 

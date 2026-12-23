@@ -51,6 +51,8 @@ import compiler/describe
 import compiler/validate   # the spec-side grammar, for `tuck validate`
 import compiler/resolution   # the semantic layer, handed to each emit stage
 import compiler/semantics
+import compiler/arm_subject   # a match arm's subject, replaced while the arm reads it
+import compiler/cell_changes  # what may change in a slab while a value is lent from it
 import compiler/slab_owner  # who may touch a slab (TK-AC08/09), after typecheck
 import compiler/actor_watch  # the other actors a waitUntil predicate reads (#221)
 import compiler/ssa_liveness
@@ -803,8 +805,8 @@ proc loadOrDie(path: string, needBodies: bool):
     else: result = loadProgramIndexed(path)
     # `state_owner` follows a state into the fns of every module, so `check`
     # reads the bodies the index left out, or it would accept what `build`
-    # refuses.
-    if result[1].len > 0 and result[0].anyIt(it.m.hasStates):
+    # refuses. So does `arm_subject`, into what an arm calls.
+    if result[1].len > 0 and result[0].anyIt(it.m.hasStates or it.m.matchesPlace):
       result = (loadProgram(path), sigOnly)
   except ModuleError as err:
     die(path & ": " & err.msg)
@@ -992,6 +994,13 @@ proc checkOrDie(path: string, loaded: var seq[LoadedModule],
     # because it reads the checker's stamps (slab ops, slab derefs, callee
     # decls), which typecheckProgram resets on entry.
     checkSlabOwnership(loaded)
+    # Which cells each fn may change (#281), for the ownership rules.
+    noteCellChanges(loaded)
+    # No arm reads its variant's fields once its subject may be another's
+    # (#284): asks the facts just noted, and who writes `self`.
+    for lm in loaded:
+      try: checkArmSubjects(semLayer, lm.m)
+      except SemanticError as err: dieSemanticError(lm.path, err)
     # Which other actors each `waitUntil` predicate reads (#221): the same
     # stamps, the same whole program.
     markWatchedActors(loaded)

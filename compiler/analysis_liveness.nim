@@ -176,18 +176,24 @@ proc stampSites(c: Ctx, e: Expr, dead: Live) =
   ## order and keeps the last site seen, because `f(x, g(x))` reads x twice
   ## and only the second one may be moved from. A read followed, in the same
   ## statement, by a read of an overlapping path is not final either:
-  ## `s.minutes + {s: s} f` reads `s.minutes` again through `s`.
+  ## `s.minutes + {s: s} f` reads `s.minutes` again through `s`, whether or not
+  ## `s` itself is read later still.
   if e == nil: return
   var lastFor: Table[string, tuple[site: Expr, at: int]]
+  var wholeAt: Table[string, int]      # where each name was last read whole
   var order = 0
+  proc note(n: Expr, path: string, here: int, whole: bool) =
+    ## The read `n` of `path` happens at `here`.
+    if whole: wholeAt[path] = here
+    if path in dead: lastFor[path] = (n, here)
   proc walk(n: Expr, at = -1) =
     ## Records the last site seen for each dead name, in evaluation order, so
     ## the final read wins. `at`: a field's receiver is read where the field
     ## is, not after it.
     if n == nil: return
     let here = if at >= 0: at else: (inc order; order)
-    if n.kind == exkVar and n.name in dead:
-      lastFor[n.name] = (n, here)
+    if n.kind == exkVar:
+      note(n, n.name, here, whole = at < 0)
       return
     if n.kind == exkField and c.res.hasCall(n):
       walk(c.res.call(n))      # a call written as a field: see `uses`
@@ -195,7 +201,7 @@ proc stampSites(c: Ctx, e: Expr, dead: Live) =
     if n.kind == exkField:
       let p = pathOf(n)
       if p.len > 0:
-        if p in dead: lastFor[p] = (n, here)
+        note(n, p, here, whole = false)
         # Keep descending: the ROOT may be dead as a whole, and its stamp is
         # what rule P reads.
         walk(n.receiver, here)
@@ -208,7 +214,7 @@ proc stampSites(c: Ctx, e: Expr, dead: Live) =
     for ch in n.children: walk(ch)
   walk(e)
   for p, last in lastFor:
-    var readAfter = false
+    var readAfter = "." in p and wholeAt.getOrDefault(rootOf(p)) > last.at
     for q, other in lastFor:
       if other.at > last.at and overlaps(p, q): readAfter = true
     if not readAfter: markLastUse(c.res, last.site)

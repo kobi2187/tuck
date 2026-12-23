@@ -852,6 +852,15 @@ proc writesSelf*(res: Resolution, mem: Decl): bool =
   ## reads takes it by value, so it may be called on a parameter or a `let`.
   mem != nil and mem.id.isSet and mem.id in res.selfWriters
 
+proc receiverOf*(res: Resolution, e: Expr): Expr =
+  ## The object a member call is made on: its first argument, or the `self` of a
+  ## payload literal (`{self: c} bump`).
+  if e.args.len == 0: return nil
+  result = e.args[0]
+  if result != nil and result.kind == exkStruct:
+    for f in result.fields:
+      if f.name == "self": return f.value
+
 proc memberRecvType*(res: Resolution, e: Expr): Type =
   ## A member call's receiver type: args[0]'s (the checker's rewrite), or the
   ## `self` field's of a payload literal (`{self: c} bump`).

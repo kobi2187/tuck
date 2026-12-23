@@ -40,6 +40,7 @@ import tables, sets, strutils
 import ast, ast_ops, ast_query
 import resolution
 import ownership_rules, ownership_elab, ownership_nodes, ownership_views
+import cell_changes
 import eval_order
 from twin_calls import markBuilt
 from ssa_ir import rootOf
@@ -172,7 +173,8 @@ proc writeCopies(w: var Writer, d: Decl) =
     if n.kind == exkAppend and not n.appendsElement:
       let root = rootOf(pathOf(n.appendTarget))
       n.appendFreesOld = not w.res.isOwnerField(n.appendTarget) and
-        (w.ps.owns(root) or root == "self" and w.res.writesSelf(d))
+        (w.ps.owns(root) or root == "self" and w.res.writesSelf(d) or
+         w.res.cellKeys(n.appendTarget).len > 0)
 
 # --- one-statement branches ------------------------------------------------------
 
@@ -597,14 +599,20 @@ proc dropsOld(n: Expr, plan: DropPlan, unreset: HashSet[string]): bool =
     if k.split('\t')[0] == root: return false
   true
 
+proc replacesInCell(w: Writer, n: Expr): bool =
+  ## `r.name = v` through a slab reference: the cell owns the old value, and
+  ## whoever was still to read it has a copy (cell_changes, #277).
+  not n.isDecl and w.owns(w.res.typeFor(n.target)) and
+    w.res.cellKeys(n.target).len > 0
+
 proc overwriteDrops(w: Writer, d: Decl, plan: DropPlan,
                     unreset: HashSet[string], src: var DropSource) =
   ## Every overwrite whose old value is still owned, and which of them walk
   ## it (rule G).
   for n in d.fnBody.nodes:
     if n.kind != exkAssign or n.target == nil or
-       n.target.kind notin {exkVar, exkField} or not dropsOld(n, plan, unreset):
-      continue
+       n.target.kind notin {exkVar, exkField} or
+       not (dropsOld(n, plan, unreset) or w.replacesInCell(n)): continue
     src.overwriteDrops.incl n.id
     if w.res.dropsDeep(w.m, w.res.typeFor(n.target)):
       src.deepOverwrites.incl n.id
