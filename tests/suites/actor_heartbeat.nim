@@ -55,7 +55,7 @@ fn finished() -> bool:
   return Slow.done != 0
 
 fn main() -> int:
-  Slow send grind {n: 400000000}
+  Slow send grind {n: 200000000}
   if Slow.alive {withinMs: 100}:
     return 1
   let late = Slow.pingUs {withinMs: 100}
