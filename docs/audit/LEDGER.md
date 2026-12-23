@@ -177,6 +177,15 @@ it refuses none, and `mumble-server` took it on three types with no change of co
 module that does not state its result is not known to carry it over; an element replaced whole is not followed;
 an `object` has no such line. Not in it: tying one type to another, moving a whole object, uniqueness.
 
+**Ruled 2026-12-23: moving a whole object, `takeOut` and `@`.** Not built yet. Two built-ins on a `Seq`:
+`let @s = {items: xs, index: i} takeOut` removes an element, closes the gap and keeps the order, and hands
+the element over; `{items: xs, a: 0, b: 1} swap` trades two in place. The marker is the owner's ("this way,
+user actively sees it"): `@` marks the object itself on the move, a name without it only looks.
+What `takeOut` gives is bound with `@`, for any element type. `@s` hands it over, once; storing plain `s` is
+refused where the element holds a type with `transitions:`. On every path `@s` is stored or `discard`ed.
+Reading `s` is free before and after. A newly made object needs no `@`. Only whole objects move: a state
+is not taken out of its field. No `owned`, `move` or `borrow`, and nothing in a signature.
+
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).
 A value `match` arm may not be an indented block, as a value `if` branch may not (R2/R3): it
