@@ -1346,6 +1346,8 @@ false while it runs and true after, on all three backends
   came late.
 - Progress is not a member: expose the field and test it
   (`Worker.processed > n` in a `waitUntil`).
+- A `waitUntil` predicate may read other actors than the one it is called on:
+  it is tested again after a message to any actor it reads.
 - A queue-depth reading (how far behind the mailbox is) and a timeout on
   `Actor.waitUntil` are not built; see issue #74.
 

@@ -260,5 +260,5 @@ proc genOdinActorsBoot*(ctx: OdinCodegenCtx, m: Module): string =
   for d in m.decls:
     if runsActor(d):
       result.add "\t" & actorSlotName(d.name) & " = rt." & actorStarter(d) & "(drain_" &
-                 d.name & ")\n"
+                 d.name & actorStartName(d) & ")\n"
   result.add "}\n"

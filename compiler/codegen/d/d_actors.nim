@@ -175,7 +175,7 @@ proc genDActorsBoot*(ctx: DCodegenCtx, m: Module): string =
   for d in m.decls:
     if runsActor(d):
       result.add("    " & actorSlotName(d.name) & " = rt." & actorStarter(d) & "(&drain_" &
-                 d.name & ");\n")
+                 d.name & actorStartName(d) & ");\n")
   result.add("}\n")
 
 proc genDActor*(ctx: var DCodegenCtx, d: Decl): string =

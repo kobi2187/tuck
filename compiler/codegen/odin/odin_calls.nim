@@ -305,7 +305,8 @@ proc genOdinActorMember(ctx: var OdinCodegenCtx, e: Expr): string =
   let rt = actorMemberRt(e)
   if rt == "": return ""
   "rt." & rt & "(" & ctx.odinActorPkg(e.args[0].refName) &
-    actorSlotName(e.args[0].refName) & ", " & ctx.genOdinExpr(e.args[1]) & ")"
+    actorSlotName(e.args[0].refName) & ", " & ctx.genOdinExpr(e.args[1]) &
+    actorMemberReads(e) & ")"
 
 proc providerArgs(ctx: var OdinCodegenCtx, e: Expr): seq[string] =
   ## The providers a bounded fn is handed (A34): for each requirement its own

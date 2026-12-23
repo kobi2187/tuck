@@ -580,6 +580,18 @@ proc sealedEntryOnly(tc: TypeChecker, t: Type, e: Expr): bool =
     not e.ctorUnsafe and not tc.transitionCtx and
     not tc.isMove(e)
 
+proc entersIfaceSlot(tc: var TypeChecker, slot, t: Type, value: Expr,
+                     what: string): bool
+  ## Forward-declared: it sits with the other interface checks, below.
+
+proc checkVariantField(tc: var TypeChecker, what: string, declared, given: Type,
+                       value: Expr) =
+  ## One field of a variant's payload against the type it is declared at.
+  if tc.entersIfaceSlot(declared, given, value, what): return
+  if not isFlexible(given) and not tc.compatible(given, declared):
+    fail(dcTyVariantPayload, what & " expects " & typeName(declared) &
+         " but got " & typeName(given), value.span)
+
 proc checkVariantPayload(tc: var TypeChecker, declared: Type, variant: string,
                          payload: Expr, sp: Span) =
   ## The `{payload}` of a `Type.Variant {payload}` construction, checked
@@ -614,10 +626,8 @@ proc checkVariantPayload(tc: var TypeChecker, declared: Type, variant: string,
              "' — it declares " & (if fields.len == 0: "no payload at all"
                                    else: declaredNames),
              pf.value.span)
-      if not isFlexible(vt) and not tc.compatible(vt, declaredT):
-        fail(dcTyVariantPayload,
-             "variant '" & variant & "' field '" & pf.name & "' expects " &
-             typeName(declaredT) & " but got " & typeName(vt), pf.value.span)
+      tc.checkVariantField("variant '" & variant & "' field '" & pf.name & "'",
+                           declaredT, vt, pf.value)
 
 proc asVariantConstruction(tc: var TypeChecker, e: Expr): Type =
   ## `Type.Variant` — constructing a sum type's variant by name.
@@ -1204,14 +1214,23 @@ proc asRenamedFn(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   setCall(semLayer, e, mc)
   semLayer.typeFor(mc)
 
-proc hasNullaryMember(tc: TypeChecker, recvT: Type, name: string): bool =
-  ## Is `recvT` an object that declares a member `name` that takes nothing but
-  ## its receiver? One that takes more was given its payload on the wrong side
-  ## (`{count: 7} b.grow`), and `receiverSideHint` says so.
+proc receiverSideHint(tc: TypeChecker, fnName: string, p: Param): string
+
+proc takesReceiverAsSelf(tc: TypeChecker, e: Expr, recvT: Type): bool =
+  ## Is `b.name` a member of the object `b` is? Then the receiver is its
+  ## `self` and nothing else was given. A member that takes more is refused
+  ## here, short of THAT argument, not of `self` (#265), and shown the form
+  ## that works: `{count: 7} b.grow` put its payload on the wrong side.
   if recvT == nil or recvT.kind != tkNamed or not tc.objDecls.hasKey(recvT.name):
     return false
-  let m = findObjectMember(tc.objDecls[recvT.name], name)
-  m != nil and m.fnParams.allIt(it.name == "self")
+  let m = findObjectMember(tc.objDecls[recvT.name], e.fieldName)
+  if m == nil: return false
+  for p in m.fnParams:
+    if p.name != "self":
+      fail("Type Error: call to '" & e.fieldName & "' is missing required field '" &
+           p.name & ": " & typeName(p.typ) & "'" &
+           tc.receiverSideHint(e.fieldName, Param(name: "self", typ: recvT)), e.span)
+  true
 
 proc asFnByName(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   ## Not a field: `x.name` resolves to a fn by LOOKUP rather than syntax.
@@ -1232,7 +1251,7 @@ proc asFnByName(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   tc.recordMemberCall(e, recvT)
   # `o.a.stop`: the receiver's own member, though it is given nothing. Called as
   # a bare name it was whichever `stop` the module saw last (A220).
-  let given = if e.dotArg == nil and tc.hasNullaryMember(recvT, e.fieldName):
+  let given = if e.dotArg == nil and tc.takesReceiverAsSelf(e, recvT):
                 Expr(span: e.span, kind: exkStruct)
               else: e.dotArg
   if given != nil:
@@ -3291,6 +3310,21 @@ proc checkIfaceElems(tc: var TypeChecker, iname: string, argExpr: Expr,
                base: Type(span: argExpr.span, kind: tkNamed, name: "Seq"),
                args: @[tc.namedType(iname, argExpr.span)]))
 
+proc entersIfaceSlot(tc: var TypeChecker, slot, t: Type, value: Expr,
+                     what: string): bool =
+  ## Is `slot` an interface, or a list of them? Then `value` (of type `t`) is
+  ## held to `satisfies` and wrapped, and the caller has nothing left to check:
+  ## `compatible` would compare unrelated names, and cannot see `satisfies`.
+  ## The one question for every place a value goes: an argument, a payload
+  ## field, a field of a construction (#262).
+  let elemIface = tc.ifaceElemSlot(slot)
+  if elemIface != "":
+    tc.checkIfaceElems(elemIface, value, what)
+    return true
+  let iname = tc.ifaceSlot(slot)
+  if iname != "": tc.checkIfaceArg(iname, t, value, what)
+  iname != ""
+
 type
   ArgField = tuple[name: string, typ: Type, span: Span]
     ## One field of a call's payload, once its type is known.
@@ -3749,14 +3783,7 @@ proc checkWholeBind(tc: var TypeChecker, fnName: string, sig: FnSig, arg: Expr,
   ## with everything — the early return would otherwise accept any argument.
   let param = sig.params[0]
   let what = "argument to '" & fnName & "'"
-  let elemIface = tc.ifaceElemSlot(param.typ)
-  if elemIface != "":
-    tc.checkIfaceElems(elemIface, arg, what)
-    return true
-  let iname = tc.ifaceSlot(param.typ)
-  if iname != "":
-    tc.checkIfaceArg(iname, t, arg, what)
-    return true
+  if tc.entersIfaceSlot(param.typ, t, arg, what): return true
   if sig.generics.len > 0:
     tc.inferBindings(param.typ, t, sig.generics, bindings, fnName, arg.span)
     tc.checkGroupBoundsSatisfied(fnName, sig, bindings, arg.span)
@@ -3923,17 +3950,7 @@ proc checkNamedField(tc: var TypeChecker, fnName: string, p: Param,
                      af: ArgField, e: Expr) =
   ## One payload field against the param that claimed it.
   let what = "field '" & p.name & "' of call to '" & fnName & "'"
-  let elemIface = tc.ifaceElemSlot(p.typ)
-  if elemIface != "":
-    # `Seq[Animal]` — wrap each element, and skip `compatible`, which would
-    # compare Seq[Dog] against Seq[Animal] and reject it.
-    tc.checkIfaceElems(elemIface, payloadFieldExpr(e, af.name), what)
-    return
-  let iname = tc.ifaceSlot(p.typ)
-  if iname != "":
-    # An interface slot: `compatible` would reject Dog-vs-Animal (they are
-    # unrelated names) and has no way to know about `satisfies`.
-    tc.checkIfaceArg(iname, af.typ, payloadFieldExpr(e, af.name), what)
+  if tc.entersIfaceSlot(p.typ, af.typ, payloadFieldExpr(e, af.name), what):
     return
   if not tc.compatible(af.typ, p.typ):
     # The one param of std/seq written `Seq[T?]`: say why it is.
@@ -4673,9 +4690,9 @@ proc failIfCtorFieldMistyped(tc: var TypeChecker, e: Expr, calleeName: string,
     if not supplied.hasKey(d.name): continue
     let vt = supplied[d.name]
     if vt == nil or d.typ == nil: continue
-    # An interface slot needs `satisfies`, which `compatible` cannot see —
-    # same exemption checkArgField makes for a param of interface type.
-    if tc.ifaceSlot(d.typ) != "": continue
+    if tc.entersIfaceSlot(d.typ, vt, payloadFieldExpr(e, d.name),
+                          "field '" & d.name & "' of '" & calleeName & "'"):
+      continue
     if tc.compatible(vt, d.typ): continue
     fail(dcTyCtorFieldType,
          "field '" & d.name & "' of '" & calleeName & "' expects " &
@@ -4746,22 +4763,54 @@ proc synthCombinator(tc: var TypeChecker, e: Expr): Type =
   of ckBake: tc.asBakeCall(e)
   of ckWith: tc.asWithCall(e)
 
+proc builtThroughAlias(tc: TypeChecker, name: string): string =
+  ## The record or object `name` is a plain alias of (`type Q = P`), else ""
+  ## (#263). `{...} Q` builds a `P`: an alias IS the type it names, and only
+  ## that type has a constructor on every backend.
+  if name in tc.distinctNames or tc.fnSigs.hasKey(name): return ""
+  result = tc.aliasRoot(Type(kind: tkNamed, name: name)).name
+  let body = tc.typeDecls.getOrDefault(result, nil)
+  if body != nil and body.kind == tkNamed and body.attrs.len == 0 and
+     tc.objDecls.hasKey(body.name): return body.name
+  if result == name or not tc.isRecordDecl(result): result = ""
+
+proc asNamedCallee(tc: var TypeChecker, e: Expr, calleeName: string): Type
+
+proc asAliasConstruction(tc: var TypeChecker, e: Expr, name: string): Type =
+  ## `{...} Q` where `type Q = P`, or `type Q = Box[int]`: the construction of
+  ## the type `Q` names, which the call is rewritten to name. nil when `name`
+  ## is no such alias.
+  if e.callee.kind != exkVar or name in tc.distinctNames: return nil
+  let target = tc.builtThroughAlias(name)
+  if target != "":
+    e.callee.name = target
+    return tc.asNamedCallee(e, target)
+  let applied = tc.typeDecls.getOrDefault(name, nil)
+  if applied == nil or applied.kind != tkApp or applied.base == nil or
+     applied.base.kind != tkNamed or
+     not tc.typeGenerics.hasKey(applied.base.name): return nil
+  e.callee.name = applied.base.name
+  tc.withExpected(applied):                # its arguments, given by the alias
+    result = tc.asGenericConstruction(e, applied.base.name)
+
+proc isConversion(tc: TypeChecker, name: string): bool =
+  ## Does calling `name` convert to it? A distinct type converts from its base
+  ## (Nim-native). `{value: n} u64` is a primitive CONVERSION, which read as an
+  ## unclaimed call and typed Unknown. Nim and Odin infer a local's type from
+  ## its initializer so it went unseen there; D declares one and refused, "a
+  ## declaration whose type the checker did not settle". A conversion is the
+  ## only way to cross widths in a language with no implicit ones, so every
+  ## `u64`-typed stdlib fn taking an `int` needs it.
+  name in tc.distinctNames or (name in NumericNames and not tc.fnSigs.hasKey(name))
+
 proc asNamedCallee(tc: var TypeChecker, e: Expr, calleeName: string): Type =
   ## A callee that resolved to a NAME: a distinct conversion, a generic or
   ## plain construction, or a declared fn. Ordered — the first that claims the
   ## name wins, and nil means none did.
   if calleeName == "": return nil
-  if calleeName in tc.distinctNames:
-    # Calling a distinct type's name converts from its base (Nim-native)
-    return tc.synthArgsAs(e, calleeName)
-  if calleeName in NumericNames and not tc.fnSigs.hasKey(calleeName):
-    # `{value: n} u64` — a primitive CONVERSION, which read as an unclaimed
-    # call and typed Unknown. Nim and Odin infer a local's type from its
-    # initializer so it went unseen there; D declares one and refused, "a
-    # declaration whose type the checker did not settle". A conversion is the
-    # only way to cross widths in a language with no implicit ones, so every
-    # `u64`-typed stdlib fn taking an `int` needs it.
-    return tc.synthArgsAs(e, calleeName)
+  let viaAlias = tc.asAliasConstruction(e, calleeName)
+  if viaAlias != nil: return viaAlias
+  if tc.isConversion(calleeName): return tc.synthArgsAs(e, calleeName)
   if tc.typeGenerics.hasKey(calleeName):
     return tc.asGenericConstruction(e, calleeName)
   if not tc.fnSigs.hasKey(calleeName) and
@@ -5310,8 +5359,12 @@ proc constructionName(tc: TypeChecker, t: Type): string =
     # goes (the expected type) gives the arguments (#241).
     if tc.typeGenerics.hasKey(t.base.name): return tc.constructionName(t.base)
   if t.kind != tkNamed or t.qualifier.len > 0: return ""
-  let d = tc.typeDecls.getOrDefault(t.name, nil)
-  if d != nil and d.kind == tkRecord: t.name else: ""
+  let root = tc.aliasRoot(t).name         # `type Q = P`: built as a `P` (#263)
+  let d = tc.typeDecls.getOrDefault(root, nil)
+  if d == nil: ""
+  elif d.kind == tkRecord: root
+  elif d.kind == tkApp and d.attrs.len == 0: tc.constructionName(d)   # `type IB = Box[int]`
+  else: ""
 
 proc constructedAs(tc: TypeChecker, v: Expr, t: Type): Expr =
   ## `v`, a bare record literal where named record type `t` is stated, as

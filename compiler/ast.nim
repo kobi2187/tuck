@@ -861,6 +861,9 @@ type
       latestEvent*: string   # the event name, as written
     of exkActorRef, exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef,
        exkMixinRef, exkSlabRef, exkArenaRef:
+      refReads*: seq[string]
+        # On the `Tally` of `Tally.waitUntil {pred: :p}`: the other actors
+        # `p` reads, or `*` where it cannot be known (actor_watch).
       refName*: string  # the resolved name; the Decl itself is one
                         # declFor(semLayer, e) away (resolution.nim) once
                         # resolveDeclRefs links it — not stored here, so
@@ -1215,6 +1218,9 @@ type
         ## written once and reused per element type (spec 9.1).
       attrs*: seq[TypeAttr]
       actorFields*: seq[FieldDef]
+      actorWatched*: bool
+        ## A `waitUntil` predicate handed to ANOTHER actor reads this one
+        ## (actor_watch): it is started under its name, to be found by it.
       handlers*: seq[Decl]
     of dkSatisfies:
       # `Obj satisfies Iface` / `Obj satisfies [A, B, C]` at TOP LEVEL.

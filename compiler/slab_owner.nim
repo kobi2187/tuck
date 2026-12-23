@@ -59,8 +59,8 @@ type
     touches: seq[Touch]
     edges: seq[Edge]
 
-  Scan = object
-    mods: seq[LoadedModule]
+  Scan* = object
+    mods*: seq[LoadedModule]
     pathOf: Table[int, string]       ## decl address -> its module's path
     moduleOf: Table[int, int]        ## decl address -> index into mods
     actorOf: Table[int, Decl]        ## a decl inside an actor -> the actor
@@ -210,7 +210,7 @@ proc fnValueAt(s: Scan, home: int, n: Expr): Decl =
   if n.kind == exkVar and isFnValue(n): return s.fnNamed(home, n.name)
   nil
 
-proc predicateOf(s: Scan, home: int, n: Expr): (string, Decl) =
+proc predicateOf*(s: Scan, home: int, n: Expr): (string, Decl) =
   ## `A.waitUntil {pred: :p}`: the actor and the fn handed to it.
   if n.kind != exkField or n.fieldName != "waitUntil" or n.receiver == nil or
      n.receiver.kind != exkActorRef or n.dotArg == nil or
@@ -235,6 +235,12 @@ proc indexIndirect(s: var Scan) =
           let (actor, p) = s.predicateOf(i, n)
           if actor != "" and p.fnBody != nil:
             s.predicates.mgetOrPut(actor, @[]).add p
+
+proc programScan*(mods: seq[LoadedModule]): Scan =
+  ## The program indexed, ready to walk (`reachedFrom`).
+  result = Scan(mods: mods)
+  result.index()
+  result.indexIndirect()
 
 proc membersNamed(s: Scan, name: string): seq[Decl] =
   ## Every object member with a body called `name`: what an interface
@@ -274,6 +280,16 @@ proc factsOf(s: var Scan, d: Decl): Facts =
         if other != d: f.edges.add Edge(callee: other, site: n)
   s.facts[key(d)] = f
   f
+
+proc reachedFrom*(s: var Scan, entry: Decl): seq[Decl] =
+  ## `entry` and every declaration a run of it may call, breadth-first.
+  result = @[entry]
+  var seen = toHashSet([key(entry)])
+  var i = 0
+  while i < result.len:
+    for e in s.factsOf(result[i]).edges:
+      if not seen.containsOrIncl(key(e.callee)): result.add e.callee
+    inc i
 
 # --- TK-AC08: an owner reaching another owner's slab -----------------------------
 
@@ -448,8 +464,6 @@ proc checkSlabOwnership*(mods: seq[LoadedModule]) =
   ## The whole program's slabs against their owners. Raises SemanticError
   ## (TK-AC08, TK-AC09) at the first violation.
   if semLayer.slabNames.len == 0 and semLayer.arenaNames.len == 0: return
-  var s = Scan(mods: mods)
-  s.index()
-  s.indexIndirect()
+  var s = programScan(mods)
   s.checkCrossing()
   s.checkReach()

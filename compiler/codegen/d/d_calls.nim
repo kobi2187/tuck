@@ -268,7 +268,8 @@ proc genDActorMember(ctx: var DCodegenCtx, e: Expr): string =
   # No `&` here: a `:fnRef` already emits D's address-of, and adding one gave
   # `&&tuck_done`.
   "rt." & rt & "(" & ctx.dActorPkg(e.args[0].refName) &
-    actorSlotName(e.args[0].refName) & ", " & ctx.genDExpr(e.args[1]) & ")"
+    actorSlotName(e.args[0].refName) & ", " & ctx.genDExpr(e.args[1]) &
+    actorMemberReads(e) & ")"
 
 proc dMemberCallee(ctx: DCodegenCtx, e: Expr): string =
   ## `memberCallee`, qualified with its module when the receiver's object is

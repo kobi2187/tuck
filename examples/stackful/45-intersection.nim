@@ -2,6 +2,8 @@
 import "../../compiler/tuck_rt"
 import scheduler as tuckˑmodˑscheduler
 
+proc `==`*(a, b: Detector): bool {.noSideEffect.}
+
 proc tuckˑdecisionˑnextPhase*(current: tuckˑtypeˑPhase, demand: tuckˑtypeˑDemand, preempt: bool): tuckˑtypeˑPhase
 proc tuckˑfnˑIntersection_PhaseChanged*(to: uint8): void
 proc tuckˑfnˑIntersection_Preempted*(source: uint8): void
@@ -52,6 +54,12 @@ proc tuckDrop*(x: var Detector) =
   case x.tag
   of Detector_is_tuckˑobjectˑCameraDetector: tuckDrop(x.tuckˑobjectˑCameraDetectorVal)
   of Detector_is_tuckˑobjectˑLoopDetector: tuckDrop(x.tuckˑobjectˑLoopDetectorVal)
+
+proc `==`*(a, b: Detector): bool {.noSideEffect.} =
+  if a.tag != b.tag: return false
+  case a.tag
+  of Detector_is_tuckˑobjectˑCameraDetector: a.tuckˑobjectˑCameraDetectorVal == b.tuckˑobjectˑCameraDetectorVal
+  of Detector_is_tuckˑobjectˑLoopDetector: a.tuckˑobjectˑLoopDetectorVal == b.tuckˑobjectˑLoopDetectorVal
 
 var tuckˑregisterˑSIGNAL_OUT = cast[ptr uint32](0x40011000)
 const tuckˑregisterˑSIGNAL_OUT_NS_GREEN_SHIFT = 0
