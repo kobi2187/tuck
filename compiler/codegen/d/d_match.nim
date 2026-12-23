@@ -9,7 +9,7 @@ import ./d_ctx
 import ./d_literals, ./d_stmts
 
 proc dPatternStr(ctx: var DCodegenCtx, pat: Pattern): string =
-  ## One arm's pattern as a D case label. A bare tag qualifies to its enum;
+  ## One alternative of an arm as a D case label. A bare tag qualifies to its enum;
   ## a literal stands as written.
   let raw = genPatternStr(pat)
   # `match r.err:` dispatches on the u32 CODE the carrier holds, so an arm
@@ -18,7 +18,7 @@ proc dPatternStr(ctx: var DCodegenCtx, pat: Pattern): string =
   # emitted as `tuck_E`, and the subject is not of it anyway). Same treatment
   # the Odin backend already gives it; nothing caught it because the only
   # error match in the corpus was built on Nim alone.
-  if pat != nil and pat.kind == pkVar and "." in pat.name:
+  if pat.isErrTag:
     let dot = pat.name.find(".")
     return ctx.errCodeArg(errNameFor(ctx.module, ctx.moduleName,
                                      pat.name[0 ..< dot],
@@ -33,15 +33,19 @@ proc isFloatMatch(ctx: DCodegenCtx, e: Expr): bool =
 
 proc dArmLabel(ctx: var DCodegenCtx, e: Expr, i: int): string =
   ## Arm `i`'s case label: its pattern, or its number in a float match.
-  if ctx.isFloatMatch(e): $i else: ctx.dPatternStr(e.arms[i].pattern)
+  if ctx.isFloatMatch(e): return $i
+  var labels: seq[string]
+  for p in e.arms[i].pattern.alternatives: labels.add ctx.dPatternStr(p)
+  labels.join(", ")
 
 proc dFloatArmNumber(ctx: var DCodegenCtx, e: Expr): string =
   ## The number of the first arm whose pattern equals the subject, -1 for
   ## none. A lambda, so the subject is evaluated once.
   var tests = ""
   for i, arm in e.arms:
-    if arm.pattern != nil and arm.pattern.kind != pkWild:
-      tests.add "v == " & ctx.dPatternStr(arm.pattern) & " ? " & $i & " : "
+    for p in arm.pattern.alternatives:
+      if p.kind != pkWild:
+        tests.add "v == " & ctx.dPatternStr(p) & " ? " & $i & " : "
   "(v => " & tests & "-1)(" & ctx.genDExpr(e.subject) & ")"
 
 proc dMatchSubject(ctx: var DCodegenCtx, e: Expr): string =
@@ -77,8 +81,7 @@ proc genDMatchArm(ctx: var DCodegenCtx, e: Expr, i: int, narrowKey = ""): string
   # `v.field` must read the MATCHED variant's union member, not whichever
   # variant happens to declare `field` first (see the Nim backend's twin fix).
   var narrowed = false
-  if narrowKey != "" and not isWild and arm.pattern.kind == pkVar and
-     "." notin arm.pattern.name:
+  if narrowKey != "" and arm.pattern.namesTag:
     ctx.matchNarrowed[narrowKey] = arm.pattern.name
     narrowed = true
   let body = ctx.genDNested(arm.body)
@@ -100,8 +103,7 @@ proc isErrMatch(e: Expr): bool =
   ## `match r.err:` — the arms name variants of an error enum, and the
   ## subject is the u32 code the carrier holds, not an enum value.
   for arm in e.arms:
-    if arm.pattern != nil and arm.pattern.kind == pkVar and
-       "." in arm.pattern.name: return true
+    if arm.testsError: return true
   false
 
 proc genDMatchStmt*(ctx: var DCodegenCtx, e: Expr): string =
@@ -148,7 +150,7 @@ proc genDMatchExpr*(ctx: var DCodegenCtx, e: Expr): string =
     let head = if isWild: ctx.indD & "default: "
                else: ctx.indD & "case " & label & ": "
     var narrowed = false
-    if not isWild and arm.pattern.kind == pkVar and "." notin arm.pattern.name:
+    if arm.pattern.namesTag:
       ctx.matchNarrowed[narrowKey] = arm.pattern.name
       narrowed = true
     let armBody = ctx.genDExpr(arm.body)

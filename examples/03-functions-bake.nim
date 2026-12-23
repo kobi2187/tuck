@@ -13,7 +13,7 @@ type tuckˑtypeˑCtx* = object
   op*: tuckˑfnsigˑBinOp
 
 proc tuckˑfnˑplus*(a: int, b: int): int =
-  return (a + b)
+  return tuckArith(a, b, ovAdd, ovTrap, "int")
 
 proc tuckˑfnˑapplyOperation*(a: int, b: int, op: tuckˑfnsigˑBinOp): int =
   return op(a, b)

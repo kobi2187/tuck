@@ -61,9 +61,9 @@ proc tuckˑfnˑdrainOnce*(): int =
 
 proc tuckˑfnˑmain*(): int =
   var tuckˑvˑadmitted = 0
-  tuckˑvˑadmitted = (tuckˑvˑadmitted + tuckˑfnˑadmit(1'u32))
-  tuckˑvˑadmitted = (tuckˑvˑadmitted + tuckˑfnˑadmit(2'u32))
-  tuckˑvˑadmitted = (tuckˑvˑadmitted + tuckˑfnˑadmit(3'u32))
+  tuckˑvˑadmitted = tuckArith(tuckˑvˑadmitted, tuckˑfnˑadmit(1'u32), ovAdd, ovTrap, "int")
+  tuckˑvˑadmitted = tuckArith(tuckˑvˑadmitted, tuckˑfnˑadmit(2'u32), ovAdd, ovTrap, "int")
+  tuckˑvˑadmitted = tuckArith(tuckˑvˑadmitted, tuckˑfnˑadmit(3'u32), ovAdd, ovTrap, "int")
   var tuckˑvˑdrained = tuckˑfnˑdrainOnce()
-  return (tuckˑvˑadmitted + tuckˑvˑdrained)
+  return tuckArith(tuckˑvˑadmitted, tuckˑvˑdrained, ovAdd, ovTrap, "int")
 

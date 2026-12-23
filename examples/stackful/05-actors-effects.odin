@@ -36,7 +36,7 @@ handleMsg_tuckˑactorˑCounter :: proc(self: ^tuckˑactorˑCounter, msg: tuckˑa
 	switch msg.tuckTag {
 	case .msgIncrement:
 		n := msg.n
-    self.count = (self.count + n)
+    self.count = rt.tuckArith(self.count, n, .Add, .Trap, "int")
 	case .msgReset:
     self.count = 0
 	}

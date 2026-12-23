@@ -15,7 +15,7 @@ tuckˑtypeˑCalc_drop :: proc(x: tuckˑtypeˑCalc) {
 }
 
 tuckˑfnˑplus :: proc (a: int, b: int) -> int {
-  return (a + b)
+  return rt.tuckArith(a, b, .Add, .Trap, "int")
 }
 
 tuckˑfnˑmain :: proc () {

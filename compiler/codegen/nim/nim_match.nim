@@ -21,22 +21,25 @@ proc analyzeMatchArms(e: Expr): tuple[errMatch: bool, hasWild: bool] =
   for arm in e.arms:
     if arm.pattern != nil and arm.pattern.kind == pkWild:
       hasWild = true
-    if arm.pattern != nil and arm.pattern.kind == pkVar and "." in arm.pattern.name:
-      errMatch = true
+    if arm.testsError: errMatch = true
   (errMatch, hasWild)
 
-proc processMatchArm(ctx: var CodegenCtx, arm: MatchArm, patStr: var string,
-                     subjectRecvStr: string, ind: string): string =
+proc armLabels(ctx: CodegenCtx, p: Pattern): string =
+  ## An arm's labels, comma-separated; an error's name is its code.
+  var labels: seq[string]
+  for a in p.alternatives:
+    labels.add(if not a.isErrTag: genPatternStr(a)
+               else: "errCode(\"" & errNameFor(ctx.module, ctx.moduleName,
+                 a.name.split('.')[0], a.name.split('.', 1)[1]) & "\")")
+  labels.join(", ")
+
+proc processMatchArm(ctx: var CodegenCtx, arm: MatchArm, subjectRecvStr: string, ind: string): string =
   ## Process one match arm, emitting its case branch with narrowing support.
-  if arm.pattern != nil and arm.pattern.kind == pkVar and "." in arm.pattern.name:
-    let dot = arm.pattern.name.find(".")
-    patStr = "errCode(\"" & errNameFor(ctx.module, ctx.moduleName,
-      arm.pattern.name[0 ..< dot], arm.pattern.name[dot+1 .. ^1]) & "\")"
   var narrowedKey = ""
-  if arm.pattern != nil and arm.pattern.kind == pkVar and "." notin arm.pattern.name:
+  if arm.pattern.namesTag:
     narrowedKey = subjectRecvStr
     ctx.matchNarrowed[narrowedKey] = arm.pattern.name
-  let armHead = matchArmHead(arm.pattern, patStr)
+  let armHead = matchArmHead(arm.pattern, ctx.armLabels(arm.pattern))
   let armVars = ctx.definedVars       # each arm is its own scope (#143)
   defer: ctx.definedVars = armVars
   var result: string
@@ -81,8 +84,7 @@ proc genExprMatch*(ctx: var CodegenCtx, e: Expr): string =
   let (errMatch, hasWild) = analyzeMatchArms(e)
   var cases: seq[string]
   for arm in e.arms:
-    var patStr = genPatternStr(arm.pattern)
-    cases.add(ctx.processMatchArm(arm, patStr, subjectRecvStr, ind))
+    cases.add(ctx.processMatchArm(arm, subjectRecvStr, ind))
   if errMatch and not hasWild:
     cases.add(ind & "else: discard")
   "(case " & subjectStr & "\n" & cases.join("\n") & ")"

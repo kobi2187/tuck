@@ -65,11 +65,11 @@ long tuckˑfnˑdrainOnce() {
 
 long tuckˑfnˑmain() {
     long tuckˑvˑadmitted = 0L;
-    tuckˑvˑadmitted = (tuckˑvˑadmitted + tuckˑfnˑadmit(cast(uint)1));
-    tuckˑvˑadmitted = (tuckˑvˑadmitted + tuckˑfnˑadmit(cast(uint)2));
-    tuckˑvˑadmitted = (tuckˑvˑadmitted + tuckˑfnˑadmit(cast(uint)3));
+    tuckˑvˑadmitted = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑadmitted, tuckˑfnˑadmit(cast(uint)1), "int");
+    tuckˑvˑadmitted = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑadmitted, tuckˑfnˑadmit(cast(uint)2), "int");
+    tuckˑvˑadmitted = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑadmitted, tuckˑfnˑadmit(cast(uint)3), "int");
     long tuckˑvˑdrained = tuckˑfnˑdrainOnce();
-    return (tuckˑvˑadmitted + tuckˑvˑdrained);
+    return rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑadmitted, tuckˑvˑdrained, "int");
 }
 
 int main(string[] args) {

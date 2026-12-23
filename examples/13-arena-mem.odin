@@ -60,7 +60,7 @@ tuckˑfnˑhandle :: proc (len: int) -> int {
   if !(tuckˑvˑhr.status == .Ok) {
       return 0
   }
-  rt.tuckSlabCell(&tuckˑslabˑScratchSpace_EthernetFrame, rt.tuckSlabCell(&tuckˑslabˑScratchSpace_Header, tuckˑvˑhr.value).value.frame).value.len = (rt.tuckSlabCell(&tuckˑslabˑScratchSpace_EthernetFrame, rt.tuckSlabCell(&tuckˑslabˑScratchSpace_Header, tuckˑvˑhr.value).value.frame).value.len + 1)
+  rt.tuckSlabCell(&tuckˑslabˑScratchSpace_EthernetFrame, rt.tuckSlabCell(&tuckˑslabˑScratchSpace_Header, tuckˑvˑhr.value).value.frame).value.len = rt.tuckArith(rt.tuckSlabCell(&tuckˑslabˑScratchSpace_EthernetFrame, rt.tuckSlabCell(&tuckˑslabˑScratchSpace_Header, tuckˑvˑhr.value).value.frame).value.len, 1, .Add, .Trap, "int")
   return rt.tuckSlabCell(&tuckˑslabˑScratchSpace_EthernetFrame, rt.tuckSlabCell(&tuckˑslabˑScratchSpace_Header, tuckˑvˑhr.value).value.frame).value.len
 }
 
@@ -68,8 +68,8 @@ tuckˑfnˑmain :: proc () -> int {
   tuckˑvˑhandled := 0
   tuckˑvˑi := 0
   for (tuckˑvˑi < 5) {
-      tuckˑvˑhandled = (tuckˑvˑhandled + tuckˑfnˑhandle(10))
-      tuckˑvˑi = (tuckˑvˑi + 1)
+      tuckˑvˑhandled = rt.tuckArith(tuckˑvˑhandled, tuckˑfnˑhandle(10), .Add, .Trap, "int")
+      tuckˑvˑi = rt.tuckArith(tuckˑvˑi, 1, .Add, .Trap, "int")
   }
   tuckˑarenaˑScratchSpace_reset()
   return tuckˑvˑhandled

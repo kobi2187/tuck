@@ -438,7 +438,7 @@ proc matchIsExhaustive(b: Builder, e: Expr): bool =
     # A type test is on an interface value, and the checker refuses such a
     # match unless every satisfier has an arm or there is a `_`.
     if arm.pattern == nil or
-       arm.pattern.kind in {pkWild, pkVar, pkBind, pkTypeTest}:
+       arm.pattern.kind in {pkWild, pkVar, pkBind, pkOr, pkTypeTest}:
       return true
   let t = b.res.typeFor(e.subject)
   if t == nil: return false

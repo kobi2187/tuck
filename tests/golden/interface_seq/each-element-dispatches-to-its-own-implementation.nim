@@ -43,14 +43,14 @@ proc tuckˑfnˑtotal*(xs: seq[Animal]): int =
   var tuckˑvˑs = 0
   for tuckˑvˑa in xs:
     if true:
-      tuckˑvˑs = (tuckˑvˑs + (block:
+      tuckˑvˑs = tuckArith(tuckˑvˑs, (block:
         case tuckˑvˑa.tag
         of Animal_is_tuckˑobjectˑCat:
           template tmp: untyped {.used.} = tuckˑvˑa.tuckˑobjectˑCatVal
           tuckˑobjectˑCatˑnoise(tmp)
         of Animal_is_tuckˑobjectˑDog:
           template tmp: untyped {.used.} = tuckˑvˑa.tuckˑobjectˑDogVal
-          tuckˑobjectˑDogˑnoise(tmp)))
+          tuckˑobjectˑDogˑnoise(tmp)), ovAdd, ovTrap, "int")
   return tuckˑvˑs
 
 proc tuckˑfnˑmain*(): int =

@@ -23,7 +23,7 @@ proc handleMsg*(self: tuckˑactorˑCounter, msg: tuckˑactorˑCounterMsg) =
   of msgAdd:
     let n = msg.n
     if true:
-      self.total = (self.total + n)
+      self.total = tuckArith(self.total, n, ovAdd, ovTrap, "int")
 
 proc draintuckˑactorˑCounter(): bool {.gcsafe.} =
   {.cast(gcsafe).}:

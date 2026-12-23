@@ -149,27 +149,27 @@ proc handleMsg*(self: tuckˑactorˑPipeline, msg: tuckˑactorˑPipelineMsg) =
         if true:
           (case self.state
           of Idle:
-            self.dropped = (self.dropped + 1)
+            self.dropped = tuckArith(self.dropped, 1, ovAdd, ovTrap, "int")
           else:
             if true:
               self.state = tuckˑtypeˑDecoderState.Decoding
-              self.decoded = (self.decoded + 1))
+              self.decoded = tuckArith(self.decoded, 1, ovAdd, ovTrap, "int"))
       of flushThenDecode:
         if true:
           (case self.state
           of Decoding:
             if true:
               self.state = tuckˑtypeˑDecoderState.Draining
-              self.decoded = (self.decoded + 1)
+              self.decoded = tuckArith(self.decoded, 1, ovAdd, ovTrap, "int")
           else:
-            self.dropped = (self.dropped + 1))
+            self.dropped = tuckArith(self.dropped, 1, ovAdd, ovTrap, "int"))
       of skip:
         if true:
-          self.dropped = (self.dropped + 1))
+          self.dropped = tuckArith(self.dropped, 1, ovAdd, ovTrap, "int"))
   of msgOverrun:
     let n = msg.n
     if true:
-      self.dropped = (self.dropped + n)
+      self.dropped = tuckArith(self.dropped, n, ovAdd, ovTrap, "int")
 
 proc draintuckˑactorˑPipeline(): bool {.gcsafe.} =
   {.cast(gcsafe).}:
@@ -208,7 +208,7 @@ proc tuckˑfnˑfeed*(nal: tuckˑtypeˑNalKind, midFrame: bool): void =
   return
 
 proc tuckˑfnˑdrained*(): bool =
-  return ((tuckˑactorˑPipelineSingleton.decoded + tuckˑactorˑPipelineSingleton.dropped) >= 5)
+  return (tuckArith(tuckˑactorˑPipelineSingleton.decoded, tuckˑactorˑPipelineSingleton.dropped, ovAdd, ovTrap, "int") >= 5)
 
 proc tuckˑfnˑconfig*(): void =
   tuckˑfnˑfeed(tuckˑtypeˑNalKind.sps, false)
@@ -228,5 +228,5 @@ proc tuckˑfnˑmain*(): int =
   var tuckˑvˑf = (let tuckInv1 = tuckˑtypeˑFrame(width: 1920, height: 1080, bytes: 4096); validate(tuckInv1); tuckInv1)
   tuckˑfnˑstream()
   tuckWaitOn(tuckˑactorˑPipelineSlot, tuckˑfnˑdrained)
-  return ((tuckˑactorˑPipelineSingleton.decoded * 10) + tuckˑactorˑPipelineSingleton.dropped)
+  return tuckArith(tuckArith(tuckˑactorˑPipelineSingleton.decoded, 10, ovMul, ovTrap, "int"), tuckˑactorˑPipelineSingleton.dropped, ovAdd, ovTrap, "int")
 

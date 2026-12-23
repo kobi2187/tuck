@@ -17,7 +17,7 @@ struct tuckˑtypeˑCtx {
 }
 
 long tuckˑfnˑplus(long a, long b) {
-    return (a + b);
+    return rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(a, b, "int");
 }
 
 long tuckˑfnˑapplyOperation(long a, long b, tuckˑfnsigˑBinOp op) {

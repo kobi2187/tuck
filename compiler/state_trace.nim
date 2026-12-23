@@ -38,7 +38,7 @@
 import tables, sets, strutils, sequtils
 import ast, ast_ops, flow_walk, resolution
 import call_args, module_ids
-from ast_query import implicitTailValue, memberCallDecl
+from ast_query import implicitTailValue, memberCallDecl, alternatives
 
 type
   StateNames* = seq[string]
@@ -436,16 +436,17 @@ proc postfixStates[P](t: Tracer, places: P, e: Expr, path: string): StateNames =
 
 proc armStates(t: Tracer, subject: StateNames, arms: seq[MatchArm],
                i: int): StateNames =
-  ## The states arm `i` can see: the one it names, or what the arms before it
+  ## The states arm `i` can see: those it names, or what the arms before it
   ## left. Empty when none of the subject's gets there.
-  proc named(a: MatchArm): string =
-    if a.pattern == nil or a.pattern.kind != pkVar: return ""
-    let n = a.pattern.name
-    result = if n.startsWith(t.typ & "."): n[t.typ.len + 1 .. ^1] else: n
-    if result notin t.all: result = ""
+  proc named(a: MatchArm): seq[string] =
+    for p in a.pattern.alternatives:
+      if p.kind != pkVar: continue
+      let n = p.name
+      let bare = if n.startsWith(t.typ & "."): n[t.typ.len + 1 .. ^1] else: n
+      if bare in t.all: result.add bare
   let mine = named(arms[i])
-  if mine != "": return subject.filterIt(it.bare == mine)
-  let before = arms[0 ..< i].mapIt(named(it))
+  if mine.len > 0: return subject.filterIt(it.bare in mine)
+  let before = arms[0 ..< i].mapIt(named(it)).concat
   subject.filterIt(it.bare notin before)
 
 proc branchStates[P](t: Tracer, places: P, e: Expr, path: string): StateNames =

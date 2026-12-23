@@ -66,6 +66,7 @@ import object_composition
 import odin_backend
 import optimize
 import overflow
+import match_alternatives
 import owner_fields
 import ownership_rules
 import pointer_containment
@@ -173,6 +174,7 @@ let registry: seq[Entry] = @[
   ("odin_backend",        SuiteProc(odin_backend.run),        false),
   ("optimize",            SuiteProc(optimize.run),            false),
   ("overflow",            SuiteProc(overflow.run),            false),
+  ("match_alternatives",  SuiteProc(match_alternatives.run),  false),
   ("owner_fields",        SuiteProc(owner_fields.run),        false),
   ("ownership_rules",     SuiteProc(ownership_rules.run),     false),
   ("pointer_containment", SuiteProc(pointer_containment.run), true),

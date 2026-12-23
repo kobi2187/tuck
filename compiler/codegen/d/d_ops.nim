@@ -83,7 +83,7 @@ proc genDBinary*(ctx: var DCodegenCtx, e: Expr): string =
   if e.binOp in {boRangeIncl, boRangeExcl}:
     return dUnsupported("a range outside a for loop")
   if e.binOp in {boAdd, boSub, boMul}:
-    let plan = overflowPlan(ctx.module, ctx.realModules, ctx.res.typeFor(e))
+    let plan = ctx.res.arithPlan(ctx.module, ctx.realModules, e)
     if plan.active:
       let tname = ctx.dType(Type(kind: tkNamed,
                                  name: (if plan.named != "": plan.named
@@ -104,6 +104,8 @@ proc genDUnary*(ctx: var DCodegenCtx, e: Expr): string =
   ## member, sifted out before emission, so reaching here is a compiler bug.
   let t = ctx.res.typeFor(e)
   if isMinimumLiteral(e, t): return ctx.dType(t) & ".min"
+  let negated = ctx.res.checkedNegation(ctx.module, ctx.realModules, e)
+  if negated != nil: return ctx.genDBinary(negated)
   case e.unaryOp
   of uoNeg: "-" & ctx.genDExpr(e.operand)
   of uoNot: "!" & ctx.genDExpr(e.operand)

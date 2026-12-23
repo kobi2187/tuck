@@ -55,9 +55,9 @@ long tuckˑfnˑeval(tuckˑtypeˑExpr e) {
     case tuckˑtypeˑExprKind.Num:
         return e.tuckˑvariantˑnum.value;
     case tuckˑtypeˑExprKind.Neg:
-        return (0L - tuckˑfnˑeval(rt.tuckAt(e.tuckˑvariantˑneg.operand, 0L)));
+        return rt.tuckArith!(long, rt.OvOp.Sub, rt.OvPolicy.Trap)(0L, tuckˑfnˑeval(rt.tuckAt(e.tuckˑvariantˑneg.operand, 0L)), "int");
     case tuckˑtypeˑExprKind.Add:
-        return (tuckˑfnˑeval(rt.tuckAt(e.tuckˑvariantˑadd.left, 0L)) + tuckˑfnˑeval(rt.tuckAt(e.tuckˑvariantˑadd.right, 0L)));
+        return rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑfnˑeval(rt.tuckAt(e.tuckˑvariantˑadd.left, 0L)), tuckˑfnˑeval(rt.tuckAt(e.tuckˑvariantˑadd.right, 0L)), "int");
     }
     return typeof(return).init;
 }
@@ -67,14 +67,14 @@ long tuckˑfnˑdepth(tuckˑtypeˑExpr e) {
     case tuckˑtypeˑExprKind.Num:
         return 1L;
     case tuckˑtypeˑExprKind.Neg:
-        return (1L + tuckˑfnˑdepth(rt.tuckAt(e.tuckˑvariantˑneg.operand, 0L)));
+        return rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(1L, tuckˑfnˑdepth(rt.tuckAt(e.tuckˑvariantˑneg.operand, 0L)), "int");
     case tuckˑtypeˑExprKind.Add:
         long tuckˑvˑl = tuckˑfnˑdepth(rt.tuckAt(e.tuckˑvariantˑadd.left, 0L));
         long tuckˑvˑr = tuckˑfnˑdepth(rt.tuckAt(e.tuckˑvariantˑadd.right, 0L));
         if ((tuckˑvˑl > tuckˑvˑr)) {
-            return (1L + tuckˑvˑl);
+            return rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(1L, tuckˑvˑl, "int");
         }
-        return (1L + tuckˑvˑr);
+        return rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(1L, tuckˑvˑr, "int");
     }
     return typeof(return).init;
 }
@@ -86,7 +86,7 @@ long tuckˑfnˑmain() {
     tuckˑtypeˑExpr tuckˑvˑneg = tuckˑtypeˑExpr(kind: tuckˑtypeˑExprKind.Neg, tuckˑvariantˑneg: tuckˑtypeˑExpr_Neg(operand: rt.tuckSeqOf!(tuckˑtypeˑExpr)([rt.tuckCopy(tuckˑvˑsum)])));
     tuckˑtypeˑExpr tuckˑvˑwhole = tuckˑtypeˑExpr(kind: tuckˑtypeˑExprKind.Add, tuckˑvariantˑadd: tuckˑtypeˑExpr_Add(left: rt.tuckSeqOf!(tuckˑtypeˑExpr)([tuckˑvˑsum]), right: rt.tuckSeqOf!(tuckˑtypeˑExpr)([tuckˑvˑneg])));
     scope(exit) rt.tuckDrop(tuckˑvˑwhole);
-    return ((tuckˑfnˑeval(tuckˑvˑwhole) + tuckˑfnˑdepth(tuckˑvˑwhole)) - 4L);
+    return rt.tuckArith!(long, rt.OvOp.Sub, rt.OvPolicy.Trap)(rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑfnˑeval(tuckˑvˑwhole), tuckˑfnˑdepth(tuckˑvˑwhole), "int"), 4L, "int");
 }
 
 int main(string[] args) {

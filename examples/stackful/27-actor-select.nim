@@ -23,7 +23,7 @@ proc handleMsg*(self: tuckˑactorˑAccumulator, msg: tuckˑactorˑAccumulatorMsg
   case msg.tuckTag
   of msgAdd:
     let n = msg.n
-    self.total = (self.total + n)
+    self.total = tuckArith(self.total, n, ovAdd, ovTrap, "int")
   of msgFinish:
     self.done = true
 

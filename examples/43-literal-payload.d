@@ -4,17 +4,17 @@ import rt = tuck_rt;
 import tuckˑmodˑsys = mod_sys;
 
 long tuckˑfnˑdouble(long value) {
-    return (value * 2L);
+    return rt.tuckArith!(long, rt.OvOp.Mul, rt.OvPolicy.Trap)(value, 2L, "int");
 }
 
 long tuckˑfnˑaddTen(long value) {
-    return (value + 10L);
+    return rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(value, 10L, "int");
 }
 
 void tuckˑfnˑmain() {
     long tuckˑvˑa = tuckˑfnˑdouble(5L);
     long tuckˑvˑb = tuckˑfnˑaddTen(tuckˑfnˑdouble(10L));
-    long tuckˑvˑtotal = (tuckˑvˑa + tuckˑvˑb);
+    long tuckˑvˑtotal = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑa, tuckˑvˑb, "int");
     tuckˑmodˑsys.exit(tuckˑvˑtotal);
 }
 

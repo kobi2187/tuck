@@ -122,7 +122,7 @@ proc genBinary*(ctx: var CodegenCtx, e: Expr): string =
   let satBase = ctx.res.satStoreBase(e)
   if satBase != "": return ctx.genSatStore(e, satBase)
   if e.binOp in {boAdd, boSub, boMul}:
-    let plan = overflowPlan(ctx.module, ctx.realModules, ctx.res.typeFor(e))
+    let plan = ctx.res.arithPlan(ctx.module, ctx.realModules, e)
     if plan.active: return ctx.genCheckedArith(e, plan)
   if e.binOp in {boRangeIncl, boRangeExcl}: return ctx.genRange(e)
   if pinsLeft(e): return ctx.genPinnedLeft(e)
@@ -142,6 +142,8 @@ proc genUnary*(ctx: var CodegenCtx, e: Expr): string =
   ## member, sifted out before emission, so reaching here is a compiler bug.
   let t = ctx.res.typeFor(e)
   if isMinimumLiteral(e, t): return "low(" & genType(t) & ")"
+  let negated = ctx.res.checkedNegation(ctx.module, ctx.realModules, e)
+  if negated != nil: return ctx.genBinary(negated)
   let opStr = case e.unaryOp
               of uoNeg: "-"
               of uoNot: "not "

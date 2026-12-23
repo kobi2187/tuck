@@ -41,24 +41,24 @@ proc tuckˑfnˑeval*(e: tuckˑtypeˑExpr): int =
   of Num:
     return e.tuckˑvariantˑnum.value
   of Neg:
-    return (0 - tuckˑfnˑeval(tuck_rt.tuckAt(e.tuckˑvariantˑneg.operand, 0)))
+    return tuckArith(0, tuckˑfnˑeval(tuck_rt.tuckAt(e.tuckˑvariantˑneg.operand, 0)), ovSub, ovTrap, "int")
   of Add:
-    return (tuckˑfnˑeval(tuck_rt.tuckAt(e.tuckˑvariantˑadd.left, 0)) + tuckˑfnˑeval(tuck_rt.tuckAt(e.tuckˑvariantˑadd.right, 0))))
+    return tuckArith(tuckˑfnˑeval(tuck_rt.tuckAt(e.tuckˑvariantˑadd.left, 0)), tuckˑfnˑeval(tuck_rt.tuckAt(e.tuckˑvariantˑadd.right, 0)), ovAdd, ovTrap, "int"))
 
 proc tuckˑfnˑdepth*(e: tuckˑtypeˑExpr): int =
   (case e.kind
   of Num:
     return 1
   of Neg:
-    return (1 + tuckˑfnˑdepth(tuck_rt.tuckAt(e.tuckˑvariantˑneg.operand, 0)))
+    return tuckArith(1, tuckˑfnˑdepth(tuck_rt.tuckAt(e.tuckˑvariantˑneg.operand, 0)), ovAdd, ovTrap, "int")
   of Add:
     if true:
       var tuckˑvˑl = tuckˑfnˑdepth(tuck_rt.tuckAt(e.tuckˑvariantˑadd.left, 0))
       var tuckˑvˑr = tuckˑfnˑdepth(tuck_rt.tuckAt(e.tuckˑvariantˑadd.right, 0))
       if (tuckˑvˑl > tuckˑvˑr):
         if true:
-          return (1 + tuckˑvˑl)
-      return (1 + tuckˑvˑr))
+          return tuckArith(1, tuckˑvˑl, ovAdd, ovTrap, "int")
+      return tuckArith(1, tuckˑvˑr, ovAdd, ovTrap, "int"))
 
 proc tuckˑfnˑmain*(): int =
   var tuckˑvˑthree = tuckˑtypeˑExpr(kind: Num, tuckˑvariantˑnum: tuckˑtypeˑExpr_Num(value: 3))
@@ -67,5 +67,5 @@ proc tuckˑfnˑmain*(): int =
   var tuckˑvˑneg = tuckˑtypeˑExpr(kind: Neg, tuckˑvariantˑneg: tuckˑtypeˑExpr_Neg(operand: @[tuckCopy(tuckˑvˑsum)]))
   var tuckˑvˑwhole = tuckˑtypeˑExpr(kind: Add, tuckˑvariantˑadd: tuckˑtypeˑExpr_Add(left: @[tuckMove(tuckˑvˑsum)], right: @[tuckMove(tuckˑvˑneg)]))
   defer: tuckDrop(tuckˑvˑwhole)
-  return ((tuckˑfnˑeval(tuckˑvˑwhole) + tuckˑfnˑdepth(tuckˑvˑwhole)) - 4)
+  return tuckArith(tuckArith(tuckˑfnˑeval(tuckˑvˑwhole), tuckˑfnˑdepth(tuckˑvˑwhole), ovAdd, ovTrap, "int"), 4, ovSub, ovTrap, "int")
 

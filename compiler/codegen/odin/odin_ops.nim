@@ -82,7 +82,7 @@ proc genBinary*(ctx: var OdinCodegenCtx, e: Expr): string =
            ctx.odinType(Type(kind: tkNamed, name: satBase)) & ", " &
            ctx.genSatWide(e) & "))"
   if e.binOp in {boAdd, boSub, boMul}:
-    let plan = overflowPlan(ctx.module, ctx.realModules, ctx.res.typeFor(e))
+    let plan = ctx.res.arithPlan(ctx.module, ctx.realModules, e)
     if plan.active:
       return "rt.tuckArith(" & ctx.genOdinExpr(e.left) & ", " &
              ctx.genOdinExpr(e.right) & ", ." & ovOpName(e.binOp) & ", ." &
@@ -105,6 +105,8 @@ proc genBinary*(ctx: var OdinCodegenCtx, e: Expr): string =
 proc genUnary*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## A unary expression: `-` and `!`. A composition entry is a declaration
   ## member, sifted out before emission, so reaching here is a compiler bug.
+  let negated = ctx.res.checkedNegation(ctx.module, ctx.realModules, e)
+  if negated != nil: return ctx.genBinary(negated)
   let opStr = case e.unaryOp
               of uoNeg: "-"
               of uoNot: "!"

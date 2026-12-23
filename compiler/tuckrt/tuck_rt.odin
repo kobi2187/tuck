@@ -438,6 +438,7 @@ ord :: proc(ch: string) -> int {
 // Contextless, because arithmetic is emitted inside callbacks with a foreign
 // calling convention (a `"c"` proc has no Odin `context`); the trap makes the
 // context it needs itself.
+@(cold)
 tuckOverflowTrap :: proc "contextless" (ty: string, op: string, loc := #caller_location) {
 	context = runtime.default_context()
 	tuckErrln("Arithmetic overflow on ", ty, ": ", op, sep = "")

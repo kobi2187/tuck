@@ -62,7 +62,7 @@ TuckSˑtuckˑtaskˑcomputeˑ2 :: proc(env: rawptr) -> rt.TuckHop {
   using tuckF
   tuckˑvˑb = tuckˑfnˑstepIo(base)
   _ = tuckˑvˑb
-  return TuckRetˑtuckˑtaskˑcompute(tuckF, TRec_r(int){r = (tuckˑvˑa.v + tuckˑvˑb.v)})
+  return TuckRetˑtuckˑtaskˑcompute(tuckF, TRec_r(int){r = rt.tuckArith(tuckˑvˑa.v, tuckˑvˑb.v, .Add, .Trap, "int")})
 }
 
 TuckExitˑtuckˑtaskˑcompute :: proc(tuckF: ^TuckFˑtuckˑtaskˑcompute) {

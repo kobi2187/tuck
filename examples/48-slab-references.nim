@@ -67,7 +67,7 @@ proc tuckˑfnˑsumForward*(list: SlabRef): int =
   var tuckˑvˑcur = tuckˑfnˑafter(list)
   while (tuckˑvˑcur != list):
     if true:
-      tuckˑvˑtotal = (tuckˑvˑtotal + tuckSlabCell(tuckˑslabˑNodes, tuckˑvˑcur).value.data)
+      tuckˑvˑtotal = tuckArith(tuckˑvˑtotal, tuckSlabCell(tuckˑslabˑNodes, tuckˑvˑcur).value.data, ovAdd, ovTrap, "int")
       tuckˑvˑcur = tuckˑfnˑafter(tuckˑvˑcur)
   return tuckˑvˑtotal
 
@@ -76,13 +76,13 @@ proc tuckˑfnˑsumBackward*(list: SlabRef): int =
   var tuckˑvˑcur = tuckˑfnˑbefore(list)
   while (tuckˑvˑcur != list):
     if true:
-      tuckˑvˑtotal = (tuckˑvˑtotal + tuckSlabCell(tuckˑslabˑNodes, tuckˑvˑcur).value.data)
+      tuckˑvˑtotal = tuckArith(tuckˑvˑtotal, tuckSlabCell(tuckˑslabˑNodes, tuckˑvˑcur).value.data, ovAdd, ovTrap, "int")
       tuckˑvˑcur = tuckˑfnˑbefore(tuckˑvˑcur)
   return tuckˑvˑtotal
 
 var tuckˑslabˑDirs* = SlabChunked[tuckˑtypeˑDir](name: "Dirs")
 proc tuckˑfnˑaddFile*(dir: SlabRef, bytes: int): void =
-  tuckSlabCell(tuckˑslabˑDirs, dir).value.bytes = (tuckSlabCell(tuckˑslabˑDirs, dir).value.bytes + bytes)
+  tuckSlabCell(tuckˑslabˑDirs, dir).value.bytes = tuckArith(tuckSlabCell(tuckˑslabˑDirs, dir).value.bytes, bytes, ovAdd, ovTrap, "int")
   var tuckˑvˑup = tuckSlabCell(tuckˑslabˑDirs, dir).value.parent
   if tuckˑvˑup.ok:
     if true:
@@ -93,7 +93,7 @@ proc tuckˑfnˑdepth*(dir: SlabRef): int =
   if not tuckˑvˑup.ok:
     if true:
       return 0
-  return (1 + tuckˑfnˑdepth(tuckˑvˑup.value))
+  return tuckArith(1, tuckˑfnˑdepth(tuckˑvˑup.value), ovAdd, ovTrap, "int")
 
 var tuckˑslabˑStops* = SlabChunked[tuckˑtypeˑStop](name: "Stops")
 proc tuckˑfnˑlapFrom*(at: SlabRef, start: SlabRef): int =
@@ -104,14 +104,14 @@ proc tuckˑfnˑlapFrom*(at: SlabRef, start: SlabRef): int =
   if not tuckˑvˑnext.ok:
     if true:
       return tuckSlabCell(tuckˑslabˑStops, at).value.minutes
-  return (let tuckLeft1 = tuckSlabCell(tuckˑslabˑStops, at).value.minutes; (tuckLeft1 + tuckˑfnˑlapFrom(tuckˑvˑnext.value, start)))
+  return tuckArith(tuckSlabCell(tuckˑslabˑStops, at).value.minutes, tuckˑfnˑlapFrom(tuckˑvˑnext.value, start), ovAdd, ovTrap, "int")
 
 proc tuckˑfnˑlapMinutes*(start: SlabRef): int =
   var tuckˑvˑnext = tuckSlabCell(tuckˑslabˑStops, start).value.next
   if not tuckˑvˑnext.ok:
     if true:
       return tuckSlabCell(tuckˑslabˑStops, start).value.minutes
-  return (let tuckLeft2 = tuckSlabCell(tuckˑslabˑStops, start).value.minutes; (tuckLeft2 + tuckˑfnˑlapFrom(tuckˑvˑnext.value, start)))
+  return tuckArith(tuckSlabCell(tuckˑslabˑStops, start).value.minutes, tuckˑfnˑlapFrom(tuckˑvˑnext.value, start), ovAdd, ovTrap, "int")
 
 proc tuckˑfnˑmain*(): int =
   var tuckˑvˑlist = tuckˑfnˑemptyList()

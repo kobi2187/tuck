@@ -12,7 +12,7 @@ proc tuckˑtaskˑcompute*(base: int): tuple[r: int] =
   var tuckˑvˑa = tuckˑfnˑstepIo(base)
   tuckYield()
   var tuckˑvˑb = tuckˑfnˑstepIo(base)
-  return (r: (tuckˑvˑa.v + tuckˑvˑb.v))
+  return (r: tuckArith(tuckˑvˑa.v, tuckˑvˑb.v, ovAdd, ovTrap, "int"))
 
 proc tuckˑfnˑmain*(): int =
   var tuckˑvˑres = (let tuckSlot0 = newAsyncResult[tuple[r: int]](); tuckSpawnResultJob(tuckSlot0, tuckˑtaskˑcompute, 21); awaitResult(tuckSlot0))

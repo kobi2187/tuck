@@ -14,7 +14,7 @@ type tuckˑobjectˑObj* = object
   y*: int
 
 proc tuckˑobjectˑObjˑtotal*(self: tuckˑobjectˑObj): int =
-  return (self.x + self.y)
+  return tuckArith(self.x, self.y, ovAdd, ovTrap, "int")
 
 
 proc tuckˑfnˑmain*(): int =

@@ -3,7 +3,7 @@
 # `match`: arm patterns and values, payload-union matches, the statement
 # form (a `switch`) and the expression form.
 
-import std/[strutils, sets]
+import std/[strutils, sequtils, sets]
 import ../../[ast, resolution, ast_query, codegen_common]
 from ../../ast_ops import pathOf, nodes
 import ./odin_util, ./odin_ctx
@@ -17,6 +17,14 @@ proc patternValue*(ctx: OdinCodegenCtx, patStr: string): string =
   if owner != "": return owner & "." & patStr
   if patStr[0] in {'A'..'Z'}: return "." & patStr
   patStr
+
+proc armTests(ctx: OdinCodegenCtx, p: Pattern): seq[string] =
+  ## What each of an arm's alternatives is compared with: an error's code, an
+  ## enum's tag, or the literal.
+  for a in p.alternatives:
+    result.add(if not a.isErrTag: ctx.patternValue(genPatternStr(a))
+               else: errCodeLit(errNameFor(ctx.module, ctx.moduleName,
+                 a.name.split('.')[0], a.name.split('.', 1)[1])))
 
 proc armValue*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## A match-arm result that is a bare enum tag needs the same treatment; the
@@ -88,12 +96,14 @@ proc genPayloadUnionMatch(ctx: var OdinCodegenCtx, e: Expr,
   ctx.indent += 1
   for arm in e.arms:
     let patStr = genPatternStr(arm.pattern)
-    ctx.unionBinds[^1].variant = if patStr == "_": "" else: patStr
+    let sumPrefix = ctx.importPrefix(sumName) & sumName & "_"
+    let labels = arm.pattern.alternatives.mapIt(sumPrefix & genPatternStr(it))
+    ctx.unionBinds[^1].variant = if arm.pattern.namesTag: patStr else: ""
     let armVars = ctx.definedVars     # each arm is its own scope (#143)
     let bodyStr = ctx.genOdinExpr(arm.body)
     ctx.definedVars = armVars
     let caseLabel = if patStr == "_": "case:"
-                    else: "case " & ctx.importPrefix(sumName) & sumName & "_" & patStr & ":"
+                    else: "case " & labels.join(", ") & ":"
     if arm.body != nil and arm.body.kind == exkBlock:
       cases.add(ind & caseLabel & "\n" & bodyStr)
     else:
@@ -113,11 +123,10 @@ proc detectMatchPatterns(e: Expr, ctx: var OdinCodegenCtx): tuple[errMatch, hasW
   for arm in e.arms:
     if arm.pattern != nil and arm.pattern.kind == pkWild:
       hasWild = true
-    if arm.pattern != nil and arm.pattern.kind == pkVar and "." in arm.pattern.name:
-      errMatch = true
-    elif arm.pattern != nil and
-         enumTagOwner(ctx.module, genPatternStr(arm.pattern)) != "":
-      overEnum = true
+    if arm.testsError: errMatch = true
+    else:
+      for p in arm.pattern.alternatives:
+        if enumTagOwner(ctx.module, genPatternStr(p)) != "": overEnum = true
   return (errMatch, hasWild, overEnum)
 
 proc odinSwitchPrefix(errMatch, hasWild, overEnum: bool): string =
@@ -145,19 +154,12 @@ proc genMatchStmt*(ctx: var OdinCodegenCtx, e: Expr): string =
     let armVars = ctx.definedVars     # each arm is its own scope (#143)
     let bodyStr = ctx.genOdinExpr(arm.body)
     ctx.definedVars = armVars
-    var caseVal = ""
-    if arm.pattern != nil and arm.pattern.kind == pkVar and
-       "." in arm.pattern.name:
-      let dot = arm.pattern.name.find(".")
-      caseVal = errCodeLit(errNameFor(ctx.module, ctx.moduleName, arm.pattern.name[0 ..< dot],
-                                          arm.pattern.name[dot+1 .. ^1]))
     # Odin's catch-all is a BARE `case:` — `default` is not a keyword there,
     # so `default: break;` parsed as a variable declaration ("Missing variable
     # type or initialization"). Nothing caught it because the only error
     # match in the corpus was built on Nim alone.
     let caseLabel = if patStr == "_": "case:"
-                    elif caseVal != "": "case " & caseVal & ":"
-                    else: "case " & ctx.patternValue(patStr) & ":"
+                    else: "case " & ctx.armTests(arm.pattern).join(", ") & ":"
     if arm.body != nil and arm.body.kind == exkBlock:
       cases.add(ind & caseLabel & "\n" & bodyStr)
     else:
@@ -187,18 +189,14 @@ proc genMatchExpr*(ctx: var OdinCodegenCtx, e: Expr): string =
       break
     if sumName != "":
       # a payload union: its variant is tested by the sum's `_is_` proc
-      res.add("(" & ctx.importPrefix(sumName) & sumName & "_is_" & patStr &
-              "(" & subjectStr & ") ? " & bodyStr & " : ")
+      let isProc = ctx.importPrefix(sumName) & sumName & "_is_"
+      let tests = arm.pattern.alternatives.mapIt(
+        isProc & genPatternStr(it) & "(" & subjectStr & ")")
+      res.add("(" & tests.join(" || ") & " ? " & bodyStr & " : ")
       closing.inc
       continue
-    var cmpVal = ctx.patternValue(patStr)
-    if arm.pattern != nil and arm.pattern.kind == pkVar and
-       "." in arm.pattern.name:
-      let dot = arm.pattern.name.find(".")
-      cmpVal = errCodeLit(errNameFor(ctx.module, ctx.moduleName, arm.pattern.name[0 ..< dot],
-                                         arm.pattern.name[dot+1 .. ^1]))
-    res.add("((" & subjectStr & " == " & cmpVal & ") ? " &
-            bodyStr & " : ")
+    let tests = ctx.armTests(arm.pattern).mapIt("(" & subjectStr & " == " & it & ")")
+    res.add("(" & tests.join(" || ") & " ? " & bodyStr & " : ")
     closing.inc
   res.add(")".repeat(closing))
   return res

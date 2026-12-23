@@ -31,7 +31,7 @@ proc tuckˑfnˑhandle*(len: int): int =
   if not tuckˑvˑhr.ok:
     if true:
       return 0
-  tuckSlabCell(tuckˑslabˑScratchSpace_EthernetFrame, tuckSlabCell(tuckˑslabˑScratchSpace_Header, tuckˑvˑhr.value).value.frame).value.len = (tuckSlabCell(tuckˑslabˑScratchSpace_EthernetFrame, tuckSlabCell(tuckˑslabˑScratchSpace_Header, tuckˑvˑhr.value).value.frame).value.len + 1)
+  tuckSlabCell(tuckˑslabˑScratchSpace_EthernetFrame, tuckSlabCell(tuckˑslabˑScratchSpace_Header, tuckˑvˑhr.value).value.frame).value.len = tuckArith(tuckSlabCell(tuckˑslabˑScratchSpace_EthernetFrame, tuckSlabCell(tuckˑslabˑScratchSpace_Header, tuckˑvˑhr.value).value.frame).value.len, 1, ovAdd, ovTrap, "int")
   return tuckSlabCell(tuckˑslabˑScratchSpace_EthernetFrame, tuckSlabCell(tuckˑslabˑScratchSpace_Header, tuckˑvˑhr.value).value.frame).value.len
 
 proc tuckˑfnˑmain*(): int =
@@ -39,8 +39,8 @@ proc tuckˑfnˑmain*(): int =
   var tuckˑvˑi = 0
   while (tuckˑvˑi < 5):
     if true:
-      tuckˑvˑhandled = (tuckˑvˑhandled + tuckˑfnˑhandle(10))
-      tuckˑvˑi = (tuckˑvˑi + 1)
+      tuckˑvˑhandled = tuckArith(tuckˑvˑhandled, tuckˑfnˑhandle(10), ovAdd, ovTrap, "int")
+      tuckˑvˑi = tuckArith(tuckˑvˑi, 1, ovAdd, ovTrap, "int")
   tuckˑarenaˑScratchSpace_reset()
   return tuckˑvˑhandled
 

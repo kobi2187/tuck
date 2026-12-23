@@ -156,6 +156,9 @@ type
       ## argument — keyed by the value, holding the `?T` it goes into.
       ## lowering_optional wraps each one; assignments and returns it wraps
       ## on its own.
+    fitsAlways*: Table[NodeId, bool]
+      ## `+ - *` a pass built over values it knows the range of (a decision
+      ## table's packed key): its result fits, so no overflow check is emitted.
     satStores*: Table[NodeId, string]
       ## A `+ - *` chain whose value is STORED into a `[saturating]` type
       ## (spec 4.1: construction, `let`/`var` init, assignment, field set),
@@ -379,6 +382,7 @@ proc copyMeaning(r: Resolution, src, dst: NodeId) =
   r.callParams.carry(src, dst)
   r.optWraps.carry(src, dst)
   r.satStores.carry(src, dst)
+  r.fitsAlways.carry(src, dst)
   r.slabDerefs.carry(src, dst)
   r.callTypeArgs.carry(src, dst)
   r.wraps.carry(src, dst)
@@ -565,6 +569,7 @@ proc newResolution*(): Resolution =
              bindVariants: initTable[NodeId, Table[string, seq[string]]](),
              exitVariants: initTable[NodeId, seq[(int, Table[string, seq[string]])]](),
              satStores: initTable[NodeId, string](),
+             fitsAlways: initTable[NodeId, bool](),
              slabDerefs: initTable[NodeId, Decl](),
              callTypeArgs: initTable[NodeId, seq[Type]](),
              wraps: initTable[NodeId, tuple[objName, iface: string]](),
@@ -882,6 +887,14 @@ proc markOptWrap*(r: Resolution, e: Expr, place: Type) =
   if e == nil: return
   ensureId(e)
   r.optWraps[e.id] = place
+
+proc markFitsAlways*(r: Resolution, e: Expr) =
+  ## `e` is arithmetic a pass built whose result cannot overflow.
+  ensureId(e)
+  r.fitsAlways[e.id] = true
+
+proc overflowNeedsNoCheck*(r: Resolution, e: Expr): bool =
+  e != nil and e.id.isSet and e.id in r.fitsAlways
 
 proc markSatStore*(r: Resolution, e: Expr, base: string) =
   ## `e`, a `+ - *` chain, is stored into a `[saturating]` type over `base`.

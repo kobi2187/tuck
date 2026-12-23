@@ -55,7 +55,7 @@ tuckˑfnˑsumForward :: proc (list: rt.SlabRef) -> int {
   tuckˑvˑtotal := 0
   tuckˑvˑcur := tuckˑfnˑafter(list)
   for (tuckˑvˑcur != list) {
-      tuckˑvˑtotal = (tuckˑvˑtotal + rt.tuckSlabCell(&tuckˑslabˑNodes, tuckˑvˑcur).value.data)
+      tuckˑvˑtotal = rt.tuckArith(tuckˑvˑtotal, rt.tuckSlabCell(&tuckˑslabˑNodes, tuckˑvˑcur).value.data, .Add, .Trap, "int")
       tuckˑvˑcur = tuckˑfnˑafter(tuckˑvˑcur)
   }
   return tuckˑvˑtotal
@@ -65,7 +65,7 @@ tuckˑfnˑsumBackward :: proc (list: rt.SlabRef) -> int {
   tuckˑvˑtotal := 0
   tuckˑvˑcur := tuckˑfnˑbefore(list)
   for (tuckˑvˑcur != list) {
-      tuckˑvˑtotal = (tuckˑvˑtotal + rt.tuckSlabCell(&tuckˑslabˑNodes, tuckˑvˑcur).value.data)
+      tuckˑvˑtotal = rt.tuckArith(tuckˑvˑtotal, rt.tuckSlabCell(&tuckˑslabˑNodes, tuckˑvˑcur).value.data, .Add, .Trap, "int")
       tuckˑvˑcur = tuckˑfnˑbefore(tuckˑvˑcur)
   }
   return tuckˑvˑtotal
@@ -79,7 +79,7 @@ tuckˑtypeˑDir :: struct {
 tuckˑslabˑDirs := rt.SlabChunked(tuckˑtypeˑDir){name = "Dirs"}
 
 tuckˑfnˑaddFile :: proc (dir: rt.SlabRef, bytes: int) {
-  rt.tuckSlabCell(&tuckˑslabˑDirs, dir).value.bytes = (rt.tuckSlabCell(&tuckˑslabˑDirs, dir).value.bytes + bytes)
+  rt.tuckSlabCell(&tuckˑslabˑDirs, dir).value.bytes = rt.tuckArith(rt.tuckSlabCell(&tuckˑslabˑDirs, dir).value.bytes, bytes, .Add, .Trap, "int")
   tuckˑvˑup := rt.tuckSlabCell(&tuckˑslabˑDirs, dir).value.parent
   if (tuckˑvˑup.status == .Ok) {
       tuckˑfnˑaddFile(tuckˑvˑup.value, bytes)
@@ -91,7 +91,7 @@ tuckˑfnˑdepth :: proc (dir: rt.SlabRef) -> int {
   if !(tuckˑvˑup.status == .Ok) {
       return 0
   }
-  return (1 + tuckˑfnˑdepth(tuckˑvˑup.value))
+  return rt.tuckArith(1, tuckˑfnˑdepth(tuckˑvˑup.value), .Add, .Trap, "int")
 }
 
 tuckˑtypeˑStop :: struct {
@@ -109,7 +109,7 @@ tuckˑfnˑlapFrom :: proc (at: rt.SlabRef, start: rt.SlabRef) -> int {
   if !(tuckˑvˑnext.status == .Ok) {
       return rt.tuckSlabCell(&tuckˑslabˑStops, at).value.minutes
   }
-  return (rt.tuckSlabCell(&tuckˑslabˑStops, at).value.minutes + tuckˑfnˑlapFrom(tuckˑvˑnext.value, start))
+  return rt.tuckArith(rt.tuckSlabCell(&tuckˑslabˑStops, at).value.minutes, tuckˑfnˑlapFrom(tuckˑvˑnext.value, start), .Add, .Trap, "int")
 }
 
 tuckˑfnˑlapMinutes :: proc (start: rt.SlabRef) -> int {
@@ -117,7 +117,7 @@ tuckˑfnˑlapMinutes :: proc (start: rt.SlabRef) -> int {
   if !(tuckˑvˑnext.status == .Ok) {
       return rt.tuckSlabCell(&tuckˑslabˑStops, start).value.minutes
   }
-  return (rt.tuckSlabCell(&tuckˑslabˑStops, start).value.minutes + tuckˑfnˑlapFrom(tuckˑvˑnext.value, start))
+  return rt.tuckArith(rt.tuckSlabCell(&tuckˑslabˑStops, start).value.minutes, tuckˑfnˑlapFrom(tuckˑvˑnext.value, start), .Add, .Trap, "int")
 }
 
 tuckˑfnˑmain :: proc () -> int {

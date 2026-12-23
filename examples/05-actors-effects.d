@@ -33,7 +33,7 @@ void handleMsg_tuckˑactorˑCounter(ref tuckˑactorˑCounter self, tuckˑactorˑ
     final switch (msg.tuckTag) {
         case tuckˑactorˑCounterMsgKind.msgIncrement:
             auto n = msg.n;
-            self.count = (self.count + n);
+            self.count = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(self.count, n, "int");
             break;
         case tuckˑactorˑCounterMsgKind.msgReset:
             self.count = 0L;

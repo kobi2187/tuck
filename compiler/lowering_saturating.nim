@@ -17,16 +17,14 @@
 # intermediate which itself saturates (`tuckArith` with the Sat policy) and
 # clamps the result to the type once (`tuckSatI`). Exact for every base
 # narrower than 64 bits, as the spec promises for u8/u16/u32. A 64-bit base
-# has no wider intermediate (the spec's stated ceiling) and is left as it is.
+# has no wider intermediate, so each of its operators saturates instead
+# (`codegen_common.overflowPlan`, #246).
 #
 # A chain that is NOT stored — compared, passed, returned — is not a site the
 # spec names, and is left as it was; that is recorded for a ruling.
 import strutils, tables
 import ast, ast_ops, ast_query
 import resolution
-
-const WideBases = ["u64", "i64", "int", "usize"]
-  ## Bases with no wider intermediate: the spec's ceiling.
 
 proc satBaseOf(m: Module, real: ModuleMap, t: Type): string =
   ## The base integer of `t` when it is a `[saturating]` type narrower than 64
@@ -38,7 +36,7 @@ proc satBaseOf(m: Module, real: ModuleMap, t: Type): string =
     for _, other in real:
       base = declSaturatingType(other.findDecl(dkType, name))
       if base != nil: break
-  if base == nil or base.kind != tkNamed or base.name in WideBases: return ""
+  if base == nil or base.kind != tkNamed or base.name in WideInts: return ""
   base.name
 
 proc isChain(e: Expr): bool =

@@ -51,7 +51,7 @@ proc tuckˑfnˑwithScratch*(n: int): int =
   var tuckˑvˑscratch = n
   defer:
     tuckˑvˑscratch = 0
-  return (tuckˑvˑscratch + 1)
+  return tuckArith(tuckˑvˑscratch, 1, ovAdd, ovTrap, "int")
 
 proc tuckˑfnˑserve*(port: uint16): int =
   var tuckˑvˑsock = tuckˑfnˑopenUdp(port)

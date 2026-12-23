@@ -923,16 +923,15 @@ proc providerFor*(m: Module, real: ModuleMap, need: ProviderNeed,
 type OverflowPlan* = object
   ## How `+ - *` on a value of one type behaves when the result does not fit
   ## (issue #16, step 3; ROADMAP 2026-08-25 ruling 4). `active` is false for
-  ## the types that get plain arithmetic: bare `int` and `i64` (64 bits is
-  ## enough), floats, and anything that is not an integer.
+  ## what gets plain arithmetic: floats, and anything that is not an integer.
+  ## `int` and `i64` trap like the rest (ruling 2026-12-23, #246).
   active*: bool
   policy*: string     ## "Trap" (the default), "Wrap" or "Sat"
   base*: string       ## the underlying integer: u8, i32, ...
   named*: string      ## the declared type wrapping it, or "" for the integer itself
 
-const CheckedIntNames = ["i8", "i16", "i32", "u8", "u16", "u32", "u64", "usize"]
-  ## The integers whose arithmetic is checked by default. `int` and `i64` are
-  ## left alone unless the author attached an overflow attribute to a type.
+const IntegerNames* = ["int", "i8", "i16", "i32", "i64",
+                       "u8", "u16", "u32", "u64", "usize"]
 
 proc overflowAttr(d: Decl): string =
   ## The policy a type declaration names, or "".
@@ -954,25 +953,22 @@ proc typeDeclNamed(m: Module, real: ModuleMap, name: string): Decl =
 proc overflowPlan*(m: Module, real: ModuleMap, t: Type): OverflowPlan =
   ## The overflow plan for arithmetic whose result has type `t`.
   if t == nil or t.kind != tkNamed: return
-  if t.name in CheckedIntNames:
+  if t.name in IntegerNames:
     return OverflowPlan(active: true, policy: "Trap", base: t.name)
   let d = typeDeclNamed(m, real, t.name)
   if d == nil or d.typeBody == nil or d.typeBody.kind != tkNamed: return
   let base = d.typeBody.name
-  let wide = base in ["int", "i64"]
-  if not wide and base notin CheckedIntNames: return
+  if base notin IntegerNames: return
   let attr = d.overflowAttr()
   # `[saturating]` keeps its store-guard design (known_bugs 4b): it clamps where
   # a value is STORED, on a wider intermediate, so `a + b - c` of three 60000s
   # is 60000 and not the 5535 per-operator clamping would give. The helpers can
   # saturate per operator, but which semantics is wanted is an open decision.
-  if attr == "Sat": return
-  if attr == "" and wide: return
+  # A 64-bit base has no wider intermediate to clamp from, so there every
+  # operator saturates: its store-guard wrapped before it could see (#246).
+  if attr == "Sat" and base notin WideInts: return
   OverflowPlan(active: true, policy: (if attr == "": "Trap" else: attr),
                base: base, named: t.name)
-
-const IntegerNames* = ["int", "i8", "i16", "i32", "i64",
-                       "u8", "u16", "u32", "u64", "usize"]
 
 proc checkedDivision*(e: Expr, t: Type): bool =
   ## Is `e` an integer `/i` or `%` on a primitive integer type `t`? Those go
@@ -999,6 +995,30 @@ proc isMinimumLiteral*(e: Expr, t: Type): bool =
     e.operand.kind == exkLit and e.operand.litKind == lkInt and
     t != nil and t.kind == tkNamed and
     SignedMinMagnitude.getOrDefault(t.name, "") == e.operand.litValue
+
+proc arithPlan*(r: Resolution, m: Module, real: ModuleMap, e: Expr): OverflowPlan =
+  ## The overflow plan of the operator `e`; inactive for one a pass built and
+  ## knows to fit.
+  if not r.overflowNeedsNoCheck(e): result = overflowPlan(m, real, r.typeFor(e))
+
+proc checkedNegation*(r: Resolution, m: Module, real: ModuleMap, e: Expr): Expr =
+  ## `-n` on an integer, as the `0 - n` whose overflow policy it shares: the
+  ## minimum has no positive twin, so negating it traps, wraps or saturates as
+  ## any other operator does (#246). nil for a float and for a literal, which
+  ## is one number (`-128`).
+  if e.unaryOp != uoNeg or e.operand.kind == exkLit: return nil
+  let t = r.typeFor(e)
+  let plan = overflowPlan(m, real, t)
+  if not plan.active: return nil
+  let zero = Expr(span: e.span, kind: exkLit, litKind: lkInt, litValue: "0")
+  r.setType(zero, Type(span: e.span, kind: tkNamed, name: plan.base))
+  let typedZero = if plan.named == "": zero
+                  else: Expr(span: e.span, kind: exkCast, castOperand: zero,
+                             castType: t)
+  r.setType(typedZero, t)
+  result = Expr(span: e.span, kind: exkBinary, binOp: boSub, left: typedZero,
+                right: e.operand)
+  r.setType(result, t)
 
 proc quoteTypeName*(name: string): string =
   ## A Tuck type's name as a string literal for the runtime's traps, which

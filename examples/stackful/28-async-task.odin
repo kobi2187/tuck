@@ -31,7 +31,7 @@ tuckˑfnˑstepIo :: proc (n: int) -> TRec_v(int) {
 tuckˑtaskˑcompute :: proc(base: int) -> TRec_r(int) {
   tuckˑvˑa := tuckˑfnˑstepIo(base)
   tuckˑvˑb := tuckˑfnˑstepIo(base)
-  return TRec_r(int){r = (tuckˑvˑa.v + tuckˑvˑb.v)}
+  return TRec_r(int){r = rt.tuckArith(tuckˑvˑa.v, tuckˑvˑb.v, .Add, .Trap, "int")}
 }
 
 tuckˑfnˑmain :: proc () -> int {

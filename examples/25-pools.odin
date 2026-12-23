@@ -70,11 +70,11 @@ tuckˑfnˑdrainOnce :: proc () -> int {
 
 tuckˑfnˑmain :: proc () -> int {
   tuckˑvˑadmitted := 0
-  tuckˑvˑadmitted = (tuckˑvˑadmitted + tuckˑfnˑadmit(u32(1)))
-  tuckˑvˑadmitted = (tuckˑvˑadmitted + tuckˑfnˑadmit(u32(2)))
-  tuckˑvˑadmitted = (tuckˑvˑadmitted + tuckˑfnˑadmit(u32(3)))
+  tuckˑvˑadmitted = rt.tuckArith(tuckˑvˑadmitted, tuckˑfnˑadmit(u32(1)), .Add, .Trap, "int")
+  tuckˑvˑadmitted = rt.tuckArith(tuckˑvˑadmitted, tuckˑfnˑadmit(u32(2)), .Add, .Trap, "int")
+  tuckˑvˑadmitted = rt.tuckArith(tuckˑvˑadmitted, tuckˑfnˑadmit(u32(3)), .Add, .Trap, "int")
   tuckˑvˑdrained := tuckˑfnˑdrainOnce()
-  return (tuckˑvˑadmitted + tuckˑvˑdrained)
+  return rt.tuckArith(tuckˑvˑadmitted, tuckˑvˑdrained, .Add, .Trap, "int")
 }
 
 main :: proc() {

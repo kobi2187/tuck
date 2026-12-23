@@ -160,7 +160,7 @@ tuckˑtypeˑConn tuckˑfnˑlogin(tuckˑtypeˑConn c, long key) {
 }
 
 long tuckˑfnˑsay(tuckˑtypeˑConn c, string text) {
-    return (c.tuckˑvariantˑauthed.user + cast(long) text.length);
+    return rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(c.tuckˑvariantˑauthed.user, cast(long) text.length, "int");
 }
 
 struct tuckˑobjectˑServer {
@@ -203,13 +203,13 @@ long tuckˑfnˑmain() {
     tuckˑtypeˑSession tuckˑvˑwho = rt.tuckAt(tuckˑvˑs.active, 0L);
     switch (tuckˑvˑwho.conn.kind) {
     case tuckˑtypeˑConnKind.Authed:
-        tuckˑvˑscore = (tuckˑvˑscore + tuckˑfnˑsay(tuckˑvˑwho.conn, "hi!"));
+        tuckˑvˑscore = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑscore, tuckˑfnˑsay(tuckˑvˑwho.conn, "hi!"), "int");
         break;
     default:
         tuckˑvˑscore = 1L;
         break;
     }
-    return (tuckˑvˑscore + cast(long) tuckˑvˑs.waiting.length);
+    return rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑscore, cast(long) tuckˑvˑs.waiting.length, "int");
 }
 
 int main(string[] args) {

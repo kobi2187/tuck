@@ -26,7 +26,7 @@ void handleMsg_tuckˑactorˑAccumulator(ref tuckˑactorˑAccumulator self, tuck�
     final switch (msg.tuckTag) {
         case tuckˑactorˑAccumulatorMsgKind.msgAdd:
             auto n = msg.n;
-            self.total = (self.total + n);
+            self.total = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(self.total, n, "int");
             break;
         case tuckˑactorˑAccumulatorMsgKind.msgFinish:
             self.done = true;

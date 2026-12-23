@@ -10,7 +10,7 @@ proc tuckˑfnˑtotal*(xs: seq[tuckˑtypeˑP]): int =
   var tuckˑvˑs = 0
   for tuckˑvˑx in xs:
     if true:
-      tuckˑvˑs = (tuckˑvˑs + tuckˑvˑx.n)
+      tuckˑvˑs = tuckArith(tuckˑvˑs, tuckˑvˑx.n, ovAdd, ovTrap, "int")
   return tuckˑvˑs
 
 proc tuckˑfnˑmain*(): int =

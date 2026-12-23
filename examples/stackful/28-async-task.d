@@ -17,7 +17,7 @@ TRec_v!(long) tuckˑfnˑstepIo(long n) {
 TRec_r!(long) tuckˑtaskˑcompute(long base) {
     TRec_v!(long) tuckˑvˑa = tuckˑfnˑstepIo(base);
     TRec_v!(long) tuckˑvˑb = tuckˑfnˑstepIo(base);
-    return TRec_r!(long)(r: (tuckˑvˑa.v + tuckˑvˑb.v));
+    return TRec_r!(long)(r: rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑa.v, tuckˑvˑb.v, "int"));
 }
 
 long tuckˑfnˑmain() {

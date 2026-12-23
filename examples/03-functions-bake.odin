@@ -22,7 +22,7 @@ tuckˑtypeˑCtx_drop :: proc(x: tuckˑtypeˑCtx) {
 }
 
 tuckˑfnˑplus :: proc (a: int, b: int) -> int {
-  return (a + b)
+  return rt.tuckArith(a, b, .Add, .Trap, "int")
 }
 
 tuckˑfnˑapplyOperation :: proc (a: int, b: int, op: tuckˑfnsigˑBinOp) -> int {
