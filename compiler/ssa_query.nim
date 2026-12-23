@@ -144,10 +144,9 @@ proc readAgain(fn: SsaFn, succ: seq[seq[BlockId]],
   false
 
 proc laterInBlock(v: Value, i: int): bool =
-  ## Another read of the same value further down the same block. Uses are
-  ## recorded in walk order, which within one block is program order.
-  for j in i + 1 ..< v.uses.len:
-    if v.uses[j].blk == v.uses[i].blk: return true
+  ## Another read of the same value further down the same block.
+  for w in v.uses:
+    if w.blk == v.uses[i].blk and w.order > v.uses[i].order: return true
   false
 
 proc baseOf(fn: SsaFn, v: ValueId): ValueId =
@@ -187,13 +186,19 @@ proc reaches(succ: seq[seq[BlockId]], start, target: BlockId): bool =
 
 proc readAfter(fn: SsaFn, succ: seq[seq[BlockId]],
                phis: Table[(int32, Place), ValueId], others: seq[ValueId],
-               u: Use): bool =
+               place: Place, u: Use): bool =
   ## Is any of `others` read after the read `u`: later in its block, or
   ## once control leaves it, as the same buffer (a loop's next turn reads a
   ## new version, which is not this one)?
+  ##
+  ## `b.c = {s: b.c.t} R` does not read `b.c.t` again by storing into `b.c`:
+  ## the value is bound first, the part it took emptied, and then stored
+  ## (ownership_write.resetBeforeStore).
   for o in others:
+    let holds = place.startsWith(fn.values[int32(o)].place & ".")
     for w in fn.values[int32(o)].uses:
-      if w.blk == u.blk and (w.line, w.col) > (u.line, u.col): return true
+      if w.blk == u.blk and w.order > u.order and not (w.store and holds):
+        return true
     if fn.readAgain(succ, phis, o, u.blk): return true
     # `others` are read out of the SAME record version as `u`. One first
     # named in a later block (`if c: r = q.xs.len` after `var m = q`) has no
@@ -222,7 +227,7 @@ proc finalUses*(fn: SsaFn): HashSet[NodeId] =
     for i, u in v.uses:
       if v.laterInBlock(i): continue
       if fn.readAgain(succ, phis, v.id, u.blk): continue
-      if fn.readAfter(succ, phis, related.getOrDefault(v.id), u): continue
+      if fn.readAfter(succ, phis, related.getOrDefault(v.id), v.place, u): continue
       result.incl u.at
 
 # --- structural invariants --------------------------------------------------

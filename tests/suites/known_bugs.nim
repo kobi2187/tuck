@@ -9205,6 +9205,124 @@ extern [c, header: "cpts.h", lib: "cpts.c"]:
   t.quietly: t.okCheck "A208: `mod::T` names a type from an imported extern block"
   t.bugOpen "A208: `mod::T` names a type from an imported extern block"
 
+  # A229: a field replaced by a record built from its own fields. The parts
+  # were moved into the new record, it was stored, and then the emptied parts
+  # were reset, over the new value (0 on all three backends). The value goes to
+  # a temporary first now, the parts are emptied, and then it is stored, as
+  # `r = f(r.b)` already did (`resetBeforeStore`, A79). The compiler also
+  # stopped with "the SSA mirror is malformed" on some of these: two reads were
+  # ordered by line and column, not by when they run (found 2026-12-22).
+  const TwoStrs = """
+type R:
+  s: str
+  t: str
+
+type B:
+  c: R
+  items: Seq[int]
+
+fn mk() -> B:
+  return {c: {s: "ab" + "c", t: "d" + "e"}, items: [1, 2, 3]} B
+
+"""
+  t.src TwoStrs & """
+fn main() -> int:
+  var b = mk
+  b.c = {s: b.c.t, t: b.c.s} R
+  return b.c.s.len * 10 + b.c.t.len
+"""
+  t.quietly: t.runs "A229: a field rebuilt from its own fields keeps them", 23
+  t.bugFixed "A229: a field rebuilt from its own fields keeps them"
+  t.hostRuns "A229: ...on every backend", 23
+  t.odinTracked "A229: ...and frees each text once", 23
+  t.src TwoStrs & """
+fn main() -> int:
+  var b = mk
+  b.c = {s: b.c.s, t: "x"} R
+  return b.c.s.len
+"""
+  t.hostRuns "A229: ...and one that keeps a part is no compiler crash", 3
+  t.odinTracked "A229: ...the part it leaves is freed", 3
+  t.src TwoStrs & """
+object Keep:
+  c: R
+  n: int
+
+  fn turn({self: Self, twice: bool}) -> void:
+    self.c = {s: self.c.t, t: self.c.s} R
+    if twice:
+      self.c = {s: self.c.t + "!", t: self.c.s} R
+
+fn main() -> int:
+  let r = {s: "ab" + "c", t: "d" + "e"} R
+  var k = {c: r, n: 0} Keep
+  for i in 0 ..< 3:
+    let twice = i == 1
+    k.turn {twice: twice}
+  return k.c.s.len * 10 + k.c.t.len
+"""
+  t.hostRuns "A229: ...in an object's member, a branch and a loop", 42
+  t.odinTracked "A229: ...with nothing leaked there", 42
+  t.src """
+type P:
+  | Open({link: int})
+  | Authed({link: int, user: str})
+
+type Sess:
+  c: P
+  id: int
+
+fn next({a0: Sess}) -> Sess:
+  var a = a0
+  match a.c:
+    Open: a.c = {link: a.c.link, user: "x" + "y"} P.Authed
+    Authed: a.c = {link: a.c.link + a.c.user.len} P.Open
+  return a
+
+fn main() -> int:
+  let p = {link: 5} P.Open
+  let s = {c: p, id: 1} Sess
+  let a = {a0: s} next
+  let b = {a0: a} next
+  match b.c:
+    Open: return b.c.link
+    Authed: return 0
+"""
+  t.hostRuns "A229: ...nor in the arms of a `match` on the field", 7
+
+  # A230: one text put in two fields of a new record, read off a field:
+  # `{s: b.c.s, t: b.c.s} R`. The field that hands a container on is printed
+  # last (lowering_field_order), and the final use moves with it, but only a
+  # bare name's did. Nim printed `t: move(b.c.s), s: copy(b.c.s)`: `s` was
+  # empty, 6 for 36 (found 2026-12-22, beside A229).
+  t.src TwoStrs & """
+fn wrap({b: B}) -> R:
+  return {s: b.c.s, t: b.c.s} R
+
+fn main() -> int:
+  var b = mk
+  b.c = {b: b} wrap
+  return b.c.s.len * 10 + b.c.t.len + b.items.len
+"""
+  t.quietly: t.runs "A230: one field's text in two fields of a record", 36
+  t.bugFixed "A230: one field's text in two fields of a record"
+  t.hostRuns "A230: ...on every backend", 36
+  t.src TwoStrs & """
+type W:
+  r: R
+  s: str
+
+fn wrap({b: B}) -> W:
+  return {r: b.c, s: b.c.s} W
+
+fn main() -> int:
+  let b = mk
+  let w = {b: b} wrap
+  return w.r.s.len * 10 + w.s.len + w.r.t.len
+"""
+  t.hostRuns "A230: ...and a record beside a part of it", 35
+  t.odinTracked "A230: ...each freed once", 35
+
   # A209: `:fn` handed to a C function declared in an IMPORTED module's extern
   # block took no C calling convention — every backend looked for the C
   # callback fnsig in the module being emitted only. Nim refused the build
