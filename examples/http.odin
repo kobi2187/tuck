@@ -1,7 +1,6 @@
 #+feature dynamic-literals
 package main
 
-import "core:fmt"
 import rt "./tuckrt"
 
 TRec_body :: struct ($T_body: typeid) {
@@ -11,8 +10,8 @@ TRec_body :: struct ($T_body: typeid) {
 tuckˑtypeˑHttpError :: enum { Unreachable, BadStatus }
 
 tuckˑfnˑget :: proc(p0: $T0) -> rt.TuckResult(TRec_body(string)) {
-	fmt.println("TUCK PENDING: get invoked (not implemented)")
-	return {}
+	rt.tuckPending("get", false, true)
+	return {status = .Err, err = 0x29C502AA /* NotImplemented */}
 }
 
 

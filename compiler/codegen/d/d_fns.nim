@@ -8,7 +8,7 @@
 
 import std/[strutils, sets]
 import ../../[ast, concurrency, ast_query, codegen_common]
-import ./d_ctx, ./d_stages, ./d_expr
+import ./d_ctx, ./d_stages, ./d_expr, ./d_literals
 
 proc dVisibility*(ctx: DCodegenCtx, d: Decl): string =
   ## The `public:` block reaching the emitted artifact (spec 2.3c). D defaults
@@ -78,15 +78,14 @@ proc genDErrHandler*(ctx: var DCodegenCtx, d: Decl): string =
     body = "rt.tuckReportUnhandled(code, site);\n    " & body
   # One shared name: the handler is emitted here but CALLED from every drop
   # site (genDDroppedResult), and the two must agree.
-  "void " & UnhandledHandlerName & "(ushort code, string site) {\n    " &
+  "void " & UnhandledHandlerName & "(uint code, string site) {\n    " &
     body & "\n}\n" &
     "shared static this() { rt.tuckUnhandledHook = &" & UnhandledHandlerName &
     "; }\n"
 
 proc genDPendingStub*(ctx: var DCodegenCtx, mem: Decl): string =
-  ## A pending fn runs as a stub: log to stderr (the Nim backend's stream —
-  ## the Odin one prints to stdout, a divergence recorded in the ledger),
-  ## return the zero value. Each argument rides a template param exactly like
+  ## A pending fn runs as a stub: it names itself, then does what the error
+  ## policy says. Each argument rides a template param exactly like
   ## the Nim backend's generic stub, one per declared parameter.
   if mem.kind != dkFn: return ""
   let retStr = ctx.dType(mem.fnReturnType)
@@ -97,10 +96,15 @@ proc genDPendingStub*(ctx: var DCodegenCtx, mem: Decl): string =
   let params = if ps.len > 0: "(" & gens.join(", ") & ")(" & ps.join(", ") & ")"
                else: "()"
   result = retStr & " " & mem.name & params & " {\n" &
-           "    stderr.writeln(\"TUCK PENDING: " & mem.writtenName &
-           " invoked (not implemented)\");\n"
-  if retStr != "void":
-    result.add("    return typeof(return).init;\n")
+           "    rt.tuckPending(" & stubCallArgs(mem.writtenName, mem.pendingPlan) & ");\n"
+  case stubGives(mem)
+  of sgNothing: discard
+  of sgMadeUp: result.add("    return typeof(return).init;\n")
+  of sgError:
+    result.add("    typeof(return) r;\n    r.status = rt.TuckStatus.Err;\n    r.err = " &
+               ctx.errCodeArg(PendingErrName) & ";\n    return r;\n")
+  of sgAbsent:
+    result.add("    typeof(return) r;\n    r.status = rt.TuckStatus.Absent;\n    return r;\n")
   result.add("}\n")
 
 proc genDFnSig*(ctx: var DCodegenCtx, d: Decl): string =

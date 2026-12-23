@@ -1,7 +1,6 @@
 module _47_resource_registry;
 
 import rt = tuck_rt;
-import std.stdio : writeln, stderr;
 
 enum tuckˑtypeˑNetState { Connecting, Ready, Closed }
 
@@ -17,14 +16,19 @@ void tuckResourcesShutdown() {
     rt.shutdownResources(tuckRes_net);
 }
 
+void tuck_unhandled(uint code, string site) {
+    rt.tuckReportUnhandled(code, site);
+}
+shared static this() { rt.tuckUnhandledHook = &tuck_unhandled; }
+
 long tuckˑfnˑrawOpenUdp(T0)(T0 p0) {
-    stderr.writeln("TUCK PENDING: rawOpenUdp invoked (not implemented)");
+    rt.tuckPending("rawOpenUdp", true, false);
     return typeof(return).init;
 }
 
 
 rt.TuckResult!(UdpHandle) tuckˑfnˑopenUdp(ushort port) {
-    return rt.acquireResource(tuckRes_udp, cast(long)(tuckˑfnˑrawOpenUdp(port)), "47-resource-registry:73");
+    return rt.acquireResource(tuckRes_udp, cast(long)(tuckˑfnˑrawOpenUdp(port)), "47-resource-registry:78");
 }
 
 long tuckˑfnˑwithScratch(long n) {

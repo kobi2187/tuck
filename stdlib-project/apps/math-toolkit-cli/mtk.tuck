@@ -22,6 +22,10 @@ fn kmToMiles({km: f64}) -> f64:
 fn celsiusToFahrenheit({celsius: f64}) -> f64:
   celsius * 9.0 /f 5.0 + 32.0
 
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
 pending:
   fn sqrt({x: f64}) -> f64
 

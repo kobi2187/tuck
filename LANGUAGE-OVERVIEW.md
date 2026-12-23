@@ -488,13 +488,17 @@ fn fetchIt({url: str}) -> !{content: str} [io, error: FsError | NetError]:
 
 ```tuck
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     ...
 ```
 
 Three policies (`examples/22:1`): `strict` (default — compile error listing all
 sites), `continue` (handler runs, execution continues, no value fabricated),
 `exit` (handler runs at the first site, program exits).
+
+`code` is the error's 32-bit id, the same number on every backend and, from a
+`--lib` build, the positive `int` the C function returns (0 is success, -1 an
+absent result). Refer to errors by name (`match r.err`), not by number.
 
 `continue` legalizes **statement drops only** — not value positions
 (`tests/suites/typecheck.nim`). Declaring a policy with no handler → `needs an 'on
@@ -511,6 +515,14 @@ POLICY report says so). A finished library may hold no stub (TK-PO02) and may
 import only finished ones (TK-PO03); every module in `std/` and
 `stdlib-project/modules/` is finished. Code reachable from an `[irq]` handler
 is strict and stub-free under any policy (TK-PO04).
+
+**A stub follows the policy too** (ruled 2026-12-23, #237). Calling a `pending:`
+fn, or reaching a `...`, names it on stderr and then: under a written `strict`
+it never compiled (TK-PO02); with no `errors` block the program stops with exit
+code 1; under `exit` the handler runs and it stops; under `continue` the handler
+runs and it carries on, a `!T` stub giving `Error.NotImplemented`, a `?T` stub
+nothing, and a plain `T` stub a made-up zero, warned of at compile time
+(TK-PO05). A stub that owes a fn value always stops: there is no zero to give.
 
 > **Test coverage caveat:** `continue` and the cross-module rules are tested;
 > `strict` is exercised as the default; **`exit` is untested.**
@@ -1477,7 +1489,7 @@ signatures with no Tuck body behind them are externs, so `tuck mock FILE`
 nothing declared-but-unused. `tuck build FILE --mock` builds with each of the
 program's OWN reachable externs (not the stdlib's) turned into a `pending`
 stub: the call is logged (`TUCK PENDING: dial invoked`) and returns the zero
-value. So an app whose C header does not exist yet still builds and runs, and
+value, whatever the error policy. So an app whose C header does not exist yet still builds and runs, and
 its log is the record of what it asked the world for. The web-downloader runs
 this way on all three backends (`tests/suites/cli_smoke.nim`, case_mock).
 
@@ -1519,14 +1531,37 @@ fn main() -> int:
 ```
 
 In the importing module `putEntry` means `kvmap::put` everywhere, calls and
-`:putEntry` references alike; nothing past the load knows a rename existed
-(`compiler/import_renames.nim`). Renaming a name the module does not export,
+`:putEntry` references alike, and `x.putEntry` (`compiler/import_renames.nim`).
+The old name leaves the scope (ruled 2026-12-22): a bare `put` is then
+`files`'s, or not declared, and `kvmap::put` still names this one. Renaming a name the module does not export,
 or onto a name the importer already declares, is refused. A TYPE is not
 renamed this way: a colliding type is written qualified (`mod::Type`, below).
 
+**Two names Nim reads as one are refused** (`TK-TY50`). It ignores case and
+`_`, so `mapSet` and `Map_set` may not be in one scope, and names two imports
+bring in share one (ruled 2026-12-22). Rename the fn at its import:
+`import haxe {Map_set -> hxSet}`. A type or a const is renamed where it is
+declared.
+
+**Nothing may follow a `return`, `break`, `continue` or `sys::exit` in its
+block** (`TK-ST03`, ruled 2026-12-22 and 23): it would never run.
+
+**`sys::exit` never returns** (ruled 2026-12-23, as Nim's `quit`), so it may end
+a fn that owes a value, and `if not r.ok: {code: 1} exit` narrows `r` as a
+`return` does. `return {code: 1} exit` is refused: there is no value to return.
+A fn of your own that only calls `exit` does return as far as its `-> void`
+says.
+
+**A fn that owes a value gives one on every path** (`TK-TY52`, ruled
+2026-12-23). Tuck has no default values, so a path that reaches the end without
+one is refused: an `if` with no `else`, a match arm that does not return, a loop
+that can end, or a last call that gives nothing (`printLine`). A path may also
+end in `err` or `sys::exit`. A body ending in `...` is not written yet and is
+let through.
+
 **A type two modules declare is two types** (ruled 2026-10-22, A88). Each is
 its module's own: `cli::Entry` and `map::Entry` have their own fields, and a
-value of one is not a value of the other. A module that declares the name
+value of one is a value of the other only when the two match entirely (below). A module that declares the name
 means its own by the bare name; a module that imports exactly one of them
 means that one; a module that imports both writes `cli::Entry`, in a type
 (`{e: cli::Entry}`), a construction (`{key: k, value: v} map::Entry`) or a
@@ -1535,6 +1570,18 @@ the name carries its module from load on (`compiler/type_identity.nim`), so
 the checker and every backend tell them apart by name, and the emitted
 identifier is `tuckˑtypeˑcliˑEntry`. Only a name that does collide is
 touched.
+
+**Two record types that match entirely are one type** (ruled 2026-12-23): the
+same field names and types, in any order, and the same attributes, invariants
+and members, in one module or across two. A value of one goes anywhere the
+other does: a binding, a parameter, a `Seq`, a type parameter. When they do not
+match, the error says how (`Q has a field 'c: int', P does not`; `P is
+[packed], Q is not`). Order counts only under `[packed]`, `[align]` or
+`[volatile]`. `distinct` types, objects, sums and types with member fns are only
+ever themselves. A wider record still fills a fn's separate parameters by name;
+it does not become the narrower type. Internally the first time one is used as
+the other, `compiler/type_merge.nim` renames one to the other through the
+program and the check starts again, so the emitted code holds a single struct.
 
 ### Name mangling
 

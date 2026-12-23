@@ -4,7 +4,7 @@ import "../compiler/tuck_rt"
 proc tuckˑfnˑmain*(): void
 
 proc tuckˑfnˑplayTrack*[T0, T1, T2](p0: T0, p1: T1, p2: T2): void =
-  stderr.writeLine("TUCK PENDING: playTrack invoked (not implemented)")
+  tuckPending("playTrack", false, true)
 
 proc tuckˑfnˑmain*(): void =
   var tuckˑvˑexternalTrack = (trackId: 42, title: tuckCopy("Slow Jam"), durationMs: 215000)

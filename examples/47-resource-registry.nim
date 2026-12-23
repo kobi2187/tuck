@@ -28,12 +28,24 @@ proc tuckResourcesShutdown*() =
   shutdownResources(tuckRes_file)
   shutdownResources(tuckRes_net)
 
+proc tuckErrName*(code: uint32): string =
+  case code
+  of errCode("47-resource-registry/NetState.Connecting"): "47-resource-registry/NetState.Connecting"
+  of errCode("47-resource-registry/NetState.Ready"): "47-resource-registry/NetState.Ready"
+  of errCode("47-resource-registry/NetState.Closed"): "47-resource-registry/NetState.Closed"
+  of errCode("NotImplemented"): "NotImplemented"
+  else: "code " & $code
+proc tuck_unhandled*(code: uint32, site: string) =
+  tuckReportUnhandled(code, site)
+  stderr.writeLine("TUCK ERROR NAME: " & tuckErrName(code))
+tuckUnhandledHook = cast[TuckUnhandledProc](tuck_unhandled)
+
 proc tuckˑfnˑrawOpenUdp*[T0](p0: T0): int =
-  stderr.writeLine("TUCK PENDING: rawOpenUdp invoked (not implemented)")
+  tuckPending("rawOpenUdp", true, false)
 
 
 proc tuckˑfnˑopenUdp*(port: uint16): TuckResult[UdpHandle] =
-  return acquire(tuckRes_udp, int64(tuckˑfnˑrawOpenUdp(port)), "47-resource-registry:73")
+  return acquire(tuckRes_udp, int64(tuckˑfnˑrawOpenUdp(port)), "47-resource-registry:78")
 
 proc tuckˑfnˑwithScratch*(n: int): int =
   var tuckˑvˑscratch = n

@@ -157,6 +157,7 @@ type
     dcTyNotOnOptional = "TK-TY49"       ## `not` applied to a `T?`/`!T`: presence is tested with `.ok`
     dcTyFoldedName = "TK-TY50"          ## two names in one scope Nim folds to one (`my_val`, `myVal`)
     dcTyGeneratedName = "TK-TY51"       ## a type named like one the compiler makes (`<Pool>Handle`)
+    dcTyTailNoValue = "TK-TY52"         ## a fn that owes a value can end without one
 
     # --- CO / DE / ST / TR / CN / EF / PE / PO / SE / SM -------------------
     dcCoNotImplemented = "TK-CO01"      ## a `satisfies` member is missing
@@ -169,6 +170,7 @@ type
     dcDeBadValue = "TK-DE03"            ## a cell is not a value of its column
     dcStTopLevel = "TK-ST01"            ## a statement at module top level
     dcStDuplicateDecl = "TK-ST02"       ## two declarations share a name
+    dcStAfterLeave = "TK-ST03"          ## a statement after `return`/`break`/`continue`/`exit`
     dcTrIllegal = "TK-TR01"             ## a transition the type does not allow
     dcTrNotNamed = "TK-TR02"            ## a state made, moved to or rewritten by a fn its edge does not name
     dcTrNotOwn = "TK-TR03"              ## a state given to another object than the one it is in
@@ -194,6 +196,7 @@ type
     dcPoFinishedStub = "TK-PO02"        ## a finished (strict) library holds a stub
     dcPoFinishedImportsPartial = "TK-PO03"  ## a finished library imports a partial one
     dcPoInterruptShortcut = "TK-PO04"   ## interrupt code leaves an error unhandled or calls a stub
+    dcPoStubValue = "TK-PO05"           ## warning: under `continue`, a stub's value is made up
     dcSeConstruction = "TK-SE01"        ## a sealed type built outside a transition
     dcCxComplexity = "TK-CX01"          ## a fn has too many independent paths
     dcCxLines = "TK-CX02"               ## a fn spans too many source lines
@@ -351,7 +354,7 @@ proc categoryName*(d: DiagCode): string =
 
 const WarningCodes* = {dcTyMemberShadowsFn, dcMeArenaInert,  # ME02 retired
                        dcTmCriticalNest, dcTmStackDepth,     # reports, never gates
-                       dcCrDecoded, dcLbSkipped}
+                       dcCrDecoded, dcLbSkipped, dcPoStubValue}
   ## Codes that REPORT without stopping the build. Kept beside the registry
   ## rather than inferred from the category letters, because severity is a
   ## property of the individual diagnostic and not of its category — TY holds
@@ -376,9 +379,14 @@ proc withCode*(d: DiagCode, msg: string): string =
   ## common case; warnings call `withSeverity` directly.
   withSeverity(d, "Error", msg)
 
-type PendingWarning* = tuple[msg: string, line, col: int]
+type PendingWarning* = tuple[msg, path: string, line, col: int]
   ## A warning waiting to be printed: its text and source position. Collected
-  ## in `warnings` rather than raised, so checking continues past it.
+  ## in `warnings` rather than raised, so checking continues past it. `path`
+  ## is the imported module it is about, "" for the file being compiled.
+
+var warningPath*: string
+  ## The imported module being checked, "" for the program's own: a library's
+  ## warning named a line of the application's file.
 
 var warnings*: seq[PendingWarning]
   ## Diagnostics that do NOT stop the build.
@@ -391,7 +399,7 @@ var warnings*: seq[PendingWarning]
 proc warn*(d: DiagCode, msg: string, line, col: int) =
   ## Report without stopping. Deduplicated on the exact text and position, so
   ## a checker path reached twice does not say the same thing twice.
-  let w: PendingWarning = (withSeverity(d, "Warning", msg), line, col)
+  let w: PendingWarning = (withSeverity(d, "Warning", msg), warningPath, line, col)
   if w notin warnings: warnings.add(w)
 
 proc takeWarnings*(): seq[PendingWarning] =
@@ -646,18 +654,29 @@ proc parseExplanation(d: DiagCode): string =
     "is tested with `.ok`, as for a bare `let`. Fix: `not x.ok`, or bind " &
     "the result first (`let m = ...`) and guard it."
   of dcTyFoldedName:
-    "Nim compares names by their first character exactly and the rest " &
-    "ignoring case and `_`, so `my_val` and `myVal` are one name to it. Two " &
-    "such spellings in one scope — top-level declarations of one kind, the " &
-    "fields of one record, the params of one fn, the locals of one body — " &
+    "Nim compares names ignoring case and `_` (a field's first character " &
+    "exactly), so `my_val` and `myVal` are one name to it. Two such " &
+    "spellings in one scope — top-level declarations of one kind, the names " &
+    "a module's imports bring in, the fields of one record, the params of " &
+    "one fn, the locals of one body — " &
     "built on Odin and D and failed on Nim (M17). A program is Tuck on " &
-    "every backend or on none, so both are refused. Fix: rename one."
+    "every backend or on none, so both are refused. Fix: rename one; a fn " &
+    "from another module is renamed where it comes in, " &
+    "`import kvmap {Map_set -> kvSet}`."
   of dcTyGeneratedName:
     "A `pool P` makes the type `PHandle`, a `slab S` and an `arena A` make " &
     "`SRef` and `ARef`, and a resource kind `udp` makes `UdpHandle`. A type " &
     "declared under one of those names where the pool (or slab, arena, kind) " &
     "is visible was silently replaced by the generated type (M23), so a " &
     "construction of it built the handle. Fix: rename the type."
+  of dcTyTailNoValue:
+    "A fn declared `-> int` gives an int on every path (#255). This one can " &
+    "reach its end without: an `if` with no `else`, a match arm that does not " &
+    "return, a loop that ends, or a last call that gives nothing, such as " &
+    "`printLine`. Tuck has no default to put there. Fix: `return` a value on " &
+    "the path that lacks one. A path may also end in `err`, or in " &
+    "`{code: 1} sys::exit`, which never returns; a fn of your own that only " &
+    "calls `exit` does not count, because its `-> void` says it returns."
   of dcTyGuardNotAlone:
     "A condition that tests `.ok` of a `T?` or `!T` is that test alone: " &
     "`if r.ok:` or `if not r.ok:` (an `elif` and a conditional `for` the " &
@@ -951,6 +970,10 @@ proc ruleExplanation(d: DiagCode): string =
   of dcStTopLevel:
     "A module's top level is declarations; the runnable program is `fn main`."
   of dcStDuplicateDecl: "Two declarations share one name."
+  of dcStAfterLeave:
+    "Nothing after a `return`, `break`, `continue` or `sys::exit` in the same " &
+    "block ever runs, so a statement there is a mistake (#238, #255). Fix: " &
+    "delete it, or move it above."
   of dcTrIllegal:
     "A place that holds a sum type with `transitions:` moves only along the " &
     "listed edges; staying in the same state is always allowed. This covers a " &
@@ -1114,9 +1137,20 @@ proc ruleExplanation(d: DiagCode): string =
     "ruling 2026-11-22), and a finished library holds no stubs: no " &
     "`pending:` entry and no `...` body. Finished means the importing " &
     "application's policy cannot change it, and a stub's behaviour (trap, " &
-    "zero, log) would. Fix: implement the stub, or remove the `strict` " &
-    "block so the library is partial and follows the application's policy " &
-    "while it is in development."
+    "zero, log) would. An application that declares it says the same of the " &
+    "whole program, its partial libraries included (ruling 2026-12-23). Fix: " &
+    "implement the stub, or remove the `strict` block so the module follows " &
+    "the application's policy while it is in development."
+  of dcPoStubValue:
+    "Under `errors [policy: continue]` a program runs on past a fn that is not " &
+    "written yet (`pending:` or `...`). A `-> void` stub returns, a `!T` gives " &
+    "`Error.NotImplemented` and a `?T` is absent, so the caller sees that " &
+    "there is no answer. A plain value cannot say so: the caller gets a zero " &
+    "or an empty one nobody computed, and whatever it computes from it is " &
+    "made up too. That is the walking skeleton's bargain, and this warning " &
+    "marks where it is taken. A function has no such value, so that stub " &
+    "stops the program. To be free of the warning, implement the fn, or " &
+    "declare it `!T` or `?T` if it can really fail."
   of dcPoFinishedImportsPartial:
     "A finished library (`errors [policy: strict]`) imports a partial one. " &
     "A partial module follows the importing application's error policy, so " &

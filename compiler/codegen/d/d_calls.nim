@@ -524,6 +524,7 @@ proc genDField*(ctx: var DCodegenCtx, e: Expr): string =
   doAssert ctx.res.ifaceCallOf(e).member == "",
     "codegen_d: an interface call reached the emitter unlowered (lowering_iface)"
   if isInputField(e, ctx.currentParams): return e.fieldName
+  if isErrorDotRef(e): return "cast(uint) " & ctx.errCodeArg(e.fieldName)
   if isResultStatusTest(e):
     # parenthesised: a guard may negate it (`!r.ok`), and the `!` would
     # otherwise bind to the receiver alone

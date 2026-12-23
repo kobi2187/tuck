@@ -587,10 +587,20 @@ proc usesTracked*(tc: TypeChecker, body: Expr): bool =
 
 # --- GROUP 3: control flow -------------------------------------------------
 
+proc breaksOut(body: Expr): bool =
+  ## Does a `break` in this loop body leave THIS loop (not one inside it)?
+  if body == nil: return false
+  if body.kind == exkBreak: return true
+  if body.kind in {exkFor, exkWhile}: return false
+  for c in body.children:
+    if breaksOut(c): return true
+  false
+
 proc alwaysExits*(e: Expr): bool =
   ## True when control cannot fall out the bottom of this branch — the
   ## condition that lets an early-return guard narrow what follows it.
   if e == nil: return false
+  if e.endsProgram: return true
   case e.kind
   of exkReturn, exkRaise, exkBreak, exkContinue: true
   of exkBlock:
@@ -604,6 +614,8 @@ proc alwaysExits*(e: Expr): bool =
     for arm in e.arms:
       if not alwaysExits(arm.body): return false
     true
+  of exkCritical: alwaysExits(e.criticalBody)
+  of exkWhile: e.whileCond == nil and not breaksOut(e.whileBody)   # `loop:`
   else: false
 
 proc guardKey*(e: Expr): string =

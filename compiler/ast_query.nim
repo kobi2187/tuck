@@ -126,6 +126,20 @@ iterator externFns*(m: Module): Decl =
   for mem in m.externMembers():
     if mem.kind == dkFn and mem.isExtern: yield mem
 
+proc renamedFrom*(imp: Decl): seq[string] =
+  ## The fns `imp` renames, by the name their module gave them. That name is
+  ## not in the importer's scope (ruled 2026-12-22); `mod::name` still is.
+  for (old, _) in imp.importRenames: result.add old
+
+proc renamedImport*(m: Module, name: string): Expr =
+  ## `mod::old` for the `name` an import of `m` gave it, or nil.
+  for imp in m.decls:
+    if imp == nil or imp.kind != dkImport: continue
+    for (old, renamed) in imp.importRenames:
+      if renamed == name:
+        return Expr(id: newNodeId(), kind: exkQualified, modulePath: @[imp.name],
+                    qualName: old, qualModule: imp.importTarget)
+
 proc exportedNames*(m: Module): (bool, HashSet[string]) =
   ## `public:` — the names this module lets an importer see, and whether it
   ## said anything at all.
@@ -346,6 +360,8 @@ proc callableOrigin*(m: Module, real: ModuleMap, name: string): ModuleId =
   ## console's `readLine` called as sys.io's generic one).
   if name == "" or m.declaresCallable(name): return NoModule
   for d in m.decls(dkImport):
+    # A fn the import renames is not what the bare old name means here.
+    if name in d.importHidden or name in renamedFrom(d): continue
     if d.importTarget in real and real[d.importTarget].declaresCallable(name):
       return d.importTarget
   for id, im in real:
@@ -525,6 +541,15 @@ proc isBareValuePayload*(e: Expr): bool =
   f.name == "value" or
     (f.value != nil and f.value.kind == exkVar and f.value.name == f.name)
 
+proc patternLit*(p: Pattern): Expr =
+  ## The expression a literal pattern compares with. A negative number is the
+  ## negation of its magnitude, the shape an expression gives it.
+  let negative = p.litKind in {lkInt, lkFloat} and p.litValue.startsWith("-")
+  result = Expr(span: p.span, kind: exkLit, litKind: p.litKind,
+                litValue: if negative: p.litValue[1 .. ^1] else: p.litValue)
+  if negative:
+    result = Expr(span: p.span, kind: exkUnary, unaryOp: uoNeg, operand: result)
+
 proc genPatternStr*(p: Pattern): string =
   ## A pattern's spelling as a case label. An or-pattern is its alternatives,
   ## comma-separated — `of 0, 4, 5` in Nim, `case 0, 4, 5` in Odin and D; a
@@ -555,6 +580,7 @@ proc armReturns(b: Expr): bool =
   ## one, or a `match` all of whose arms do (a tail `match` of `match`es, each
   ## answering with `return`, is control flow all the way down).
   if b == nil: return false
+  if b.endsProgram: return true
   case b.kind
   of exkReturn: true
   of exkBlock:
@@ -589,7 +615,7 @@ proc implicitTailValue*(body: Expr): Expr =
   ## `Open` checked clean.
   if body == nil or body.kind != exkBlock or body.stmts.len == 0: return nil
   let lastS = body.stmts[^1]
-  if lastS == nil: return nil
+  if lastS == nil or lastS.endsProgram: return nil
   # (A tail `..` chain is the base as its steps leave it: lowering_chains
   # writes that `return`, so no chain reaches here.)
   case lastS.kind
@@ -1276,6 +1302,36 @@ proc evalConstExpr*(m: Module, e: Expr, depth = 0): Option[int] =
   if depth == 0: constSteps = 0
   evalIn(m, e, initTable[string, int](), depth)
 
+proc litIsZero(e: Expr): bool =
+  try: parseFloat(e.litValue.replace("_", "")) == 0.0
+  except ValueError: false
+
+proc isConstOperand(m: Module, e: Expr): bool =
+  ## Is `e` made of literals and consts alone?
+  if e == nil: return false
+  case e.kind
+  of exkLit: true
+  of exkVar: constDeclFor(m, e.name) != nil
+  of exkUnary: m.isConstOperand(e.operand)
+  of exkCast: m.isConstOperand(e.castOperand)
+  of exkBinary: m.isConstOperand(e.left) and m.isConstOperand(e.right)
+  else: false
+
+proc maybeConstZero*(m: Module, e: Expr): bool =
+  ## Could a target compiler fold the float expression `e` to a constant
+  ## zero? A literal is read; an operation on constants alone is not worked
+  ## out, and answers yes.
+  if e == nil: return false
+  case e.kind
+  of exkLit: e.litKind in {lkInt, lkFloat} and litIsZero(e)
+  of exkVar:
+    let c = constDeclFor(m, e.name)
+    c != nil and m.maybeConstZero(c.constVal)
+  of exkUnary: m.maybeConstZero(e.operand)
+  of exkCast: m.maybeConstZero(e.castOperand)
+  of exkBinary: m.isConstOperand(e.left) and m.isConstOperand(e.right)
+  else: false
+
 proc sumHasPayload*(body: Type): bool =
   ## Does any variant of this sum carry fields? The branch key for four
   ## emitters: a fieldless sum is a plain enum in both targets, a
@@ -1449,6 +1505,16 @@ proc isUnwrittenBody*(body: Expr): bool =
   body != nil and body.kind == exkBlock and body.stmts.len == 1 and
     body.stmts[0].kind == exkTripleDot
 
+proc holdsStub*(d: Decl): bool =
+  ## Is `d` a stub, or is part of its body still `...`? A `--mock` stub is not:
+  ## the program declares that fn, and only this build stands in for it.
+  if d == nil or d.kind notin {dkFn, dkTask}: return false
+  if d.kind == dkFn and d.isPending: return not d.isMocked
+  if d.fnBody == nil: return false
+  for n in d.fnBody.nodes:
+    if n.kind == exkTripleDot: return true
+  false
+
 proc markUnimplemented*(d: Decl) =
   ## Make `d` the same thing a `pending:` signature produces: no body, a stub
   ## that names itself at runtime (genPendingStub, one per backend), and a
@@ -1462,8 +1528,8 @@ proc markUnimplemented*(d: Decl) =
   ##
   ## NOT for a `self` member: every backend's pending stub is a free generic
   ## `(payload: T)`, which drops both the receiver and the owning type's name
-  ## from the emitted symbol. A member keeps the old empty body until the
-  ## stub learns to carry a receiver.
+  ## from the emitted symbol. A member keeps its body, and the `...` in it
+  ## does what a stub does (`Expr.stubFn`).
   if d.kind != dkFn or d.takesSelf(): return
   d.isPending = true
   d.fnBody = nil
@@ -1605,16 +1671,29 @@ proc satisfiersOf*(module: Module, realModules: ModuleMap,
         result.add(d)
   result.sort(proc (a, b: Decl): int = cmp(a.name, b.name))
 
-proc errIdCode*(name: string): uint16 =
-  ## The 16-bit code an error id (`t/ParseError.Empty`) is carried as at run
-  ## time — FNV-1a folded to 16 bits. The checker compares these for
+proc errIdCode*(name: string): uint32 =
+  ## The 32-bit code an error id (`t/ParseError.Empty`) is carried as at run
+  ## time (#252, ruled 2026-12-22; 16 bits made two real errors collide by
+  ## chance). It is FNV-1a with the top bit clear and never 0, so a C function
+  ## returning it as an `int` cannot confuse it with success (0) or with an
+  ## absent result (-1). The checker compares these for
   ## collisions and every emitter precomputes them, so the runtime needs no
   ## hashing; tuck_rt.nim's `errCode` is the same fold, compiled into
   ## programs, and must stay in step with this one.
   var h = 2166136261'u32
   for c in name:
     h = (h xor uint32(c)) * 16777619'u32
-  uint16((h xor (h shr 16)) and 0xFFFF'u32)
+  max(h and 0x7FFF_FFFF'u32, 1'u32)
+
+proc isErrorDotRef*(v: Expr): bool =
+  ## `Error.name` (spec 4.9): the app-wide error namespace. The receiver is the
+  ## word `Error`, never a declaration, and the value is the name's code.
+  v != nil and v.kind == exkField and v.receiver != nil and
+    v.receiver.kind == exkVar and v.receiver.name == "Error"
+
+const PendingErrName* = "NotImplemented"
+  ## The error a stub gives under `errors [policy: continue]`, and the code its
+  ## handler receives: `Error.NotImplemented`, as a program would write it.
 
 proc absenceIsDeclared*(t: Type): bool =
   ## `T?` / `!?T`: a type whose values include "not there". An actor field of

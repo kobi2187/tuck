@@ -397,6 +397,17 @@ type
     span*: Span
     id*: NodeId      # identity for the Resolution (a step can resolve to a call)
 
+  PendingPlan* = enum
+    ## What a stub (`pending:` or `...`) does when the program reaches it,
+    ## after printing its name: the application's error policy decides
+    ## (owner ruling 2026-12-23, #237). The checker sets it, the emitters
+    ## print it.
+    ppStop       ## no `errors` block: the program stops, exit 1
+    ppRouteStop  ## `exit`, or `continue` where no value can stand in: the
+                 ## `on unhandled` handler runs, then the program stops
+    ppRoute      ## `continue`: the handler runs and the program goes on
+    ppLog        ## a `--mock` stub: goes on, no handler
+
   ExprKind* = enum
     ## Every expression and statement node kind. Each backend's and the
     ## checker's dispatch names all of them, so a new kind stops the build until
@@ -617,6 +628,9 @@ type
     movedOut*: bool  ## the ownership rules move this read of a place
                      ## (ownership_write): a backend whose assignment copies
                      ## (Nim's) prints it as a move; the rest as the read
+    endsProgram*: bool
+      ## The checker found this call to be `sys::exit`, which never returns
+      ## (#255, ruled 2026-12-23): it leaves like a `return`, and has no value.
     case kind*: ExprKind
     of exkLit:
       litKind*: LitKind
@@ -729,7 +743,10 @@ type
     of exkDiscard:
       discardVal*: Expr   # nil = bare `discard`, a pure no-op statement
     of exkTripleDot:
-      discard             # `...` carries nothing; the node IS the statement
+      stubFn*: string     # the fn whose body it stands in, as written; "" where
+                          # `...` is a plain no-op (an actor body, an errors
+                          # handler). Set by the checker, like the plan.
+      stubPlan*: PendingPlan
     of exkRestart:
       restartPart*: string  # the part whose actor is reset
     of exkShareRef:
@@ -1117,6 +1134,8 @@ type
                                      ## beside it rather than inside it
       fnBody*: Expr
       isPending*: bool  # declared in a `pending:` block; body is nil
+      isMocked*: bool   # a `--mock` stub: an extern the build stands in for
+      pendingPlan*: PendingPlan # what the stub does when reached (the checker's)
       isDecision*: bool # parsed from a `decision` table; body is match rows
       isExtern*: bool   # declared in an `extern:` block; implemented by the
                         # runtime (tuck_rt) or, with a header, imported from C
@@ -1262,9 +1281,15 @@ type
       resKinds*: seq[ResourceKindDef]  # spec §7.4, one per line of the block
     of dkImport:
       importTarget*: ModuleId  # the module this import loads; its name is Decl.name
+      typeOnly*: bool
+        ## Made by type_merge, not written: the emitted module needs a type of
+        ## that module, and the author's code sees no name of it.
       importRenames*: seq[(string, string)]
         ## `import iter {find -> iterFind}` — (old, new) pairs; applied by
         ## import_renames before anything resolves a name
+      importHidden*: seq[string]
+        ## Those of `importRenames` the module emits itself, as emitted
+        ## (`tuckˑfnˑput`): Nim's import leaves them out of the scope
     of dkSelect:
       selectArms*: seq[SelectArm]
 

@@ -1,7 +1,6 @@
 module _07_comments;
 
 import rt = tuck_rt;
-import std.stdio : writeln, stderr;
 
 struct TRec_status(T_status) {
     T_status status;
@@ -12,8 +11,13 @@ struct TRec_url_timeout(T_url, T_timeout) {
     T_timeout timeout;
 }
 
+void tuck_unhandled(uint code, string site) {
+    rt.tuckReportUnhandled(code, site);
+}
+shared static this() { rt.tuckUnhandledHook = &tuck_unhandled; }
+
 TRec_status!(long) tuckˑfnˑfetch(T0)(T0 p0) {
-    stderr.writeln("TUCK PENDING: fetch invoked (not implemented)");
+    rt.tuckPending("fetch", true, false);
     return typeof(return).init;
 }
 

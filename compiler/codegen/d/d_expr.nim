@@ -136,7 +136,7 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
     if e.discardVal == nil: ""
     elif e.discardVal.kind == exkVar: "cast(void) " & ctx.genDExpr(e.discardVal)
     else: ctx.genDExpr(e.discardVal)
-  of exkTripleDot: ""   # `...` outside a fn body: a no-op statement
+  of exkTripleDot: pendingStmt(e, "rt.", "")
   of exkEnter:          # a protocol state move: the run-time shadow follows it
     if e.partSlot == 0: ""
     else: "rt.tuckPartEnter(" & $(e.partSlot - 1) & ", " & $e.stateCode & ")"

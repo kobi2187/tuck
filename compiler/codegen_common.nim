@@ -196,6 +196,34 @@ proc isPolicyEntry*(res: Resolution, m: Module): bool =
   ## on its own keeps its own handler, as before the 2026-11-22 ruling.
   res.programErrPolicy == "" or m.id == res.entryModule
 
+proc stubCallArgs*(name: string, plan: PendingPlan): string =
+  ## The runtime's `tuckPending(NAME, ROUTE, STOP)`: print the stub's name,
+  ## hand it to the `on unhandled` handler, stop the program. The same
+  ## arguments on every backend.
+  "\"" & name & "\", " & $(plan in {ppRoute, ppRouteStop}) & ", " &
+    $(plan in {ppStop, ppRouteStop})
+
+proc pendingStmt*(e: Expr, rtPrefix, noop: string): string =
+  ## A `...`: the runtime's stub call inside a fn body, `noop` outside one.
+  if e.stubFn == "": noop
+  else: rtPrefix & "tuckPending(" & stubCallArgs(e.stubFn, e.stubPlan) & ")"
+
+type StubGives* = enum
+  ## What a stub that goes on hands its caller.
+  sgNothing, sgMadeUp, sgError, sgAbsent
+
+proc stubGives*(d: Decl): StubGives =
+  ## `!T` gives `Error.NotImplemented`, `?T` is absent, and any other value is
+  ## the type's zero (warned about at the check, TK-PO05). A `--mock` stub
+  ## stands in for a call that worked: its value is always the zero.
+  let t = d.fnReturnType
+  if t == nil or (t.kind == tkNamed and t.name in ["void", "unit"]): return sgNothing
+  if d.isMocked or t.kind != tkApp or t.base == nil or t.base.kind != tkNamed: return sgMadeUp
+  case t.base.name
+  of "!", "!?": sgError
+  of "?": sgAbsent
+  else: sgMadeUp
+
 proc unhandledCallee*(res: Resolution, m: Module, rtPrefix: string): string =
   ## What a shortcut site calls. The application's own sites call its
   ## handler directly; a partial library's go through the runtime's hook,

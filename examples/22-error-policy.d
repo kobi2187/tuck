@@ -6,14 +6,14 @@ struct TRec_value(T_value) {
     T_value value;
 }
 
-void tuck_unhandled(ushort code, string site) {
+void tuck_unhandled(uint code, string site) {
     rt.tuckReportUnhandled(code, site);
 }
 shared static this() { rt.tuckUnhandledHook = &tuck_unhandled; }
 
 rt.TuckResult!(TRec_value!(ushort)) tuckˑfnˑreadSensor(ubyte port) {
     if ((port > cast(ubyte)3)) {
-        return rt.terr!(TRec_value!(ushort))(0x2DDC /* badPort */);
+        return rt.terr!(TRec_value!(ushort))(0x4CFF6123 /* badPort */);
     }
     return rt.tok(TRec_value!(ushort)(value: cast(ushort)(cast(ushort)42)));
 }

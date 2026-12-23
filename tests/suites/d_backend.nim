@@ -205,6 +205,10 @@ fn main() -> int:
   # T11/T15: record shapes hoist as named TRec structs; pending stubs are
   # function templates returning the zero value.
   t.src """
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
 pending:
   fn fetch({url: str}) -> {hits: int, title: str}
 
@@ -219,8 +223,8 @@ fn main() -> int:
            r"struct TRec_hits_title\(T_hits, T_title\) \{"
   t.emitsD "M3: pending stub is a function template",
            r"tuckˑfnˑfetch\(T0\)\(T0 p0\) \{"
-  t.emitsD "M3: pending stub logs to stderr like the Nim backend",
-           r"stderr\.writeln\(""TUCK PENDING: fetch invoked"
+  t.emitsD "M3: pending stub announces itself through the runtime",
+           r"tuckPending\(""fetch"""
   t.emitsD "M3: pending stub returns the zero value",
            r"return typeof\(return\)\.init;"
   t.runsD "M3: pending walking skeleton runs and returns the stub zero",
@@ -342,7 +346,7 @@ fn main() -> int [io]:
   t.emitsD "T20: a fallible fn returns the carrier, not a bare value",
            r"rt\.TuckResult!\(long\) tuckˑfnˑhalf\(long n\)"
   t.emitsD "T20: raise RETURNS an error value, carrying a compile-folded code",
-           r"return rt\.terr!\(long\)\(0x[0-9A-F]{4} /\* odd \*/\)"
+           r"return rt\.terr!\(long\)\(0x[0-9A-F]{8} /\* odd \*/\)"
   t.emitsD "T20: a value return wraps in tok", r"return rt\.tok\(rt\.tuckDivI!\(long\)\(n, 2L, ""int""\)\);"
   t.emitsD "T20: .ok is a status test", r"a\.status == rt\.TuckStatus\.Ok"
   t.omitsD "T20: no exceptions anywhere near the error path", r"\bthrow\b"
@@ -668,7 +672,7 @@ fn main() -> int:
   # past the drop, `exit` stops after the handler has run.
   t.src """
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     ...
 
 fn readSensor({port: u8}) -> !{value: u16} [io]:
@@ -681,7 +685,7 @@ fn main() -> int [io]:
   return 7
 """
   t.emitsD "errors: the global handler is an ordinary fn",
-           r"void tuck_unhandled\(ushort code, string site\)"
+           r"void tuck_unhandled\(uint code, string site\)"
   t.emitsD "errors: a dropped result is captured, tested and routed",
            r"if \(tuckDrop\d+\.status != rt\.TuckStatus\.Ok\) \{ tuck_unhandled"
   t.omitsD "errors: continue fabricates no value — it just carries on",

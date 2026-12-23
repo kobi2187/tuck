@@ -13,8 +13,19 @@ proc transitionTo*(self: var tuckˑtypeˑLightState, target: tuckˑtypeˑLightSt
     raise newException(ValueError, "Invalid transition " & $self & " -> " & $target)
   self = target
 
+proc tuckErrName*(code: uint32): string =
+  case code
+  of errCode("07-comments/LightState.Off"): "07-comments/LightState.Off"
+  of errCode("07-comments/LightState.On"): "07-comments/LightState.On"
+  of errCode("NotImplemented"): "NotImplemented"
+  else: "code " & $code
+proc tuck_unhandled*(code: uint32, site: string) =
+  tuckReportUnhandled(code, site)
+  stderr.writeLine("TUCK ERROR NAME: " & tuckErrName(code))
+tuckUnhandledHook = cast[TuckUnhandledProc](tuck_unhandled)
+
 proc tuckˑfnˑfetch*[T0](p0: T0): tuple[status: int] =
-  stderr.writeLine("TUCK PENDING: fetch invoked (not implemented)")
+  tuckPending("fetch", true, false)
 
 
 proc tuckˑfnˑmain*(): void =

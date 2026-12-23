@@ -210,8 +210,9 @@ proc columnValue(res: Resolution, d: Decl, i: int, p: Pattern): Expr =
   case p.kind
   of pkVar: res.typed(Expr(span: p.span, kind: exkVar, name: p.name), t)
   of pkLit:
-    res.typed(Expr(span: p.span, kind: exkLit, litKind: p.litKind,
-                   litValue: p.litValue), t)
+    let lit = patternLit(p)
+    if lit.kind == exkUnary: lit.operand = res.typed(lit.operand, t)
+    res.typed(lit, t)
   of pkWild, pkBind, pkRecord, pkTuple, pkOr, pkTypeTest:
     raiseAssert "lowering_decisions: a " & $p.kind & " column in " & d.name &
       " — a row's columns are values or `_`"

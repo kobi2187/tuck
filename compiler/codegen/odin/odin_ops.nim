@@ -48,6 +48,24 @@ proc genSatWide(ctx: var OdinCodegenCtx, e: Expr): string =
            ctx.genSatWide(e.right) & ", ." & ovOpName(e.binOp) & ", .Sat, \"i64\")"
   "i64(" & ctx.genOdinExpr(e) & ")"
 
+proc genDeepEquality(ctx: var OdinCodegenCtx, e: Expr): string =
+  ## `==` / `!=` on what Odin's own operator does not compare, or "" for any
+  ## other expression.
+  if e.binOp notin {boEq, boNeq}: return ""
+  # A payload sum is a union, and Odin refuses to compare one that is not
+  # "simply comparable" — which any recursive sum is not, its edges being
+  # dynamic arrays. Odin has no operator overloading, so the comparison is a
+  # generated PROC (genSumEqProc) and the call site routes to it.
+  let sumName = payloadSumTypeName(ctx.module, ctx.res.typeFor(e.left))
+  if sumName == "":
+    let seqEq = ctx.seqEquality(e)
+    if seqEq != "": return seqEq
+  let fn = if sumName != "": sumName & "_eq"
+           elif ctx.res.comparedDeep(ctx.module, ctx.res.typeFor(e.right)): "rt.tuckEqual"
+           else: return ""
+  let call = fn & "(" & ctx.genOdinExpr(e.left) & ", " & ctx.genOdinExpr(e.right) & ")"
+  if e.binOp == boEq: call else: "(!" & call & ")"
+
 proc genBinary*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## rt.tuckConcat — `concat` was the Beef runtime's name and never existed in
   ## the Odin one (tuckrt/tuck_rt.odin:87), so any string `+` emitted an
@@ -55,23 +73,8 @@ proc genBinary*(ctx: var OdinCodegenCtx, e: Expr): string =
   if isStringConcat(e):
     return "rt.tuckConcat(" & ctx.genOdinExpr(e.left) & ", " &
            ctx.genOdinExpr(e.right) & ")"
-  # A payload sum is a union, and Odin refuses to compare one that is not
-  # "simply comparable" — which any recursive sum is not, its edges being
-  # dynamic arrays. Odin has no operator overloading, so the comparison is a
-  # generated PROC (genSumEqProc) and the call site routes to it.
-  if e.binOp in {boEq, boNeq}:
-    let sumName = payloadSumTypeName(ctx.module, ctx.res.typeFor(e.left))
-    if sumName != "":
-      let call = sumName & "_eq(" & ctx.genOdinExpr(e.left) & ", " &
-                 ctx.genOdinExpr(e.right) & ")"
-      return if e.binOp == boEq: call else: "(!" & call & ")"
-  let seqEq = ctx.seqEquality(e)
-  if seqEq != "": return seqEq
-  if e.binOp in {boEq, boNeq} and
-     ctx.res.comparedDeep(ctx.module, ctx.res.typeFor(e.right)):
-    let call = "rt.tuckEqual(" & ctx.genOdinExpr(e.left) & ", " &
-               ctx.genOdinExpr(e.right) & ")"
-    return if e.binOp == boEq: call else: "(!" & call & ")"
+  let equality = ctx.genDeepEquality(e)
+  if equality != "": return equality
   let satBase = ctx.res.satStoreBase(e)
   if satBase != "":
     # spec 4.1: a chain stored into a `[saturating]` type, clamped once.
@@ -90,6 +93,12 @@ proc genBinary*(ctx: var OdinCodegenCtx, e: Expr): string =
     return "rt." & divHelper(e.binOp) & "(" & tn & "(" & ctx.genOdinExpr(e.left) &
            "), " & tn & "(" & ctx.genOdinExpr(e.right) & "), " &
            quoteTypeName(rt.name) & ")"
+  if e.binOp == boDivFloat and ctx.module.maybeConstZero(e.right):
+    # Odin folds a constant division and refuses a zero divisor, where IEEE
+    # (and Nim and D) give Inf or NaN; through a proc it stays a division (#250).
+    let tn = ctx.odinType(ctx.res.typeFor(e))
+    return "rt.tuckDivF(" & tn & "(" & ctx.genOdinExpr(e.left) & "), " &
+           tn & "(" & ctx.genOdinExpr(e.right) & "))"
   "(" & ctx.genOdinExpr(e.left) & " " & odinBinOp(e.binOp) & " " &
     ctx.genOdinExpr(e.right) & ")"
 

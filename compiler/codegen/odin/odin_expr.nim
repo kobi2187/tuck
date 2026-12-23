@@ -78,7 +78,7 @@ proc odinExprDispatch(ctx: var OdinCodegenCtx, e: Expr): string =
     # (same construct Go uses). A bare `discard` has nothing to drop, so it
     # emits nothing — genStmt already skips an empty statement cleanly.
     ctx.genOdinDiscard(e)
-  of exkTripleDot: ""   # `...` outside a fn body: a no-op statement
+  of exkTripleDot: pendingStmt(e, "rt.", "")
   of exkEnter:          # a protocol state move: the run-time shadow follows it
     if e.partSlot == 0: ""
     else: "rt.tuckPartEnter(" & $(e.partSlot - 1) & ", " & $e.stateCode & ")"

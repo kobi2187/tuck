@@ -189,6 +189,10 @@ fn main() -> int:
   # "S5.1 — #22 callParamsFor pending fns". A pending fn's payload now
   # explodes like any fn's (A96).
   t.src """
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
 pending:
   fn put({a: int, b: str}) -> int
 

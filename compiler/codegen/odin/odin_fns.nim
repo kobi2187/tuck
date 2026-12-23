@@ -7,7 +7,7 @@
 
 import std/[strutils, sets, tables]
 import ../../[ast, resolution, ast_query, codegen_common, concurrency]
-import ./odin_ctx, ./odin_stages, ./odin_expr
+import ./odin_ctx, ./odin_stages, ./odin_expr, ./odin_util
 
 proc genOdinMemberFn*(ctx: var OdinCodegenCtx, m: Decl, objName: string): string =
   ## Object member fn (or a mixin fn materialized by `+ mixin`): the object
@@ -43,7 +43,7 @@ proc genOdinMemberFn*(ctx: var OdinCodegenCtx, m: Decl, objName: string): string
   ctx.ptrSelf = oldPtrSelf
 
 proc genPendingStub*(ctx: var OdinCodegenCtx, d: Decl): string =
-  ## Pending stub: logs on invocation, returns the zero value.
+  ## A stub that names itself when called, then does what the error policy says.
   let ind = "  ".repeat(ctx.indent)
   let fnNameSanitized = d.name.replace(".", "_").replace("::", "_")
   let retTypeStr = if d.fnReturnType != nil: ctx.odinType(d.fnReturnType) else: "void"
@@ -54,10 +54,12 @@ proc genPendingStub*(ctx: var OdinCodegenCtx, d: Decl): string =
   let paramStr = "(" & ps.join(", ") & ")"
   let retStr = if retTypeStr != "void": " -> " & retTypeStr else: ""
   var res = ind & fnNameSanitized & " :: proc" & paramStr & retStr & " {\n" &
-            ind & "\tfmt.println(\"TUCK PENDING: " & d.writtenName &
-            " invoked (not implemented)\")\n"
-  if retTypeStr != "void":
-    res.add(ind & "\treturn {}\n")
+            ind & "\trt.tuckPending(" & stubCallArgs(d.writtenName, d.pendingPlan) & ")\n"
+  case stubGives(d)
+  of sgNothing: discard
+  of sgMadeUp: res.add(ind & "\treturn {}\n")
+  of sgError: res.add(ind & "\treturn {status = .Err, err = " & errCodeLit(PendingErrName) & "}\n")
+  of sgAbsent: res.add(ind & "\treturn {status = .Absent}\n")
   res.add(ind & "}\n")
   return res
 
@@ -451,7 +453,7 @@ proc genErrHandler*(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
   ## registered with the runtime by an `@(init)` proc so a partial library's
   ## sites (`rt.tuckRouteUnhandled`) reach it.
   if not isPolicyEntry(ctx.res, ctx.module): return ""
-  result = ind & UnhandledHandlerName & " :: proc(code: u16, site: string) {\n" &
+  result = ind & UnhandledHandlerName & " :: proc(code: u32, site: string) {\n" &
            ind & "\trt.tuckReportUnhandled(code, site)\n"
   if d.errHandler != nil and d.errHandler.fnBody != nil:
     let body = ctx.genErrHandlerBody(d.errHandler)

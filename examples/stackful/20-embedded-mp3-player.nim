@@ -166,16 +166,16 @@ proc handleMsg*(self: tuckˑactorˑDecoder, msg: tuckˑactorˑDecoderMsg) =
           raise_tuckˑregistryˑSystemEvents_PlaybackStarted()
           tuckˑregisterˑDAC_CR_EN_set(true)
       of Decoding:
-        discard)
+        tuckPending("play", false, true))
   of msgPause:
     if true:
       (case self.state.kind
       of Decoding:
         self.state = tuckˑtypeˑPlayerState(kind: Paused)
       of Idle:
-        discard
+        tuckPending("pause", false, true)
       of Paused:
-        discard)
+        tuckPending("pause", false, true))
       tuckˑregisterˑDAC_CR_EN_set(false)
   of msgStop:
     if true:

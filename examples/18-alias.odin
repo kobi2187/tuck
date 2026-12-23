@@ -1,7 +1,6 @@
 #+feature dynamic-literals
 package main
 
-import "core:fmt"
 import rt "./tuckrt"
 
 TRec_trackId_title_durationMs :: struct ($T_trackId: typeid, $T_title: typeid, $T_durationMs: typeid) {
@@ -17,7 +16,7 @@ TRec_id_name_length :: struct ($T_id: typeid, $T_name: typeid, $T_length: typeid
 }
 
 tuckˑfnˑplayTrack :: proc(p0: $T0, p1: $T1, p2: $T2) {
-	fmt.println("TUCK PENDING: playTrack invoked (not implemented)")
+	rt.tuckPending("playTrack", false, true)
 }
 
 tuckˑfnˑmain :: proc () {

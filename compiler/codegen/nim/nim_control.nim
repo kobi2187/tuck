@@ -39,9 +39,8 @@ proc genWrappedReturn(ctx: var CodegenCtx, v: Expr): string =
   # what tells the two apart.
   if isResultCarrierType(ctx.res.typeFor(v)):
     return "return " & ctx.genExpr(v)
-  if v.kind == exkField and v.receiver != nil and v.receiver.kind == exkVar and
-     v.receiver.name == "Error":
-    # Error.name → app-wide 16-bit code, hashed at Nim compile time
+  if isErrorDotRef(v):
+    # Error.name → app-wide 32-bit code, hashed at Nim compile time
     return "return terr[" & ctx.retInnerNim & "](errCode(\"" & v.fieldName & "\"))"
   if v.kind == exkStruct and ctx.retInnerT != nil and ctx.retInnerT.kind == tkRecord:
     return ctx.genReturnTypedLit(v)
@@ -251,7 +250,7 @@ proc genRaiseValue(ctx: var CodegenCtx, e: Expr): string =
     let name = errNameFor(ctx.module, ctx.moduleName, rv.receiver.writtenName,
                           rv.fieldName)
     return "terr[" & ctx.retInnerNim & "](errCode(\"" & name & "\"))"
-  "terr[" & ctx.retInnerNim & "](uint16(" & ctx.genExpr(rv) & "))"
+  "terr[" & ctx.retInnerNim & "](uint32(" & ctx.genExpr(rv) & "))"
 
 proc genRaise*(ctx: var CodegenCtx, e: Expr): string =
   ## `err X` — early-return an error result; in a stackless stage it

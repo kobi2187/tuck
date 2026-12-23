@@ -103,6 +103,25 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | C7 (Nim) a task's yield goes before the statement holding the [io] call, not inline (a statement-list expression Nim hoists ahead of the whole expression); a read of shared state left of a call is pinned first (`Counter.n + f()`, which C left unordered) | stackless suite: tests/stackless/paths.tuck | `genPinnedLeft`, `yieldsBefore` |
 | I: E18/M11 an error raised in an imported module by a whole-program check (name folding, generated names, registries) names that module's file (`semantics.inModule`); Y19 TK-TY41 keeps the sign, a value `if`/`match` with a returning branch says so; TK-EF02 fires for any declared I/O marker on a body that does none; a block-bodied `if` taken as a value (statement form by R2) is refused, where it built to a wrong value on Odin and D | A190 | |
 | M14 (end state) a clone of a library's interface-bounded generic calls the library's private fns and its own imports' fns, as written in the library's scope (`resolution.cloneReach`: named for the clone only, emitted exported, Nim imports the module `import nil`); the caller's own code still cannot name them. A requirement call in payload form inside a bounded generic is typed from the contract (A191) | A146, A191 | |
+| GitHub #239 a call's result is not a place to assign to: refused, as no backend could build it | A290 | |
+| GitHub #249 a match pattern may be a negative literal | A291 | one rule, `ast_query.patternLit` |
+| GitHub #250 a float division by a constant zero builds on Odin, as it did on Nim and D | A292 | |
+| GitHub #242, #244 a backend's clone of the tree lowers the operands its calls hold, not a second copy of them | A293, A234 | `backend_prepare.relinkCalls`; `assertTreeIds` caught it |
+| GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
+| GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
+| GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |
+| GitHub #240 a list holds one type: items are held to the stated element type, else to the first item (later literals and bare records are typed by it) | A238-A243, A248 | |
+| GitHub #241 a bare record literal builds a stated generic record (Y12 for `Map[K, V]`) | A244 | |
+| GitHub #247 the compiler's own `iface_variants` module does not make a strict library partial | A245 | |
+| GitHub #252 only an enum some fn lists in `[error: ...]` has error ids to collide | A246, A247 | the id is 32 bits since the 2026-12-22 ruling, A259 |
+| GitHub #238 a statement after `return`, `break` or `continue` in its block is refused: TK-ST03 | A249-A251 | `typecheck.failIfNeverRuns` |
+| GitHub #253 names Nim folds to one are refused across imports too, and the first letter folds behind a prefix; a fn is renamed at its import | A252-A254 | `name_fold.checkImportFolding` |
+| A fn renamed at its import leaves its old name out of the importer's scope, on every backend; the new name works as `x.new` and as a bare nullary call | A255-A258 | `ast_query.renamedFrom` / `renamedImport` |
+| GitHub #252 an error id is 32 bits (`u32`), one number on every backend, positive as a C `int`; a handler taking the code as anything else is refused; plain variants sharing a code build under a policy | A259-A261 | `ast_query.errIdCode`, `collectErrPolicy`, `genErrNameTable` |
+| GitHub #255 `sys::exit` never returns: it may end a fn or task that owes a value, a guard that exits narrows, and nothing may follow it; any other void call may not end such a fn (TK-TY52), and may end a `-> !void` one | A262-A271 | `Expr.endsProgram`, `lowerTailReturns` |
+| A fn that owes a value and can reach its end without one is refused (TK-TY52, ruled 2026-12-23: Tuck has no default values); it gave a silent 0 on every backend, and a `?T` read as present | A272-A277 | `failIfEndGivesNothing`, `alwaysExits` |
+| A stub (`pending:` or `...`) follows the application's error policy (#237, ruled 2026-12-23); every one gave a made-up zero and ran on, crashing when a fn value was owed | A278-A284 | `planFor`, `tuckPending` in the five runtimes |
+| Two record types that match entirely are one type, else the difference is named (ruled 2026-12-23); a `Q` in a `P` place checked and built nowhere | A285-A289 | `typeDifference`, `compiler/type_merge.nim` |
 
 **Ruled 2026-12-22: state contracts S1-S7**, all as proposed. S1: a field of a sum type may be
 used only in a state that has it, for types with `transitions:` first; other sum types after

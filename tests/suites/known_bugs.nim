@@ -1385,10 +1385,10 @@ type E:
   | Boom
 
 errors [policy: continue]:
-  on unhandled({code: u16, site: str}):
+  on unhandled({code: u32, site: str}):
     {code: code} record
 
-fn record({code: u16}) -> void [io]:
+fn record({code: u32}) -> void [io]:
   {text: "handler called a fn"} printLine
   return
 
@@ -4933,6 +4933,10 @@ fn main() -> int:
   # generic parameter per declared one, and the call records its params like
   # any fn's. Found running the web-downloader under `--mock` (#70).
   t.src """
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
 pending:
   fn put({a: int, b: str}) -> int
 
@@ -10141,5 +10145,1223 @@ fn main() -> int:
 """
   t.quietly: t.hostRuns "A233: a generic fn takes a `T?`", 53
   t.bugFixed "A233: a generic fn takes a `T?`"
+
+  # A290 (#239): `{} next += 1` checked, and each backend refused to assign to a
+  # call. Refused by the checker now (`failIfTargetIsCall`).
+  t.src """
+fn next() -> int:
+  return 1
+
+fn main() -> int:
+  {} next += 1
+  return 0
+"""
+  t.quietly: t.badCheck "A290: a call's result is not a place to assign to",
+    "cannot assign to the result of a call"
+  t.bugFixed "A290: a call's result is not a place to assign to"
+
+  # A291 (#249): a match pattern took no negative literal: `-1:` was a parse error.
+  # parsePattern reads the sign, and `ast_query.patternLit` is the one place a
+  # literal pattern becomes an expression.
+  t.src """
+fn sign({n: int}) -> int:
+  match n:
+    -1:
+      return 0
+    1:
+      return 2
+    _:
+      return 1
+
+fn main() -> int:
+  return {n: -1} sign
+"""
+  t.quietly: t.hostRuns "A291: a match arm may be a negative literal", 0
+  t.bugFixed "A291: a match arm may be a negative literal"
+
+  # A292 (#250): Odin refuses to compile a float division by a constant zero, which
+  # is NaN or infinity on Nim and D (and on Odin once it runs).
+  t.src """
+fn main() -> int:
+  let nan = 0.0 /f 0.0
+  let inf = 1.0 /f 0.0
+  if nan == nan or inf < 1.0:
+    return 1
+  return 0
+"""
+  t.quietly: t.hostRuns "A292: 0.0 /f 0.0 is NaN on every backend", 0
+  t.bugFixed "A292: 0.0 /f 0.0 is NaN on every backend"
+
+  # A293 (#242, #244): a backend's clone of the checked tree cloned a resolved call's
+  # operands a second time, so lowering changed one copy and emission read the
+  # other: an internal assertion on every backend. backend_prepare.relinkCalls
+  # points the clone's calls back at the clone's own nodes.
+  t.src """
+object Stack:
+  items: Seq[int]
+
+  fn peek({self: Stack, vs: Seq[int]}) -> int:
+    return vs.len
+
+fn main() -> int:
+  let st = {items: []} Stack
+  return st.peek {vs: [5]}
+"""
+  t.quietly: t.hostRuns "A293: a list payload to a member call lowers once", 1
+  t.bugFixed "A293: a list payload to a member call lowers once"
+
+  # A234 (#244): the same, through an interface call inside a text conversion.
+  t.src """
+import console
+import str
+
+interface Shape:
+  fn area({self: Self}) -> int
+
+object Sq:
+  satisfies Shape
+  side: int
+
+  fn area({self: Sq}) -> int:
+    return self.side * self.side
+
+fn show({s: Shape}) [io]:
+  {text: s.area.toStr} printLine
+
+fn main() [io]:
+  let sq = {side: 3} Sq
+  {s: sq} show
+"""
+  t.quietly: t.hostRuns "A234: an interface call's result converts to text", 0, "9"
+  t.bugFixed "A234: an interface call's result converts to text"
+
+  # A235 (#243): two variants with a field of one name, one of them recursive
+  # (`Num({v0: int}) | Neg({v0: Expr})`): the lowering that boxes recursive
+  # fields keyed them by field name, so it boxed `Num`'s int as well.
+  t.src """
+type Expr:
+  | Num({v0: int})
+  | Neg({v0: Expr})
+
+fn eval({e: Expr}) -> int:
+  match e:
+    Num:
+      return e.v0
+    Neg:
+      let inner = {e: e.v0} eval
+      return 0 - inner
+
+fn main() -> int:
+  let five = {v0: 5} Expr.Num
+  let x = {v0: five} Expr.Neg
+  let r = {e: x} eval
+  return r + 10
+"""
+  t.quietly: t.hostRuns "A235: a recursive field shares its name with a plain one", 5
+  t.bugFixed "A235: a recursive field shares its name with a plain one"
+
+  # A236 (#245): `out.push {v}` inside a generic fn: the one payload field is matched
+  # to the parameter by type, and the callee's `T` was compared unbound.
+  t.src """
+import seq
+
+fn addAll[T]({xs: Seq[T], v: T}) -> Seq[T]:
+  var out = xs
+  out = out.push {v}
+  return out
+
+fn main() -> int:
+  let ys = {xs: [1, 2], v: 3} addAll
+  return ys.len
+"""
+  t.quietly: t.hostRuns "A236: a bare payload finds its field inside a generic fn", 3
+  t.bugFixed "A236: a bare payload finds its field inside a generic fn"
+
+  # A237 (#254): `self.b.getBytes`, a self-only member called with no payload, was
+  # resolved by its bare name and landed on the caller's own member.
+  t.src """
+object Buffer:
+  items: Seq[int]
+
+  fn getBytes({self: Buffer}) -> Seq[int]:
+    return self.items
+
+object Output:
+  b: Buffer
+
+  fn getBytes({self: Output}) -> Seq[int]:
+    return self.b.getBytes
+
+fn main() -> int:
+  let buf = {items: [1, 2, 3]} Buffer
+  let o = {b: buf} Output
+  return o.getBytes.len
+"""
+  t.quietly: t.hostRuns "A237: a bare member call is the receiver's member, not a namesake", 3
+  t.bugFixed "A237: a bare member call is the receiver's member, not a namesake"
+
+  # A238 (#240): a list's items were never compared, so `[a, b]` of two types checked
+  # and built on no backend.
+  t.src """
+interface Shape:
+  fn area({self: Self}) -> int
+
+object Sq:
+  satisfies Shape
+  side: int
+
+  fn area({self: Sq}) -> int:
+    return self.side * self.side
+
+object Rect:
+  satisfies Shape
+  w: int
+  h: int
+
+  fn area({self: Rect}) -> int:
+    return self.w * self.h
+
+fn main() -> int:
+  let a = {side: 3} Sq
+  let b = {w: 2, h: 5} Rect
+  let shapes = [a, b]
+  return shapes.len
+"""
+  t.quietly: t.badCheck "A238: a list of two object types is refused",
+    "this list holds Sq, and this item is Rect"
+  t.bugFixed "A238: a list of two object types is refused"
+
+  # A239 (#240): two records of the same fields were refused in one list; they
+  # are one type since 2026-12-23 (A285).
+  t.src """
+type P = {x: int}
+type Q = {x: int}
+fn main() -> int:
+  let p = {x: 1} P
+  let q = {x: 2} Q
+  let xs = [p, q]
+  return xs.len
+"""
+  t.quietly: t.hostRuns "A239: two records that match share a list", 2
+  t.bugFixed "A239: two records that match share a list"
+
+  # A240 (#240): the neighbours that stay legal: a stated interface element type.
+  t.src """
+interface Shape:
+  fn area({self: Self}) -> int
+
+object Sq:
+  satisfies Shape
+  side: int
+
+  fn area({self: Sq}) -> int:
+    return self.side * self.side
+
+object Rect:
+  satisfies Shape
+  w: int
+  h: int
+
+  fn area({self: Rect}) -> int:
+    return self.w * self.h
+
+fn main() -> int:
+  let a = {side: 3} Sq
+  let b = {w: 2, h: 5} Rect
+  let shapes: Seq[Shape] = [a, b]
+  return shapes.len
+"""
+  t.quietly: t.hostRuns "A240: a list typed by an interface holds its objects", 2
+  t.bugFixed "A240: a list typed by an interface holds its objects"
+
+  # A241 (#240): ...and later literals follow the first item; a bare record literal is
+  # built as the list's record, which no backend did.
+  t.src """
+type P = {x: int}
+type E:
+  | A
+  | B
+fn twice({x: int}) -> int:
+  return x * 2
+fn thrice({x: int}) -> int:
+  return x * 3
+fn total({xs: Seq[u8]}) -> int:
+  return xs.len
+fn main() -> int:
+  let a: u8 = 1
+  let xs = [a, 2, 3]
+  let ps = [{x: 1} P, {x: 2}]
+  let es = [A, B]
+  let zs = [[1], [2]]
+  let fs = [1.5, 2.5]
+  let ss = ["a", "b"]
+  let t = {xs: [1, a]} total
+  return xs.len + ps.len + es.len + zs.len + fs.len + ss.len + t
+"""
+  t.quietly: t.hostRuns "A241: later items follow the first", 15
+  t.bugFixed "A241: later items follow the first"
+
+  # A242 (#240): ...and the list's record type may come from the place it goes to.
+  t.src """
+type P = {x: int}
+type Box = {ps: Seq[P]}
+fn total({ps: Seq[P]}) -> int:
+  return ps.len
+fn mk() -> Seq[P]:
+  return [{x: 1}, {x: 2}, {x: 3}]
+fn main() -> int:
+  let ps: Seq[P] = [{x: 1}, {x: 2}]
+  let t = {ps: [{x: 1}]} total
+  let b = {ps: [{x: 4}, {x: 5}]} Box
+  let anon = [{x: 1, y: 2}, {x: 3, y: 4}]
+  return ps[1].x + t + b.ps[1].x + mk.len + anon.len
+"""
+  t.quietly: t.hostRuns "A242: bare records build as the list's stated type", 13
+  t.bugFixed "A242: bare records build as the list's stated type"
+
+  # A243 (#240): ...and a callee's own `T` says nothing until its arguments bind it.
+  t.src """
+fn first[T]({items: Seq[T], other: T}) -> T:
+  return items[0]
+fn main() -> int:
+  let a: u8 = 7
+  let x = {items: [a, 2, 3], other: a} first
+  let y = {items: [1, 2], other: 3} first
+  let s = {items: ["p", "q"], other: "r"} first
+  return x ^int + y + s.len
+"""
+  t.quietly: t.hostRuns "A243: a list for a generic parameter follows its items", 9
+  t.bugFixed "A243: a list for a generic parameter follows its items"
+
+  # A248 (#240): ...and a list handed to a list of callbacks is held to the
+  # stated signature, not to its first item's effects.
+  t.src """
+fnsig Op = {n: int} -> int [io]
+
+fn quiet({n: int}) -> int:
+  return n + 1
+
+fn loud({n: int}) -> int [io]:
+  return n + 2
+
+fn count({ops: Seq[Op]}) -> int:
+  return ops.len
+
+fn main() -> int:
+  return {ops: [:quiet, :loud]} count
+"""
+  t.quietly: t.okCheck "A248: a list of callbacks follows the stated signature"
+  t.bugFixed "A248: a list of callbacks follows the stated signature"
+
+  # A244 (#241): a bare record literal where a GENERIC record type is stated was
+  # printed as an anonymous record (the plain ones were audit Y12).
+  t.src """
+type Map[K, V] = {keys: Seq[K], values: Seq[V]}
+type P = {x: int, y: int}
+fn mk() -> Map[str, int]:
+  return {keys: ["a"], values: [1]}
+fn sz({m: Map[str, int]}) -> int:
+  return m.keys.len
+fn main() -> int:
+  let p: P = {x: 1, y: 2}
+  var m: Map[str, int] = {keys: ["b", "c"], values: [1, 2]}
+  let a = {m: m} sz
+  let k = mk
+  m = {keys: [], values: []}
+  return a * 10 + k.keys.len + m.keys.len + p.x
+"""
+  t.quietly: t.hostRuns "A244: a bare literal builds the stated generic record", 22
+  t.bugFixed "A244: a bare literal builds the stated generic record"
+
+  # A245 (#247): hoisting an interface's variants makes every module import the
+  # compiler's own `iface_variants`, and a strict library was refused for it.
+  t.src """
+import console
+import shape
+import square
+
+fn main() [io]:
+  let s: Shape = {side: 3} Sq
+  {text: "area"} printLine
+"""
+  t.addFile "shape.tuck", """
+interface Shape:
+  fn area({self: Self}) -> int
+"""
+  t.addFile "square.tuck", """
+import shape
+
+object Sq:
+  satisfies Shape
+  side: int
+
+  fn area({self: Sq}) -> int:
+    return self.side * self.side
+"""
+  t.quietly: t.hostRuns "A245: a strict library beside an interface value", 0, "area"
+  t.bugFixed "A245: a strict library beside an interface value"
+
+  # A246 (#252): error ids were compared for every fieldless enum, so two plain
+  # enum variants could be refused in a program with no errors. An id includes
+  # the module's name, so the enum sits in a module named `main`: these two
+  # variants collide there.
+  t.src """
+import main
+
+fn main() -> int:
+  let c = Color.Bumimut
+  match c:
+    Color.Bumimut:
+      return 0
+    Color.Cedatos:
+      return 1
+"""
+  t.addFile "main.tuck", """
+type Color:
+  | Bumimut
+  | Cedatos
+"""
+  t.quietly: t.hostRuns "A246: only enums used as errors have error ids", 0
+  t.bugFixed "A246: only enums used as errors have error ids"
+
+  # A247 (#252): ...and an enum a fn does raise is still held to it.
+  t.src """
+import main
+
+fn main() -> int:
+  let r = {n: 1} f
+  if r.isErr: return 1
+  return r.val
+"""
+  t.addFile "main.tuck", """
+type Color:
+  | Bumimut
+  | Cedatos
+
+fn f({n: int}) -> !int [error: Color]:
+  if n == 0: return err Color.Bumimut
+  return n
+"""
+  t.quietly: t.badCheck "A247: two error ids that collide are still refused",
+    "Error Id Collision: 'main/Color.Cedatos' and 'main/Color.Bumimut'"
+  t.bugFixed "A247: two error ids that collide are still refused"
+
+  # A249 (#238, ruled 2026-12-22): a statement after `return` stopped the compiler
+  # on an internal assertion, or was refused by Odin alone. It never runs, so it
+  # is refused (failIfNeverRuns).
+  t.src """
+fn g({n: int}) -> int:
+  return n
+  let m = n + 1
+
+fn main() -> int:
+  return {n: 3} g
+"""
+  t.quietly: t.badCheck "A249: a statement after return is refused",
+    "TK-ST03.*`return` above it"
+  t.bugFixed "A249: a statement after return is refused"
+
+  # A250 (#238): ...after `break` and `continue` too.
+  t.src """
+fn main() -> int:
+  for i in 0 .. 3:
+    if i == 2:
+      return 9
+    continue
+    let z = i
+  return 3
+"""
+  t.quietly: t.badCheck "A250: a statement after continue is refused",
+    "TK-ST03.*`continue` above it"
+  t.bugFixed "A250: a statement after continue is refused"
+
+  # A251 (#238): ...but one after an `if` whose branches all return is legal.
+  t.src """
+fn g({n: int}) -> int:
+  if n == 1:
+    return 5
+  else:
+    return 6
+  let m = n + 1
+  return m
+fn main() -> int:
+  return {n: 1} g
+"""
+  t.quietly: t.hostRuns "A251: a statement after an if that returns is legal", 5
+  t.bugFixed "A251: a statement after an if that returns is legal"
+
+  # A252 (#253, ruled 2026-12-22): `mapSet` and `Map_set` differ in their first
+  # letter, which the fold compared exactly; behind the kind prefix Nim ignores
+  # its case too.
+  t.src """
+fn mapSet({n: int}) -> int:
+  return n + 1
+
+fn Map_set({n: int}) -> int:
+  return n + 2
+
+fn main() -> int:
+  let a = {n: 1} mapSet
+  let b = {n: 1} Map_set
+  return a * 10 + b
+"""
+  t.quietly: t.badCheck "A252: two fns differing in the first letter's case are one to Nim",
+    "TK-TY50"
+  t.bugFixed "A252: two fns differing in the first letter's case are one to Nim"
+
+  # A253 (#253): ...and two imports may not bring such a pair in.
+  t.src """
+import xl
+import hx
+fn main() -> int:
+  let a = {n: 1} mapSet
+  let b = {n: 1} Map_set
+  return a * 10 + b
+"""
+  t.addFile "hx.tuck", """
+fn Map_set({n: int}) -> int:
+  return n + 2
+"""
+  t.addFile "xl.tuck", """
+fn mapSet({n: int}) -> int:
+  return n + 1
+"""
+  t.quietly: t.badCheck "A253: two imports' fns Nim folds to one are refused",
+    "TK-TY50.*import hx .Map_set -> newName."
+  t.bugFixed "A253: two imports' fns Nim folds to one are refused"
+
+  # A254 (#253): ...unless one is renamed at its import, which must then build.
+  t.src """
+import xl
+import hx {Map_set -> hxSet}
+fn main() -> int:
+  let a = {n: 1} mapSet
+  let b = {n: 1} hxSet
+  return a * 10 + b
+"""
+  t.addFile "hx.tuck", """
+fn Map_set({n: int}) -> int:
+  return n + 2
+"""
+  t.addFile "xl.tuck", """
+fn mapSet({n: int}) -> int:
+  return n + 1
+"""
+  t.quietly: t.hostRuns "A254: a rename at the import tells the two apart", 23
+  t.bugFixed "A254: a rename at the import tells the two apart"
+
+  # A255 (ruled 2026-12-22): a fn renamed at its import kept its old name in the
+  # importer's scope. The old name is gone: here `put` is `files`'s. The new one
+  # works in every form, `x.bump` and a bare nullary `isUp` included.
+  t.src """
+import kv {put -> putEntry, inc -> bump, ready -> isUp}
+import files
+
+fn main() -> int:
+  let n = 1
+  let a = {n: 3, k: 2} putEntry
+  let b = {n: 3, k: 2} put
+  let c = {n: 3, k: 2} kv::put
+  let d = n.bump
+  let e = n.putEntry {k: 5}
+  let f = isUp
+  return a + b + c + d + e + f
+"""
+  t.addFile "files.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n + k
+"""
+  t.addFile "kv.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n * 10 + k
+
+fn inc({n: int}) -> int:
+  return n + 1
+
+fn ready() -> int:
+  return 4
+"""
+  t.quietly: t.hostRuns "A255: a renamed import gives its old name up", 90
+  t.bugFixed "A255: a renamed import gives its old name up"
+
+  # A256 : ...and where nobody else has it, the old name is not declared.
+  t.src """
+import kv {inc -> bump}
+fn main() -> int:
+  return {n: 1} inc
+"""
+  t.addFile "files.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n + k
+"""
+  t.addFile "kv.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n * 10 + k
+
+fn inc({n: int}) -> int:
+  return n + 1
+
+fn ready() -> int:
+  return 4
+"""
+  t.quietly: t.badCheck "A256: the old name of a renamed import is not declared",
+    "'inc' is not a declared callable"
+  t.bugFixed "A256: the old name of a renamed import is not declared"
+
+  # A257 : ...as a field-style call.
+  t.src """
+import kv {inc -> bump}
+fn main() -> int:
+  let n = 1
+  return n.inc
+"""
+  t.addFile "files.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n + k
+"""
+  t.addFile "kv.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n * 10 + k
+
+fn inc({n: int}) -> int:
+  return n + 1
+
+fn ready() -> int:
+  return 4
+"""
+  t.quietly: t.badCheck "A257: the old name is not reached as x.old",
+    "no field 'inc' on type int"
+  t.bugFixed "A257: the old name is not reached as x.old"
+
+  # A258 : ...and the importer may take the old name for its own fn.
+  t.src """
+import kv {inc -> bump}
+fn inc({n: int}) -> int:
+  return n + 50
+fn main() -> int:
+  return ({n: 1} inc) + ({n: 1} bump)
+"""
+  t.addFile "files.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n + k
+"""
+  t.addFile "kv.tuck", """
+fn put({n: int, k: int}) -> int:
+  return n * 10 + k
+
+fn inc({n: int}) -> int:
+  return n + 1
+
+fn ready() -> int:
+  return 4
+"""
+  t.quietly: t.hostRuns "A258: the importer may declare the old name itself", 53
+  t.bugFixed "A258: the importer may declare the old name itself"
+
+  # A259 (#252, ruled 2026-12-22): an error id was 16 bits, so two real errors
+  # collided by chance. It is 32 now, the same number on every backend, and it
+  # survives `err r.err` whole.
+  t.src """
+import fs
+import codes
+
+fn main() -> int [io]:
+  let a = {n: 0} codes::f
+  let b = {n: 1} codes::f
+  let c = {path: "/no/such"} fs::readFile
+  var score = 0
+  match a.err:
+    Low: score = score + 1
+    High: score = score + 100
+  match b.err:
+    Low: score = score + 100
+    High: score = score + 2
+  if a.err > 65535: score = score + 4
+  let z = {n: 0} codes::g
+  if z.err == a.err: score = score + 8
+  if not c.ok: score = score + 16
+  if a.err == 1284080617 ~u32: score = score + 32
+  return score
+"""
+  t.addFile "codes.tuck", """
+type E:
+  | Low
+  | High
+
+fn f({n: int}) -> !int [io, error: E]:
+  if n == 0: return err E.Low
+  return err E.High
+
+fn g({n: int}) -> !int [io, error: E]:
+  let r = {n: n} f
+  if not r.ok: return err r.err
+  return r.value
+"""
+  t.quietly: t.hostRuns "A259: an error id is 32 bits on every backend", 63
+  t.bugFixed "A259: an error id is 32 bits on every backend"
+
+  # A260 (#252): a handler that takes the code as a `u16` would lose half of it.
+  t.src """
+errors [policy: continue]:
+  on unhandled({code: u16, site: str}):
+    return
+
+fn main() -> int:
+  return 0
+"""
+  t.quietly: t.badCheck "A260: a handler's code is a u32", "an error's code is a `u32`"
+  t.bugFixed "A260: a handler's code is a u32"
+
+  # A261 (#252): Nim's table of error names took two variants of a PLAIN enum
+  # that share a code as two labels of one `case`. These two share one in `t`.
+  t.src """
+type Color:
+  | Bepelet
+  | Bogumon
+
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    return
+
+fn main() -> int:
+  let c = Color.Bepelet
+  match c:
+    Bepelet: return 5
+    Bogumon: return 1
+"""
+  t.quietly: t.hostRuns "A261: plain variants sharing a code build under a policy", 5
+  t.bugFixed "A261: plain variants sharing a code build under a policy"
+
+  # A262 (#255, ruled 2026-12-23): a fn whose last statement is `exit` checked, and
+  # every backend was handed `return exit(x)`. `exit` never returns, so it may
+  # end any fn.
+  t.src """
+import sys
+
+fn fail({x: int}) -> int [io]:
+  {code: x} exit
+
+fn main() -> int [io]:
+  return {x: 3} fail
+"""
+  t.quietly: t.hostRuns "A262: exit may end a fn that owes a value", 3
+  t.bugFixed "A262: exit may end a fn that owes a value"
+
+  # A263 (#255): ...in every arm of a tail `match`.
+  t.src """
+import sys
+
+fn f({x: int}) -> int [io]:
+  match x:
+    1: {code: 1} exit
+    _: {code: 19} exit
+
+fn main() -> int [io]:
+  return {x: 0} f
+"""
+  t.quietly: t.hostRuns "A263: exit in every arm of a tail match", 19
+  t.bugFixed "A263: exit in every arm of a tail match"
+
+  # A264 (#255): ...as `x.exit`.
+  t.src """
+import sys
+
+fn f({x: int}) -> int [io]:
+  x.exit
+
+fn main() -> int [io]:
+  return {x: 16} f
+"""
+  t.quietly: t.hostRuns "A264: exit in the postfix form ends a fn", 16
+  t.bugFixed "A264: exit in the postfix form ends a fn"
+
+  # A265 (#255): ...and in a task.
+  t.src """
+import sys
+import time
+
+extern:
+  fn openSource({ms: int}) -> {fd: int} [io]
+
+task t({fd: int}) -> int [io]:
+  var got = 0
+  on select:
+    | read fd         -> {}:  got = 1
+    | timeout {10.ms} -> {}:  got = 2
+  if got == 1: return 1
+  {code: 18} exit
+
+fn main() -> int [io]:
+  let src = {ms: 300} openSource
+  let r = {fd: src.fd} t
+  return r
+"""
+  t.quietly: t.hostRuns "A265: exit may end a task that owes a value", 18
+  t.bugFixed "A265: exit may end a task that owes a value"
+
+  # A266 (#255): a guard that exits narrows what follows it, as one that returns does.
+  t.src """
+import sys
+import fs
+import console
+
+fn main() -> int [io]:
+  let r = {path: "/no"} fs::readFile
+  if not r.ok:
+    {code: 8} exit
+  {text: r.value.content} printLine
+  return 1
+"""
+  t.quietly: t.hostRuns "A266: a guard that exits narrows a result", 8
+  t.bugFixed "A266: a guard that exits narrows a result"
+
+  # A267 (#255): a fn's own `exit` is an ordinary fn.
+  t.src """
+fn exit({code: int}) -> void:
+  let z = code
+
+fn main() -> int:
+  {code: 3} exit
+  return 22
+"""
+  t.quietly: t.hostRuns "A267: a program's own exit returns", 22
+  t.bugFixed "A267: a program's own exit returns"
+
+  # A268 (#255): a statement after `exit` never runs, as after `return` (#238).
+  t.src """
+import sys
+
+fn main() -> int [io]:
+  {code: 2} exit
+  return 0
+"""
+  t.quietly: t.badCheck "A268: a statement after exit is refused",
+    "TK-ST03.*`exit` above it"
+  t.bugFixed "A268: a statement after exit is refused"
+
+  # A269 (#255): any other call that gives nothing may not end a fn that owes a value.
+  t.src """
+import console
+
+fn f({x: int}) -> int [io]:
+  {text: "a"} printLine
+
+fn main() -> int [io]:
+  return {x: 0} f
+"""
+  t.quietly: t.badCheck "A269: a void call may not end a fn that owes a value",
+    "TK-TY52.*'f' must give int"
+  t.bugFixed "A269: a void call may not end a fn that owes a value"
+
+  # A270 (#255): ...nor a fn of the program's own that only calls `exit`.
+  t.src """
+import sys
+
+fn stop({x: int}) -> void [io]:
+  {code: x} exit
+
+fn f({x: int}) -> int [io]:
+  {x: x} stop
+
+fn main() -> int [io]:
+  return {x: 6} f
+"""
+  t.quietly: t.badCheck "A270: a fn that only calls exit does not count as exit",
+    "TK-TY52.*'f' must give int"
+  t.bugFixed "A270: a fn that only calls exit does not count as exit"
+
+  # A271 (#255): ...but it may end a `-> !void` fn, which owes none. No backend built it.
+  t.src """
+import console
+
+type E:
+  | Bad
+
+fn f({x: int}) -> !void [io, error: E]:
+  if x == 1: return err E.Bad
+  {text: "a"} printLine
+
+fn main() -> int [io]:
+  let r = {x: 0} f
+  if r.ok: return 21
+  return 2
+"""
+  t.quietly: t.hostRuns "A271: a void call ends a fallible void fn", 21
+  t.bugFixed "A271: a void call ends a fallible void fn"
+
+  # A272 (#255, ruled 2026-12-23): a path that reached the end of a fn owing a value
+  # gave a 0 nobody wrote, on every backend. Tuck has no default values.
+  t.src """
+import console
+
+fn f({x: int}) -> int [io]:
+  if x > 0:
+    return 1
+
+fn main() -> int [io]:
+  return {x: 0} f
+"""
+  t.quietly: t.badCheck "A272: an if with no else may not end a fn that owes a value",
+    "TK-TY52.*when this `if` is not taken"
+  t.bugFixed "A272: an if with no else may not end a fn that owes a value"
+
+  # A273 (#255): ...a match arm that does not return.
+  t.src """
+type C:
+  | A
+  | B
+
+fn g({c: C}) -> int:
+  match c:
+    A: return 1
+    B:
+      let z = 1
+
+fn main() -> int:
+  return {c: C.B} g
+"""
+  t.quietly: t.badCheck "A273: a match arm without a value may not end one",
+    "TK-TY52.*can reach its end"
+  t.bugFixed "A273: a match arm without a value may not end one"
+
+  # A274 (#255): ...a `?int`, whose missing path read as present, holding 0.
+  t.src """
+fn f({x: int}) -> ?int:
+  if x > 0: return 1
+
+fn main() -> int:
+  let r = {x: 0} f
+  if r.ok: return 9
+  return 3
+"""
+  t.quietly: t.badCheck "A274: a missing path in an optional fn is refused",
+    "TK-TY52.*'f' must give"
+  t.bugFixed "A274: a missing path in an optional fn is refused"
+
+  # A275 (#255): ...a `loop:` that can break.
+  t.src """
+fn f({x: int}) -> int:
+  var i = x
+  loop:
+    i = i + 1
+    if i > 6: break
+
+fn main() -> int:
+  return {x: 0} f
+"""
+  t.quietly: t.badCheck "A275: a loop that breaks may not end one",
+    "TK-TY52.*can reach its end"
+  t.bugFixed "A275: a loop that breaks may not end one"
+
+  # A276 (#255): a `loop:` with no `break` is never left but by its `return`.
+  t.src """
+fn f({x: int}) -> int:
+  var i = x
+  loop:
+    i = i + 1
+    if i > 6: return i
+
+fn main() -> int:
+  return {x: 0} f
+"""
+  t.quietly: t.hostRuns "A276: a loop with no break may end one", 7
+  t.bugFixed "A276: a loop with no break may end one"
+
+  # A277 (#255): a `critical:` that returns leaves the fn.
+  t.src """
+fn f({x: int}) -> int:
+  critical:
+    return 7
+
+fn main() -> int:
+  return {x: 0} f
+"""
+  t.quietly: t.hostRuns "A277: a critical block that returns may end one", 7
+  t.bugFixed "A277: a critical block that returns may end one"
+
+  # A278 (#237, ruled 2026-12-23). A stub followed no policy: every one gave a
+  # made-up zero and ran on, and a fnsig's zero crashed when called. It now
+  # follows the application's error policy. With none, the program stops there.
+  t.src """
+import console
+import str
+
+fnsig Counter = {} -> int
+
+fn main() [io]:
+  let c: Counter = {} makeCounter
+  let n = {} c
+  {text: n.toStr} printLine
+
+pending:
+  fn makeCounter() -> Counter [io]
+"""
+  t.quietly: t.hostRuns "A278: a stub with no policy stops the program", 1,
+    "TUCK PENDING: stopped at makeCounter"
+  t.bugFixed "A278: a stub with no policy stops the program"
+
+  # A279: `exit` runs the handler first.
+  t.src """
+import console
+
+errors [policy: exit]:
+  on unhandled({code: u32, site: str}) [io]:
+    {text: "handler " + site} printLine
+
+pending:
+  fn st() -> int
+
+fn main() -> int [io]:
+  let r = {} st
+  return 7
+"""
+  t.quietly: t.hostRuns "A279: under exit a stub runs the handler and stops", 1, "handler st"
+  t.bugFixed "A279: under exit a stub runs the handler and stops"
+
+  # A280: `continue` carries on. A fallible fn gives an error, an optional one
+  # nothing; a plain value is a made-up zero, which the compiler warns of.
+  const goOn = """
+import console
+
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}) [io]:
+    {text: "handler " + site} printLine
+
+pending:
+  fn plain() -> int
+  fn nothing() -> void
+  fn fallible() -> !int [io]
+  fn optional() -> ?int
+
+fn main() -> int [io]:
+  let a = {} plain
+  {} nothing
+  let b = {} fallible
+  if b.ok: return 1
+  if b.err != Error.NotImplemented: return 2
+  let c = {} optional
+  if c.ok: return 3
+  return 7 + a
+"""
+  t.src goOn
+  t.quietly: t.hostRuns "A280: under continue a stub carries on", 7, "handler optional"
+  t.bugFixed "A280: under continue a stub carries on"
+  t.src goOn
+  t.quietly: t.checkSays "A280: ...and a made-up value is warned of", "TK-PO05.*plain"
+  t.bugFixed "A280: ...and a made-up value is warned of"
+
+  # A281: a fn value has no zero to make up, so `continue` stops there too.
+  t.src """
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
+fnsig Counter = {} -> int
+type Holder = {n: int, f: Counter}
+
+pending:
+  fn mk() -> Holder
+
+fn main() -> int:
+  let h = {} mk
+  return 7
+"""
+  t.quietly: t.hostRuns "A281: a stub owing a fn value stops under continue", 1,
+    "TUCK PENDING: stopped at mk"
+  t.bugFixed "A281: a stub owing a fn value stops under continue"
+
+  # A282: `strict`, written out, allows no stub at all.
+  t.src """
+errors [policy: strict]
+
+fn f({n: int}) -> int:
+  ...
+
+fn main() -> int:
+  return {n: 1} f
+"""
+  t.quietly: t.badCheck "A282: strict refuses a stub", "TK-PO02.*'f' is not written yet"
+  t.bugFixed "A282: strict refuses a stub"
+
+  # A283: `...` in a branch and in a member announced nothing and gave nothing.
+  t.src """
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
+object C:
+  n: int
+
+  fn may({self: C}) -> !int [io]:
+    ...
+
+fn f({n: int}) -> ?int:
+  if n > 0:
+    return 4
+  ...
+
+fn main() -> int [io]:
+  var c = {n: 1} C
+  let r = c.may
+  if r.ok: return 1
+  let a = {n: 0} f
+  if a.ok: return 2
+  let b = {n: 1} f
+  if not b.ok: return 3
+  return b.value
+"""
+  t.quietly: t.hostRuns "A283: `...` in a branch or a member is a stub too", 4,
+    "TUCK PENDING: may invoked"
+  t.bugFixed "A283: `...` in a branch or a member is a stub too"
+
+  # A284: a partial library's stub follows the application.
+  t.src """
+import lib
+
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
+fn main() -> int:
+  let r = {} lib::st
+  return 7 + r
+"""
+  t.addFile("lib.tuck", """pending:
+  fn st() -> int
+""")
+  t.quietly: t.hostRuns "A284: a library's stub follows the application's policy", 7,
+    "TUCK PENDING: st invoked"
+  t.bugFixed "A284: a library's stub follows the application's policy"
+
+  # A285 (ruled 2026-12-23). Two record types that match entirely are one
+  # type. A `Q` was let into a `P` place and built on no backend; in a list
+  # or a type parameter it was refused. The program is now made to hold one of
+  # them (type_merge), nested types and field order included.
+  t.src """
+import seq
+type In1 = {v: int}
+type In2 = {v: int}
+type P = {a: int, i: In1, s: str}
+type Q = {s: str, i: In2, a: int}
+type Box[T] = {x: T}
+
+fn mk({n: int}) -> Q:
+  let j = {v: n} In2
+  return {a: n, i: j, s: "x"} Q
+
+fn sum({ps: Seq[P]}) -> int:
+  var t = 0
+  for p in ps:
+    t += p.a + p.i.v
+  return t
+
+fn main() -> int:
+  var qs: Seq[Q] = []
+  let m = {n: 3} mk
+  qs = {items: qs, value: m} push
+  let t = {ps: qs} sum
+  let y = {v: 9} In1
+  var p = {a: 1, i: y, s: "z"} P
+  if p == m: return 1
+  p = m
+  if p != m: return 2
+  let z = {n: 5} mk
+  let b: Box[P] = {x: z} Box
+  return t + b.x.i.v
+"""
+  t.quietly: t.hostRuns "A285: two record types that match entirely are one", 11
+  t.bugFixed "A285: two record types that match entirely are one"
+
+  # A286: across modules too, whether or not they share the name.
+  t.src """
+import liba
+import libb
+
+fn area({w: int}) -> int:
+  return w
+
+fn main() -> int:
+  let q = {n: 4} libb::mkPt
+  let k = {n: 2} liba::mkPt
+  let x = {p: q} liba::sumPt
+  let y = {s: k} libb::sumSize
+  let z = {s: k} libb::sumPt
+  return x * 10 + y + z
+"""
+  t.addFile("liba.tuck", """type Pt = {w: int, h: int}
+
+fn mkPt({n: int}) -> Pt:
+  return {w: n, h: 1} Pt
+
+fn sumPt({p: Pt}) -> int:
+  return p.w + p.h
+""")
+  t.addFile("libb.tuck", """type Pt = {w: int, h: int}
+type Size = {h: int, w: int}
+
+fn mkPt({n: int}) -> Pt:
+  return {w: n, h: 2} Pt
+
+fn sumPt({s: Pt}) -> int:
+  return s.w - s.h
+
+fn sumSize({s: Size}) -> int:
+  return s.w + s.h
+""")
+  t.quietly: t.hostRuns "A286: ...and across modules", 64
+  t.bugFixed "A286: ...and across modules"
+
+  # A287: anything else is two types, and the message says how they differ.
+  const goesTo = """
+
+fn main() -> int:
+  let q = {a: 1, b: 2, c: 3} Q
+  let p: P = q
+  return p.a
+"""
+  for (what, p, q, says) in [
+      ("an extra field", "type P = {a: int, b: int}", "type Q = {a: int, b: int, c: int}",
+       "Q has a field 'c: int', P does not"),
+      ("a field's type", "type P = {a: int, b: int, c: int}", "type Q = {a: int, b: u8, c: int}",
+       "field 'b' is u8 in Q and int in P"),
+      ("a layout", "type P [packed]:\n  a: int\n  b: int\n  c: int",
+       "type Q = {a: int, b: int, c: int}", "P is \\[packed\\], Q is not"),
+      ("an invariant", "type P:\n  a: int\n  b: int\n  c: int\n\n  invariant:\n    a < 10",
+       "type Q = {a: int, b: int, c: int}", "P has invariant a < 10, Q does not"),
+      ("an identity", "type P:\n  a: int\n  b: int\n  c: int\n  identity: a",
+       "type Q = {a: int, b: int, c: int}", "P has `identity: a`, Q does not"),
+      ("an object", "object P:\n  a: int\n  b: int\n  c: int",
+       "type Q = {a: int, b: int, c: int}", "P is an object")]:
+    t.src p & "\n\n" & q & "\n" & goesTo
+    let name = "A287: " & what & " keeps two types apart"
+    t.quietly: t.badCheck name, says
+    t.bugFixed name
+
+  # A288: generic records follow the same rule, by their declarations.
+  t.src """
+type P[T] = {a: T, b: int}
+type Q[T] = {a: T, b: int}
+
+fn main() -> int:
+  let q = {a: 1, b: 2} Q
+  let p: P[int] = q
+  return p.a * 10 + p.b
+"""
+  t.quietly: t.hostRuns "A288: two generic records that match are one", 12
+  t.bugFixed "A288: two generic records that match are one"
+
+  # A289: an extra field still fills a fn's parameters by name (spec 2.5).
+  t.src """
+type Q = {a: int, b: int, c: int}
+
+fn add({a: int, b: int}) -> int:
+  return a * 10 + b
+
+fn main() -> int:
+  let q = {a: 1, b: 2, c: 3} Q
+  return q add
+"""
+  t.quietly: t.hostRuns "A289: a wider record still fills parameters by name", 12
+  t.bugFixed "A289: a wider record still fills parameters by name"
 
   t.finish()

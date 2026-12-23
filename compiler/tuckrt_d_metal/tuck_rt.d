@@ -131,7 +131,7 @@ struct TuckUnit {}
 struct TuckResult(T)
 {
     TuckStatus status;
-    ushort err;
+    uint err;
     T value;
 }
 
@@ -141,7 +141,7 @@ TuckResult!T tok(T)(T v) { return TuckResult!T(TuckStatus.Ok, 0, v); }
 
 TuckResult!TuckUnit tokVoid() { return TuckResult!TuckUnit(TuckStatus.Ok); }
 
-TuckResult!T terr(T)(ushort code)
+TuckResult!T terr(T)(uint code)
 {
     TuckResult!T r;
     r.status = TuckStatus.Err;
@@ -156,7 +156,7 @@ TuckResult!T tnone(T)()
     return r;
 }
 
-TuckResult!T tfwd(T)(TuckStatus status, ushort err)
+TuckResult!T tfwd(T)(TuckStatus status, uint err)
 {
     TuckResult!T r;
     r.status = status;
@@ -887,6 +887,37 @@ void tuckPuts(scope const(char)[] s) nothrow @nogc
         b[n] = 0;
         tuck_board_puts(b.ptr);
     }
+}
+
+// --- the error policy and stubs (twins of tuckrt_d/tuck_rt.d's) ------------------
+
+void tuckReportUnhandled(uint code, string site)
+{
+    Words w;
+    w.put("TUCK UNHANDLED: error ");
+    w.put(cast(long) code);
+    w.put(" at ");
+    w.put(site);
+    w.put("\n");
+    tuckPuts(w.text());
+}
+
+__gshared void function(uint, string) tuckUnhandledHook;
+
+void tuckRouteUnhandled(uint code, string site)
+{
+    if (tuckUnhandledHook !is null) tuckUnhandledHook(code, site);
+    else tuckReportUnhandled(code, site);
+}
+
+/// A stub (`pending:` or `...`) was reached: tuck_rt.nim's tuckPending.
+void tuckPending(string name, bool route, bool stop)
+{
+    tuckPuts("TUCK PENDING: ");
+    tuckPuts(name);
+    tuckPuts(" invoked (not implemented)\n");
+    if (route) tuckRouteUnhandled(0x29C502AA /* NotImplemented */, name);
+    if (stop) tuckFatal("TUCK PENDING: stopped at ", name);
 }
 
 // --- slabs and arenas (twin of the hosted ones; board-sized) ---------------------

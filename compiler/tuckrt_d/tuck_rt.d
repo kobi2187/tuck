@@ -403,7 +403,7 @@ struct TuckUnit {}
 struct TuckResult(T)
 {
     TuckStatus status;
-    ushort err;   /// app-wide error code; meaningful only when status == Err
+    uint err;     /// app-wide error code; meaningful only when status == Err
     T value;
 }
 
@@ -419,7 +419,7 @@ TuckResult!TuckUnit tokVoid()
     return TuckResult!TuckUnit(TuckStatus.Ok);
 }
 
-TuckResult!T terr(T)(ushort code)
+TuckResult!T terr(T)(uint code)
 {
     TuckResult!T r;
     r.status = TuckStatus.Err;
@@ -452,7 +452,7 @@ TuckResult!T tnone(T)()
 }
 
 /// `?` propagation: forward failure OR absence unchanged (status-preserving).
-TuckResult!T tfwd(T)(TuckStatus status, ushort err)
+TuckResult!T tfwd(T)(TuckStatus status, uint err)
 {
     TuckResult!T r;
     r.status = status;
@@ -597,7 +597,7 @@ void tuckInvariantFailed(string cond, string typeName)
     exit(1);
 }
 
-void tuckReportUnhandled(ushort code, string site)
+void tuckReportUnhandled(uint code, string site)
 {
     tuckSay("TUCK UNHANDLED: error ", code, " at ", site);
 }
@@ -605,22 +605,36 @@ void tuckReportUnhandled(ushort code, string site)
 /// The application's `on unhandled`, registered by its module constructor. A
 /// partial library's shortcut sites reach it through tuckRouteUnhandled: the
 /// library cannot import the application (ruling 2026-11-22).
-__gshared void function(ushort, string) tuckUnhandledHook;
+__gshared void function(uint, string) tuckUnhandledHook;
 
-void tuckRouteUnhandled(ushort code, string site)
+void tuckRouteUnhandled(uint code, string site)
 {
     if (tuckUnhandledHook !is null) tuckUnhandledHook(code, site);
     else tuckReportUnhandled(code, site);
 }
 
+/// A stub (`pending:` or `...`) was reached: tuck_rt.nim's tuckPending.
+void tuckPending(string name, bool route, bool stop)
+{
+    import core.stdc.stdlib : exit;
+    tuckSay("TUCK PENDING: ", name, " invoked (not implemented)");
+    if (route) tuckRouteUnhandled(0x29C502AA /* NotImplemented */, name);
+    if (stop)
+    {
+        tuckSay("TUCK PENDING: stopped at ", name);
+        exit(1);
+    }
+}
+
 /// Same FNV-1a fold as tuck_rt.nim's errCode, tuck_rt.odin's, and the
 /// emitter's odinErrCode: stable across builds AND across backends.
-ushort errCode(string name)
+uint errCode(string name)
 {
     uint h = 2166136261;
     foreach (char c; name)
         h = (h ^ cast(uint) c) * 16777619;
-    return cast(ushort)((h ^ (h >> 16)) & 0xFFFF);
+    h &= 0x7FFF_FFFF;
+    return h == 0 ? 1 : h;
 }
 
 // std/math — elementary float functions, direct passthroughs to std.math.
@@ -1968,7 +1982,7 @@ private FileReq runFileOp(FileOp op, string path, string data = "")
 /// One place mapping a worker outcome onto the FsError variants declared in
 /// std/fs.tuck. Exhaustive, so a new FsIoStatus is a compile error here
 /// rather than a silently wrong error code at four call sites.
-private ushort fsErrCode(FsIoStatus s)
+private uint fsErrCode(FsIoStatus s)
 {
     final switch (s)
     {
@@ -2058,7 +2072,7 @@ bool fileExists(string path)
 /// relying on each platform's own already-exists behavior for mkdir -p.
 /// errno from a metadata call (stat, rename, rmdir) onto the FsError variants,
 /// the same buckets in all three runtimes.
-private ushort fsErrnoCode(int e)
+private uint fsErrnoCode(int e)
 {
     import core.stdc.errno : ENOENT, ENOTDIR, EACCES, EPERM, ENOTEMPTY, EEXIST;
     if (e == ENOENT || e == ENOTDIR) return errCode("fs/FsError.NotFound");
@@ -2485,7 +2499,7 @@ private enum NetErrKind { Refused, AddressInUse, Unreachable, Closed, IoFailed }
 
 /// One place mapping an errno class onto the NetError variants declared in
 /// std/net.tuck. Exhaustive, so a new kind is a compile error here.
-private ushort netErrCode(NetErrKind k)
+private uint netErrCode(NetErrKind k)
 {
     final switch (k)
     {
@@ -2499,7 +2513,7 @@ private ushort netErrCode(NetErrKind k)
 
 /// errno at the moment of failure, bucketed into what a Tuck program can act
 /// on. Anything unrecognised is IoFailed rather than a guess.
-private ushort netErrnoCode(int e)
+private uint netErrnoCode(int e)
 {
     with (errno_)
     {

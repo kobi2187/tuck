@@ -1,7 +1,6 @@
 module _15_type_attributes;
 
 import rt = tuck_rt;
-import std.stdio : writeln, stderr;
 
 struct TRec_value(T_value) {
     T_value value;
@@ -40,7 +39,10 @@ __gshared tuckˑactorˑUartDriver tuckˑactorˑUartDriverSingleton;
 
 
 rt.TuckResult!(TRec_value!(ushort)) tuckˑfnˑreadSensor(T0)(T0 p0) {
-    stderr.writeln("TUCK PENDING: readSensor invoked (not implemented)");
-    return typeof(return).init;
+    rt.tuckPending("readSensor", false, true);
+    typeof(return) r;
+    r.status = rt.TuckStatus.Err;
+    r.err = 0x29C502AA /* NotImplemented */;
+    return r;
 }
 

@@ -1,7 +1,6 @@
 #+feature dynamic-literals
 package main
 
-import "core:fmt"
 import rt "./tuckrt"
 
 TRec_value :: struct ($T_value: typeid) {
@@ -42,8 +41,8 @@ tuckˑactorˑUartDriverSingleton: tuckˑactorˑUartDriver
 drain_tuckˑactorˑUartDriver :: proc() -> bool { return false }
 
 tuckˑfnˑreadSensor :: proc(p0: $T0) -> rt.TuckResult(TRec_value(u16)) {
-	fmt.println("TUCK PENDING: readSensor invoked (not implemented)")
-	return {}
+	rt.tuckPending("readSensor", false, true)
+	return {status = .Err, err = 0x29C502AA /* NotImplemented */}
 }
 
 main :: proc() {

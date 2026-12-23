@@ -1,7 +1,6 @@
 #+feature dynamic-literals using-stmt
 package main
 
-import "core:fmt"
 import rt "./tuckrt"
 import tuckˑmodˑhttp "./mod_http"
 import tuckˑmodˑshapes_14_task "./mod_shapes_14_task"
@@ -11,7 +10,7 @@ tuckˑtypeˑFeed :: struct {
 }
 
 tuckˑfnˑparse :: proc(p0: $T0) -> tuckˑmodˑshapes_14_task.TRec_feed(tuckˑtypeˑFeed) {
-	fmt.println("TUCK PENDING: parse invoked (not implemented)")
+	rt.tuckPending("parse", false, true)
 	return {}
 }
 
@@ -71,7 +70,7 @@ TuckSˑtuckˑtaskˑfetchFeedˑ2 :: proc(env: rawptr) -> rt.TuckHop {
   if (tuckˑvˑresp.status == .Ok) {
       return TuckRetˑtuckˑtaskˑfetchFeed(tuckF, rt.tok(tuckˑfnˑparse(tuckˑvˑresp.value.body)))
   }
-  return TuckRetˑtuckˑtaskˑfetchFeed(tuckF, rt.terr(tuckˑmodˑshapes_14_task.TRec_feed(tuckˑtypeˑFeed), u16(tuckˑvˑresp.err)))
+  return TuckRetˑtuckˑtaskˑfetchFeed(tuckF, rt.terr(tuckˑmodˑshapes_14_task.TRec_feed(tuckˑtypeˑFeed), u32(tuckˑvˑresp.err)))
 }
 
 TuckExitˑtuckˑtaskˑfetchFeed :: proc(tuckF: ^TuckFˑtuckˑtaskˑfetchFeed) {

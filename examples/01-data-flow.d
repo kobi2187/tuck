@@ -1,35 +1,39 @@
 module _01_data_flow;
 
 import rt = tuck_rt;
-import std.stdio : writeln, stderr;
 import tuckˑmodˑshapes_01_data_flow = mod_shapes_01_data_flow;
 import tuckˑmodˑtime = mod_time;
 
+void tuck_unhandled(uint code, string site) {
+    rt.tuckReportUnhandled(code, site);
+}
+shared static this() { rt.tuckUnhandledHook = &tuck_unhandled; }
+
 tuckˑmodˑshapes_01_data_flow.TRec_hasNew_episodes_metadata!(bool, long, string) tuckˑfnˑfetch(T0)(T0 p0) {
-    stderr.writeln("TUCK PENDING: fetch invoked (not implemented)");
+    rt.tuckPending("fetch", true, false);
     return typeof(return).init;
 }
 
 tuckˑmodˑshapes_01_data_flow.TRec_episodes!(long) tuckˑfnˑparse(T0, T1, T2)(T0 p0, T1 p1, T2 p2) {
-    stderr.writeln("TUCK PENDING: parse invoked (not implemented)");
+    rt.tuckPending("parse", true, false);
     return typeof(return).init;
 }
 
 tuckˑmodˑshapes_01_data_flow.TRec_episodes!(long) tuckˑfnˑselectEpisodes(T0)(T0 p0) {
-    stderr.writeln("TUCK PENDING: selectEpisodes invoked (not implemented)");
+    rt.tuckPending("selectEpisodes", true, false);
     return typeof(return).init;
 }
 
 void tuckˑfnˑprocess(T0)(T0 p0) {
-    stderr.writeln("TUCK PENDING: process invoked (not implemented)");
+    rt.tuckPending("process", true, false);
 }
 
 void tuckˑfnˑlog(T0)(T0 p0) {
-    stderr.writeln("TUCK PENDING: log invoked (not implemented)");
+    rt.tuckPending("log", true, false);
 }
 
 void tuckˑfnˑplayTrack(T0, T1, T2)(T0 p0, T1 p1, T2 p2) {
-    stderr.writeln("TUCK PENDING: playTrack invoked (not implemented)");
+    rt.tuckPending("playTrack", true, false);
 }
 
 

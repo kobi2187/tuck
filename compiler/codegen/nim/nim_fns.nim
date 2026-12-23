@@ -10,8 +10,8 @@ import ../../[ast, mangle, resolution, ast_query, codegen_common, concurrency]
 import ./nim_type, ./nim_ctx, ./nim_stages, ./nim_expr
 
 proc genPendingStub*(d: Decl): string =
-  ## A `pending` fn as a Nim stub that prints "TUCK PENDING" to stderr when
-  ## called. One generic parameter per declared one, so any argument types
+  ## A `pending` fn as a Nim stub that names itself on stderr when called, and
+  ## then does what the error policy says (`PendingPlan`). One generic parameter per declared one, so any argument types
   ## the checker accepted still compile — a pending signature may name types
   ## nothing declares yet.
   # A call site spreads a record payload into one argument per field, as it
@@ -26,9 +26,12 @@ proc genPendingStub*(d: Decl): string =
     ps.add "p" & $i & ": T" & $i
   let paramStr = if ps.len > 0: "[" & gens.join(", ") & "](" & ps.join(", ") & ")"
                  else: "()"
+  let gives = case stubGives(d)
+    of sgNothing, sgMadeUp: ""     # `result` is already the zero
+    of sgError: "  result.status = tsErr\n  result.err = errCode(\"" & PendingErrName & "\")\n"
+    of sgAbsent: "  result.status = tsAbsent\n"
   return "proc " & fnNameSanitized & "*" & paramStr & ": " & retTypeStr &
-         " =\n  stderr.writeLine(\"TUCK PENDING: " & d.writtenName &
-         " invoked (not implemented)\")\n"
+         " =\n  tuckPending(" & stubCallArgs(d.writtenName, d.pendingPlan) & ")\n" & gives
 
 proc fnHeaderNim*(name, genericStr: string, params: seq[string],
                   retTypeStr, inlineStr: string, exported = true): string =
@@ -316,9 +319,12 @@ proc declaredErrNames*(ctx: CodegenCtx): seq[string] =
 
 proc genErrNameTable*(errNames: seq[string]): string =
   ## A reverse table (hash -> "module/Enum.Variant") so a report can name the
-  ## error rather than print its code.
-  result = "proc tuckErrName*(code: uint16): string =\n  case code\n"
+  ## error rather than print its code. The names include plain enums, which
+  ## are allowed to share a code (#252), and a `case` takes each label once.
+  var seen: HashSet[uint32]
+  result = "proc tuckErrName*(code: uint32): string =\n  case code\n"
   for n in errNames:
+    if seen.containsOrIncl(errIdCode(n)): continue
     result.add("  of errCode(\"" & n & "\"): \"" & n & "\"\n")
   result.add("  else: \"code \" & $code\n")
 
@@ -341,8 +347,8 @@ proc genErrHandler*(ctx: var CodegenCtx, d: Decl): string =
   ## library's shortcut sites reach it (`tuckRouteUnhandled`).
   if not isPolicyEntry(ctx.res, ctx.module): return ""
   let errNames = ctx.declaredErrNames()
-  if errNames.len > 0: result.add(genErrNameTable(errNames))
-  result.add("proc " & UnhandledHandlerName & "*(code: uint16, site: string) =\n" &
+  if errNames.len > 0: result.add(genErrNameTable(errNames & PendingErrName))
+  result.add("proc " & UnhandledHandlerName & "*(code: uint32, site: string) =\n" &
              "  tuckReportUnhandled(code, site)\n")
   if errNames.len > 0:
     result.add("  stderr.writeLine(\"TUCK ERROR NAME: \" & tuckErrName(code))\n")

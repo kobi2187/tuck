@@ -4,23 +4,27 @@ import time as tuckˑmodˑtime
 
 proc tuckˑfnˑmain*(): void
 
+proc tuck_unhandled*(code: uint32, site: string) =
+  tuckReportUnhandled(code, site)
+tuckUnhandledHook = cast[TuckUnhandledProc](tuck_unhandled)
+
 proc tuckˑfnˑfetch*[T0](p0: T0): tuple[hasNew: bool, episodes: int, metadata: string] =
-  stderr.writeLine("TUCK PENDING: fetch invoked (not implemented)")
+  tuckPending("fetch", true, false)
 
 proc tuckˑfnˑparse*[T0, T1, T2](p0: T0, p1: T1, p2: T2): tuple[episodes: int] =
-  stderr.writeLine("TUCK PENDING: parse invoked (not implemented)")
+  tuckPending("parse", true, false)
 
 proc tuckˑfnˑselectEpisodes*[T0](p0: T0): tuple[episodes: int] =
-  stderr.writeLine("TUCK PENDING: selectEpisodes invoked (not implemented)")
+  tuckPending("selectEpisodes", true, false)
 
 proc tuckˑfnˑprocess*[T0](p0: T0): void =
-  stderr.writeLine("TUCK PENDING: process invoked (not implemented)")
+  tuckPending("process", true, false)
 
 proc tuckˑfnˑlog*[T0](p0: T0): void =
-  stderr.writeLine("TUCK PENDING: log invoked (not implemented)")
+  tuckPending("log", true, false)
 
 proc tuckˑfnˑplayTrack*[T0, T1, T2](p0: T0, p1: T1, p2: T2): void =
-  stderr.writeLine("TUCK PENDING: playTrack invoked (not implemented)")
+  tuckPending("playTrack", true, false)
 
 
 proc tuckˑfnˑmain*(): void =

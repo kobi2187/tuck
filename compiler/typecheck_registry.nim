@@ -159,22 +159,35 @@ proc failIfUnhandledEvent*(ev: RegistryEvents, handled: HashSet[string]) =
              "at least one `on " & key & "(...)`, or remove the variant",
              v.span)
 
+proc errorEnumNames(mods: seq[tuple[name, path: string, m: Module]]): HashSet[string] =
+  ## Every enum some fn or extern lists in `[error: ...]`. A raise must
+  ## name its enum there (TK-TY24) and a re-raise the enums it passes on, so an
+  ## enum in no list never travels as an error and its ids are never compared.
+  for (_, _, m) in mods:
+    for d in m.allDecls:
+      if d != nil and d.kind == dkFn:
+        for n in d.fnErrorTypes: result.incl n
+
 proc checkErrCodeCollisions*(mods: seq[tuple[name, path: string, m: Module]]) =
-  ## Every declared error id ("module/Enum.Variant") must hash uniquely
-  ## across the whole program. The forward table is built here; a collision
-  ## is a compile error with a rename pointer.
-  var seen = initTable[uint16, string]()
+  ## Every error id ("module/Enum.Variant") must hash uniquely across the
+  ## whole program. The forward table is built here; a collision is a compile
+  ## error with a rename pointer. Only enums used as errors have ids: every
+  ## fieldless enum was held to it, so `Color.Abk` and `Color.Atc` were
+  ## refused in a program with no error in it (#252).
+  let errors = errorEnumNames(mods)
+  var seen = initTable[uint32, string]()
   for (name, path, m) in mods:
     inModule(path):
       for d in m.sumTypes():
         if d.origin != NoModule: continue  # origin owns it
+        if d.name notin errors: continue
         for v in d.typeBody.variants:
           if v.fields.len > 0: continue  # error enums are fieldless
           let full = name & "/" & d.name & "." & v.name
           let code = errIdCode(full)
           if seen.hasKey(code) and seen[code] != full:
             fail("Error Id Collision: '" & full & "' and '" & seen[code] &
-                 "' hash to the same 16-bit code (0x" & $code &
+                 "' hash to the same 32-bit code (0x" & toHex(code) &
                  ") — rename one variant", d.span)
           seen[code] = full
 

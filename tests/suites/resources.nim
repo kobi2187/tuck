@@ -1195,6 +1195,10 @@ fn main() -> int:
 resources [policy: lazy]:
   udp [cap: 2]
 
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
 pending:
   fn rawOpen({port: u16}) -> int [io]
 

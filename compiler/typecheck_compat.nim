@@ -22,10 +22,12 @@
 #           D#10c) states the shape instead, and fnRefCompatible checks a
 #           `:name` reference against it. The two sites that used bare `fn`
 #           are std/scheduler's `Predicate` and examples/03's `BinOp`.
-import ast, ast_ops, sets, tables
+import ast, ast_ops, sets, tables, algorithm, sequtils, strutils
 import typecheck_state
 import ast_query
 import typecheck_util
+from type_merge import TypesMatch
+from parser_stringify import toString
 from resolution import arenaOfRefType, arenaSlabName
 
 proc compatible*(tc: TypeChecker, actual, expected: Type): bool
@@ -49,6 +51,157 @@ proc unwrapForCompare*(actual, expected: Type, a, e: var Type): bool =
     return false
   true
 
+proc aliasRoot*(tc: TypeChecker, t: Type): Type =
+  ## `t` followed through plain aliases (`type A = B`): the name that declares
+  ## the shape. An alias IS the type it names.
+  result = t
+  for _ in 0 .. 10:
+    let body = tc.typeDecls.getOrDefault(result.name, nil)
+    if body == nil or body.kind != tkNamed or body.attrs.len > 0 or
+       body.name notin tc.typeDecls: return
+    result = body
+
+proc isRecordDecl*(tc: TypeChecker, name: string): bool =
+  ## Is `name` a declared record: `{...}`, or one composed of others?
+  let body = tc.typeDecls.getOrDefault(name, nil)
+  body != nil and body.kind in {tkRecord, tkUnion, tkRename} and
+    name notin tc.distinctNames
+
+const LayoutAttrs = ["packed", "align", "volatile"]
+  ## The attributes that fix where each field lies, so that order counts.
+
+proc attrText(attrs: seq[TypeAttr]): seq[string] =
+  for a in attrs: result.add(if a.value == "": a.name else: a.name & ": " & a.value)
+  sort(result)
+
+proc memberText(d: Decl): seq[string] =
+  ## A type's invariants and other member lines, as written.
+  if d == nil: return
+  for m in d.typeMembers:
+    if m == nil: continue
+    result.add(if m.kind == dkExpr: "invariant " & m.expr.toString
+               else: "member '" & m.name & "'")
+  sort(result)
+
+proc firstMissing(a, b: seq[string]): string =
+  for x in a:
+    if x notin b: return x
+  ""
+
+proc typeDifference(tc: TypeChecker, a, b: string,
+                    assumed: seq[(string, string)]): string
+
+proc sameNamed(tc: TypeChecker, a, b: Type, assumed: seq[(string, string)]): bool =
+  ## Two named field types: one name, or records that match entirely too.
+  if a.name == b.name: return true
+  if isNumeric(a) and isNumeric(b): return numericCanon(a.name) == numericCanon(b.name)
+  let (ra, rb) = (tc.aliasRoot(a).name, tc.aliasRoot(b).name)
+  ra == rb or (tc.isRecordDecl(ra) and tc.isRecordDecl(rb) and
+               tc.typeDifference(ra, rb, assumed) == "")
+
+proc sameWithin(tc: TypeChecker, a, b: Type, assumed: seq[(string, string)]): bool =
+  ## Are two field types the same, part by part?
+  if a == nil or b == nil: return a == nil and b == nil
+  if a.kind != b.kind: return false
+  if a.kind == tkNamed: return tc.sameNamed(a, b, assumed)
+  let (ca, cb) = (toSeq(a.children), toSeq(b.children))
+  if ca.len != cb.len or ca.len == 0: return typeName(a) == typeName(b)
+  if a.kind == tkRecord and a.fields.mapIt(it.name) != b.fields.mapIt(it.name): return false
+  for i in 0 ..< ca.len:
+    if not tc.sameWithin(ca[i], cb[i], assumed): return false
+  true
+
+proc fieldAt(fields: seq[FieldDef], name: string): int =
+  for i, f in fields:
+    if f.name == name: return i
+  -1
+
+proc fieldDifference(tc: TypeChecker, a, b: string, fa, fb: seq[FieldDef],
+                     assumed: seq[(string, string)]): string =
+  ## The first field one of the two has and the other does not, or has with
+  ## another type or attribute.
+  for f in fa:
+    let at = fieldAt(fb, f.name)
+    if at < 0: return a & " has a field '" & f.name & ": " & typeName(f.typ) & "', " & b & " does not"
+    if not tc.sameWithin(f.typ, fb[at].typ, assumed):
+      return "field '" & f.name & "' is " & typeName(f.typ) & " in " & a & " and " &
+             typeName(fb[at].typ) & " in " & b
+    if attrText(f.attrs) != attrText(fb[at].attrs):
+      return "field '" & f.name & "' has other attributes in " & a & " than in " & b
+  for f in fb:
+    if fieldAt(fa, f.name) < 0:
+      return b & " has a field '" & f.name & ": " & typeName(f.typ) & "', " & a & " does not"
+  ""
+
+proc propertyDifference(tc: TypeChecker, a, b: string): string =
+  ## What the two declarations say beyond their fields: attributes, type
+  ## parameters, invariants and members, the C header they come from.
+  let (da, db) = (tc.typeDeclsByName.getOrDefault(a, nil), tc.typeDeclsByName.getOrDefault(b, nil))
+  let (ta, tb) = (attrText(tc.typeDecls[a].attrs), attrText(tc.typeDecls[b].attrs))
+  let (ma, mb) = (memberText(da), memberText(db))
+  for (x, y, xs, ys) in [(a, b, ta, tb), (b, a, tb, ta)]:
+    let t = firstMissing(xs, ys)
+    if t != "": return x & " is [" & t & "], " & y & " is not"
+  for (x, y, xs, ys) in [(a, b, ma, mb), (b, a, mb, ma)]:
+    let t = firstMissing(xs, ys)
+    if t != "": return x & " has " & t & ", " & y & " does not"
+  # A member fn belongs to its own type: two of one name are two fns.
+  if ma.anyIt(it.startsWith("member ")): return "each has its own " & ma.filterIt(it.startsWith("member "))[0]
+  # `identity:` (spec 4.4c) is a promise one of them makes and the other does not.
+  let (ia, ib) = (sorted(tc.typeDecls[a].identity), sorted(tc.typeDecls[b].identity))
+  for (x, y, xs, ys) in [(a, b, ia, ib), (b, a, ib, ia)]:
+    let f = firstMissing(xs, ys)
+    if f != "": return x & " has `identity: " & f & "`, " & y & " does not"
+  if da == nil or db == nil: return ""
+  if da.generics != db.generics: return "their type parameters differ"
+  if da.typeExternHeader != db.typeExternHeader:
+    let c = if da.typeExternHeader != "": a else: b
+    return c & " is a C struct (" & da.typeExternHeader & db.typeExternHeader & ")"
+  ""
+
+proc typeDifference(tc: TypeChecker, a, b: string,
+                    assumed: seq[(string, string)]): string =
+  ## How two declared record types differ, or "" when they match entirely and
+  ## so are one type (owner ruling 2026-12-23). A pair met again inside itself
+  ## (a recursive type) is taken to match.
+  if (a, b) in assumed: return ""
+  let within = assumed & (a, b)
+  let (fa, fb) = (tc.fieldsOf(tc.typeDecls[a]), tc.fieldsOf(tc.typeDecls[b]))
+  result = tc.fieldDifference(a, b, fa, fb, within)
+  if result == "": result = tc.propertyDifference(a, b)
+  if result == "" and tc.typeDecls[a].attrs.anyIt(it.name in LayoutAttrs) and
+     fa.mapIt(it.name) != fb.mapIt(it.name):
+    result = "their fields are in another order, and the layout is fixed"
+
+proc howTheyDiffer*(tc: TypeChecker, got, want: Type): string =
+  ## For a mismatch report: why a value of one declared record type is not one
+  ## of the other, ready to follow "expects P but got Q". "" for other pairs.
+  let (g, w) = (unwrapEffect(got), unwrapEffect(want))
+  if g == nil or w == nil or g.kind != tkNamed or w.kind != tkNamed: return ""
+  let (a, b) = (tc.aliasRoot(g).name, tc.aliasRoot(w).name)
+  if tc.objDecls.hasKey(a) != tc.objDecls.hasKey(b) and
+     (tc.isRecordDecl(a) or tc.isRecordDecl(b)):
+    let o = if tc.objDecls.hasKey(a): g.name else: w.name
+    return ": " & o & " is an object, which is only itself. Fix: build the " &
+           w.name & " from its fields, `{...} " & w.name & "`"
+  if a == b or not (tc.isRecordDecl(a) and tc.isRecordDecl(b)): return ""
+  let why = tc.typeDifference(a, b, @[])
+  if why == "": "" else: ": " & why & ". Fix: build the " & w.name & " from its fields, `{...} " & w.name & "`"
+
+proc recordsAreOne(tc: TypeChecker, a, e: Type): bool =
+  ## A value of declared record `a` where `e`, a declared record or an object,
+  ## is wanted: one type when the two match entirely, and then the program is
+  ## made to hold one of them; otherwise two (ruled 2026-12-23). An object is
+  ## only ever itself.
+  if not (tc.isRecordDecl(a.name) and tc.isRecordDecl(e.name)): return false
+  if tc.typeDifference(a.name, e.name, @[]) != "": return false
+  raise TypesMatch(msg: "types to merge", a: a.name, b: e.name)
+
+proc bothDeclareFields(tc: TypeChecker, a, e: Type): bool =
+  ## Two declared types with fields of their own, at least one a record.
+  proc shaped(t: Type): bool = tc.isRecordDecl(t.name) or tc.objDecls.hasKey(t.name)
+  shaped(a) and shaped(e)
+
 proc nominalCompatible*(tc: TypeChecker, a, e: Type): bool =
   ## Two named types. Distinct types are strictly nominal: no widening, no
   ## resolving through to the base type — Milliseconds is not Microseconds is
@@ -60,8 +213,10 @@ proc nominalCompatible*(tc: TypeChecker, a, e: Type): bool =
   ## `a.kind == e.kind`, and tkSum == tkSum, so `fn pick() -> Colour: return
   ## Red` and `fn pick({l: Light}) -> Colour: return l` both passed. It is
   ## checked here rather than at the bottom because by then the names are gone.
-  ## Records still fall through to structural matching — subset matching
-  ## (spec 2.5) is the whole point for them.
+  ##
+  ## TWO RECORD TYPES are one when they match entirely: the same fields and
+  ## the same properties (`typeDifference`). Subset matching (spec 2.5) fills
+  ## a fn's parameters by name; it does not make a value another type.
   if a.name == e.name: return true
   if a.name in tc.distinctNames or e.name in tc.distinctNames: return false
   # Two different numeric types never match: crossing a numeric boundary is
@@ -74,6 +229,9 @@ proc nominalCompatible*(tc: TypeChecker, a, e: Type): bool =
   let re = tc.resolve(e)
   if ra != nil and re != nil and (ra.kind == tkSum or re.kind == tkSum):
     return false
+  let (na, ne) = (tc.aliasRoot(a), tc.aliasRoot(e))
+  if na.name == ne.name: return true
+  if tc.bothDeclareFields(na, ne): return tc.recordsAreOne(na, ne)
   # One side may be an alias for a record — fall through to structural
   if ra != a or re != e: tc.compatible(ra, re) else: false
 
@@ -199,14 +357,27 @@ proc fnRefVerdict(tc: TypeChecker, a, e: Type): FnRefVerdict =
   if e.kind != tkFunc: return vUndecided
   tc.funcShapeVerdict(a, e)
 
+proc genericVerdict(tc: TypeChecker, a, e: Type): FnRefVerdict =
+  ## A generic record type, `Box[int]`: the same type as another when the two
+  ## declarations are one and their arguments fit; never a plain record type.
+  proc recordApp(t: Type): bool =
+    t.kind == tkApp and t.base != nil and t.base.kind == tkNamed and
+      tc.isRecordDecl(t.base.name)
+  if recordApp(a) and recordApp(e):
+    return if a.args.len == e.args.len and tc.appCompatible(a, e): vYes else: vNo
+  if recordApp(a) and e.kind == tkNamed and tc.isRecordDecl(tc.aliasRoot(e).name) or
+     recordApp(e) and a.kind == tkNamed and tc.isRecordDecl(tc.aliasRoot(a).name): return vNo
+  vUndecided
+
 proc refVerdict(tc: TypeChecker, a, e: Type): FnRefVerdict =
-  ## The two values that stand for something else: an arena reference
-  ## (`FrameRef[T]`, by arena and element name — sameArenaRef) and a fn
-  ## reference (`:touch`). Undecided for every other pair.
+  ## The pairs decided by what they stand for, not by their fields: an arena
+  ## reference (`FrameRef[T]`, by arena and element name — sameArenaRef), a fn
+  ## reference (`:touch`), a generic record (`Box[int]`). Undecided for every
+  ## other pair.
   if arenaOfRefType(a) != nil or arenaOfRefType(e) != nil:
     return if sameArenaRef(a, e): vYes else: vNo
   if a.kind == tkFunc: return tc.fnRefVerdict(a, e)
-  vUndecided
+  tc.genericVerdict(a, e)
 
 proc sameSum(tc: TypeChecker, a, b: Type): bool =
   ## Two views of one sum type: its declared body, reached by name or direct.

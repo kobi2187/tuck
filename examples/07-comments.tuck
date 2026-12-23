@@ -1,6 +1,10 @@
 # Comments use hash markers and extend to the end of the line
 # This is a configuration-style comment.
 
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
 pending:
   fn fetch({url: str}) -> {status: int}
 

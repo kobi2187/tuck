@@ -174,8 +174,8 @@ tuckˑobjectˑPodcastApp :: struct {
 }
 
 tuckˑobjectˑPodcastAppˑsetMany :: proc (self: tuckˑobjectˑPodcastApp, pairs: [dynamic]tuckˑtypeˑPair) -> rt.TuckResult(rt.TuckUnit) {
-
-  return {}
+  rt.tuckPending("setMany", false, true)
+  return rt.terr(rt.TuckUnit, 0x29C502AA /* NotImplemented */)
 }
 
 tuckˑobjectˑPodcastAppˑplay :: proc (self: ^tuckˑobjectˑPodcastApp, episode: tuckˑtypeˑEpisode) {

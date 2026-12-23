@@ -63,7 +63,7 @@
 # WHAT IS NOT HERE: emitting. Each backend prints differently and that is the
 # point of having three; `prepare` ends where the printing starts.
 import tables, times, os, strutils
-import ast
+import ast, ast_ops
 import modules
 import resolution
 import name_prefix  # moduleSlug: where Odin writes an imported module
@@ -150,6 +150,35 @@ var preparedOnce = false
   ## backend prepared in the same process would read the first one's
   ## decisions as its own. Every path in tuck.nim prepares exactly one.
 
+proc relinkInto(res: Resolution, own: Table[NodeId, Expr], call: Expr) =
+  ## Every operand of the resolved `call` that is a node of the program's
+  ## tree becomes THAT node, at any depth.
+  if call == nil: return
+  for slot in call.childSlots:
+    if slot == nil: continue
+    if slot.id.isSet and slot.id in own: slot = own[slot.id]
+    else:
+      res.relinkInto(own, slot)
+      if res.hasCall(slot): res.relinkInto(own, res.call(slot))
+
+proc relinkCalls(res: Resolution, mods: seq[Module]) =
+  ## A call the checker resolved (`x.f {a: 1}`, `xs[i]`) lives beside the
+  ## tree, and its operands ARE the tree's nodes. The clone copied the tree
+  ## alone, so each operand was a second object under one id: a pass that
+  ## rewrote the tree's left the one the emitter prints as it was (an
+  ## interface call as a receiver reached it unlowered, #244), and one that
+  ## rewrote the call's left the tree's (a list bound ahead of its statement
+  ## was held by two nodes, #242). Joined again, one node is one object.
+  var own = initTable[NodeId, Expr]()
+  for m in mods:
+    for b in m.bodies:
+      for n in b.nodes:
+        if n.id.isSet: own[n.id] = n
+  for m in mods:
+    for b in m.bodies:
+      for n in b.nodes:
+        if res.hasCall(n): res.relinkInto(own, res.call(n))
+
 proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
   ## Steps 1 and 3-7: the program every backend prints, lowered and with its
   ## ownership written in as nodes. It takes no backend: a copy, a drop, a
@@ -159,6 +188,9 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
   for lm in prog:                                                   # 1. clone
     result.mods.add LoadedModule(name: lm.name, path: lm.path,
                                  m: deepCopy(lm.m))
+  var cloned: seq[Module]
+  for lm in result.mods: cloned.add lm.m
+  relinkCalls(semLayer, cloned)                #    ...and its calls share it
   for lm in result.mods[0 ..< result.mods.high]:
     result.real[lm.id] = lm.m
   let t0 = vBegin(psLowering)
