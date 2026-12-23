@@ -113,6 +113,31 @@ proc sumPayloadField*(variantName: string): string =
   ## union member directly.
   prefixed(variantName.toLowerAscii(), nkVariant)
 
+type
+  SumFieldRead* = object
+    ## Where a payload-sum field access finds its field.
+    sum*: string       ## the sum type; "" when the access is not one
+    owner*: string     ## the one variant that has it, or
+    accessor*: string  ## the generated accessor that asks the live variant
+
+proc sumFieldRead*(res: Resolution, m: Module, e: Expr,
+                   narrowed = ""): SumFieldRead =
+  ## `c.link` on a payload sum: the checker recorded which variants `c` can be
+  ## in here (resolution.payloadOwners). One is read directly, several through
+  ## the accessor. A node a pass built has no record: the arm's variant
+  ## (`narrowed`) decides, else the first to declare the name.
+  let sum = payloadSumTypeName(m, res.typeFor(e.receiver))
+  if sum == "": return
+  let owners = res.payloadOwnersOf(e)
+  if owners.len > 1:
+    for f in sharedFields(m.findDecl(dkType, sum).typeBody):
+      if f.name == e.fieldName and owners[0] in f.owners:
+        return SumFieldRead(sum: sum, accessor: sharedAccessor(sum, f))
+  let owner = if owners.len > 0: owners[0]
+              elif narrowed != "": narrowed
+              else: variantOwningField(m, sum, e.fieldName)
+  if owner != "": result = SumFieldRead(sum: sum, owner: owner)
+
 proc invariantCondLit*(cond: Expr): string =
   ## A violated invariant's condition, as the string literal every backend's
   ## `tuckInvariantFailed` reports it by: the predicate as WRITTEN, so the
@@ -1155,20 +1180,6 @@ proc explodeRecordArg*[C](ctx: var C, e: Expr, calleeStr: string,
   for f in fields.get: parts.add(recv & "." & f)
   calleeStr & "(" & parts.join(", ") & ")"
 
-proc movedAssignTarget*(res: Resolution, t: Expr): string =
-  ## The emitted spelling of an assignment target, for the two FAST PATHS of
-  ## the Odin and D backends: the in-place append and the MOVED twin. Both
-  ## bypass the field handling in the normal assign path, so both must qualify
-  ## the target themselves.
-  ##
-  ## They did not, and the asymmetry is what made it hard to see: the
-  ## right-hand side is built by the ordinary expression emitter, which DOES
-  ## add the `self.`, so an actor handler emitted `st = f(self.st, ...)` —
-  ## qualified on the right, bare on the left. Nim was correct only because its
-  ## backend never takes this path. EV-9.
-  if res.isOwnerField(t): "self." & t.name
-  else: pathOf(t)
-
 # --- which declared sum owns a bare variant tag ---------------------------
 # Used by the Odin and D backends, whose enum tags are always qualified.
 
@@ -1224,3 +1235,8 @@ proc declaredCalleeName*(e: Expr, emitted: string): string =
   ## the emitted spelling may carry an imported type's package (M10); else
   ## the emitted one.
   if e.callee != nil and e.callee.kind == exkVar: e.callee.name else: emitted
+
+proc sumTagSuffix*(m: Module, t: Type): string =
+  ## What reads the TAG of a value of type `t` where it is a struct: `.kind`
+  ## for a sum that carries data on Nim and D, nothing for an enum or a bool.
+  if payloadSumTypeName(m, t) != "": ".kind" else: ""

@@ -297,7 +297,7 @@ proc harvestEffects*(t: Type, tail: var SignatureTail) =
     for arg in t.args:
       harvestEffects(arg, tail)
 
-proc parseType*(p: var Parser): Type =
+proc parseWholeType(p: var Parser): Type =
   ## A full type: a primary type followed by any postfix forms — `* N`
   ## repetition, `{a -> b}` field renames, `+` unions, and postfix `?`/`!`
   ## wrappers.
@@ -337,6 +337,50 @@ proc parseType*(p: var Parser): Type =
       break
   return res
 
+
+const StateElsewhere = "A state is written on a whole param or result of a " &
+  "fn, as `c: Conn.Authed`; not on a field or a variable, and not inside " &
+  "`?`, `!`, `Seq[..]` or another type"
+
+proc parseType*(p: var Parser): Type =
+  ## A type anywhere but on a fn's whole param or result, so with no state.
+  result = p.parseWholeType()
+  if result.kind == tkNamed and p.current().kind == tkDot and
+     p.peek(1).kind == tkIdent:
+    p.reportError(StateElsewhere)
+
+proc parseState(p: var Parser, typ: Type) =
+  ## `.Authed` after `Conn`: one more state of `typ`.
+  let sp = p.getSpan()
+  discard p.expect(tkDot, "Expected `." & "` and a state: each state in a " &
+                   "signature names its type, as `" & typ.name & ".A | " &
+                   typ.name & ".B`")
+  let state = p.expect(tkIdent, "Expected the name of a state of " & typ.name).value
+  if state in typ.states:
+    p.reportError("`" & typ.name & "." & state & "` is written twice", sp.line, sp.col)
+  typ.states.add state
+
+proc parseSignatureType*(p: var Parser): Type =
+  ## The type of a param or a result: any type, or states of one (spec 4.4b):
+  ## `Conn.Authed`, `Conn.Connected | Conn.Authed`.
+  result = p.parseWholeType()
+  if p.current().kind != tkDot: return
+  if result.kind != tkNamed or result.attrs.len > 0:
+    p.reportError(StateElsewhere)
+  p.parseState(result)
+  while p.current().kind == tkPipe:
+    discard p.advance()
+    let sp = p.getSpan()
+    let next = p.parsePrimaryType()
+    if next.kind != tkNamed or next.name != result.name or
+       next.qualifier != result.qualifier:
+      p.reportError("Every state here is one of " & result.name & "'s: write `" &
+                    result.name & ".A | " & result.name & ".B`", sp.line, sp.col)
+    p.parseState(result)
+  # `-> Conn.Authed [io]`: what a result's own brackets hold.
+  if p.current().kind == tkLBracket and p.bracketHoldsAttrs():
+    discard p.advance()
+    result.attrs = p.parseTypeUseAttrs()
 
 # Make `parseType` reachable from the expression layer, which sits BELOW this
 # module in the parser DAG and cannot import it. `let x: T = v` is the only

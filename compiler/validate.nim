@@ -119,10 +119,12 @@ let tuckGrammar = peg("module", st: Stats):
   # type's variants. Neither statements nor declarations — its own shape.
   memberBlk <- "tkIndent " * +member * "tkDedent "
   member    <- *nl * (memberCounted | knownCounted | unknownCounted) * *nl
-  memberCounted <- >(fieldDecl | variantDecl | composeMember | satisfiesMember |
+  memberCounted <- >(fieldDecl | identityLine | variantDecl | composeMember | satisfiesMember |
                      blockMember | ellipsisStmt):
     st.sites[capture[0].si] = "d:known"
   fieldDecl <- name * "tkColon " * typeExpr * *attrs * ?("tkAssign " * expr) * eol
+  # Spec 4.4c: `identity: link, session`. With one name it reads as a field.
+  identityLine <- word * "tkColon " * name * +("tkComma " * name) * eol
   variantDecl <- "tkPipe " * name * ?params * eol
   # `+ AudioPlayer` — mixin composition, one line per mixin.
   composeMember <- "tkPlus " * typeExpr * eol
@@ -161,10 +163,10 @@ let tuckGrammar = peg("module", st: Stats):
   # than as whatever an expression might do with one.
   resourceOp<- word * expr * "tkComma " * name
   finishStmt<- resourceOp * eol
-  letStmt   <- ("tkLet " | "tkConst ") * name * ?("tkColon " * typeExpr) *
+  letStmt   <- ("tkLet " | "tkConst ") * ?"tkAt " * name * ?("tkColon " * typeExpr) *
                "tkAssign " * (matchTail | ifTail | (resourceOp * eol) |
                               (expr * eol))
-  varStmt   <- "tkVar " * name * ?("tkColon " * typeExpr) *
+  varStmt   <- "tkVar " * ?"tkAt " * name * ?("tkColon " * typeExpr) *
                (("tkAssign " * (matchTail | ifTail | (resourceOp * eol) |
                                 (expr * eol))) | eol)
   returnStmt<- "tkReturn " * ((resourceOp * eol) | (?expr * eol))
@@ -197,11 +199,12 @@ let tuckGrammar = peg("module", st: Stats):
   # `{payload} fn discard` — the trailing `discard` is POSTFIX, like every
   # other call in the language, and it is what says "this result is dropped
   # on purpose" (TK-TY25). Bare `discard` on its own line is `simpleStmt`.
-  exprStmt  <- expr * ?"tkDiscard " * eol
+  exprStmt  <- (("tkDiscard " * "tkAt " * name) | (expr * ?"tkDiscard ")) * eol
   # A row of a `transitions:` table. It can only be stated here, not given
   # its own block rule: the subject is token KINDS, so `transitions` is
   # indistinguishable from any other identifier followed by a colon.
-  transRow  <- name * "tkArrow " * name * eol
+  transRow  <- name * "tkArrow " * name *
+               ?("tkColon " * name * *("tkComma " * name)) * eol
   simpleStmt<- ("tkBreak " | "tkContinue " | "tkDiscard ") * eol
 
   # --- expressions --------------------------------------------------------
@@ -233,7 +236,8 @@ let tuckGrammar = peg("module", st: Stats):
   # `{old -> new, ...}` after a composed type (`A + B {x -> bx}`), a
   # `+ Name` entry or a `satisfies I` line — the same list at every site.
   renames   <- "tkLBrace " * rename * *("tkComma " * rename) * "tkRBrace "
-  primary   <- fnRef | structLit | listLit | parenExpr | literal | name
+  primary   <- fnRef | structLit | listLit | parenExpr | literal | name |
+               ("tkAt " * name)
   fnRef     <- "tkColon " * name * ?("tkColonColon " * name)
   # Inside a bracket group a NEWLINE separates exactly like a comma, and the
   # last separator on a line is optional. The lexer emits a newline after an
@@ -283,10 +287,16 @@ let tuckGrammar = peg("module", st: Stats):
   # --- signatures ---------------------------------------------------------
   # A payload group `{a: T, b: U}` or a bare `name: T`; `self` may stand alone.
   params    <- "tkLParen " * ?(paramGroup * *("tkComma " * paramGroup)) * "tkRParen "
-  paramGroup<- typeRecord | (name * ?("tkColon " * typeExpr))
+  paramGroup<- typeRecord | paramRecord | (name * ?("tkColon " * typeExpr))
+  # Spec 4.4b: a parameter or a result may say its states, `Conn.Open` or
+  # `Conn.Authed | Conn.Closed`. Nowhere else, so not part of `typeExpr`.
+  states    <- state * *("tkPipe " * state)
+  state     <- name * "tkDot " * name
+  paramRecord <- "tkLBrace " * paramField * *("tkComma " * paramField) * "tkRBrace "
+  paramField<- name * "tkColon " * (states | typeExpr)
   generics  <- "tkLBracket " * genericOne * *("tkComma " * genericOne) * "tkRBracket "
   genericOne<- name * ?("tkColon " * typeExpr)
-  retType   <- "tkArrow " * typeExpr
+  retType   <- "tkArrow " * (states | typeExpr)
   attrs     <- "tkLBracket " * *(!"tkRBracket " * tok) * "tkRBracket "
   sigTail   <- ?retType * *attrs
 

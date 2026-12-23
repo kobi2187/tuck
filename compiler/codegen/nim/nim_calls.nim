@@ -4,7 +4,7 @@
 # constructors, combinators (renderShape), spawns and task assignment,
 # interface calls, field access.
 
-import std/[strutils, sets, tables, options]
+import std/[strutils, sets, options]
 import ../../[bounds_guard, ast, resolution, ast_query, codegen_common, record_shape, concurrency]
 import ./nim_type, ./nim_ctx
 
@@ -304,16 +304,9 @@ proc genTypeVariantCtor(ctx: var CodegenCtx, e: Expr): string =
   ctx.sumVariantCtor(e.receiver.name, e.fieldName, e.dotArg)
 
 proc genPayloadSumField(ctx: var CodegenCtx, e: Expr): string =
-  ## Field access on a payload sum, accounting for narrowing in match arms.
-  let sumName = payloadSumTypeName(ctx.module, ctx.res.typeFor(e.receiver))
-  if sumName == "": return ""
-  let receiverStr = ctx.genExpr(e.receiver)
-  var owner = ""
-  if ctx.matchNarrowed.hasKey(receiverStr): owner = ctx.matchNarrowed[receiverStr]
-  if owner == "": owner = variantOwningField(ctx.module, sumName, e.fieldName)
-  if owner != "":
-    return receiverStr & "." & sumPayloadField(owner) & "." & e.fieldName
-  ""
+  ## Field access on a payload sum, in the variant that holds it here.
+  if payloadSumTypeName(ctx.module, ctx.res.typeFor(e.receiver)) == "": return ""
+  ctx.sumFieldPlace(e, ctx.genExpr(e.receiver))
 
 proc bufferOrLeaseField(ctx: var CodegenCtx, e: Expr): string =
   ## A buffer's `.address` / `.lend` (its address as a number, behind a

@@ -299,6 +299,11 @@ proc owning*(res: Resolution, m: Module, t: Type, strShared = false): bool =
   ## known) owns nothing the rules can name.
   t != nil and not res.ownsNothing(m, t, strShared = strShared)
 
+proc comparedDeep*(res: Resolution, m: Module, t: Type): bool =
+  ## Must `==` on two values of `t` look inside storage they own? Not for a
+  ## `str`, which every backend compares itself.
+  t != nil and not isStr(t) and res.owning(m, t)
+
 proc copyKindOf*(res: Resolution, m: Module, t: Type,
                   strShared = false): CopyKind =
   ## How a copy of an owning value of `t` is made.

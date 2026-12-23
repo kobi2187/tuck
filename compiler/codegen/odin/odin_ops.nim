@@ -28,6 +28,7 @@ proc odinBinOp(op: BinOp): string =
   of boXor: "!="          # Odin's `~` is integer-only; on two bools, xor IS !=
   of boRangeIncl: "..="   # Odin spells inclusive ranges ..=
   of boRangeExcl: "..<"
+from ../../ownership_elab import comparedDeep
 
 proc seqEquality(ctx: var OdinCodegenCtx, e: Expr): string =
   ## `==` / `!=` on two Seqs of plain elements: Odin cannot compare a dynamic
@@ -66,6 +67,11 @@ proc genBinary*(ctx: var OdinCodegenCtx, e: Expr): string =
       return if e.binOp == boEq: call else: "(!" & call & ")"
   let seqEq = ctx.seqEquality(e)
   if seqEq != "": return seqEq
+  if e.binOp in {boEq, boNeq} and
+     ctx.res.comparedDeep(ctx.module, ctx.res.typeFor(e.right)):
+    let call = "rt.tuckEqual(" & ctx.genOdinExpr(e.left) & ", " &
+               ctx.genOdinExpr(e.right) & ")"
+    return if e.binOp == boEq: call else: "(!" & call & ")"
   let satBase = ctx.res.satStoreBase(e)
   if satBase != "":
     # spec 4.1: a chain stored into a `[saturating]` type, clamped once.

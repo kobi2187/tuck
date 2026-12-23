@@ -22,10 +22,11 @@
 # three would be under 40 lines, and the cluster's own history shows that
 # extracting by helper-kind rather than by feature is what produced its
 # shallowest modules. Marked instead.
-import ast, ast_ops, tables, sets, strutils
+import ast, ast_ops, tables, sets, strutils, sequtils
+import resolution, diagnostics, state_trace
+export placePath
 import typecheck_util
-import typecheck_state
-from ast_query import implicitTailValue
+import typecheck_state, typecheck_identity
 
 
 
@@ -37,10 +38,15 @@ from ast_query import implicitTailValue
 # unprovable is an error — never a silent runtime fallback.
 
 proc transType*(tc: TypeChecker, t: Type): string =
-  ## the declared name of a transitions-carrying sum type, or ""
-  if t == nil or t.kind != tkNamed or not tc.typeDecls.hasKey(t.name): return ""
-  let body = tc.typeDecls[t.name]
-  if body.kind == tkSum and body.transitions.len > 0: return t.name
+  ## the declared name of a transitions-carrying sum type, or "". A distinct
+  ## type over one (`type Link = Conn`) has its states: `Conn`.
+  var at = t
+  for _ in 0 .. 6:
+    if at == nil or at.kind != tkNamed or not tc.typeDecls.hasKey(at.name): return ""
+    let body = tc.typeDecls[at.name]
+    if body == nil or body.kind == tkSum:
+      return if body != nil and body.transitions.len > 0: at.name else: ""
+    at = body
   ""
 
 ## PRECONDITION for allVariants and hasEdge: `typeName` names a declared type.
@@ -68,102 +74,250 @@ proc hasEdge(tc: TypeChecker, typeName, frm, to: string): bool =
     if tr.`from` == frm and tr.to == to: return true
   false
 
-proc checkTransSet*(tc: var TypeChecker, typeName: string,
-                   cur, next: seq[string], sp: Span) =
-  ## Checks an assignment moving a value from the variant set `cur` to `next`:
-  ## every target must be reachable from EVERY current variant, since the
-  ## checker cannot tell which one the value holds. Re-assigning the same
-  ## variant (a payload refresh) is always legal.
-  # legal iff every target is reachable from EVERY member of the current set
-  if tc.quietTransitions > 0: return   # a defer body where written (A204)
-  for to in next:
-    for frm in cur:
-      if frm == to: continue  # same-variant reassignment: payload refresh
-      if not tc.hasEdge(typeName, frm, to):
-        fail("Transition Error: " & typeName & " cannot go " & frm & " -> " &
-             to & " (value is " & typeName & "@{" & cur.join("|") &
-             "}; that edge is not in the transitions table)", sp)
+type StatePart* = tuple[path, sum: string, hole: bool]
+  ## A state held in a value: where, of which type, and whether the value was
+  ## built without it.
 
-# Which variant set an RHS provides. Traceability is syntactic:
-# constructions give a singleton, var copies give the var's set, a fn whose
-# every return is a traceable construction gives their union — anything
-# else is the full set (all variants possible).
-proc fnReturnVariants*(tc: TypeChecker, fnName, typeName: string): seq[string]
+proc stateParts*(tc: TypeChecker, t: Type, depth = 0): seq[StatePart] =
+  ## Every state a value of the type `t` holds: its own (path ""), and those of
+  ## a record's fields, through records in records.
+  if t == nil or depth > 6: return
+  let typ = unwrapUninit(t)
+  let own = tc.transType(typ)
+  if own != "": return @[("", own, isUninit(t))]
+  let body = if typ.kind == tkNamed: tc.typeDecls.getOrDefault(typ.name) else: typ
+  if body == nil or body.kind != tkRecord: return
+  for f in body.fields:
+    for part in tc.stateParts(f.typ, depth + 1):
+      result.add (under(f.name, part.path), part.sum, part.hole or isUninit(t))
 
-proc variantsFromField(tc: TypeChecker, typeName: string, e: Expr): seq[string] =
-  ## Extracts variants from a bare Type.Variant field access.
-  ## A bare `Type.Variant` (a payload-free construction) is exactly that one
-  ## variant; empty for anything else.
-  # bare Type.Variant (incl. [unsafe])
-  if e.receiver != nil and e.receiver.kind == exkVar and
-     e.receiver.name == typeName:
-    return @[e.fieldName]
-  @[]
+proc edgesOf*(tc: TypeChecker, typeName: string): Edges =
+  for tr in tc.typeDecls[typeName].transitions: result.add (tr.`from`, tr.to)
 
-proc variantsFromCall(tc: TypeChecker, typeName: string, e: Expr): seq[string] =
-  ## Extracts variants from a call expression.
-  ## `{payload} Type.Variant` is that variant; a call to a fn of this module
-  ## is the union of its traceable returns. Empty when neither applies.
-  # {payload} Type.Variant
-  if e.callee != nil and e.callee.kind == exkField and
-     e.callee.receiver != nil and e.callee.receiver.kind == exkVar and
-     e.callee.receiver.name == typeName:
-    return @[e.callee.fieldName]
-  # {args} someFn — trace the callee's return sites
-  if e.callee != nil and e.callee.kind == exkVar:
-    return tc.fnReturnVariants(e.callee.name, typeName)
-  @[]
+proc recordsHolding(tc: TypeChecker, typeName: string): Records =
+  ## The record types that hold a `typeName`, for `state_trace`.
+  new result
+  for name, body in tc.typeDecls:
+    if body == nil or body.kind != tkRecord: continue
+    var info: RecordInfo
+    for part in tc.stateParts(body):
+      if part.sum == typeName: info.paths.add part.path
+    if info.paths.len == 0: continue
+    for f in body.fields:
+      let ft = unwrapUninit(f.typ)
+      info.fields[f.name] = if ft != nil and ft.kind == tkNamed: ft.name else: ""
+    result[name] = info
 
-proc exprVariants*(tc: TypeChecker, typeName: string, e: Expr): seq[string] =
-  ## The variants a value of sum `typeName` can hold after evaluating `e`:
-  ## narrowed for constructions, traced fn calls and tracked vars, else every
-  ## variant (the conservative answer).
-  if e == nil: return tc.allVariants(typeName)
-  case e.kind
-  of exkField:
-    let vs = tc.variantsFromField(typeName, e)
-    if vs.len > 0: return vs
-  of exkCall:
-    let vs = tc.variantsFromCall(typeName, e)
-    if vs.len > 0: return vs
-  of exkVar:
-    if tc.varVariants.hasKey(e.name):
-      return tc.varVariants[e.name]
-  else: discard
-  # NOT a gap: this is a classifier, not a walk. Every kind it does not name —
-  # and every shape within the three it does — falls here to "could be any
-  # variant", which is the conservative answer. Narrowing it would need
-  # evidence; widening the case would not change what this returns.
-  tc.allVariants(typeName)
+proc stateKey*(tc: TypeChecker, e: Expr): string =
+  ## What `varVariants` files the place `e` under: its path, an owner's field
+  ## always as `self.f`, so that the bare `f` is the same place. "" for a value
+  ## that is not a place: a bare name nothing binds is a CALL, new each time.
+  result = placePath(e)
+  let root = result.split('.', 1)[0]
+  if root == "" or not tc.lookup(root).found: return ""
+  if tc.resolvesToOwnerField(root): result = "self." & result
 
-proc scanReturns(tc: TypeChecker, typeName: string, e: Expr,
-                 acc: var seq[string], exact: var bool) =
-  ## Every `return` reachable from `e`, and which variant it yields.
-  ##
-  ## Walks EVERY child via ast.children. It used to list six kinds and
-  ## `else: discard`, so a return nested anywhere else went uncounted — and an
-  ## uncounted return makes the variant set look narrower than it is, which is
-  ## the unsafe direction for a transition check.
-  ##
-  ## Recursing into more places than the old list only ever finds MORE
-  ## returns; a `return` is a statement and cannot appear where the old walk
-  ## deliberately did not look (an `if` condition, say), so the extra reach
-  ## costs nothing and closes the gap.
-  if e == nil or not exact: return
-  if e.kind == exkReturn:
-    if e.returnVal == nil:
-      exact = false
-      return
-    let vs = tc.exprVariants(typeName, e.returnVal)
-    # only constructions count as traceable inside a body scan (var sets
-    # are flow-dependent and this is a syntactic pre-pass)
-    if vs.len == 1:
-      for v in vs:
-        if v notin acc: acc.add(v)
-    else:
-      exact = false
-    return
-  for c in e.children: tc.scanReturns(typeName, c, acc, exact)
+proc linkKey*(place: string, site: Expr, path: string): string =
+  ## Where `varVariants` says that a `let`, at `path`, still answers for `place`.
+  place & ".<-" & $site.id & "/" & path
+
+proc letSite*(tc: TypeChecker, e: Expr): tuple[site: Expr, path: string] =
+  ## The declaration of the `let` that the place `e` is in, and where in it; a
+  ## nil site for any other.
+  var root = e
+  while root != nil and root.kind == exkField:
+    result.path = under(root.fieldName, result.path)
+    root = root.receiver
+  if root == nil or root.kind != exkVar: return
+  let (found, b) = tc.lookup(root.name)
+  if found and not b.isVar and b.site != nil and b.site.id.isSet: result.site = b.site
+
+proc placeStates*(tc: TypeChecker, e: Expr, path: string): seq[string] =
+  ## What is known of the place at `path` in `e` here, for `state_trace`; empty
+  ## when it is no place or can be anything. While a place is pinned, a `let`
+  ## computed from it is what it was for that state.
+  var key = tc.stateKey(e)
+  if key == "": return
+  key = under(key, path)
+  if tc.pinned.place != "":
+    if key == tc.pinned.place: return @[tc.pinned.state]
+    result = tc.pinned.ids.ofAnother(tc.varVariants.getOrDefault(key))
+    let (site, at) = tc.letSite(e)
+    if site != nil:
+      let link = linkKey(tc.pinned.place, site, under(at, path))
+      if tc.varVariants.hasKey(link):
+        let known = tc.stateLinks[link].getOrDefault(tc.pinned.state)
+        if known.len > 0: return known
+  else: result = tc.varVariants.getOrDefault(key)
+
+proc binds*(tc: TypeChecker, name: string): bool = tc.lookup(name).found
+  ## Is `name` a variable here? For `state_trace`.
+
+proc tracer*(tc: TypeChecker, typeName: string, ids = default(Identity)): Tracer =
+  ## Follows values of the sum `typeName` from this module.
+  newTracer(tc.module, typeName, tc.allVariants(typeName), tc.edgesOf(typeName),
+            tc.recordsHolding(typeName), ids)
+
+proc exprVariants*(tc: TypeChecker, typeName: string, e: Expr,
+                   path = ""): seq[string] =
+  ## The variants that `e`, or what it holds at `path`, a value of the sum
+  ## `typeName`, can be (state_trace says how); every one when not known.
+  statesOf(tc.tracer(typeName, tc.pinned.ids), tc, e, path)
+
+proc exprMarkedIf(tc: var TypeChecker, part: StatePart, e: Expr,
+                  place, state: string): seq[string] =
+  ## The same, were `place` in `state`; marked for each identity field that is
+  ## not the one of `place`.
+  let outer = tc.pinned
+  tc.pinned = (place, state, tc.identityOf(part.sum))
+  result = tc.exprVariants(part.sum, e, part.path)
+  tc.pinned = outer
+
+proc exprVariantsIf*(tc: var TypeChecker, part: StatePart, e: Expr,
+                    place, state: string): seq[string] =
+  ## The variants alone.
+  tc.exprMarkedIf(part, e, place, state).bare
+
+proc statesAt*(tc: TypeChecker, place, typeName: string): seq[string] =
+  ## The states `place` can be in here.
+  if tc.varVariants.hasKey(place): tc.varVariants[place]
+  else: tc.allVariants(typeName)
+
+proc placesIn(tc: TypeChecker, typeName: string, e: Expr): seq[string] =
+  ## The places of the type that `e` reads, and those a `let` it reads was
+  ## computed from.
+  for n in e.nodes:
+    if n.kind notin {exkVar, exkField}: continue
+    let key = tc.stateKey(n)
+    if key == "": continue
+    let (site, at) = tc.letSite(n)
+    for part in tc.stateParts(semLayer.typeFor(n)):
+      if part.sum != typeName: continue
+      let place = under(key, part.path)
+      if place notin result: result.add place
+      if site == nil: continue
+      let mark = linkKey("", site, under(at, part.path))
+      for k in tc.varVariants.keys:
+        if k.endsWith(mark) and k[0 ..< ^mark.len] notin result:
+          result.add k[0 ..< ^mark.len]
+
+proc link(tc: var TypeChecker, key: string, each: Table[string, seq[string]]) =
+  tc.stateLinks[key] = each
+  tc.varVariants[key] = @[]
+
+proc linkStates(tc: var TypeChecker, part: StatePart, e: Expr) =
+  ## `let want = <value>` (the declaration `e`): for each place the value
+  ## reads, what it is in each of that place's states.
+  for place in tc.placesIn(part.sum, e.assignVal):
+    var each: Table[string, seq[string]]
+    for s in tc.statesAt(place, part.sum):
+      each[s] = tc.exprMarkedIf(part, e.assignVal, place, s)
+    tc.link(linkKey(place, e, part.path), each)
+
+proc linkIdentity(tc: var TypeChecker, e: Expr) =
+  ## `let l = c.link`: while `c` is the same thing, `l` is its link.
+  let v = e.assignVal
+  if v == nil or v.kind != exkField: return
+  let place = tc.stateKey(v.receiver)
+  let sum = tc.transType(semLayer.typeFor(v.receiver))
+  if place == "" or sum == "": return
+  var each: Table[string, seq[string]]
+  for s, fields in tc.identityOf(sum):
+    if v.fieldName in fields: each[s] = @[v.fieldName]
+  if each.len > 0: tc.link(linkKey(place, e, samePath(v.fieldName)), each)
+
+proc statesGiven*(tc: TypeChecker, t: Type, value: Expr): StateMoves =
+  ## The states a new name is given with `value`, by path. Asked before the
+  ## name is bound: `let c = c` reads the OUTER c.
+  for part in tc.stateParts(t):
+    if part.hole: continue
+    let states = tc.exprVariants(part.sum, value, part.path)
+    # Any state at all is what a record's field is taken for anyway.
+    if part.path == "" or states.len < tc.allVariants(part.sum).len:
+      result.add (part.path, states)
+
+proc noteDeclared*(tc: var TypeChecker, e: Expr, t: Type, given: StateMoves) =
+  ## The declaration `e` is bound: its states are those it was given.
+  for (path, states) in given: tc.varVariants[under(e.target.name, path)] = states
+  if e.isMutable: return
+  tc.linkIdentity e
+  for part in tc.stateParts(t):
+    if not part.hole: tc.linkStates(part, e)
+
+proc moveFix(tc: TypeChecker, part: StatePart, written, to: string,
+             cur, next: seq[string]): string =
+  ## What to do about a refused move to `to`.
+  let from1 = tc.typeDecls[part.sum].transitions.filterIt(it.to == to).mapIt(it.`from`)
+  let here = cur.filterIt(it == to or it in from1)     # or stay as it is
+  if next.len > 1 and next.len == tc.allVariants(part.sum).len:
+    "What is assigned can be in any state here: of the fns it comes from, " &
+      "only this module's, and those whose signature states their result, are " &
+      "followed. Fix: " &
+      (if part.path == "": "`match` it first, or state the result (`-> " & part.sum & ".A | " &
+            part.sum & ".B`)"
+       else: "`match` its `" & part.path & "` first, or keep the state there " &
+             "is: `with {" & part.path.split('.')[^1] & ": " & written & "}`")
+  elif here.len > 0 and from1.len > 0:
+    "Fix: `match " & written & "` and make this move in the " & here.orList & " arm"
+  elif from1.len > 0: "Only " & from1.orList & " can go to " & to
+  else: "Nothing goes to " & to
+
+proc checkMove(tc: var TypeChecker, part: StatePart, place, written: string,
+               value: Expr, sp: Span): StateMoves =
+  ## The state at `place` is replaced by the one `value` holds: from each state
+  ## it can be in, followed separately, the new one must be the same (a payload
+  ## refresh) or one the transitions table leads to, and it must be the same
+  ## thing. Gives the states the place can be in afterwards, and each `let` of
+  ## its identity that still is.
+  let cur = tc.statesAt(place, part.sum)
+  let ids = tc.identityOf(part.sum)
+  var after: seq[string]
+  var kept = tc.typeDecls[part.sum].identity
+  for s in cur:
+    let marked = tc.exprMarkedIf(part, value, place, s)
+    let next = marked.bare
+    for to in next:
+      # A defer body is checked where it runs, not where it is written (A204).
+      if to != s and tc.quietTransitions == 0 and not tc.hasEdge(part.sum, s, to):
+        let whole = if part.path == "": "" else: "This replaces `" & written & "` too. "
+        fail(dcTrIllegal, part.sum & " cannot go " & s & " -> " & to &
+             " (value is " & part.sum & "@{" & cur.join("|") & "}; that edge " &
+             "is not in the transitions table). " & whole &
+             tc.moveFix(part, written, to, cur, next), sp)
+      if to notin after: after.add to
+    for to in marked:
+      if tc.quietTransitions == 0:
+        tc.failIfAnother(ids, part.sum, s, to, written, sp)
+      kept.keepItIf(ids.carried(s, to, it))
+  result.add (place, after)
+  for key in tc.varVariants.keys:
+    if key.startsWith(place & ".<-") and
+       kept.anyIt(key.endsWith("/" & samePath(it))): result.add (key, @[])
+
+proc checkMoves*(tc: var TypeChecker, target: Expr, targetT, valT: Type,
+                 value: Expr, sp: Span, filling = false,
+                 filled = initHashSet[string]()): StateMoves =
+  ## `target = value` is a transition of every state `target` holds: its own,
+  ## and those in the fields of a record. A field its record was built without
+  ## has its first value here (`filling`, or marked so in the type and not yet
+  ## `filled`), which is where it starts, not a move. Gives each place's states
+  ## afterwards; the caller files them, once what was known of `target` is
+  ## dropped.
+  let place = tc.stateKey(target)
+  if place == "": return
+  let given = tc.stateParts(valT)
+  for part in tc.stateParts(targetT):
+    let at = under(place, part.path)
+    let written = under(placePath(target), part.path)
+    let first = filling or part.hole and at notin filled
+    if given.anyIt(it.path == part.path and it.hole):
+      if first: continue
+      fail(dcTrIllegal, "`" & written & "` holds a " & part.sum & ", and the " &
+           "record that replaces it has none: a state is not dropped to start " &
+           "over. Fix: give the new record a `" & part.path & "`, or bind it " &
+           "to a new name", sp)
+    if first: result.add (at, tc.exprVariants(part.sum, value, part.path))
+    else: result.add tc.checkMove(part, at, written, value, sp)
 
 
 # --- GROUP 2: callee scanning, for the <uninit> rule -----------------------
@@ -389,64 +543,20 @@ proc returnHoles*(tc: TypeChecker, fnName: string,
     for f in declared:
       if f notin written: result.incl f
 
-proc addTailValue(tc: TypeChecker, typeName: string, v: Expr,
-                  acc: var seq[string], exact: var bool) =
-  ## One value the body can fall off the end with. Exactly one variant is
-  ## counted; anything else makes the fn's answer inexact.
-  let vs = tc.exprVariants(typeName, v)
-  if vs.len == 1:
-    for x in vs:
-      if x notin acc: acc.add(x)
-  else:
-    exact = false
-
-proc checkImplicitTailReturn(tc: TypeChecker, typeName: string, fnBody: Expr,
-                             acc: var seq[string], exact: var bool) =
-  ## The variants a body's implicit tail value adds — the same tail lowering
-  ## turns into a `return` (ast_query.implicitTailValue). A tail `match`
-  ## yields each arm's value; an arm whose body is a block is not traced and
-  ## makes the answer inexact. Ignoring the tail match altogether, as this
-  ## once did, made the traced set too NARROW — the unsafe direction for a
-  ## transition check.
-  let tail = implicitTailValue(fnBody)
-  if tail == nil: return
-  if tail.kind != exkMatch:
-    tc.addTailValue(typeName, tail, acc, exact)
-    return
-  for arm in tail.arms:
-    if arm.body == nil or arm.body.kind == exkBlock:
-      exact = false
-      return
-    tc.addTailValue(typeName, arm.body, acc, exact)
-
-proc fnReturnVariants*(tc: TypeChecker, fnName, typeName: string): seq[string] =
-  ## The variants fn `fnName` can return as sum `typeName`: the union of its
-  ## return sites when every one is a traceable construction, else all of
-  ## them. Only fns declared in this module are traced.
-  for d in tc.module.decls:
-    if d != nil and d.kind == dkFn and d.name == fnName and
-       d.fnReturnType != nil and d.fnReturnType.kind == tkNamed and
-       d.fnReturnType.name == typeName and d.fnBody != nil:
-      var acc: seq[string]
-      var exact = true
-      tc.scanReturns(typeName, d.fnBody, acc, exact)
-      tc.checkImplicitTailReturn(typeName, d.fnBody, acc, exact)
-      if exact and acc.len > 0: return acc
-      return tc.allVariants(typeName)
-  tc.allVariants(typeName)
-
-
 proc mergeVariants*(a, b: Table[string, seq[string]]): Table[string, seq[string]] =
   ## Unions two var -> variant-set tables, per var. Used where control flow
-  ## joins, so each var may hold anything either path gave it.
-  result = a
+  ## joins, so each var may hold anything either path gave it. A field path
+  ## (`w.c`) only one side knows about can hold anything after the join; a bare
+  ## name only one side has was bound there.
+  for k, v in a:
+    if '.' notin k or b.hasKey(k): result[k] = v
   for k, v in b:
     if result.hasKey(k):
       var merged = result[k]
       for x in v:
         if x notin merged: merged.add(x)
       result[k] = merged
-    else:
+    elif '.' notin k:
       result[k] = v
 
 proc sameVariants*(a, b: Table[string, seq[string]]): bool =
@@ -456,15 +566,22 @@ proc sameVariants*(a, b: Table[string, seq[string]]): bool =
     if k notin b or v.toHashSet != b[k].toHashSet: return false
   true
 
-proc movesTracked*(tc: TypeChecker, body: Expr): bool =
-  ## Does `body` reassign a var whose variant set is tracked?
-  if body == nil or tc.varVariants.len == 0: return false
+proc usesTracked*(tc: TypeChecker, body: Expr): bool =
+  ## Does `body` write a place that is, or holds, a tracked state, or read a field
+  ## that only some states have? Then what it does depends on the states where
+  ## it runs.
+  if body == nil: return false
   var stack = @[body]
   while stack.len > 0:
     let n = stack.pop
     if n == nil: continue
-    if n.kind == exkAssign and n.target != nil and n.target.kind == exkVar and
-       tc.varVariants.hasKey(n.target.name): return true
+    let written = if n.kind == exkAssign: n.target
+                  elif n.kind == exkChain: n.base
+                  else: nil
+    if written != nil and (tc.varVariants.hasKey(tc.stateKey(written)) or
+       tc.stateParts(semLayer.typeFor(written)).len > 0): return true
+    if n.kind == exkField and n.receiver != nil and
+       tc.transType(semLayer.typeFor(n.receiver)) != "": return true
     for c in n.children: stack.add c
   false
 

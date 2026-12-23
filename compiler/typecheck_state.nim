@@ -5,12 +5,17 @@
 # field lists). The synthesis, flow, and validation modules all operate on a
 # `var TypeChecker` threaded through their signatures, so this type and its core
 # operations live here for them to import.
-import resolution
-import ast, lowering, tables, sets, strutils
+import resolution, state_trace
+import ast, lowering, tables, sets, strutils, sequtils
 import ast_query
 import typecheck_util
 
 type
+  LoopLeaves* = object
+    ## The variant sets a loop body is left with early (spec 4.4b): a `break`
+    ## joins what follows the loop, a `continue` the top of the next pass.
+    breaks*, continues*: seq[Table[string, seq[string]]]
+
   Binding* = tuple[typ: Type, isVar: bool, isParam: bool, narrowed: bool,
                    used: bool, errSeen: bool, span: Span, site: Expr]
     ## One name in scope: its type, what may be done with it, whether it has
@@ -52,6 +57,8 @@ type
     ## `errTypes` (`[error: FsError]`) likewise: `match r.err` on an imported
     ## fallible fn names its arms from them, so without them every arm read as
     ## a binding and printed as a default (R11, A30).
+  StateMoves* = seq[tuple[place: string, states: seq[string]]]
+    ## The states that places are left in by an assignment (spec 4.4b).
   TypeChecker* = object
     ## The checker's state for one module: the signature and type tables it
     ## checks against, the scope stack, and the per-fn context (generics, return
@@ -249,6 +256,8 @@ type
     deferFrames*: seq[seq[Expr]]  # each open block's `defer:` bodies (A204):
                                   # their transitions happen when it ends
     loopDeferBase*: seq[int]      # deferFrames.len where each open loop began
+    loopScopeBase*: seq[int]      # shadowedVariants.len there
+    loopLeaves*: seq[LoopLeaves]  # the variant sets at its breaks/continues
     quietTransitions*: int        # > 0: a defer body checked where it is
                                   # written, for types only
     bodyGenerics*: Table[string, Type]  # the enclosing generic fn's `T` ->
@@ -260,6 +269,27 @@ type
                                       # types (Type@Variant). Forked/unioned
                                       # at branches; reassignments checked
                                       # against the transition table.
+    pinned*: tuple[place, state: string, ids: Identity]
+                                      # while a move is checked, the ONE state
+                                      # `place` is taken to be in: each state
+                                      # it can hold is followed separately.
+                                      # `ids`: its type's identity fields, to
+                                      # tell a value that is another thing
+    currentDecl*: Decl
+      ## The fn whose body is being checked, for the edges that name one; nil in
+      ## a task, an initialiser or a select arm.
+    returnFlow*: Table[NodeId, seq[string]]
+      ## The states each returned value was seen to have where it is returned,
+      ## for `typecheck_stated`.
+    returnBuilds*: HashSet[NodeId]
+      ## The states a body builds to return them under a signature that states
+      ## its result: moves, so a sealed one may be built (ruling S4).
+    stateLinks*: Table[string, Table[string, seq[string]]]
+      ## `let want = {c: c} step`: for each state of `c`, what `want` is, so
+      ## `c = want` is checked as `c = {c: c} step` is. Filed under
+      ## `linkKey(place, let)`, and good only while `varVariants` holds that
+      ## key: it is a path below the place, so a write to the place drops it
+      ## and a branch that wrote it drops it at the join.
     shadowedVariants*: seq[seq[tuple[name: string, prev: seq[string],
                                      had: bool]]]
       ## Undo log for varVariants, one frame per open scope. Because
@@ -357,6 +387,19 @@ proc pushScope*(tc: var TypeChecker) =
   tc.scopes.add(initTable[string, Binding]())
   tc.shadowedVariants.add(@[])
 
+proc dropPaths(tc: var TypeChecker, gone: proc (p: string): bool) =
+  ## Forget what is known of every field path `gone` answers for: that it was
+  ## guarded (`.ok`), and the variants it can hold (spec 4.4b).
+  for p in toSeq(tc.narrowedPaths):
+    if gone(p): tc.narrowedPaths.excl(p)
+  for p in toSeq(tc.varVariants.keys):
+    if '.' in p and gone(p): tc.varVariants.del(p)
+
+proc forgetPaths*(tc: var TypeChecker, prefix: string) =
+  ## Every path under `prefix` (`r` forgets `r.fault`, `r.a.b`): the value they
+  ## were proved on is gone.
+  tc.dropPaths(proc (p: string): bool = p.startsWith(prefix & "."))
+
 proc popScope*(tc: var TypeChecker) =
   ## Dropping a scope undoes the variant state of everything it BOUND.
   ##
@@ -369,27 +412,31 @@ proc popScope*(tc: var TypeChecker) =
   ## them), so a scope that merely reads or reassigns an outer var leaves its
   ## state alone — which is what keeps branch merging working.
   if tc.scopes.len == 0: return
-  discard tc.scopes.pop()
+  # A path (`w.c`) proved on a binding of this scope says nothing about an
+  # outer binding of the same name.
+  for name in toSeq(tc.scopes.pop().keys): tc.forgetPaths(name)
   if tc.shadowedVariants.len > 0:
     for (name, prev, had) in tc.shadowedVariants.pop():
       if had: tc.varVariants[name] = prev
       else: tc.varVariants.del(name)
 
-proc forgetPaths*(tc: var TypeChecker, prefix: string) =
-  ## Every guarded path under `prefix` (`r` forgets `r.fault`, `r.a.b`): the
-  ## value they were proved on is gone.
-  var gone: seq[string]
-  for p in tc.narrowedPaths:
-    if p.startsWith(prefix & "."): gone.add p
-  for p in gone: tc.narrowedPaths.excl(p)
+
+proc variantsOutside*(tc: TypeChecker, base: int): Table[string, seq[string]] =
+  ## The variant sets as the scopes opened since `base` leave them: what
+  ## `popScope` would restore, without closing any (a `break` jumps out of them
+  ## all).
+  result = tc.varVariants
+  for i in countdown(tc.shadowedVariants.high, base):
+    for (name, prev, had) in tc.shadowedVariants[i]:
+      if had: result[name] = prev else: result.del(name)
+      for p in toSeq(result.keys):
+        if p.startsWith(name & "."): result.del(p)
 
 proc forgetFieldPaths*(tc: var TypeChecker, field: string) =
-  ## Every guarded path through a field named `field`, on any root: a write
-  ## through a shared cell may have reached it by another name.
-  var gone: seq[string]
-  for p in tc.narrowedPaths:
-    if p.endsWith("." & field) or ("." & field & ".") in p: gone.add p
-  for p in gone: tc.narrowedPaths.excl(p)
+  ## Every path through a field named `field`, on any root: a write through a
+  ## shared cell may have reached it by another name.
+  tc.dropPaths(proc (p: string): bool =
+    p.endsWith("." & field) or ("." & field & ".") in p)
 
 proc bindName*(tc: var TypeChecker, name: string, typ: Type, isVar: bool,
                isParam = false, span = Span(), site: Expr = nil) =
@@ -402,6 +449,7 @@ proc bindName*(tc: var TypeChecker, name: string, typ: Type, isVar: bool,
     let had = tc.varVariants.hasKey(name)
     tc.shadowedVariants[^1].add((name,
                                  (if had: tc.varVariants[name] else: @[]), had))
+  tc.varVariants.del(name)   # the caller says what the NEW binding can hold
   tc.scopes[^1][name] = (typ, isVar, isParam, false, false, false, span, site)
   tc.forgetPaths(name)
 
@@ -484,7 +532,7 @@ proc filled*(t: Type, field: string): Type =
     if field == "" or f.name == field:
       fs.add(FieldDef(name: f.name, typ: unwrapUninit(f.typ), span: f.span))
     else: fs.add(f)
-  Type(span: t.span, kind: tkRecord, fields: fs)
+  Type(span: t.span, kind: tkRecord, fields: fs, identity: t.identity)
 
 proc clearUninit*(tc: var TypeChecker, name: string, field = "") =
   ## A write filled one of `name`'s holes — rebuild its type without the
@@ -520,7 +568,7 @@ proc unfilled*(t: Type, field: string): Type =
   for f in t.fields:
     if f.name == field: fs.add(FieldDef(name: f.name, typ: markUninit(f.typ, f.span), span: f.span))
     else: fs.add(f)
-  Type(span: t.span, kind: tkRecord, fields: fs)
+  Type(span: t.span, kind: tkRecord, fields: fs, identity: t.identity)
 
 proc setBindingType*(tc: var TypeChecker, name: string, t: Type) =
   ## The innermost binding of `name` now holds a value of type `t`.

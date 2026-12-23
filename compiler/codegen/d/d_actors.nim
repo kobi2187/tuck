@@ -202,7 +202,8 @@ proc genDActor*(ctx: var DCodegenCtx, d: Decl): string =
     let copy = Decl(span: m.span, kind: dkFn, id: m.id, name: m.name,
                     fnParams: @[actorSelfParam(d.name, m)] & m.fnParams,
                     fnReturnType: m.fnReturnType, fnBody: m.fnBody,
-                    fnEffects: m.fnEffects, fnDepth: m.fnDepth)
+                    fnEffects: m.fnEffects, fnDepth: m.fnDepth,
+                    ownedParams: m.ownedParams)
     result.add(ctx.genDFnDecl(copy, memberProcName(d.name, m.name),
                               refSelf = true) & "\n")
   result.add(ctx.genDDispatch(d, handlers))

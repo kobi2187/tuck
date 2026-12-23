@@ -1,0 +1,36 @@
+# tuck protocol manifest: states, edges, tables, and who takes which state
+default login.route  Authed Auth -> Act.Drop
+default login.route  Authing Auth -> Act.Drop
+default login.route  Authing Text -> Act.Drop
+default login.route  Closed Auth -> Act.Drop
+default login.route  Closed Text -> Act.Drop
+default login.route  Connected Text -> Act.Drop
+edge    wire.Conn  Authed -> Closed
+edge    wire.Conn  Authing -> Authed: finishAuth, resume
+edge    wire.Conn  Authing -> Closed
+edge    wire.Conn  Connected -> Authing
+edge    wire.Conn  Connected -> Closed
+fn      login.begin  ({c: Conn.Connected}) -> Conn.Authing
+fn      login.count  ({s: Session})
+fn      login.forTests  ({}) -> Conn
+fn      login.hangUp  ({p: Peer})
+fn      login.route  ({c: Conn})
+fn      login.sendText  ({c: Conn.Authed})
+fn      login.tries  ({c: Conn})
+fn      wire.finishAuth  ({c: Conn.Authing}) -> Conn.Authed | Conn.Closed
+fn      wire.resume  ({c: Conn.Authing}) -> Conn.Authed | Conn.Closed
+holds   login.Server.c  Conn
+holds   login.Session.c  Conn
+row     login.route  Authed Ping -> Act.Pong
+row     login.route  Authed Text -> Act.Say
+row     login.route  Authing Ping -> Act.Pong
+row     login.route  Closed Ping -> Act.Pong
+row     login.route  Connected Auth -> Act.Login
+row     login.route  Connected Ping -> Act.Pong
+row     login.tries  #001 Connected 3 -> false
+row     login.tries  #002 _ _ -> true
+state   wire.Conn.Authed  {link: int, user: str}
+state   wire.Conn.Authing  {link: int, name: str}
+state   wire.Conn.Closed  {}
+state   wire.Conn.Connected  {link: int}
+unsafe  login.forTests  Conn.Authed

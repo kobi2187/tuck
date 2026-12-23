@@ -90,6 +90,9 @@ proc parseObjectBodyLine(p: var Parser, fields: var seq[FieldDef],
   elif p.current().kind in MemberStarters: members.add(p.parseDecl())
   elif p.current().kind == tkAttr and p.current().value == "invariant":
     p.parseInvariantBlock(members)
+  elif p.isIdentityLine():
+    p.reportError("an `identity:` line belongs to a `type`: put these fields " &
+                  "in one, and that in a field here")
   elif p.isSatisfiesLine():
     members.add(p.parseSatisfiesLine(fields.len > 0))
   elif p.isSlabLine():

@@ -1,0 +1,53 @@
+# mumblelogin — who may log in: names, passwords, and the verdict on them.
+#
+# After Server::msgAuthenticate in Mumble's src/murmur/Messages.cpp (commit
+# d6a6f5e). Copyright (C) The Mumble Developers; see LICENSE.mumble.
+#
+# A `Login` is a claim until `check` has looked at it. Only `check` makes an
+# `Accepted` one, so no other code can say that a password was right.
+import str
+import seq
+import mumblemsg
+
+type Account:
+  id: int           # 0 is the SuperUser, as in Mumble
+  name: str
+  password: str     # stage 1 compares text; Mumble stores a salted hash
+  admin: bool
+
+type Login:
+  identity: session, name
+  | Asked({session: int, name: str, password: str})
+  | Accepted({session: int, name: str, userId: int, admin: bool})
+  | Refused({session: int, kind: RejectType, reason: str})
+  transitions:
+    Asked -> Accepted: check
+    Asked -> Refused
+
+fn accountOf({accounts: Seq[Account], name: str}) -> Account?:
+  for i in 0 ..< accounts.len:
+    if accounts[i].name == name:
+      return accounts[i]
+  return none
+
+fn refuse({l: Login.Asked, kind: RejectType, reason: str}) -> Login.Refused:
+  return {session: l.session, kind: kind, reason: reason} Login.Refused
+
+# An unknown name is a guest (userId -1), as on a Mumble server without a
+# server password. A registered name needs its password.
+fn check({l: Login.Asked, accounts: Seq[Account], full: bool, taken: bool}) -> Login.Accepted | Login.Refused:
+  if l.name == "":
+    return {l: l, kind: RejectType.InvalidUsername, reason: "Invalid username"} refuse
+  let known = {accounts: accounts, name: l.name} accountOf
+  if known.ok:
+    let a = known.value
+    if a.password != l.password:
+      return {l: l, kind: RejectType.WrongUserPW, reason: "Wrong certificate or password for existing user"} refuse
+    if full and a.id != 0:
+      return {l: l, kind: RejectType.ServerFull, reason: "Server is full"} refuse
+    return {session: l.session, name: l.name, userId: a.id, admin: a.admin} Login.Accepted
+  if taken:
+    return {l: l, kind: RejectType.UsernameInUse, reason: "Username already in use"} refuse
+  if full:
+    return {l: l, kind: RejectType.ServerFull, reason: "Server is full"} refuse
+  return {session: l.session, name: l.name, userId: 0 - 1, admin: false} Login.Accepted

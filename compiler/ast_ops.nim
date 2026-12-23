@@ -134,8 +134,10 @@ func requires*(e: EffectMarker): set[EffectMarker] =
      emIoNet, emIoFs, emIoClock, emIoConsole, emIoSys: {}
 
 proc enumDomain*(m: Module, t: Type): seq[string] =
-  ## Values of an enumerable decision-table column: bool, or a fieldless sum
-  ## type declared in the module. Empty result = not enumerable (open domain).
+  ## Values of an enumerable decision-table column: bool, or the variants of a
+  ## sum type declared in the module, whether or not they carry data: a column
+  ## tests WHICH variant a value is, never what it carries. Empty result = not
+  ## enumerable (open domain).
   if t == nil: return @[]
   if t.kind == tkNamed:
     if t.name == "bool": return @["false", "true"]
@@ -143,9 +145,7 @@ proc enumDomain*(m: Module, t: Type): seq[string] =
       if d.kind == dkType and d.name == t.name and d.typeBody != nil and
          d.typeBody.kind == tkSum:
         var vals: seq[string]
-        for v in d.typeBody.variants:
-          if v.fields.len > 0: return @[]  # payload variants: not a flat enum
-          vals.add(v.name)
+        for v in d.typeBody.variants: vals.add(v.name)
         return vals
   return @[]
 
@@ -798,10 +798,10 @@ proc substType*(t: Type, subs: Table[string, Type]): Type =
          params: substAll(t.params, subs), result: substType(t.result, subs),
          paramNames: t.paramNames, funcEffects: t.funcEffects)
   of tkRecord:
-    Type(span: t.span, kind: tkRecord, attrs: t.attrs,
+    Type(span: t.span, kind: tkRecord, attrs: t.attrs, identity: t.identity,
          fields: substFields(t.fields, subs))
   of tkSum:
-    Type(span: t.span, kind: tkSum, attrs: t.attrs,
+    Type(span: t.span, kind: tkSum, attrs: t.attrs, identity: t.identity,
          variants: substVariants(t.variants, subs),
          transitions: t.transitions, recursive: t.recursive)
   of tkUnion:

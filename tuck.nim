@@ -75,6 +75,7 @@ import compiler/modules
 import compiler/type_merge      # two types that match entirely are one
 import compiler/type_identity   # a type name two modules declare (A88)
 import compiler/effect_manifest
+import compiler/protocol_manifest
 import compiler/mock_surface
 import compiler/resource_leaks
 import compiler/import_renames  # `tuck effects --manifest` (#63)
@@ -93,7 +94,7 @@ import compiler/droid_doctor   # `tuck droid doctor`
 import compiler/droid_app      # `tuck droid new | app.tuck`: the Gradle envelope
 import compiler/kernel_rules   # what a kernel module may not contain
 import compiler/system_check   # the system layer: device / system / fulfils
-import compiler/system_protocol, compiler/system_lease, compiler/system_pins, compiler/system_manifest, compiler/system_session, compiler/system_owner, compiler/system_share, compiler/system_super  # ...and its protocol order (TK-SY15)
+import compiler/system_protocol, compiler/system_lease, compiler/taken, compiler/state_owner, compiler/system_pins, compiler/system_manifest, compiler/system_session, compiler/system_owner, compiler/system_share, compiler/system_super  # ...and its protocol order (TK-SY15)
 import compiler/event_audit # `tuck audit --events`: the event surface
 import compiler/timing_report  # `tuck timing`: stack + critical-section reports
 import compiler/report_format  # JSON + SARIF emitters for reports
@@ -222,6 +223,26 @@ the signature to make it a promise. Unknown callees give no fact.
   --check:PATH    compare against a committed manifest: print each line that
                   changed (`- old`, `+ new`) and exit 1 if any did, so a fn
                   that gained an effect is a failed CI step, not a surprise""",
+  "protocol": """tuck protocol file.tuck [--write:PATH | --check:PATH]
+
+Check the file, then list what its state machines allow, over the whole
+program, one sorted line each:
+
+  state     a state of a type with `transitions:`, and the data it carries
+  edge      a move, and the fns it names
+  holds     a field a state is kept in
+  fn        a fn that takes or gives a state, as its signature says
+  row       an input of a decision table and its answer
+  default   ...one that only the catch-all row answers
+  unsafe    a state built with `[unsafe]`
+
+The compiler refuses what the declarations forbid; this shows a reviewer when
+the declarations themselves change.
+
+  --write:PATH    write the list to PATH, to commit beside the code
+  --check:PATH    compare against a committed list: print each line that
+                  changed (`- old`, `+ new`) and exit 1 if any did, so a
+                  handler that now takes any state is a failed CI step""",
   "iface": """tuck iface file.tuck [--json]
 
 Print the library interface of the file (docs/android/DESIGN.md): the C
@@ -436,6 +457,7 @@ commands:
   build, b      compile + nim c to a binary (fn main runs at start)
   sim           build for a simulated board + run under QEMU (embedded loop)
   timing        static report: critical-section nesting + worst-case stack
+  protocol      what the state machines allow, as a reviewable list
   iface         a library's C interface: its exports, imports and skips
   gen           render that interface through templates (C header, ...)
   h2tuck        a C header as Tuck extern declarations (needs clang)
@@ -689,54 +711,27 @@ proc h2tuckVerb(path: string, opts: seq[string]) =
     writeFile(outFile, text)
     echo "wrote ", outFile
 
-proc effectsVerb(prog: seq[LoadedModule], opts: seq[string]) =
-  ## `tuck effects`: the per-fn report, or the manifest (#63) printed,
-  ## written or checked.
-  var writeTo, checkAgainst = ""
-  for o in opts:
-    if o.startsWith("--write:"): writeTo = o["--write:".len .. ^1]
-    elif o.startsWith("--check:"): checkAgainst = o["--check:".len .. ^1]
-  if writeTo == "" and checkAgainst == "" and "--manifest" notin opts:
-    stdout.write effectReportText
-    return
-  let manifest = manifestOf(prog)
-  if "--manifest" in opts: stdout.write manifest
-  if writeTo != "":
-    writeFile(writeTo, manifest)
-    echo "wrote ", writeTo
-  if checkAgainst != "":
-    if not fileExists(checkAgainst):
-      die("tuck: no manifest at " & checkAgainst & " (write one with --write:PATH)")
-    let changes = manifestChanges(readFile(checkAgainst), manifest)
-    if changes.len > 0:
-      echo "effect manifest changed (", changes.len, " line(s)) against ", checkAgainst, ":"
-      for c in changes: echo "  ", c
-      quit(1)
-    echo "effect manifest unchanged"
-
-proc systemManifestVerb(md: SysModel, mods: seq[ModuleRow], opts: seq[string]): bool =
-  ## `tuck system --manifest | --write:PATH | --check:PATH`: the connection
-  ## manifest printed, written or compared (exit 1 on a change). False when
-  ## none was asked for.
+proc manifestVerb(what, manifest: string, opts: seq[string]): bool =
+  ## `--manifest | --write:PATH | --check:PATH`: the `what` manifest printed,
+  ## written, or compared (exit 1 on a change). False when none was asked for.
   var writeTo, checkAgainst = ""
   for o in opts:
     if o.startsWith("--write:"): writeTo = o["--write:".len .. ^1]
     elif o.startsWith("--check:"): checkAgainst = o["--check:".len .. ^1]
   if writeTo == "" and checkAgainst == "" and "--manifest" notin opts: return false
-  let manifest = connectionManifest(md, mods)
   if "--manifest" in opts: stdout.write manifest
   if writeTo != "":
     writeFile(writeTo, manifest)
     echo "wrote ", writeTo
   if checkAgainst != "":
     if not fileExists(checkAgainst):
-      die("tuck: no connection manifest at " & checkAgainst & " (write one with --write:PATH)")
+      die("tuck: no " & what & " manifest at " & checkAgainst & " (write one with --write:PATH)")
     let changes = manifestChanges(readFile(checkAgainst), manifest)
     if changes.len > 0:
-      echo "connection manifest changed (", changes.len, " line(s)) against ", checkAgainst, ":"
+      echo what, " manifest changed (", changes.len, " line(s)) against ", checkAgainst, ":"
       for c in changes: echo "  ", c
       quit(1)
-    echo "connection manifest unchanged"
+    echo what, " manifest unchanged"
   true
 
 proc dieSemanticError(path: string, err: ref SemanticError) {.noreturn.} =
@@ -805,6 +800,11 @@ proc loadOrDie(path: string, needBodies: bool):
   try:
     if needBodies: result = (loadProgram(path), sigOnly)
     else: result = loadProgramIndexed(path)
+    # `state_owner` follows a state into the fns of every module, so `check`
+    # reads the bodies the index left out, or it would accept what `build`
+    # refuses.
+    if result[1].len > 0 and result[0].anyIt(it.m.hasStates):
+      result = (loadProgram(path), sigOnly)
   except ModuleError as err:
     die(path & ": " & err.msg)
   except SyntaxError as err:
@@ -1299,6 +1299,8 @@ proc checkProgram(path: string, needBodies = false,
   checkSystemLayer(path, result)
   checkLeaseRules(result)
   try:
+    checkTaken(semLayer, result.mapIt((it.path, it.m)))
+    checkStateOwners(semLayer, result.mapIt((it.path, it.m)))
     gateIsrShared(result)
     if kernelBuildTarget != ktNone:
       checkKernelRules(semLayer, result.mapIt((it.path, it.m)),
@@ -1755,7 +1757,13 @@ when isMainModule:
       it.startsWith("--write:") or it.startsWith("--check:"))
     let prog = checkProgram(path, needBodies = wantsManifest,
                             verifyStages = verifyStages)
-    effectsVerb(prog, opts)
+    if not (wantsManifest and manifestVerb("effect", manifestOf(prog), opts)):
+      stdout.write effectReportText
+  of "protocol":
+    # Every module whole, for the reason `effects` gives.
+    let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
+    let manifest = protocolManifestOf(prog)
+    if not manifestVerb("protocol", manifest, opts): stdout.write manifest
   of "iface":
     let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
     var report: JsonNode
@@ -1819,7 +1827,7 @@ when isMainModule:
     for lm in prog: mods.add (lm.name, lm.path, lm.m)
     if not hasSystem(mods): die("tuck system: " & path & " declares no `system`")
     let md = systemModel(prog)
-    if systemManifestVerb(md, mods, opts): quit(0)
+    if manifestVerb("connection", connectionManifest(md, mods), opts): quit(0)
     if "--suggest" in opts:
       stdout.write suggestEdges(md)
       quit(0)

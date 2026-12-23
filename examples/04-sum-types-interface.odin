@@ -69,7 +69,7 @@ tuckˑtypeˑPodcastPlayerLifecycle_eq :: proc(a, b: tuckˑtypeˑPodcastPlayerLif
     bv, bok := b.(tuckˑtypeˑPodcastPlayerLifecycle_Unloaded)
     _ = bv
     if !bok { return false }
-    if av.config != bv.config { return false }
+    if !rt.tuckEqual(av.config, bv.config) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑPodcastPlayerLifecycle_Loading); aok {
@@ -77,7 +77,7 @@ tuckˑtypeˑPodcastPlayerLifecycle_eq :: proc(a, b: tuckˑtypeˑPodcastPlayerLif
     bv, bok := b.(tuckˑtypeˑPodcastPlayerLifecycle_Loading)
     _ = bv
     if !bok { return false }
-    if av.config != bv.config { return false }
+    if !rt.tuckEqual(av.config, bv.config) { return false }
     if av.progress != bv.progress { return false }
     return true
   }
@@ -86,8 +86,8 @@ tuckˑtypeˑPodcastPlayerLifecycle_eq :: proc(a, b: tuckˑtypeˑPodcastPlayerLif
     bv, bok := b.(tuckˑtypeˑPodcastPlayerLifecycle_Ready)
     _ = bv
     if !bok { return false }
-    if av.config != bv.config { return false }
-    if av.feed != bv.feed { return false }
+    if !rt.tuckEqual(av.config, bv.config) { return false }
+    if !rt.tuckEqual(av.feed, bv.feed) { return false }
     if av.audio != bv.audio { return false }
     return true
   }
@@ -96,7 +96,7 @@ tuckˑtypeˑPodcastPlayerLifecycle_eq :: proc(a, b: tuckˑtypeˑPodcastPlayerLif
     bv, bok := b.(tuckˑtypeˑPodcastPlayerLifecycle_Error)
     _ = bv
     if !bok { return false }
-    if av.config != bv.config { return false }
+    if !rt.tuckEqual(av.config, bv.config) { return false }
     if av.reason != bv.reason { return false }
     return true
   }
@@ -121,6 +121,26 @@ tuckˑtypeˑPodcastPlayerLifecycle_is_Ready :: proc(x: tuckˑtypeˑPodcastPlayer
 tuckˑtypeˑPodcastPlayerLifecycle_is_Error :: proc(x: tuckˑtypeˑPodcastPlayerLifecycle) -> bool {
   _, ok := x.(tuckˑtypeˑPodcastPlayerLifecycle_Error)
   return ok
+}
+
+tuckˑtypeˑPodcastPlayerLifecycleˑconfigˑUnloaded :: proc(x: tuckˑtypeˑPodcastPlayerLifecycle) -> tuckˑtypeˑConfig {
+  #partial switch v in x {
+  case tuckˑtypeˑPodcastPlayerLifecycle_Unloaded: return v.config
+  case tuckˑtypeˑPodcastPlayerLifecycle_Loading: return v.config
+  case tuckˑtypeˑPodcastPlayerLifecycle_Ready: return v.config
+  case tuckˑtypeˑPodcastPlayerLifecycle_Error: return v.config
+  }
+  unreachable()
+}
+
+tuckˑtypeˑPodcastPlayerLifecycleˑconfigˑUnloaded_at :: proc(x: ^tuckˑtypeˑPodcastPlayerLifecycle) -> ^tuckˑtypeˑConfig {
+  #partial switch &v in x^ {
+  case tuckˑtypeˑPodcastPlayerLifecycle_Unloaded: return &v.config
+  case tuckˑtypeˑPodcastPlayerLifecycle_Loading: return &v.config
+  case tuckˑtypeˑPodcastPlayerLifecycle_Ready: return &v.config
+  case tuckˑtypeˑPodcastPlayerLifecycle_Error: return &v.config
+  }
+  unreachable()
 }
 
 tuckˑtypeˑPodcastPlayerLifecycle_drop :: proc(x: tuckˑtypeˑPodcastPlayerLifecycle) {

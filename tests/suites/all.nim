@@ -59,6 +59,7 @@ import member_names
 import memory
 import memory_rules
 import metal_runtime
+import mumble_attacks
 import mustache_spec
 import numeric_cast
 import object_composition
@@ -70,6 +71,7 @@ import ownership_rules
 import pointer_containment
 import pools
 import property_tests
+import protocol_manifest
 import recursive_types
 import resources
 import resources_rt
@@ -80,6 +82,14 @@ import slabs
 import ssa
 import ssa_golden
 import stackless
+import identity
+import take_out
+import safer_logic
+import state_edges
+import state_fields
+import state_moves
+import state_owner
+import state_signatures
 import std_text
 import stdlib_layers
 import stdlib_project
@@ -156,6 +166,7 @@ let registry: seq[Entry] = @[
   ("memory",              SuiteProc(memory.run),              false),
   ("memory_rules",        SuiteProc(memory_rules.run),        false),
   ("metal_runtime",       SuiteProc(metal_runtime.run),       false),
+  ("mumble_attacks",      SuiteProc(mumble_attacks.run),      true),
   ("mustache_spec",       SuiteProc(mustache_spec.run),       false),
   ("numeric_cast",        SuiteProc(numeric_cast.run),        false),
   ("object_composition",  SuiteProc(object_composition.run),  false),
@@ -167,6 +178,7 @@ let registry: seq[Entry] = @[
   ("pointer_containment", SuiteProc(pointer_containment.run), true),
   ("pools",               SuiteProc(pools.run),               false),
   ("property_tests",      SuiteProc(property_tests.run),      false),
+  ("protocol_manifest",   SuiteProc(protocol_manifest.run),   true),
   ("recursive_types",     SuiteProc(recursive_types.run),     false),
   ("resources",           SuiteProc(resources.run),           false),
   ("resources_rt",        SuiteProc(resources_rt.run),        false),
@@ -177,6 +189,14 @@ let registry: seq[Entry] = @[
   ("ssa",                 SuiteProc(ssa.run),                 false),
   ("ssa_golden",          SuiteProc(ssa_golden.run),          false),
   ("stackless",           SuiteProc(stackless.run),           false),
+  ("identity",            SuiteProc(identity.run),            true),
+  ("take_out",            SuiteProc(take_out.run),            true),
+  ("safer_logic",         SuiteProc(safer_logic.run),         true),
+  ("state_edges",         SuiteProc(state_edges.run),         true),
+  ("state_fields",        SuiteProc(state_fields.run),        true),
+  ("state_moves",         SuiteProc(state_moves.run),         true),
+  ("state_owner",         SuiteProc(state_owner.run),         true),
+  ("state_signatures",    SuiteProc(state_signatures.run),    true),
   ("std_text",            SuiteProc(std_text.run),            false),
   ("stdlib_layers",       SuiteProc(stdlib_layers.run),       false),
   ("stdlib_project",      SuiteProc(stdlib_project.run),      false),

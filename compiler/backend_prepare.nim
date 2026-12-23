@@ -196,6 +196,7 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
   let t0 = vBegin(psLowering)
   for lm in result.mods:
     let ts = epochTime()
+    shareElementCalls(semLayer, lm.m)   #    `xs[i]` prints the clone's operands
     lowerModule(semLayer, lm.m, result.real)                         # 3. lower
     lowerCombinators(semLayer, lm.m)     #    `with`, `alias`, … -> the construction they mean
     orderConstructionFields(semLayer, lm.m)       #    a moved field goes last

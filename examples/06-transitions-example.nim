@@ -38,6 +38,18 @@ proc tuckDrop*(x: var tuckˑtypeˑPodcastPlayerLifecycle) =
   of Unloaded: tuckDrop(x.tuckˑvariantˑunloaded)
   of Loading: tuckDrop(x.tuckˑvariantˑloading)
   of Ready: tuckDrop(x.tuckˑvariantˑready)
+
+proc tuckˑtypeˑPodcastPlayerLifecycleˑconfigˑUnloaded*(x: tuckˑtypeˑPodcastPlayerLifecycle): lent tuckˑtypeˑConfig {.inline.} =
+  case x.kind
+  of Unloaded: result = x.tuckˑvariantˑunloaded.config
+  of Loading: result = x.tuckˑvariantˑloading.config
+  of Ready: result = x.tuckˑvariantˑready.config
+
+proc tuckˑtypeˑPodcastPlayerLifecycleˑconfigˑUnloaded*(x: var tuckˑtypeˑPodcastPlayerLifecycle): var tuckˑtypeˑConfig {.inline.} =
+  case x.kind
+  of Unloaded: result = x.tuckˑvariantˑunloaded.config
+  of Loading: result = x.tuckˑvariantˑloading.config
+  of Ready: result = x.tuckˑvariantˑready.config
 proc canTransition*(frm, to: tuckˑtypeˑPodcastPlayerLifecycleKind): bool =
   case frm
   of Unloaded: to in {Loading}

@@ -4,6 +4,7 @@
 # a left operand pinned before a call reorders it, casts.
 
 import ../../[ast, resolution, ast_query, codegen_common]
+from ../../ownership_elab import comparedDeep
 import ./nim_type, ./nim_ctx
 
 proc genBinary*(ctx: var CodegenCtx, e: Expr): string
@@ -125,6 +126,10 @@ proc genBinary*(ctx: var CodegenCtx, e: Expr): string =
     if plan.active: return ctx.genCheckedArith(e, plan)
   if e.binOp in {boRangeIncl, boRangeExcl}: return ctx.genRange(e)
   if pinsLeft(e): return ctx.genPinnedLeft(e)
+  if e.binOp in {boEq, boNeq} and
+     ctx.res.comparedDeep(ctx.module, ctx.res.typeFor(e.right)):
+    let call = "tuckEqual(" & ctx.genExpr(e.left) & ", " & ctx.genExpr(e.right) & ")"
+    return if e.binOp == boEq: call else: "(not " & call & ")"
   let rt = ctx.res.typeFor(e)
   if checkedDivision(e, rt):
     return divHelper(e.binOp) & "[" & genType(rt) & "](" & ctx.genExpr(e.left) &

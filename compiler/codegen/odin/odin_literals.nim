@@ -138,8 +138,10 @@ proc genOdinCopy*(ctx: var OdinCodegenCtx, e: Expr): string =
 
 proc genOrdinal*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## An enum converts to its ordinal with `int(x)`; a bool does not convert
-  ## at all in Odin, so it is a ternary.
+  ## at all in Odin, so it is a ternary. A sum that carries data is an Odin
+  ## union, which has no tag field: the runtime reads the tag Odin keeps.
   let t = ctx.res.typeFor(e.ordinalOf)
   let v = ctx.genOdinExpr(e.ordinalOf)
   if t != nil and t.kind == tkNamed and t.name == "bool": "(" & v & " ? 1 : 0)"
+  elif payloadSumTypeName(ctx.module, t) != "": "rt.union_ordinal(" & v & ")"
   else: "int(" & v & ")"

@@ -359,6 +359,22 @@ tuckSetAt :: proc{tuckSetAt_slice, tuckSetAt_dyn}
 
 setAt :: proc{tuckSetAt_slice, tuckSetAt_dyn}
 
+// std/seq's `takeOut`: the element at `index`, moved out; `none` is left. By
+// value, as `setAt`: the length does not change.
+takeOut :: proc(items: [dynamic]TuckResult($T), index: int, loc := #caller_location) -> TuckResult(T) {
+	if index < 0 || index >= len(items) { tuckOutOfBounds(index, len(items), "takeOut", loc) }
+	value := items[index]
+	items[index] = TuckResult(T){status = .Absent}
+	return value
+}
+
+// std/seq's `swap`: two elements trade places; nothing is copied.
+swap :: proc(items: [dynamic]$T, a, b: int, loc := #caller_location) {
+	if a < 0 || a >= len(items) { tuckOutOfBounds(a, len(items), "swap", loc) }
+	if b < 0 || b >= len(items) { tuckOutOfBounds(b, len(items), "swap", loc) }
+	items[a], items[b] = items[b], items[a]
+}
+
 // `Array[N, T]` needs its OWN pair, separate from tuckAt/tuckSetAt above.
 // core.array's `at`/`setAt` cannot be plain Tuck functions using `items[i]`:
 // the bracket-index dispatch routes to whatever `fn at` is in scope, which —
@@ -390,9 +406,62 @@ getLength :: proc(x: $T) -> int { return len(x) }
 tuckSeqEq :: proc(a, b: [dynamic]$T) -> bool {
 	if len(a) != len(b) { return false }
 	for i in 0 ..< len(a) {
-		if a[i] != b[i] { return false }
+		if !tuckEqual(a[i], b[i]) { return false }
 	}
 	return true
+}
+
+tuckEqualAt :: proc(a, b: rawptr, ti: ^runtime.Type_Info) -> bool {
+	// Do two values of one type hold the same thing, at any depth? The walk
+	// tuckDropAt and tuckCopyAt make, asking instead of changing.
+	base := runtime.type_info_base(ti)
+	if base == nil do return true
+	#partial switch v in base.variant {
+	case runtime.Type_Info_String:
+		if v.is_cstring do return (^cstring)(a)^ == (^cstring)(b)^
+		return (^string)(a)^ == (^string)(b)^
+	case runtime.Type_Info_Float:
+		// Not by its bytes: -0.0 equals 0.0, and a NaN equals nothing.
+		if base.size == 4 do return (^f32)(a)^ == (^f32)(b)^
+		if base.size == 8 do return (^f64)(a)^ == (^f64)(b)^
+	case runtime.Type_Info_Dynamic_Array:
+		x, y := (^runtime.Raw_Dynamic_Array)(a), (^runtime.Raw_Dynamic_Array)(b)
+		return x.len == y.len && tuckEqualRun(x.data, y.data, x.len, v.elem)
+	case runtime.Type_Info_Array:
+		return tuckEqualRun(a, b, v.count, v.elem)
+	case runtime.Type_Info_Enumerated_Array:
+		return tuckEqualRun(a, b, v.count, v.elem)
+	case runtime.Type_Info_Struct:
+		for i in 0 ..< int(v.field_count) {
+			at := v.offsets[i]
+			if !tuckEqualAt(rawptr(uintptr(a) + at), rawptr(uintptr(b) + at), v.types[i]) do return false
+		}
+		return true
+	case runtime.Type_Info_Union:
+		held := tuckUnionVariant(a, v)
+		return held == tuckUnionVariant(b, v) && tuckEqualAt(a, b, held)
+	}
+	return runtime.memory_compare(a, b, base.size) == 0
+}
+
+tuckEqualRun :: proc(a, b: rawptr, n: int, elem: ^runtime.Type_Info) -> bool {
+	// `n` elements in a row, each equal to its twin.
+	for i in 0 ..< n {
+		at := uintptr(i * elem.size)
+		if !tuckEqualAt(rawptr(uintptr(a) + at), rawptr(uintptr(b) + at), elem) do return false
+	}
+	return true
+}
+
+tuckEqual :: proc(a, b: $T) -> bool {
+	// `==` for a type Odin will not compare: a sum, or a record that holds a
+	// Seq or a sum, at any depth.
+	when intrinsics.type_is_comparable(T) && !intrinsics.type_is_union(T) && !intrinsics.type_is_struct(T) {
+		return a == b
+	} else {
+		a, b := a, b
+		return tuckEqualAt(rawptr(&a), rawptr(&b), type_info_of(T))
+	}
 }
 
 count :: proc(items: [dynamic]$T) -> int { return len(items) }
@@ -864,3 +933,14 @@ slab_release_seq :: proc(s: ^SlabSeq($T)) {
 	}
 }
 tuckSlabRelease :: proc{slab_release_chunked, slab_release_fixed, slab_release_seq}
+
+// Which variant a sum that carries data holds, counted from 0 in declaration
+// order. Odin keeps the tag beside the union's storage and offers no operator
+// for it; a decision table keys on it. A nil union reads as the first variant,
+// as the transition checks' `tag_<T>` does.
+union_ordinal :: proc "contextless" (v: $T) -> int where intrinsics.type_is_union(T) {
+	u := v
+	Tag :: intrinsics.type_union_tag_type(T)
+	tag := (^Tag)(uintptr(&u) + intrinsics.type_union_tag_offset(T))^
+	return max(int(tag) - int(intrinsics.type_union_base_tag_value(T)), 0)
+}

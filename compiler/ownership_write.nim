@@ -589,7 +589,8 @@ proc rulesDrops(w: var Writer, d: Decl): DropSource =
   let plan = w.res.dropPlan(w.m, d)
   let unreset = w.resetMoves(d, plan, maybeKeys(d, plan))
   for read in plan.partMoves:
-    if not w.resetAfter(d, read, w.resetPart(read)): w.copyInstead(read)
+    if w.storedAbove(d, read): w.resetBeforeStore(d, read, w.resetPart(read))
+    elif not w.resetAfter(d, read, w.resetPart(read)): w.copyInstead(read)
   scopeEndDrops(d, plan, unreset, result)
   for k, t in plan.slotTypes:
     if w.res.dropsDeep(w.m, t):
@@ -619,5 +620,6 @@ proc writeRules*(res: Resolution, m: Module) =
     w.liftAll(d)
     w.writeCopies(d)
     sources[d.id] = w.rulesDrops(d)
+  shareElementCalls(res, m)     # the copies written under a bracket are printed
   materializeDropsFrom(res, m, proc (d: Decl): DropSource =
     sources.getOrDefault(d.id))

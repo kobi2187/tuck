@@ -54,6 +54,7 @@ Reference when needed:
 | What was the design intent? | `tuck-spec.md` (can be ahead of the code) |
 | How do I learn the language by example? | `TUTORIAL.md`, `TOUR.md`, `examples/*.tuck` (each has its emitted `.nim`/`.odin`/`.d` next to it) |
 | What does diagnostic X mean? | `./tuck explain TK-TY15` (registry: `compiler/diagnostics.nim`) |
+| Rules in the types: states, identity, moving things | `docs/safer-logic.md` |
 | Effects, ownership | `docs/safety-and-effects.md`, `docs/ownership-and-ssa.md`, `docs/resources.md`, `docs/interfaces.md` |
 | Stdlib decisions | `stdlib-project/DECISIONS.md`, `ROADMAP.md`, `DIRECTION.md`, `INDEX.md` |
 | Which tests pin which behaviour? | `tests/suites/*.nim` (named after the feature; grep a suite name for evidence a behaviour is intended) |

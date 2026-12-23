@@ -135,7 +135,10 @@ proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
     "acquire(" & resourceTableName(e.acquireKind) & ", int64(" &
       ctx.genExpr(e.acquireRef) & "), " & escape(acquireSite(e, ctx.moduleName)) & ")"
   of exkImport: ""  # imports are declarations, never expression position
-  of exkOrdinal: "ord(" & ctx.genExpr(e.ordinalOf) & ")"   # enum and bool alike
+  of exkOrdinal:
+    # Enum and bool alike; a sum that carries data is asked for its tag.
+    "ord(" & ctx.genExpr(e.ordinalOf) &
+      sumTagSuffix(ctx.module, ctx.res.typeFor(e.ordinalOf)) & ")"
   of exkValidate: "validate(" & ctx.genExpr(e.validated) & ")"
   of exkIfaceCall: ctx.genIfaceCall(e, ind)
   of exkIfaceIs:

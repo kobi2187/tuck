@@ -73,13 +73,29 @@ proc lowerAssigns(res: Resolution, body: Expr) =
       let place = if n.declType != nil: n.declType else: res.typeFor(n.target)
       n.assignVal = res.wrapIfPlain(place, n.assignVal)
 
+proc lowerElementWrites(res: Resolution, body: Expr) =
+  ## `xs[i] = v` into a `Seq[T?]`: `v` is wrapped in the node and in the
+  ## `setAt` call the checker stamped on it, which is what is printed.
+  for n in nodes(body):
+    if n.kind != exkBracketAssign: continue
+    let old = n.brValue
+    n.brValue = res.wrapIfPlain(seqElem(res.typeFor(n.brTarget.brReceiver)), old)
+    if n.brValue == old or not res.hasCall(n): continue
+    for a in res.call(n).args.mitems:
+      if a == old: a = n.brValue
+      elif a.kind == exkStruct:
+        for f in a.fields.mitems:
+          if f.value == old: f.value = n.brValue
+
 proc lowerMarkedValues(res: Resolution, body: Expr) =
-  ## Every payload field, construction field and positional argument the
+  ## Every payload field, construction field, list item and positional argument the
   ## checker accepted as a plain `T` into a `?T` place (optWraps).
   for n in nodes(body):
     if n.kind == exkStruct:
       for f in n.fields.mitems:
         f.value = res.wrapIfPlain(res.optWrapOf(f.value), f.value)
+    elif n.kind == exkList:
+      for it in n.items.mitems: it = res.wrapIfPlain(res.optWrapOf(it), it)
     elif n.kind == exkCall:
       for a in n.args.mitems:
         a = res.wrapIfPlain(res.optWrapOf(a), a)
@@ -95,6 +111,7 @@ proc lowerOptionals*(res: Resolution, m: Module) =
   ## Every body and actor field of this backend's copy of the module.
   for body in m.bodies:
     res.lowerAssigns(body)
+    res.lowerElementWrites(body)
     res.lowerMarkedValues(body)
   for d in m.allDecls:
     if d.kind == dkActor: res.lowerActorFields(d)

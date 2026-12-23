@@ -9,7 +9,7 @@ import ../../[bounds_guard, ast, resolution, ast_query, codegen_common]
 from ../../ast_ops import pathOf, nodes
 from ../../ownership_rules import constructs
 import ./odin_util, ./odin_ctx
-import ./odin_calls, ./odin_memory, ./odin_stmts
+import ./odin_assign, ./odin_calls, ./odin_memory, ./odin_stmts
 
 # exkRaise: err X — early-return an error result
 proc genRaise*(ctx: var OdinCodegenCtx, e: Expr): string =
@@ -147,7 +147,7 @@ proc genFor*(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =
             else: "(" & ctx.genOdinExpr(it.right) & " - " & ctx.genOdinExpr(it.left) &
                   (if it.binOp == boRangeIncl: " + 1)" else: ")")
     for t in e.fillTargets:
-      reserve.add ind & "rt.tuckReserve(&" & movedAssignTarget(ctx.res, t) & ", " & n & ")\n"
+      reserve.add ind & "rt.tuckReserve(&" & ctx.genOdinAssignTarget(t) & ", " & n & ")\n"
   let guards = loopGuards(e)
   if guards.len == 0:
     let bodyStr = ctx.genIndented(e.body)

@@ -6,7 +6,7 @@
 import std/[strutils, sets, tables]
 import ../../[bounds_guard, ast, resolution, ast_query, codegen_common, decl_index]
 import ./d_ctx
-import ./d_calls, ./d_literals, ./d_stmts
+import ./d_assign, ./d_calls, ./d_literals, ./d_stmts
 
 proc genDRaise*(ctx: var DCodegenCtx, e: Expr): string =
   ## `err X` / `return Error.x` — an early return carrying the code. A
@@ -143,7 +143,7 @@ proc genDFor*(ctx: var DCodegenCtx, e: Expr): string =
             else: "(" & ctx.genDExpr(r.right) & " - " & ctx.genDExpr(r.left) &
                   (if r.binOp == boRangeIncl: " + 1)" else: ")")
     for t in e.fillTargets:
-      reserve.add ctx.indD & "rt.tuckReserve(" & movedAssignTarget(ctx.res, t) & ", " & n & ");\n"
+      reserve.add ctx.indD & "rt.tuckReserve(" & ctx.genDAssignTarget(t) & ", " & n & ");\n"
   let guards = loopGuards(e)
   if guards.len == 0:
     return reserve & ctx.indD & "foreach (" & dForVars(e) & "; " & iterStr & ") {\n" &

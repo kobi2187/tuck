@@ -237,7 +237,9 @@ proc genFnDecl*(ctx: var CodegenCtx, d: Decl): string =
                 else: ""
   return depthDecl & header & "\n" & groupMixins(ctx, d) & depthIn & bodyStr & "\n"
 
-proc genMemberFn*(ctx: var CodegenCtx, m: Decl, objName: string): string =
+proc memberAsFn(res: Resolution, m: Decl, objName: string): Decl =
+  ## Object member `m` as the top-level proc Nim gets for it.
+  ##
   ## lowering.normalizeSelf has already given the member its `self`
   ## parameter, and rewrite.bindSelf resolved `Self` to the object. What is
   ## left here is the one thing that is a NIM question: a member that
@@ -246,7 +248,7 @@ proc genMemberFn*(ctx: var CodegenCtx, m: Decl, objName: string): string =
   ## on a parameter or a `let` (typecheck.checkSelfWrites, ruled 2026-09-28).
   var params = m.fnParams
   for i in 0 ..< params.len:
-    if params[i].name == "self" and writesSelf(ctx.res, m):
+    if params[i].name == "self" and writesSelf(res, m):
       params[i].typ = Type(span: m.span, kind: tkNamed,
                            name: "var " & objName)
   # QUALIFIED, like Odin and D. Nim overloads on the self parameter's type so
@@ -254,12 +256,14 @@ proc genMemberFn*(ctx: var CodegenCtx, m: Decl, objName: string): string =
   # `noise` at mangling time and silently called the wrong one (#50). One
   # naming rule across the three makes that collision impossible instead of
   # resolving it by precedence.
-  let copy = Decl(span: m.span, kind: dkFn,
-                  name: memberProcName(objName, m.name), fnParams: params,
-                  fnReturnType: m.fnReturnType, fnBody: m.fnBody,
-                  fnEffects: m.fnEffects, fnGenerics: m.fnGenerics,
-                  fnDepth: m.fnDepth)
-  ctx.genFnDecl(copy)
+  Decl(span: m.span, kind: dkFn, name: memberProcName(objName, m.name),
+       fnParams: params, fnReturnType: m.fnReturnType, fnBody: m.fnBody,
+       fnEffects: m.fnEffects, fnGenerics: m.fnGenerics,
+       fnDepth: m.fnDepth, ownedParams: m.ownedParams)
+
+proc genMemberFn*(ctx: var CodegenCtx, m: Decl, objName: string): string =
+  ## An object member as a top-level proc (`memberAsFn`).
+  ctx.genFnDecl(memberAsFn(ctx.res, m, objName))
 
 proc genFrameDecl*(ctx: var CodegenCtx, d: Decl): string =
   ## Under --concurrency:stackless (#216): the frame form of a task or of a
@@ -375,6 +379,13 @@ proc genFnSigType*(d: Decl): string =
   return "type " & d.name & "*" & sGen & " = proc(" & params.join(", ") &
          "): " & retStr & " " & conv & "\n"
 
+proc forwardDecl(m: Module, d: Decl): string =
+  ## The header of `d` alone.
+  let ret = if d.fnReturnType != nil: genType(d.fnReturnType) else: "void"
+  let gen = if d.fnGenerics.len > 0: "[" & d.fnGenerics.join(", ") & "]" else: ""
+  fnHeaderNim(d.name.replace(".", "_"), gen, nimFnParams(semLayer, m, d), ret,
+              nimFnPragmas(d), isExportedDecl(m, d)) & "\n"
+
 proc fnForwardDecls*(m: Module): string =
   ## Forward-declare every top-level fn, so a call may precede its definition.
   ##
@@ -386,14 +397,14 @@ proc fnForwardDecls*(m: Module): string =
   ##
   ## The pragma stays for TYPES, which is what emitNim's comment there is
   ## about, and which it does handle.
+  ##
+  ## An object's members are procs too, and two that call each other were the
+  ## same undeclared identifier (A227).
   for d in m.decls(dkFn):
-    if d == nil or d.isPending: continue
-    if d.isExtern: continue
-    let params = nimFnParams(semLayer, m, d)
-    let ret = if d.fnReturnType != nil: genType(d.fnReturnType) else: "void"
-    let gen = if d.fnGenerics.len > 0: "[" & d.fnGenerics.join(", ") & "]"
-              else: ""
-    let inl = nimFnPragmas(d)
-    result.add(fnHeaderNim(d.name.replace(".", "_"), gen, params, ret, inl,
-                           isExportedDecl(m, d)) & "\n")
+    if not (d.isPending or d.isExtern): result.add forwardDecl(m, d)
+  for d in m.decls(dkObject):
+    if isImportedCopy(d): continue
+    for mem in d.objMembers:
+      if mem != nil and mem.kind == dkFn and not mem.isPending:
+        result.add forwardDecl(m, memberAsFn(semLayer, mem, d.name))
   if result.len > 0: result.add("\n")

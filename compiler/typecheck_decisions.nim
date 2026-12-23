@@ -67,11 +67,12 @@ proc rowMatches(r: DecisionRow, vals: seq[string]): bool =
 
 proc checkRowSymbols(d: Decl, rows: seq[DecisionRow],
                      domains: seq[seq[string]]) =
-  ## Symbols in rows must be actual values of the column type.
+  ## Symbols in rows must be actual values of the column type. An open column
+  ## (int, str) lists no values, so it is skipped, not the whole table.
   for r in rows:
     for c in 0 ..< r.pats.len:
       let v = patValue(r.pats[c])
-      if v != "_" and v notin domains[c]:
+      if v != "_" and domains[c].len > 0 and v notin domains[c]:
         fail("Decision Error: '" & v & "' is not a value of " &
              typeName(d.fnParams[c].typ) & " in table '" & d.name & "'", r.span)
 
@@ -93,7 +94,6 @@ proc checkExactly(d: Decl, rows: seq[DecisionRow], domains: seq[seq[string]],
                   comboCount: int) =
   ## EXACT analysis: every input combination is enumerated, so gaps and
   ## unreachable rows are proven, not approximated.
-  checkRowSymbols(d, rows, domains)
   var rowUsed = newSeq[bool](rows.len)
   for combo in 0 ..< comboCount:
     let vals = comboValues(domains, combo)
@@ -135,6 +135,7 @@ proc checkDecisionRows*(m: Module, d: Decl, rows: seq[DecisionRow]) =
   ## spec 6.1: unreachable rows and completeness, by whichever strategy the
   ## input types allow.
   let (domains, allEnum, comboCount) = columnDomains(m, d)
+  checkRowSymbols(d, rows, domains)
   if allEnum and comboCount <= MaxPackedCombos:
     checkExactly(d, rows, domains, comboCount)
   else:

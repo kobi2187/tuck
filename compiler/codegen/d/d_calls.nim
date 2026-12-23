@@ -215,7 +215,7 @@ const RtByPointer = ["alloc", "reset", "enqueue",
   ## reference. D takes `ref`, so the call site passes the value as-is —
   ## unlike Odin, which needs an explicit `&`.
 
-const RtByValue = ["at", "setAt", "tuckAt", "tuckSetAt", "tuckArrayAt",
+const RtByValue = ["at", "setAt", "takeOut", "swap", "tuckAt", "tuckSetAt", "tuckArrayAt",
                    "toStr", "tuckConcat", "errCode", "push", "joinStr",
                    "fromBytes", "bitAnd", "bitOr", "bitXor", "bitNot",
                    "shiftLeft", "shiftRight",
@@ -455,18 +455,9 @@ proc dPayloadSumField(ctx: var DCodegenCtx, e: Expr): string =
   ## Two shapes: reading a variant's field (which lives in the union member
   ## named after that variant), and a bare `Type.Variant` construction with
   ## no payload of its own.
-  let sumName = payloadSumTypeName(ctx.module, ctx.res.typeFor(e.receiver))
-  if sumName != "":
-    # Inside a match arm that narrowed this subject to one variant, that
-    # variant is the ONLY one this access can mean — never re-derive from
-    # field name alone, which picks whichever variant happens to declare it
-    # first (see the Nim backend's twin fix).
-    let receiverStr = ctx.genDExpr(e.receiver)
-    var owner = ""
-    if ctx.matchNarrowed.hasKey(receiverStr): owner = ctx.matchNarrowed[receiverStr]
-    if owner == "": owner = variantOwningField(ctx.module, sumName, e.fieldName)
-    if owner != "":
-      return receiverStr & "." & sumPayloadField(owner) & "." & e.fieldName
+  if payloadSumTypeName(ctx.module, ctx.res.typeFor(e.receiver)) != "":
+    let place = ctx.sumFieldPlace(e, ctx.genDExpr(e.receiver))
+    if place != "": return place
   if e.receiver != nil and e.receiver.kind == exkVar:
     # The payload, if any, arrives as `.fn {args}`'s dotArg — passing nil
     # here silently dropped every field a `Type.Variant {payload}`

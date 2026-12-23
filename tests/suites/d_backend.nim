@@ -999,7 +999,7 @@ fn main() -> int [io]:
 36-ffi-enum-callback 37-ffi-handle 28-async-task 38-division
 39-if-match-expr 40-saturating 41-tostr-concat 44-recursive-tree 45-intersection 29-task-timeout 30-async-read
 42-net-echo 14-task 20-embedded-mp3-player 43-literal-payload 47-resource-registry
-48-slab-references
+48-slab-references 49-chat-door
 """
 
   # Examples with a known exit code — RUN, not merely compile. Mirrors
@@ -1015,7 +1015,7 @@ fn main() -> int [io]:
 37-ffi-handle:0 28-async-task:42 38-division:0 39-if-match-expr:0
 40-saturating:0 41-tostr-concat:0 44-recursive-tree:0 24-stdlib:0 29-task-timeout:2
 30-async-read:1 45-intersection:3 47-resource-registry:17 48-slab-references:0
-13-arena-mem:55 42-net-echo:42"""
+13-arena-mem:55 42-net-echo:42 49-chat-door:22"""
 
   proc dProjFor(base: string): string = "tests/d_out" / base.replace("-", "_")
 

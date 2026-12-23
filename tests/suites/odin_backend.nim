@@ -33,7 +33,7 @@ const
 32-duration-units
 33-ffi-zlib 34-ffi-cstring 35-ffi-struct 36-ffi-enum-callback 37-ffi-handle
 28-async-task 38-division 39-if-match-expr 40-saturating 41-tostr-concat 44-recursive-tree 45-intersection 46-h264-driver
-48-slab-references
+48-slab-references 49-chat-door
 29-task-timeout 30-async-read 47-resource-registry 20-embedded-mp3-player
 """
 
@@ -83,7 +83,7 @@ const
 38-division:0 39-if-match-expr:0 40-saturating:0 41-tostr-concat:0 44-recursive-tree:0 24-stdlib:0
 29-task-timeout:2 30-async-read:1 45-intersection:3 46-h264-driver:41
 47-resource-registry:17 20-embedded-mp3-player:0 48-slab-references:0
-13-arena-mem:55"""
+13-arena-mem:55 49-chat-door:22"""
 
   # The same programs built with `-define:TUCK_TRACK=true`, which exits 90 on
   # any leak or bad free. Each must still answer what it answers untracked:

@@ -1,0 +1,24 @@
+# The protocol of tests/protocol/login.tuck: its states, its moves, its messages.
+type Conn:
+  | Connected({link: int})
+  | Authing({link: int, name: str})
+  | Authed({link: int, user: str})
+  | Closed
+  transitions:
+    Connected -> Authing
+    Authing -> Authed: finishAuth, resume
+    Authing -> Closed
+    Connected -> Closed
+    Authed -> Closed
+
+type Msg:
+  | Auth({name: str})
+  | Text({text: str})
+  | Ping
+
+fn finishAuth({c: Conn.Authing, ok: bool}) -> Conn.Authed | Conn.Closed:
+  if ok: return {link: c.link, user: c.name} Conn.Authed
+  return Conn.Closed
+
+pending:
+  fn resume({c: Conn.Authing, ticket: int}) -> Conn.Authed | Conn.Closed

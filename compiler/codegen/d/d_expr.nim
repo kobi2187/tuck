@@ -168,7 +168,9 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
     slabCellValue(ctx.dSlab(e.cellSlab.refName), ctx.genDExpr(e.cellRef), "rt.")
   of exkOrdinal:
     # A cast, for an enum and a bool alike: D converts both to their ordinal.
-    "cast(long)(" & ctx.genDExpr(e.ordinalOf) & ")"
+    # A sum that carries data is asked for its tag.
+    "cast(long)(" & ctx.genDExpr(e.ordinalOf) &
+      sumTagSuffix(ctx.module, ctx.res.typeFor(e.ordinalOf)) & ")"
   of exkValidate:
     "validate_" & ctx.res.typeFor(e.validated).name & "(" &
       ctx.genDExpr(e.validated) & ")"

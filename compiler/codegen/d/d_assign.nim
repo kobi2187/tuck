@@ -11,6 +11,8 @@ import ./d_calls, ./d_literals
 
 proc genDLocalDecl(ctx: var DCodegenCtx, e: Expr, valStr: string): string
 
+proc genDAssignTarget*(ctx: var DCodegenCtx, e: Expr): string   # below
+
 proc genDMovedCall(ctx: var DCodegenCtx, e: Expr): string =
   ## `x = f(x, ...)` on a threaded-container fn: call the MOVED twin, which
   ## may have the container destructively, and skip the defensive copy on the
@@ -29,8 +31,8 @@ proc genDMovedCall(ctx: var DCodegenCtx, e: Expr): string =
      not ctx.res.isOwnerField(e.target):
     ctx.definedVars.incl(e.target.name)
     return ctx.genDLocalDecl(e, call)
-  if e.dropsOld: return "rt.tuckReplace(" & movedAssignTarget(ctx.res, e.target) & ", " & call & ")"
-  movedAssignTarget(ctx.res, e.target) & " = " & call
+  if e.dropsOld: return "rt.tuckReplace(" & ctx.genDAssignTarget(e.target) & ", " & call & ")"
+  ctx.genDAssignTarget(e.target) & " = " & call
 
 proc genDStacklessBind(ctx: var DCodegenCtx, e: Expr, ret: string,
                        args: seq[string], slot: string): string =
@@ -101,7 +103,9 @@ proc genDAssignTarget*(ctx: var DCodegenCtx, e: Expr): string =
     ctx.genDExpr(e.brReceiver) & "[" &
       ctx.genDExpr(e.brArgs[0]) & "]"
   of exkField:
-    ctx.genDAssignTarget(e.receiver) & "." & e.fieldName
+    let base = ctx.genDAssignTarget(e.receiver)
+    let inSum = ctx.sumFieldPlace(e, base)
+    if inSum != "": inSum else: base & "." & e.fieldName
   else: ctx.genDExpr(e)
 
 proc genDLocalDecl(ctx: var DCodegenCtx, e: Expr, valStr: string): string =
@@ -123,7 +127,7 @@ proc genDAppend*(ctx: var DCodegenCtx, e: Expr): string =
   ## array each time — an O(n) loop against an O(n^2) one.
   ## The block growth leaves behind is freed (`rt.tuckPush`), and so are a
   ## `str`'s old bytes when the body owns them (`appendFreesOld`).
-  let target = movedAssignTarget(ctx.res, e.appendTarget)
+  let target = ctx.genDAssignTarget(e.appendTarget)
   let value = ctx.genDExpr(e.appendValue)
   if e.appendsElement and e.appendFilled:   # room reserved before the loop
     "rt.tuckPushFilled(" & target & ", " & value & ")"

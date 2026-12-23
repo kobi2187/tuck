@@ -169,12 +169,26 @@ void handleMsg_tuckˑactorˑPipeline(ref tuckˑactorˑPipeline self, tuckˑactor
                 self.state = tuckˑtypeˑDecoderState.Configured;
                 break;
             case tuckˑtypeˑAction.decode:
-                self.state = tuckˑtypeˑDecoderState.Decoding;
-                self.decoded = (self.decoded + 1L);
+                switch (self.state) {
+                case tuckˑtypeˑDecoderState.Idle:
+                    self.dropped = (self.dropped + 1L);
+                    break;
+                default:
+                    self.state = tuckˑtypeˑDecoderState.Decoding;
+                    self.decoded = (self.decoded + 1L);
+                    break;
+                }
                 break;
             case tuckˑtypeˑAction.flushThenDecode:
-                self.state = tuckˑtypeˑDecoderState.Draining;
-                self.decoded = (self.decoded + 1L);
+                switch (self.state) {
+                case tuckˑtypeˑDecoderState.Decoding:
+                    self.state = tuckˑtypeˑDecoderState.Draining;
+                    self.decoded = (self.decoded + 1L);
+                    break;
+                default:
+                    self.dropped = (self.dropped + 1L);
+                    break;
+                }
                 break;
             case tuckˑtypeˑAction.skip:
                 self.dropped = (self.dropped + 1L);

@@ -8194,7 +8194,7 @@ fn main() -> int:
   return 0
 """
   t.quietly: t.okCheck ""
-  t.bugOpen "A120: a typed local keeps its variant for a sealed transition"
+  t.bugFixed "A120: a typed local keeps its variant for a sealed transition"
 
   # A121: a match whose arms are a void call and a `return` was refused as
   # "void vs unit"; `if` already treated both as statements (#148).
@@ -9209,6 +9209,143 @@ extern [c, header: "cpts.h", lib: "cpts.c"]:
   t.quietly: t.okCheck "A208: `mod::T` names a type from an imported extern block"
   t.bugOpen "A208: `mod::T` names a type from an imported extern block"
 
+  # A229: a field replaced by a record built from its own fields. The parts
+  # were moved into the new record, it was stored, and then the emptied parts
+  # were reset, over the new value (0 on all three backends). The value goes to
+  # a temporary first now, the parts are emptied, and then it is stored, as
+  # `r = f(r.b)` already did (`resetBeforeStore`, A79). The compiler also
+  # stopped with "the SSA mirror is malformed" on some of these: two reads were
+  # ordered by line and column, not by when they run (found 2026-12-22).
+  const TwoStrs = """
+type R:
+  s: str
+  t: str
+
+type B:
+  c: R
+  items: Seq[int]
+
+fn mk() -> B:
+  return {c: {s: "ab" + "c", t: "d" + "e"}, items: [1, 2, 3]} B
+
+"""
+  t.src TwoStrs & """
+fn main() -> int:
+  var b = mk
+  b.c = {s: b.c.t, t: b.c.s} R
+  return b.c.s.len * 10 + b.c.t.len
+"""
+  t.quietly: t.runs "A229: a field rebuilt from its own fields keeps them", 23
+  t.bugFixed "A229: a field rebuilt from its own fields keeps them"
+  t.hostRuns "A229: ...on every backend", 23
+  t.odinTracked "A229: ...and frees each text once", 23
+  t.src TwoStrs & """
+fn main() -> int:
+  var b = mk
+  b.c = {s: b.c.s, t: "x"} R
+  return b.c.s.len
+"""
+  t.hostRuns "A229: ...and one that keeps a part is no compiler crash", 3
+  t.odinTracked "A229: ...the part it leaves is freed", 3
+  t.src TwoStrs & """
+object Keep:
+  c: R
+  n: int
+
+  fn turn({self: Self, twice: bool}) -> void:
+    self.c = {s: self.c.t, t: self.c.s} R
+    if twice:
+      self.c = {s: self.c.t + "!", t: self.c.s} R
+
+fn main() -> int:
+  let r = {s: "ab" + "c", t: "d" + "e"} R
+  var k = {c: r, n: 0} Keep
+  for i in 0 ..< 3:
+    let twice = i == 1
+    k.turn {twice: twice}
+  return k.c.s.len * 10 + k.c.t.len
+"""
+  t.hostRuns "A229: ...in an object's member, a branch and a loop", 33
+
+  # A231: a member that replaces a record in its object's own field never frees
+  # the old one on Odin: `self^.c = R{..}`, with no drop before it. A `var`'s
+  # field is dropped (A229 above); so is the object at its scope's end. Older
+  # than A229, whose test found it (2026-12-23).
+  t.src TwoStrs & """
+object Keep:
+  c: R
+
+  fn turn({self: Self}) -> void:
+    self.c = {s: "x" + "y", t: "z" + "w"} R
+
+fn main() -> int:
+  let r = {s: "ab" + "c", t: "d" + "e"} R
+  var k = {c: r} Keep
+  k.turn
+  return k.c.s.len
+"""
+  t.quietly: t.odinTracked "A231: the record a member replaces in its object is freed", 2
+  t.bugOpen "A231: the record a member replaces in its object is freed"
+  t.src """
+type P:
+  | Open({link: int})
+  | Authed({link: int, user: str})
+
+type Sess:
+  c: P
+  id: int
+
+fn next({a0: Sess}) -> Sess:
+  var a = a0
+  match a.c:
+    Open: a.c = {link: a.c.link, user: "x" + "y"} P.Authed
+    Authed: a.c = {link: a.c.link + a.c.user.len} P.Open
+  return a
+
+fn main() -> int:
+  let p = {link: 5} P.Open
+  let s = {c: p, id: 1} Sess
+  let a = {a0: s} next
+  let b = {a0: a} next
+  match b.c:
+    Open: return b.c.link
+    Authed: return 0
+"""
+  t.hostRuns "A229: ...nor in the arms of a `match` on the field", 7
+
+  # A230: one text put in two fields of a new record, read off a field:
+  # `{s: b.c.s, t: b.c.s} R`. The field that hands a container on is printed
+  # last (lowering_field_order), and the final use moves with it, but only a
+  # bare name's did. Nim printed `t: move(b.c.s), s: copy(b.c.s)`: `s` was
+  # empty, 6 for 36 (found 2026-12-22, beside A229).
+  t.src TwoStrs & """
+fn wrap({b: B}) -> R:
+  return {s: b.c.s, t: b.c.s} R
+
+fn main() -> int:
+  var b = mk
+  b.c = {b: b} wrap
+  return b.c.s.len * 10 + b.c.t.len + b.items.len
+"""
+  t.quietly: t.runs "A230: one field's text in two fields of a record", 36
+  t.bugFixed "A230: one field's text in two fields of a record"
+  t.hostRuns "A230: ...on every backend", 36
+  t.src TwoStrs & """
+type W:
+  r: R
+  s: str
+
+fn wrap({b: B}) -> W:
+  return {r: b.c, s: b.c.s} W
+
+fn main() -> int:
+  let b = mk
+  let w = {b: b} wrap
+  return w.r.s.len * 10 + w.s.len + w.r.t.len
+"""
+  t.hostRuns "A230: ...and a record beside a part of it", 35
+  t.odinTracked "A230: ...each freed once", 35
+
   # A209: `:fn` handed to a C function declared in an IMPORTED module's extern
   # block took no C calling convention — every backend looked for the C
   # callback fnsig in the module being emitted only. Nim refused the build
@@ -9239,7 +9376,777 @@ extern [c, header: "ccb.h", lib: "ccb.c"]:
   t.emitsD "A209: D gives the fn the C convention", "extern \\(C\\) int tuckˑfnˑaddTwo"
   t.runs "A209: the imported-callback program runs (1042 mod 256)", 18
 
-  # A230 (#239): `{} next += 1` checked, and each backend refused to assign to a
+  # A210: a field several states share was read from the FIRST state that
+  # declares it, whatever the value was: a FieldDefect on Nim, a wrong value on
+  # D, no build on Odin (a `_` arm's binding is the whole union). The checker
+  # now records which states a read can find the field in
+  # (resolution.payloadOwners); more than one goes through a generated accessor.
+  # Found 2026-12-22, building spec "state contracts" step 1.
+  t.src """
+type Conn:
+  | Connected({fd: int})
+  | Authed({user: int, fd: int})
+  | Closed
+  transitions:
+    Connected -> Authed
+
+fn fdOf({c: Conn}) -> int:
+  match c:
+    Closed: return 0
+    _: return c.fd
+
+fn main() -> int:
+  let a = {fd: 3} Conn.Connected
+  let b = {user: 9, fd: 4} Conn.Authed
+  let x = {c: a} fdOf
+  let y = {c: b} fdOf
+  return x * 10 + y
+"""
+  t.hostRuns "A210: a field shared by states is read from the live one", 34
+
+  t.src """
+type Sh:
+  | Ci({r: int})
+  | Re({w: int, h: int})
+  | Bx({h: int, w: int, z: int})
+
+fn wide({s: Sh}) -> int:
+  match s:
+    Ci: return 0
+    _: return s.w
+
+fn main() -> int:
+  let a = {h: 1, w: 20, z: 3} Sh.Bx
+  let b = {w: 5, h: 6} Sh.Re
+  let x = {s: a} wide
+  let y = {s: b} wide
+  return x + y
+"""
+  t.hostRuns "A210: ...in a sum without `transitions:` too", 25
+
+  t.src """
+import sess
+
+fn main() -> int:
+  let a = {user: 3, fd: 40} Sess.Live
+  let b = {s0: a} bump
+  let x = {s: a} fdOf
+  match b:
+    Gone: return 1
+    rest: return x + rest.fd
+"""
+  t.addFile "sess.tuck", """
+type Sess:
+  | Fresh({fd: int})
+  | Live({user: int, fd: int})
+  | Gone
+  transitions:
+    Fresh -> Live
+
+fn fdOf({s: Sess}) -> int:
+  match s:
+    Gone: return 0
+    _: return s.fd
+
+fn bump({s0: Sess}) -> Sess:
+  var s = s0
+  match s:
+    Gone: discard
+    _: s.fd = s.fd + 1
+  return s
+"""
+  t.hostRuns "A210: ...from another module, and written", 81
+
+  # A211: writing a state's field (`c.user = 5`) did not build on Odin: a type
+  # assertion is a value there, and so is a `switch` capture. The write goes
+  # through the payload's address, and an arm that writes its subject captures
+  # by address, which also ends the arm reading a stale copy.
+  t.src """
+type Link:
+  port: int
+
+type Conn:
+  | Connected({link: Link})
+  | Authed({user: int, link: Link})
+  | Closed
+  transitions:
+    Connected -> Authed
+
+type Box:
+  c: Conn
+
+fn moved({b0: Box, port: int}) -> Box:
+  var b = b0
+  match b.c:
+    Closed: discard
+    _: b.c.link.port = port
+  return b
+
+fn main() -> int:
+  let l = {port: 10} Link
+  var c = {user: 5, link: l} Conn.Authed
+  c.user = 6
+  match c:
+    Authed:
+      c.user = c.user + 1
+      c = {user: c.user * 2, link: l} Conn.Authed
+      c.user = c.user + 1
+    _: return 0
+  let b = {c: c} Box
+  let b2 = {b0: b, port: 20} moved
+  match b2.c:
+    Closed: return 0
+    _: return b2.c.link.port + c.user
+"""
+  t.hostRuns "A211: a state's field is written in place", 35
+
+  # A212: growing a Seq held by a state (`c.log = {items: c.log, ...} push`)
+  # built on no backend: the in-place append printed its target as a bare path
+  # and the sum has no such field. It is printed as any assignment's target is.
+  t.src """
+import seq
+
+type Conn:
+  | Connected({log: Seq[int]})
+  | Authed({user: int, log: Seq[int]})
+  | Closed
+  transitions:
+    Connected -> Authed
+
+fn main() -> int:
+  var c = {user: 1, log: [1]} Conn.Authed
+  c.log = {items: c.log, value: 5} push
+  let keep = c.log
+  c.log = {items: c.log, value: 7} push
+  return c.log.len * 10 + keep.len
+"""
+  t.hostRuns "A212: a Seq inside a state grows in place", 32
+
+  # A213: a state given just before a `break` (or `continue`) was forgotten: a
+  # branch that leaves adds nothing to what follows IT, and nobody added it to
+  # what follows the LOOP. `Closed -> Authed` checked clean.
+  const loopMoves = """
+type Conn:
+  | Connected
+  | Authed
+  | Closed
+  transitions:
+    Connected -> Authed
+    Connected -> Closed
+
+fn main() -> int:
+  var c = Conn.Connected
+  for i in 0 .. 3:
+    if i == 1:
+      c = Conn.Closed
+      break
+  c = Conn.Authed
+  return 0
+"""
+  t.src loopMoves
+  t.quietly: t.badCheck "A213: the state left with a `break` is kept", "Closed -> Authed"
+  t.bugFixed "A213: the state left with a `break` is kept"
+
+  # A120, the other direction: `var c: Conn = ...` was not tracked at all (a
+  # stated type is bound resolved, and the states go by the type's NAME), so a
+  # forbidden move of it passed too.
+  t.src """
+type Conn:
+  | Connected
+  | Authed
+  | Closed
+  transitions:
+    Connected -> Authed
+    Connected -> Closed
+
+fn main() -> int:
+  var c: Conn = Conn.Closed
+  c = Conn.Authed
+  return 0
+"""
+  t.quietly: t.badCheck "A120: a forbidden move of a typed local is refused", "Closed -> Authed"
+  t.bugFixed "A120: a forbidden move of a typed local is refused"
+
+  # A214: a followed callee's `return c` was read with the CALLER's `c`, so
+  # `c = {c: d} same` took the state `c` already had for `d`'s, and any move
+  # passed. A callee is followed in its own names now (state_trace).
+  t.src """
+type Conn:
+  | Fresh
+  | Closed
+  transitions:
+    Fresh -> Closed
+
+fn same({c: Conn}) -> Conn:
+  return c
+
+fn main() -> int:
+  var c = Conn.Closed
+  let d = Conn.Fresh
+  c = {c: d} same
+  return 0
+"""
+  t.quietly: t.badCheck "A214: a callee's name is not the caller's", "Closed -> Fresh"
+  t.bugFixed "A214: a callee's name is not the caller's"
+
+  # A215: following a fn that calls itself never ended, and the compiler
+  # stopped on its call depth.
+  t.src """
+type Conn:
+  | Fresh
+  | Closed
+  transitions:
+    Fresh -> Closed
+
+fn down({n: int}) -> Conn:
+  if n > 0:
+    return {n: n - 1} down
+  return Conn.Closed
+
+fn main() -> int:
+  var c = Conn.Fresh
+  c = {n: 3} down
+  return match c:
+    Fresh: 1
+    Closed: 7
+"""
+  t.quietly: t.runs "A215: a recursive fn's states are followed", 7
+  t.bugFixed "A215: a recursive fn's states are followed"
+
+  # A216: a type named over a sum (`type Link = Conn`) carried none of its
+  # states: a field no state-check had cleared was read, and any move made.
+  t.src """
+type Conn:
+  | Open({fd: int})
+  | Closed
+  transitions:
+    Open -> Closed
+
+type Link = Conn
+
+fn f({c: Link}) -> int:
+  return c.fd
+"""
+  t.quietly: t.badCheck "A216: a type over a sum has its states", "TK-SC01"
+  t.bugFixed "A216: a type over a sum has its states"
+
+  t.src """
+type Conn:
+  | Open({fd: int})
+  | Closed
+  transitions:
+    Open -> Closed
+
+type Link = Conn
+
+fn f({n: int}) -> int:
+  let c: Link = Conn.Closed
+  return c.fd
+"""
+  t.quietly: t.badCheck "A216: a variable declared at one too", "TK-SC01"
+  t.bugFixed "A216: a variable declared at one too"
+
+  # A217: `defer:` was checked again where it runs only when it wrote a tracked
+  # NAME; a move of a field in it was never checked at all.
+  t.src """
+type Conn:
+  | Fresh
+  | Live
+  | Closed
+  transitions:
+    Fresh -> Live
+    Live -> Closed
+
+type Box:
+  c: Conn
+  n: int
+
+fn f({b0: Box}) -> int:
+  var b = b0
+  defer:
+    b.c = Conn.Closed
+  return 1
+"""
+  t.quietly: t.badCheck "A217: a field's move in `defer:` is checked", "TK-TR01"
+  t.bugFixed "A217: a field's move in `defer:` is checked"
+
+
+  # A218: a decision table with a sum that carries data as an input checked
+  # clean and built on no backend: the chain it fell back to compared a whole
+  # value with a tag. A column tests which variant a value is, so such a sum is
+  # enumerable, and the table is packed over the variants' ordinals.
+  const dataSum = """
+type Msg:
+  | Text({text: str})
+  | Ping
+
+"""
+  t.src dataSum & """
+decision route({m: Msg, n: int}) -> int:
+  | Text 1 -> 42
+  | _    _ -> 1
+
+fn main() -> int:
+  let m = {text: "a"} Msg.Text
+  return {m: m, n: 1} route
+"""
+  t.quietly: t.hostRuns "A218: a table over a sum that carries data runs", 42
+  t.bugFixed "A218: a table over a sum that carries data runs"
+
+  # A219: row names were checked against their column only when every column
+  # could be listed, so beside an int a misspelt variant reached the backends.
+  t.src dataSum & """
+decision route({m: Msg, n: int}) -> int:
+  | Txet 1 -> 42
+  | _    _ -> 1
+"""
+  t.quietly: t.badCheck "A219: a misspelt variant beside an int is refused", "not a value of Msg"
+  t.bugFixed "A219: a misspelt variant beside an int is refused"
+
+  # A220: `self.a.stop`, a member that is given nothing, called on a field, was
+  # looked up by its bare name, so it was whichever object's `stop` was declared
+  # last: refused here, where `self.a.stop {}` was accepted. Found by the Mumble
+  # port.
+  t.src """
+object In:
+  n: int
+  fn stop({self: Self}) -> void:
+    self.n = 42
+
+object Out:
+  a: In
+  fn stop({self: Self, k: int}) -> void:
+    self.a.stop
+
+fn main() -> int:
+  let i = {n: 1} In
+  var o = {a: i} Out
+  o.stop {k: 0}
+  return o.a.n
+"""
+  t.quietly: t.hostRuns "A220: a field's own member, though another object has one", 42
+  t.bugFixed "A220: a field's own member, though another object has one"
+
+  # A221: the call `xs[i] = v` stands for held the checker's nodes, not the
+  # nodes of the tree the ownership rules write in, so the copy they made was
+  # never printed: `v` and `xs[i]` were one buffer, freed twice. A crash on Nim;
+  # the right exit code, by luck, on Odin and D.
+  t.src """
+type Sess:
+  name: str
+  tags: Seq[str]
+
+fn same({s: Sess}) -> Sess:
+  return s
+
+object Srv:
+  all: Seq[Sess]
+  fn put({self: Self, i: int, s: Sess}) -> int:
+    self.all[i] = s
+    return s.name.len
+
+fn whole({all0: Seq[Sess]}) -> int:
+  var all = all0
+  let s = {name: "a" + "b", tags: ["t" + "u"]} Sess
+  all[0] = s
+  all[1] = s
+  return all.len + s.name.len + s.tags.len
+
+fn part({all0: Seq[Sess]}) -> int:
+  var all = all0
+  let n = "x" + "yz"
+  all[0] = {name: n, tags: []} Sess
+  all[1] = {name: n, tags: [n]} Sess
+  return n.len + all[0].name.len + all[1].tags[0].len
+
+fn swap({all0: Seq[Sess]}) -> int:
+  var all = all0
+  all[0] = all[1]
+  all[1].name = "changed" + "!"
+  return all[0].name.len
+
+fn passed({all0: Seq[Sess]}) -> int:
+  var all = all0
+  let s = {name: "a" + "b", tags: ["t" + "u"]} Sess
+  all[0] = {s: s} same
+  return s.name.len + all[0].name.len
+
+fn main() -> int:
+  let a = {name: "aaaa" + "", tags: []} Sess
+  let l = [a, a]
+  var v = {all: l} Srv
+  let k = v.put {i: 0, s: a}
+  let w = {all0: l} whole
+  let p = {all0: l} part
+  let s = {all0: l} swap
+  let q = {all0: l} passed
+  return k + w + p + s + q + v.all[0].name.len
+"""
+  t.quietly: t.hostRuns "A221: an element store of a value still in use copies it", 30
+  t.bugFixed "A221: an element store of a value still in use copies it"
+  t.emits "A221: ...the copy is printed", "tuckSetAt\\(tuckˑvˑall, 0, tuckCopy\\(tuckˑvˑs\\)\\)"
+
+  # A222: an importer sees another module's object with its members as
+  # signatures, and a callee without a body borrows. So a member that keeps its
+  # argument freed what the caller still held.
+  t.src """
+import lib
+import seq
+
+object Srv:
+  all: Seq[Sess]
+  fn deliver({self: Self, i: int, m: Msg}) -> int:
+    var s = self.all[i]
+    let e = s.hear {m: m}
+    self.all[i] = s
+    return 1
+
+fn main() -> int:
+  let s = {name: "a"} Sess
+  var v = {all: [s]} Srv
+  let m = {text: "hi" + "x"} Msg.Text
+  var n = 0
+  for i in 0 ..< 20:
+    n = n + v.deliver {i: 0, m: m}
+  return n + v.all[0].name.len
+"""
+  t.addFile "lib.tuck", """
+type Msg:
+  | Text({text: str})
+  | Ping
+
+type Eff:
+  | Say({m: Msg})
+  | Bye
+
+fn keep({m: Msg}) -> Eff:
+  return {m: m} Eff.Say
+
+object Sess:
+  name: str
+  fn hear({self: Self, m: Msg}) -> Eff:
+    self.name = self.name + "!"
+    return {m: m} keep
+"""
+  t.quietly: t.hostRuns "A222: an imported object's member that keeps its argument", 41
+  t.bugFixed "A222: an imported object's member that keeps its argument"
+
+  # ...and in one module: Nim's own copy of a member's declaration had lost which
+  # parameters its body owns, and did not build.
+  t.src """
+import seq
+type Msg:
+  | Text({text: str})
+  | Ping
+
+type Eff:
+  | Say({m: Msg})
+  | Bye
+
+fn keep({m: Msg}) -> Eff:
+  return {m: m} Eff.Say
+
+object Sess:
+  name: str
+  fn hear({self: Self, m: Msg}) -> Eff:
+    self.name = self.name + "!"
+    return {m: m} keep
+
+
+
+object Srv:
+  all: Seq[Sess]
+  fn deliver({self: Self, i: int, m: Msg}) -> int:
+    var s = self.all[i]
+    let e = s.hear {m: m}
+    self.all[i] = s
+    return 1
+
+fn main() -> int:
+  let s = {name: "a"} Sess
+  var v = {all: [s]} Srv
+  let m = {text: "hi" + "x"} Msg.Text
+  var n = 0
+  for i in 0 ..< 20:
+    n = n + v.deliver {i: 0, m: m}
+  return n + v.all[0].name.len
+"""
+  t.quietly: t.hostRuns "A222: a member that keeps its argument, in one module", 41
+  t.bugFixed "A222: a member that keeps its argument, in one module"
+
+  # A223: the reset after `c.name` moved out of a `Conn.Ready` named the field in
+  # the sum's FIRST variant that has one. Nim and Odin stopped at run time, and D
+  # wrote over another field.
+  t.src """
+type Conn:
+  | Hello({name: str})
+  | Ready({id: int, name: str, tokens: Seq[int]})
+  | Gone
+  transitions:
+    Hello -> Ready
+    Ready -> Ready
+
+fn setTokens({c: Conn.Ready, tokens: Seq[int]}) -> Conn.Ready:
+  return {id: c.id, name: c.name, tokens: tokens} Conn.Ready
+
+fn main() -> int:
+  let c = {id: 3, name: "al" + "ice", tokens: [1]} Conn.Ready
+  let d = {c: c, tokens: [1, 2]} setTokens
+  return match d:
+    Ready: d.name.len + d.tokens.len
+    _: 0
+"""
+  t.quietly: t.hostRuns "A223: a name two states share, moved out of the second", 7
+  t.bugFixed "A223: a name two states share, moved out of the second"
+
+  # A224: `return {.. name: c.name ..}` inside `match l`, both of them
+  # parameters: Odin took the address of `l` because something was emptied in the
+  # arm, and a parameter has none.
+  t.src """
+type Conn:
+  | Hello({name: str})
+  | Ready({id: int, name: str, tokens: Seq[int]})
+  | Gone
+  transitions:
+    Hello -> Ready
+    Ready -> Ready
+    Hello -> Gone
+    Ready -> Gone
+
+type Login:
+  | Yes({who: str})
+  | No
+
+fn again({c: Conn.Hello | Conn.Ready, l: Login}) -> Conn.Ready | Conn.Gone:
+  match l:
+    Yes:
+      return {id: 1, name: c.name, tokens: []} Conn.Ready
+    _: return Conn.Gone
+
+fn steal({c: Conn.Hello | Conn.Ready, l: Login}) -> Conn.Ready | Conn.Gone:
+  match l:
+    Yes:
+      return {id: 1, name: l.who, tokens: [c.name.len]} Conn.Ready
+    _: return Conn.Gone
+
+fn size({c: Conn}) -> int:
+  return match c:
+    Ready: c.name.len + c.tokens.len
+    _: 0
+
+fn main() -> int:
+  let c = {id: 3, name: "al" + "ice", tokens: [1]} Conn.Ready
+  let h = {name: "bo" + "b"} Conn.Hello
+  let y = {who: "ma" + "ry"} Login.Yes
+  let a = {c: c, l: y} again
+  let b = {c: h, l: y} again
+  let d = {c: h, l: y} steal
+  let e = {c: c, l: Login.No} steal
+  return {c: a} size + {c: b} size * 10 + {c: d} size * 2 + {c: e} size
+"""
+  t.quietly: t.hostRuns "A224: a field of one parameter moved out in a match on another", 45
+  t.bugFixed "A224: a field of one parameter moved out in a match on another"
+
+  # A225: `==` on a sum whose payload holds a sum or a record, and on a record
+  # that holds a sum or a Seq, did not build on Odin.
+  t.src """
+type Msg:
+  | Text({t: str, n: int})
+  | Many({xs: Seq[str]})
+  | Nil
+
+type Rec:
+  m: Msg
+  tags: Seq[int]
+
+type Eff:
+  | Send({to0: int, m: Msg})
+  | Rows({r: Rec, all: Seq[Rec]})
+  | Quiet
+
+fn b({x: bool}) -> int:
+  if x: return 1
+  return 0
+
+fn main() -> int:
+  let t1 = {t: "a" + "b", n: 1} Msg.Text
+  let t2 = {t: "ab", n: 1} Msg.Text
+  let t3 = {xs: ["q"]} Msg.Many
+  let t4 = {xs: ["q" + ""]} Msg.Many
+  let s1 = {to0: 1, m: t1} Eff.Send
+  let s2 = {to0: 1, m: t2} Eff.Send
+  let s3 = {to0: 1, m: t3} Eff.Send
+  let r1 = {m: t3, tags: [1, 2]} Rec
+  let r2 = {m: t4, tags: [1, 2]} Rec
+  let r3 = {m: t4, tags: [1, 3]} Rec
+  let e1 = {r: r1, all: [r1, r3]} Eff.Rows
+  let e2 = {r: r2, all: [r2, r3]} Eff.Rows
+  let e3 = {r: r2, all: [r2, r2]} Eff.Rows
+  var n = 0
+  if s1 == s2: n = n + 1
+  if s1 != s3: n = n + 2
+  if e1 == e2: n = n + 4
+  if e1 != e3: n = n + 8
+  if r1 == r2: n = n + 16
+  if r1 != r3: n = n + 32
+  if [r1] == [r2]: n = n + 64
+  return n - 100
+"""
+  t.quietly: t.hostRuns "A225: equality looks inside whatever a payload holds", 27
+  t.bugFixed "A225: equality looks inside whatever a payload holds"
+
+  # A226: a `Seq` of an object that holds a sum of a module this one does not
+  # import: Nim found neither that sum's drop nor its `==`.
+  t.src """
+import lb
+import lc
+
+fn grow({ss0: Seq[Sess], s: Sess}) -> Seq[Sess]:
+  var ss = ss0
+  ss[0] = s
+  return ss
+
+fn main() -> int:
+  let s = {n: 4} fresh
+  let t = {n: 4} fresh
+  let g = {ss0: [s], s: t} grow
+  if s == t: return g.len + 40
+  return g.len
+"""
+  t.addFile "la.tuck", """
+type Conn:
+  | Up({name: str})
+  | Mid({n: int, name: str})
+
+type Msg:
+  | Text({t: str})
+  | Nil
+"""
+  t.addFile "lb.tuck", """
+import la
+
+object Sess:
+  c: Conn
+
+type Eff:
+  | Send({to0: int, m: Msg})
+  | Quiet
+"""
+  t.addFile "lc.tuck", """
+import la
+import lb
+
+fn fresh({n: int}) -> Sess:
+  let c = {name: "x" + "y"} Conn.Up
+  return {c: c} Sess
+"""
+  t.quietly: t.hostRuns "A226: a sum reached only through another module", 41
+  t.bugFixed "A226: a sum reached only through another module"
+
+  # A227: two members that call each other: the second was undeclared on Nim,
+  # which declared only top-level fns ahead.
+  t.src """
+object Srv:
+  n: int
+  fn ping({self: Self, k: int}) -> void:
+    self.n = self.n + 1
+    if k > 0: self.pong {k: k - 1}
+  fn pong({self: Self, k: int}) -> void:
+    self.n = self.n + 10
+    if k > 0: self.ping {k: k - 1}
+
+fn main() -> int:
+  var s = {n: 0} Srv
+  s.ping {k: 3}
+  return s.n
+"""
+  t.quietly: t.hostRuns "A227: members that call each other", 22
+  t.bugFixed "A227: members that call each other"
+
+  # A228: as A222, for an actor's member: the declaration each backend prints
+  # it from had lost which parameters the body owns. Nim did not build.
+  t.src """
+import scheduler
+
+type Msg:
+  | Text({text: str})
+  | Ping
+
+type Eff:
+  | Say({m: Msg})
+  | Bye
+
+fn keep({m: Msg}) -> Eff:
+  return {m: m} Eff.Say
+
+fn size({e: Eff}) -> int:
+  match e:
+    Say:
+      let m = e.m
+      match m:
+        Text: return m.text.len
+        _: return 0
+    _: return 0
+
+actor Desk[queue: 8]:
+  total: int = 0
+
+  fn note({m: Msg}) -> Eff:
+    return {m: m} keep
+
+  on Post({text: str}):
+    let m = {text: text + "!"} Msg.Text
+    let a = {m: m} note
+    let b = {m: m} note
+    let n = {e: a} size
+    let k = {e: b} size
+    total = total + n + k
+
+fn enough() -> bool:
+  return Desk.total >= 14
+
+fn main() -> int:
+  Desk send Post {text: "abc"}
+  Desk send Post {text: "de"}
+  Desk.waitUntil {pred: :enough}
+  return Desk.total
+"""
+  t.quietly: t.hostRuns "A228: an actor's member that keeps its argument", 14
+  t.bugFixed "A228: an actor's member that keeps its argument"
+
+  # A232: a plain `T` goes into a `T?` place, and a `Seq[T?]` is made of them,
+  # but it did not go into one: a list literal and `xs[i] = v` checked clean and
+  # built on no backend, and `push` was refused ("bound to both ?int and int").
+  const intoOptional: array[3, (string, string)] = [
+    ("a list literal", "  let xs: Seq[int?] = [4, 5]\n"),
+    ("`push`", "  var xs: Seq[int?] = [4]\n  xs = {items: xs, value: 5} push\n"),
+    ("`xs[i] = v`", "  var xs: Seq[int?] = [4, none]\n  xs[1] = 5\n")]
+  for (how, code) in intoOptional.items:
+    t.src "import seq\n\nfn main() -> int:\n" & code &
+      "  var sum = 0\n  for x in xs:\n    if x.ok:\n" &
+      "      sum = sum * 10 + x.value\n  return sum\n"
+    t.quietly: t.hostRuns "A232: a plain value into a `Seq[T?]`, by " & how, 45
+    t.bugFixed "A232: a plain value into a `Seq[T?]`, by " & how
+
+  # A233: D could not find a generic fn's `T` through a `T?` param, written
+  # `rt.TuckResult!(T)`: no such fn built there.
+  t.src """
+fn orZero[T]({x: T?, other: T}) -> T:
+  if x.ok:
+    return x.value
+  return other
+
+fn main() -> int:
+  let a: int? = 5
+  let b: int? = none
+  let c = {x: a, other: 3} orZero
+  let d = {x: b, other: 3} orZero
+  return c * 10 + d
+"""
+  t.quietly: t.hostRuns "A233: a generic fn takes a `T?`", 53
+  t.bugFixed "A233: a generic fn takes a `T?`"
+
+  # A290 (#239): `{} next += 1` checked, and each backend refused to assign to a
   # call. Refused by the checker now (`failIfTargetIsCall`).
   t.src """
 fn next() -> int:
@@ -9249,11 +10156,11 @@ fn main() -> int:
   {} next += 1
   return 0
 """
-  t.quietly: t.badCheck "A230: a call's result is not a place to assign to",
+  t.quietly: t.badCheck "A290: a call's result is not a place to assign to",
     "cannot assign to the result of a call"
-  t.bugFixed "A230: a call's result is not a place to assign to"
+  t.bugFixed "A290: a call's result is not a place to assign to"
 
-  # A231 (#249): a match pattern took no negative literal: `-1:` was a parse error.
+  # A291 (#249): a match pattern took no negative literal: `-1:` was a parse error.
   # parsePattern reads the sign, and `ast_query.patternLit` is the one place a
   # literal pattern becomes an expression.
   t.src """
@@ -9269,10 +10176,10 @@ fn sign({n: int}) -> int:
 fn main() -> int:
   return {n: -1} sign
 """
-  t.quietly: t.hostRuns "A231: a match arm may be a negative literal", 0
-  t.bugFixed "A231: a match arm may be a negative literal"
+  t.quietly: t.hostRuns "A291: a match arm may be a negative literal", 0
+  t.bugFixed "A291: a match arm may be a negative literal"
 
-  # A232 (#250): Odin refuses to compile a float division by a constant zero, which
+  # A292 (#250): Odin refuses to compile a float division by a constant zero, which
   # is NaN or infinity on Nim and D (and on Odin once it runs).
   t.src """
 fn main() -> int:
@@ -9282,10 +10189,10 @@ fn main() -> int:
     return 1
   return 0
 """
-  t.quietly: t.hostRuns "A232: 0.0 /f 0.0 is NaN on every backend", 0
-  t.bugFixed "A232: 0.0 /f 0.0 is NaN on every backend"
+  t.quietly: t.hostRuns "A292: 0.0 /f 0.0 is NaN on every backend", 0
+  t.bugFixed "A292: 0.0 /f 0.0 is NaN on every backend"
 
-  # A233 (#242, #244): a backend's clone of the checked tree cloned a resolved call's
+  # A293 (#242, #244): a backend's clone of the checked tree cloned a resolved call's
   # operands a second time, so lowering changed one copy and emission read the
   # other: an internal assertion on every backend. backend_prepare.relinkCalls
   # points the clone's calls back at the clone's own nodes.
@@ -9300,8 +10207,8 @@ fn main() -> int:
   let st = {items: []} Stack
   return st.peek {vs: [5]}
 """
-  t.quietly: t.hostRuns "A233: a list payload to a member call lowers once", 1
-  t.bugFixed "A233: a list payload to a member call lowers once"
+  t.quietly: t.hostRuns "A293: a list payload to a member call lowers once", 1
+  t.bugFixed "A293: a list payload to a member call lowers once"
 
   # A234 (#244): the same, through an interface call inside a text conversion.
   t.src """

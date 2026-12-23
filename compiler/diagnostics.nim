@@ -28,6 +28,7 @@
 #   RE  register     a memory-mapped register's layout or access mode (8.1)
 #   TM  timing       a static timing/space budget report, not a rejection
 #   CR  crash        a decoded post-mortem fault report, not a rejection
+#   SC  state        data or a move the states of a `transitions:` type do not allow
 #   LB  library      a library's C interface (`tuck iface`, docs/android/DESIGN.md)
 #
 # NUMBERS ARE PERMANENT. Once a code appears in a release it names that
@@ -171,6 +172,11 @@ type
     dcStDuplicateDecl = "TK-ST02"       ## two declarations share a name
     dcStAfterLeave = "TK-ST03"          ## a statement after `return`/`break`/`continue`/`exit`
     dcTrIllegal = "TK-TR01"             ## a transition the type does not allow
+    dcTrNotNamed = "TK-TR02"            ## a state made, moved to or rewritten by a fn its edge does not name
+    dcTrNotOwn = "TK-TR03"              ## a state given to another object than the one it is in
+    dcTrIdentity = "TK-TR04"            ## a field of the type's `identity:` line given another value
+    dcTrBadIdentity = "TK-TR05"         ## an `identity:` line that names no field, or not one field
+    dcTrTaken = "TK-TR06"               ## what `takeOut` gave, not marked, handed over twice or lost
     dcCnNotConst = "TK-CN01"            ## `const` initialised at runtime
     dcEfBudget = "TK-EF01"              ## callee's effects exceed the caller's
     dcEfUnused = "TK-EF02"              ## a declared [io] nothing in the body needs
@@ -289,6 +295,10 @@ type
     dcRsUnfinished = "TK-RS12"          ## a handle that can reach an exit open: not finished or handed on, on some path
     dcRsFinishedTwice = "TK-RS13"       ## `finish` of a handle that can be finished already
     dcRsUsedAfterFinish = "TK-RS14"     ## a use of a handle that can be finished
+    dcScNoStateData = "TK-SC01"         ## a field read or written where the value can be in a state without it
+    dcScStateNotTaken = "TK-SC02"       ## an argument that can be in a state the param does not take
+    dcScStateNotReturned = "TK-SC03"    ## a value returned in a state the signature does not name
+    dcScBadStates = "TK-SC04"           ## states written where, or of a type for which, none are kept
     dcTmCriticalNest = "TK-TM01"        ## `critical:` blocks nested inside each other
     dcTmStackDepth = "TK-TM02"          ## approximate worst-case stack, reported not rejected
     dcCrDecoded = "TK-CR01"             ## a decoded crash fault, reported post-mortem
@@ -335,6 +345,7 @@ proc categoryName*(d: DiagCode): string =
   of "BF": "Buffer"
   of "KN": "Kernel"
   of "SY": "System"
+  of "SC": "State"
   of "RE": "Register"
   of "TM": "Timing"
   of "CR": "Crash"
@@ -963,7 +974,59 @@ proc ruleExplanation(d: DiagCode): string =
     "Nothing after a `return`, `break`, `continue` or `sys::exit` in the same " &
     "block ever runs, so a statement there is a mistake (#238, #255). Fix: " &
     "delete it, or move it above."
-  of dcTrIllegal: "The type does not allow this state transition."
+  of dcTrIllegal:
+    "A place that holds a sum type with `transitions:` moves only along the " &
+    "listed edges; staying in the same state is always allowed. This covers a " &
+    "variable, a record's field and an actor's or object's own field, and " &
+    "`..c {v}` and `..step` as well as `=`; replacing a record moves every " &
+    "state in it. Each state the place can be in is " &
+    "followed on its own, so `c = {c: c} step` is legal when `step` gives " &
+    "back, for every one of them, that state or one an edge leads to. A field " &
+    "at the start of a handler can be in any state, and so can the result of " &
+    "another module's fn. Fix: `match` the place and make the move in the arm " &
+    "of a state that allows it, or add the edge if the type should have it."
+  of dcTrNotNamed:
+    "`Authing -> Authed: finishAuth, resume` names the only fns that may take " &
+    "that edge. They are fns of the type's own module. Everyone else calls " &
+    "one of them, or a fn that passes its result on, with the very value " &
+    "being moved: `c = {c: c, ok: ok} finishAuth`. No other fn may build the " &
+    "state such an edge leads to or write its fields, except along an edge " &
+    "into it that names nobody. Comparing with the state (`c == Conn.Authed`) " &
+    "builds it too: `match` instead. `Conn.Authed [unsafe]` builds it " &
+    "anywhere, for a test or for data read back."
+  of dcTrNotOwn:
+    "A type with `transitions:` has a story: this connection opened, then " &
+    "logged in. Its story is its own, so you can't give one connection's login " &
+    "to another: `a.c = b.c`, `xs[0] = xs[1]` and a new object built with `b.c` " &
+    "are refused, in a helper fn too. What you store in a field, an element, a " &
+    "global or a slab cell, or send in a message, comes from that same place or " &
+    "is new. Looking is free: read it, `match` it, print it, pass it to a fn. So " &
+    "is taking an object out, changing it and putting it back: `var s = xs[i]`, " &
+    "then `xs[i] = s`. Plain data in a state (`a.c.user`) is only data. Fix: " &
+    "change the one the object has (`a.c = {c: a.c} step`), or give it a new one."
+  of dcTrIdentity:
+    "`identity: link` says which one a thing is by its `link`: set when it is " &
+    "made, and never changed after. A transition carries it over from the same " &
+    "place: `a.c = {link: a.c.link, user: u} Conn.Authed`, a `let` of it, or a " &
+    "fn that does so (`a.c = {c: a.c} login`). A field that first appears in a " &
+    "later state is set there. A state without it (`Closed`) ends that thing, " &
+    "and what follows is a new one. Of a plain record, the field is not " &
+    "written; copying it, whole or `with` another identity, is free. For a " &
+    "new thing use a new name. `Conn.Authed [unsafe]` is for data read back."
+  of dcTrBadIdentity:
+    "Each name on an `identity:` line is a field of the type: of the record, " &
+    "or of at least one state, with the same type in every state that has it. " &
+    "It is named once."
+  of dcTrTaken:
+    "`{items: xs, index: i} takeOut` takes an element out of a list and gives " &
+    "it to you, leaving `none` in its place, so the list is a `Seq[T?]`. `@` " &
+    "marks the thing itself on the move: `let @s = {items: self.waiting, index: " &
+    "i} takeOut`, then `if s.ok:` and `self.active = {items: self.active, " &
+    "value: @s.value} push`. The name without `@` only looks: read it, print it, " &
+    "pass it to a fn, before and after. On each way through the code where there " &
+    "is something in `s`, `@s` is written once, where it is stored, sent, " &
+    "returned or given to a fn that keeps it; `discard @s` lets it go. Something " &
+    "you have just made needs no `@`."
   of dcCnNotConst: "A `const` must be compile-time data."
   of dcEfBudget:
     "A callee's effects must fit inside its caller's declared budget: a pure " &
@@ -1536,6 +1599,33 @@ proc ruleExplanation(d: DiagCode): string =
     "it must declare an effect it reaches (spec §3.7 — explicit, not " &
     "inferred). Fix: add `[resource: k]` to this fn's own bracket, or " &
     "finish the handle here so it does not escape."
+  of dcScNoStateData:
+    "No state, no data. A sum type with `transitions:` holds a field only in " &
+    "the states that declare it, so the field may be read or written only " &
+    "where every state the value can be in has it, with one type. A `match` " &
+    "arm narrows the value; so does an assignment, and the `_` arm to what the " &
+    "arms before it left. A parameter, an element, an actor's field at the " &
+    "start of a handler and the result of another module's fn can be in any " &
+    "state; a fn of this module is followed to the states it returns. What is known " &
+    "of a field path (`self.c`, `w.c`) ends when something that can write it " &
+    "runs. Fix: `match` the value and use the field in the arm that has it; " &
+    "bind a call's result or an element to a name first."
+  of dcScStateNotTaken:
+    "A fn says in its signature which states it takes: `c: Conn.Authed`, or " &
+    "`c: Conn.Connected | Conn.Authed`. Every state the argument can be in " &
+    "must be one of them, in this module or another. A plain `c: Conn` takes " &
+    "any. Fix: `match` the value and call the fn in the arm of a state it takes."
+  of dcScStateNotReturned:
+    "`-> Conn.Authed | Conn.Closed` says which states the result can be in, " &
+    "and callers rely on it. Every `return`, and the body's last value, must " &
+    "be in one of them. Fix: `match` before returning, name the missing state " &
+    "in the signature, or write `-> Conn` for any."
+  of dcScBadStates:
+    "States are written on a whole param or result of a fn, a decision table " &
+    "or a task, and are states of a sum type with `transitions:`. An `on` " &
+    "handler, a `fnsig`, an interface or group member and a fn used as a value " &
+    "(`:f`) take none: whoever calls through them cannot see the state asked " &
+    "for. Fix: take the plain type and `match` it inside."
   of dcTmCriticalNest:
     "A `critical:` block already disables interrupts for everything inside " &
     "it, so a `critical:` inside another adds nothing and hides the real " &

@@ -820,7 +820,8 @@ in at that point. This is the real type; bare `Type` is shorthand for the
 full set of all declared variants (no narrowing information yet). A fresh
 construction (`{...} Type.Variant`) narrows to the single variant
 constructed. `@Variant` is compiler notation for diagnostics and this
-spec — it is never written in `.tuck` source.
+spec — it is never written in `.tuck` source; a signature states its states
+as `Type.Variant` (below).
 
 **A new variant is never assigned from scratch onto a tracked var** — a
 plain reassignment that changes the tracked variant is checked exactly
@@ -853,15 +854,97 @@ that stops growing (owner, 2026-11-30: a single pass let a body ending in
 inside `defer:` is checked where it runs — the end of its block, a
 `return`, a `break` or `continue` — not where it is written.
 
-**Function boundaries carry the narrowing, not the signature.** A fn's
-declared param/return type stays the general `Type` (no `@Variant` in
-signatures) — but the checker still knows, at each call site, which set
-the argument value carried, and checks any transition inside the callee's
-body against that set. A callee's return narrows the caller's result only
-when the checker can trace it to a construction site (a literal
-`{...} Type.Variant`, or a variable whose set is known); an opaque return
-(e.g. relayed straight through from an untraceable source) yields the
-unnarrowed full-variant set at the call site.
+**States in signatures** (TK-SC02, TK-SC03; rulings S3 and S4, approved
+2026-12-22). A whole parameter or result of a fn or decision table, and a
+task's parameter, may state variants of its type; a plain `Type` is any:
+
+```tuck
+fn login({c: Conn.Connected, u: User}) -> Conn.Authed | Conn.Closed:
+  if u.id == 0:
+    return Conn.Closed
+  return {fd: c.fd, user: u} Conn.Authed
+```
+
+- *Caller.* Every variant in the argument's set must be stated by the
+  parameter, for every spelling of the call and in any module.
+- *Body.* The parameter's set starts as the stated one. Every returned value's
+  set must lie within the result's.
+- *Returning is a move.* When exactly one parameter is of the result's type,
+  the body is followed for each variant that parameter takes, and what it then
+  returns must be that variant or one an edge leads to. Returning nothing
+  changes nothing.
+- *Result.* The call's set is the stated one, less the variants no edge leads
+  to from the argument's set (with one such parameter).
+
+An extern's signature is trusted. A signature called through something that
+hides it (an `on` handler, a `fnsig`, an interface or group member, a fn used
+as a value) states no variants, and neither does a type inside another type, a
+field or a variable (TK-SC04).
+
+**Named edges** (TK-TR02; ruling S5, approved 2026-12-22). An edge may name the
+fns that take it, `Authing -> Authed: finishAuth, resume`. They are top-level
+fns of the type's module (a decision table, a `pending` or an `extern` fn
+too), and the edge is then written once.
+
+- A state some named edge leads to is constructed only by a fn named on an edge
+  into it, by anyone as a checked move along an unnamed edge into it, or with
+  `[unsafe]`. Its fields are written only by a fn named on an edge into it.
+- A move along a named edge, by a fn that edge does not name, must give the
+  place what a named fn made *of the value at that place*: a call handed that
+  value, a `let` computed from it since it was last written, or a fn that
+  passes such a result on. Another value in the state the place is already in
+  is no move, and is accepted.
+
+**A state belongs to its object** (TK-TR03; ruled 2026-12-22). A value stored in
+a field, an element, a global or a slab cell, or sent in a message, must hold,
+for every state of a type with `transitions:` in it, what came from that same
+place or was newly made. Copying is as wrong as moving: `a.c = b.c`,
+`xs[0] = xs[1]`, `{c: a.c, id: 9} Session` and pushing a copy of an element are
+refused, and a newly made state is stored once. Reading, local copies and the
+plain data in a state are free. A fn is read once, in terms of its parameters: a
+parameter it stores whole is checked at each call, against the call's own
+target; a part of a parameter (`other.c`) it may not store in another object at
+all. A fn that can't be read (extern, generic, through a fn value) is taken to
+give back what it was given and to keep nothing. Types without `transitions:`
+are not affected.
+
+**Without stated states** a callee's return narrows the caller's result only
+when the checker can trace it: the callee, if it is a fn or decision table of
+the same module, is followed through its own body for the sets its arguments
+carry, recursion included. Any other call yields the unnarrowed full-variant
+set at the call site.
+
+**One state at a time** (ruling S2, approved 2026-12-22). `p = value` is
+checked once for each variant `p` can hold, with `p` read as that variant
+inside `value`; every variant `value` then has must be the same one or one an
+edge leads to. So `c = {c: c} step` is legal exactly when `step` only takes
+listed edges, although all of `step`'s results are not reachable from all of
+`c`'s variants. A `let` computed from `p` keeps this relation until `p` is
+written.
+
+A `break` or `continue` carries its state to what runs next: after the
+loop, or its next round.
+
+**No state, no data** (TK-SC01; ruling S1, approved 2026-12-22). A payload
+field of a tracked type may be read or written only where every variant in
+the place's set declares it, at one type:
+
+```tuck
+fn whoIs({c: Conn}) -> int:
+  match c:                       # c: Conn@{Connected | Authed | Closed}
+    Authed: return c.user.id     # c: Conn@Authed
+    _: return 0                  # c: Conn@{Connected | Closed}
+```
+
+A `_` arm, and an arm binding the whole value, see the set less the variants
+matched above them. The set is kept per PLACE: a name, or a path of fields
+from one (`b.c`, `self.c`). Writing the place or anything it is part of ends
+what was known, and so does calling a member of its owner. An element of a
+collection, and a field behind a slab reference, are no places and have the
+full set. Transitions are checked at every place, fields included (ruling S2).
+Replacing a record is a transition of every tracked field in it, at any depth;
+one its new value was built without is an error. Replacing an element is not
+checked. Sum types without `transitions:` are not covered.
 
 **No implicit runtime fallback, ever.** If the checker cannot determine a
 set precisely enough to prove a transition legal, it is a compile error —
@@ -871,13 +954,68 @@ symmetrical to `[unsafe]` on sealed construction, is not yet designed.)
 **Sealed interplay**: the RHS of a checked transition assignment may
 construct a non-initial variant of a `[sealed]` type — the proven
 transition IS the legal path (static analogue of the old
-transitionTo-chain exemption). Helper fns constructing sealed variants
-outside such an assignment still need `[unsafe]`.
+transitionTo-chain exemption). So may a value returned as a checked move, under
+a signature that states its result. Helper fns constructing sealed variants
+anywhere else still need `[unsafe]`.
 
 *Implemented 2026-07-13* (checker-only; the runtime `transitionTo`
 remains available for dynamic cases). Known ceilings: return-site tracing
-is module-local (cross-module calls yield the full set); match-arm bodies
+is module-local (a cross-module call yields the full set, or the states its
+signature names); match-arm bodies
 are single-line today, which constrains narrowing blocks.
+
+### 4.4c Which One It Is — `identity:`
+
+```
+identity-line := 'identity' ':' field (',' field)*
+```
+
+One line in the body of a sum or a record type. Ruled 2026-12-23: *the listed
+fields never change for the life of the object* (TK-TR04). It is declared, never
+inferred. Each name is a field of the record, or of at least one variant with one
+type in all that have it, and is named once (TK-TR05).
+
+**A write** to such a field, at any depth (`p.f = v`, `p ..f {v}`, `xs[i].f = v`), is
+refused, except the first value of a field its record was built without.
+`p = p with {f: v}` is a write of `p.f`. Any other replacement of a plain record is
+a copy, and free.
+
+**A move** `p = value`, for a type with `transitions:`, is checked for each variant
+`p` can hold and each that `value` then has (4.4b). Every identity field that both
+variants have must come from `p`: read from it, from a `let` made from it while it
+was that thing, or carried over by a fn given `p` or that field. The states of a
+fn's one parameter of the type are followed so through its body; a fn with stated
+states is held to it where it is declared, for callers in any module, and an
+`extern` is trusted. A variant without the field ends the thing: nothing is asked
+of what follows. Where `p` is an element (`xs[i] = value`) no move is followed, as
+in 4.4b.
+
+`T.V [unsafe]` is taken to carry it over. The line promises nothing of two objects
+made with equal values, and relates no two types.
+
+### 4.4d Moving a Whole Thing — `takeOut` and `@`
+
+```
+binding    := ('let' | 'var') '@'? name (':' type)? '=' expr
+hand-over  := '@' name | '@' name '.' 'value'
+let-go     := 'discard' '@' name | '@' name 'discard'
+```
+
+`{items: xs, index: i} takeOut` gives the element at `i` of a `Seq[T?]` as a `T?`
+and leaves `none` there; the length does not change. An index out of range is a
+program error. Only a container has it (ruled 2026-12-23).
+
+*What `takeOut` gave is in one hand until it is in one place* (TK-TR06). It is
+bound with `@`, and `@` binds nothing else. On every path on which it can hold
+something it is handed over exactly once; a path on which `s.ok` is false holds
+nothing. `@s` may stand where a value is given away: a payload or construction
+field, a list item, the right side of a store, a message, `return`, `discard`. A fn
+that takes it must keep it or give it back, where `T` holds a state (4.4b).
+
+For the rule of 4.4b, an element taken from a kept place is as newly made: it is in
+no other. One taken from a list in a local, which is a working copy, is allowed in
+the lists of that same local, and becomes kept when the whole of the copy goes back
+where it came from. The name without `@` is a copy that only looks.
 
 ### 4.5 Type Composition
 
@@ -1663,6 +1801,10 @@ The compiler:
 - Verifies no gaps (unhandled input combinations)
 - Verifies no overlaps (ambiguous rows)
 - Emits a Nim `case` over a packed integer — zero branches at runtime
+
+A column is `bool`, an enum, or a sum whose variants carry data; a row names the
+variant, never its fields. A table returns data, usually an enum its caller
+`match`es to pick a handling fn; a row does not name a handler (ruled 2026-12-22).
 
 Large tables can be split into composed functions. One decision table calls another,
 the compiler inlines and builds one combined bitmask table underneath:

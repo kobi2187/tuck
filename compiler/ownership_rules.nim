@@ -267,6 +267,14 @@ proc placeUsesUnder*(res: Resolution, e: Expr, use: Use): seq[PlaceUse] =
   ## that visits statements one at a time.
   res.placeUses(e, (use, NoArg), result)
 
+proc shareElementCalls*(res: Resolution, m: Module) =
+  ## Every element read and write in `m` prints the tree's own operands
+  ## (`resolution.shareElementCall`). Run on a clone before anything rewrites
+  ## it, and again once the rules have replaced operands.
+  for body in m.bodies:
+    for n in body.nodes:
+      if n.kind in {exkBracket, exkBracketAssign}: res.shareElementCall(n)
+
 proc typeResolvedCalls*(res: Resolution, m: Module) =
   ## A call the checker resolved in a node's place (`ys.len` is
   ## `len(ys)`) has the node's type: what the call returns is what the node

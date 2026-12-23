@@ -1,0 +1,181 @@
+# mumbleserver — the clients together: rooms, names, and what each one is sent.
+#
+# After Server in Mumble's src/murmur/Server.cpp (commit d6a6f5e). Copyright (C)
+# The Mumble Developers; see LICENSE.mumble.
+#
+# No network here: `connect` stands for an accepted socket, `deliver` for a
+# decoded message, and what would be written to a socket is in `mail`. Stage 2
+# puts the wire on both ends.
+import str
+import seq
+import mumblemsg
+import mumblelogin
+import mumblesession
+
+type Channel:
+  id: int
+  parent: int
+  name: str
+
+type Letter:
+  link: int
+  m: Msg
+
+object Server:
+  mode: Mode
+  maxUsers: int
+  welcome: str
+  accounts: Seq[Account]
+  channels: Seq[Channel]
+  sessions: Seq[Session]       # by link
+  members: Seq[Member]         # the clients that are logged in
+  mail: Seq[Letter]
+  notPorted: Seq[str]
+
+  fn post({self: Self, link: int, m: Msg}) -> void:
+    let l = {link: link, m: m} Letter
+    self.mail = {items: self.mail, value: l} push
+
+  fn postTo({self: Self, session: int, m: Msg}) -> void:
+    let there = {members: self.members, session: session} memberOf
+    if there.ok:
+      self.post {link: session - 1, m: m}
+
+  fn postAll({self: Self, m: Msg}) -> void:
+    for i in 0 ..< self.members.len:
+      self.post {link: self.members[i].session - 1, m: m}
+
+  fn postChannel({self: Self, channel: int, but: int, m: Msg}) -> void:
+    for i in 0 ..< self.members.len:
+      let who = self.members[i]
+      if who.channel == channel and who.session != but:
+        self.post {link: who.session - 1, m: m}
+
+  fn leave({self: Self, session: int}) -> void:
+    var stay: Seq[Member] = []
+    for i in 0 ..< self.members.len:
+      if self.members[i].session != session:
+        stay = {items: stay, value: self.members[i]} push
+    self.members = stay
+
+  fn hangUp({self: Self, session: int}) -> void:
+    var s = self.sessions[session - 1]
+    s.hangUp
+    self.sessions[session - 1] = s
+    self.leave {session: session}
+
+  # The same account from a second device: the first one is a ghost.
+  fn dropGhost({self: Self, userId: int, but: int}) -> void:
+    if userId < 0:
+      return
+    var ghost = 0
+    for i in 0 ..< self.members.len:
+      if self.members[i].userId == userId and self.members[i].session != but:
+        ghost = self.members[i].session
+    if ghost > 0:
+      let m = {session: ghost, actorId: 0, reason: "You connected to the server from another device", ban: false} Msg.UserRemove
+      self.post {link: ghost - 1, m: m}
+      self.hangUp {session: ghost}
+
+  # What a client is told on arrival, in Mumble's order.
+  fn join({self: Self, session: int, name: str, userId: int}) -> void:
+    self.dropGhost {userId: userId, but: session}
+    let link = session - 1
+    let codec = {opus: true} Msg.CodecVersion
+    self.post {link: link, m: codec}
+    for i in 0 ..< self.channels.len:
+      let c = self.channels[i]
+      let room = {channel: c.id, parent: c.parent, name: c.name} Msg.ChannelState
+      self.post {link: link, m: room}
+    let me = {session: session, name: name, userId: userId, channel: 0, selfMute: false, selfDeaf: false} Member
+    self.members = {items: self.members, value: me} push
+    let hello = {session: session, name: name, channel: 0, selfMute: false, selfDeaf: false} Msg.UserState
+    self.postAll {m: hello}
+    for i in 0 ..< self.members.len:
+      let who = self.members[i]
+      if who.session != session:
+        let state = {session: who.session, name: who.name, channel: who.channel, selfMute: who.selfMute, selfDeaf: who.selfDeaf} Msg.UserState
+        self.post {link: link, m: state}
+    let sync = {session: session, welcome: self.welcome} Msg.ServerSync
+    self.post {link: link, m: sync}
+
+  fn hasChannel({self: Self, id: int}) -> bool:
+    for i in 0 ..< self.channels.len:
+      if self.channels[i].id == id:
+        return true
+    return false
+
+  fn move({self: Self, session: int, channel: int, selfMute: bool, selfDeaf: bool}) -> void:
+    let real = self.hasChannel {id: channel}
+    for i in 0 ..< self.members.len:
+      if self.members[i].session == session:
+        var who = self.members[i]
+        if real:
+          who.channel = channel
+        who.selfMute = selfMute or selfDeaf      # who cannot hear does not speak
+        who.selfDeaf = selfDeaf
+        self.members[i] = who
+        let state = {session: session, name: who.name, channel: who.channel, selfMute: who.selfMute, selfDeaf: who.selfDeaf} Msg.UserState
+        self.postAll {m: state}
+
+  fn nameTaken({self: Self, name: str}) -> bool:
+    for i in 0 ..< self.members.len:
+      if self.members[i].name == name:
+        return true
+    return false
+
+  fn verify({self: Self, session: int, name: str, password: str}) -> void:
+    let asked = {session: session, name: name, password: password} Login.Asked
+    let taken = self.nameTaken {name: name}
+    let full = self.members.len >= self.maxUsers
+    let l = {l: asked, accounts: self.accounts, full: full, taken: taken} check
+    var s = self.sessions[session - 1]
+    let then = s.verdict {l: l}
+    self.sessions[session - 1] = s
+    self.apply {link: session - 1, effects: then}
+
+  fn applyOne({self: Self, link: int, e: Effect}) -> void:
+    match e:
+      Send: self.postTo {session: e.dest, m: e.m}
+      SendChannel: self.postChannel {channel: e.channel, but: e.but, m: e.m}
+      SendAll: self.postAll {m: e.m}
+      Hello: self.post {link: link, m: e.m}
+      Verify: self.verify {session: e.session, name: e.name, password: e.password}
+      Join: self.join {session: e.session, name: e.name, userId: e.userId}
+      Move: self.move {session: e.session, channel: e.channel, selfMute: e.selfMute, selfDeaf: e.selfDeaf}
+      HangUp: self.hangUp {session: e.session}
+      NotPorted: self.notPorted = {items: self.notPorted, value: e.what} push
+
+  fn apply({self: Self, link: int, effects: Seq[Effect]}) -> void:
+    for i in 0 ..< effects.len:
+      self.applyOne {link: link, e: effects[i]}
+
+  # A socket was accepted: its link.
+  fn connect({self: Self}) -> int:
+    let link = self.sessions.len
+    let s = {link: link} openSession
+    self.sessions = {items: self.sessions, value: s} push
+    return link
+
+  # A message arrived on a link.
+  fn deliver({self: Self, link: int, m: Msg}) -> void:
+    let room = {mode: self.mode, members: self.members, accounts: self.accounts} Room
+    var s = self.sessions[link]
+    let effects = s.receive {m: m, room: room}
+    self.sessions[link] = s
+    self.apply {link: link, effects: effects}
+    # A session that hung up by itself leaves the roster too.
+    let live = self.sessions[link].liveSession
+    if not live.ok:
+      self.leave {session: link + 1}
+
+  # The socket closed.
+  fn gone({self: Self, link: int}) -> void:
+    self.hangUp {session: link + 1}
+
+fn openServer({accounts: Seq[Account], channels: Seq[Channel], maxUsers: int}) -> Server:
+  let sessions: Seq[Session] = []
+  let members: Seq[Member] = []
+  let mail: Seq[Letter] = []
+  let notPorted: Seq[str] = []
+  return {mode: Mode.ReadWrite, maxUsers: maxUsers, welcome: "Welcome to Tuck", accounts: accounts, channels: channels, sessions: sessions, members: members, mail: mail, notPorted: notPorted} Server

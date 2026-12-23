@@ -198,6 +198,18 @@ proc setAt*[T](items: var seq[T], index: int, value: T) =
   ## `xs[i] = v`.
   tuckSetAt(items, index, value)
 
+proc takeOut*[T](items: var seq[TuckResult[T]], index: int): TuckResult[T] =
+  ## std/seq's `takeOut`: the element at `index`, moved out; `none` is left.
+  tuckSeqBounds(index, items.len, "takeOut")
+  result = tuckMove(items[index])
+  items[index].status = tsAbsent
+
+proc swap*[T](items: var seq[T], a, b: int) =
+  ## std/seq's `swap`: two elements trade places; nothing is copied.
+  tuckSeqBounds(a, items.len, "swap")
+  tuckSeqBounds(b, items.len, "swap")
+  if a != b: tuckSwap(items[a], items[b])
+
 {.push boundChecks: off.}
 proc tuckAtU*[T](items: seq[T], index: int): lent T {.inline, hot.} =
   ## `xs[i]` with its loop's guard already holding (bounds_guard): no check.

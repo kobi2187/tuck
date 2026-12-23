@@ -316,6 +316,10 @@ proc parsePrimaryExpr(p: var Parser): Expr =
   of tkIdent:
     let name = p.advance().value
     return Expr(span: sp, kind: exkVar, name: name)
+  of tkAt:
+    discard p.advance()
+    let name = p.expectName("Expected the name of what was taken out after `@`").value
+    return Expr(span: sp, kind: exkVar, name: name, handsOver: true)
   of tkLBrace:
     if p.isStructLiteral():
       return p.parseStructLiteral(sp)
@@ -836,6 +840,8 @@ proc parseSelectExpr(p: var Parser): Expr =
 proc parseBinding(p: var Parser, sp: Span, mutable: bool): Expr =
   ## `let name = value` / `var name = value`.
   discard p.advance()
+  let takes = p.current().kind == tkAt
+  if takes: discard p.advance()
   # expectName, not a bare expect(tkIdent): it names the WORD that
   # collided when a reserved one is used as a variable (`var pending = ...`
   # reported "Expected variable name" while pointing straight at a perfectly
@@ -852,7 +858,7 @@ proc parseBinding(p: var Parser, sp: Span, mutable: bool): Expr =
     declType = parseTypeHook(p)
   discard p.expect(tkAssign)
   Expr(span: sp, kind: exkAssign, assignVal: p.parseExpr(), isDecl: true,
-       isMutable: mutable, declType: declType,
+       isMutable: mutable, takes: takes, declType: declType,
        target: Expr(span: sp, kind: exkVar, name: name))
 
 proc parseElseBranch(p: var Parser): Expr =
@@ -889,8 +895,10 @@ proc parseDiscardExpr(p: var Parser, sp: Span): Expr =
   ## postfix, like every other Tuck construct that acts on a value already
   ## in hand (`{payload} fnName`, chains, `.fn {args}`); a leading `discard
   ## <expr>` would read backwards against that grain.
+  ## `discard @s` is the one exception: `@s` names a thing, not a computation.
   discard p.advance()
-  Expr(span: sp, kind: exkDiscard, discardVal: nil)
+  let val = if p.current().kind == tkAt: p.parseExpr() else: nil
+  Expr(span: sp, kind: exkDiscard, discardVal: val)
 
 proc isTypeTestArm(p: Parser): bool =
   ## `Flac f ->` (or `Flac f:`): a Capitalized name, a binding name, then the
@@ -1200,7 +1208,8 @@ proc parseStatementExpr(p: var Parser): Expr =
     p.reportError("Tuck has no 'while' — write 'for " & p.peek(1).value &
                   " ...:' instead", dc = dcPaNoWhile)
   let e = p.parseExpr()
-  if p.current().kind == tkDiscard:
+  # `discard @s` after an indented block is a statement of its own.
+  if p.current().kind == tkDiscard and p.peek(1).kind != tkAt:
     let dsp = p.getSpan()
     discard p.advance()
     return Expr(span: dsp, kind: exkDiscard, discardVal: e)

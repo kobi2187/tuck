@@ -6,7 +6,7 @@
 # tree for its target without carrying (or losing) semantic residue: ids
 # survive the copy, so these lookups still resolve.
 
-import tables, sets, strutils, options, algorithm
+import tables, sets, strutils, options, algorithm, sequtils
 import ast
 import ssa_ir
 import name_prefix
@@ -51,6 +51,10 @@ type
       ## First wins; a name two modules declare is in `ambiguousFns` and is
       ## left unresolved rather than guessed.
     ambiguousFns*: HashSet[string]
+    memberBodies*: Table[string, Decl]
+      ## Every object member with a body the program declares, by module,
+      ## object and name (`memberKey`). An importer sees another module's
+      ## object with its members as signatures only (A222).
     declOf*: Table[NodeId, NodeId]     # referring node -> declaration id
     # Whole-program name -> Decl, for the five kinds a bare Capitalized name
     # can reference OUTRIGHT (not through `decls`/`declOf`, which are
@@ -136,6 +140,10 @@ type
       ## spec 4.4b: the variants a tracked var can hold at each READ of it,
       ## as the checker's flow knew them. The session check (system layer)
       ## reads a handle's state here at each device operation.
+    payloadOwners*: Table[NodeId, seq[string]]
+      ## The variants a payload-sum field access (keyed by the access) can find
+      ## the field in, as the checker's flow knew them. More than one when
+      ## several states share the field: each backend then asks the live one.
     bindVariants*: Table[NodeId, Table[string, seq[string]]]
       ## ...and just before each binding of a tracked var (keyed by the
       ## binding): what every other tracked var can hold there.
@@ -375,6 +383,11 @@ proc copyMeaning(r: Resolution, src, dst: NodeId) =
   r.callTypeArgs.carry(src, dst)
   r.wraps.carry(src, dst)
   r.ifaceCalls.carry(src, dst)
+  # Which variants a payload field is read in: a copy that lost it named the
+  # field in the sum's FIRST variant that has one, so emptying a name moved
+  # out of `Ready` wrote through `Hello` (A223).
+  r.payloadOwners.carry(src, dst)
+  r.variantsAt.carry(src, dst)
   # An actor field read stays one through a copy: `v with {a: 0}` in a
   # member fn copies `v` into every field it keeps, and the copies printed
   # as a bare `v` (A123).
@@ -428,6 +441,33 @@ proc call*(r: Resolution, e: Expr): Expr =
 proc hasCall*(r: Resolution, e: Expr): bool =
   ## Did the checker resolve `e` to a call? Cheaper than `call(e) != nil`.
   e != nil and e.id.isSet and r.calls.hasKey(e.id)
+
+proc operandSlots(call: Expr): seq[ptr Expr] =
+  ## The operands of a stamped element call, in order: the payload's fields as
+  ## the checker built it, or its arguments once lowering spread them.
+  if not call.argsExploded and call.args.len == 1 and call.args[0] != nil and
+     call.args[0].kind == exkStruct:
+    for f in call.args[0].fields.mitems: result.add addr f.value
+  else:
+    for a in call.args.mitems: result.add addr a
+
+proc shareElementCall*(r: Resolution, e: Expr) =
+  ## The call an `xs[i]` or `xs[i] = v` resolved to reads the NODES of `e`.
+  ## It is the call every emitter prints and the tree every pass rewrites, so
+  ## two sets of nodes meant that a copy written into the tree was never
+  ## printed: `xs[i] = s` put `s`'s own storage in the Seq while `s` was still
+  ## in use, and both freed it (A221).
+  let call = r.call(e)
+  if call == nil or call.kind != exkCall: return
+  let target = if e.kind == exkBracketAssign: e.brTarget else: e
+  var operands = @[target.brReceiver]
+  operands.add target.brArgs
+  if e.kind == exkBracketAssign: operands.add e.brValue
+  let slots = operandSlots(call)
+  doAssert slots.len == operands.len,
+    "shareElementCall: an element call with " & $slots.len & " operands for " &
+    $operands.len
+  for i, s in slots: s[] = operands[i]
 
 proc markAsync*(r: Resolution, e: Expr) =
   ## Flag a call site as async — its callee carries [io], so codegen emits the
@@ -521,6 +561,7 @@ proc newResolution*(): Resolution =
              callParams: initTable[NodeId, seq[string]](),
              optWraps: initTable[NodeId, Type](),
              variantsAt: initTable[NodeId, seq[string]](),
+             payloadOwners: initTable[NodeId, seq[string]](),
              bindVariants: initTable[NodeId, Table[string, seq[string]]](),
              exitVariants: initTable[NodeId, seq[(int, Table[string, seq[string]])]](),
              satStores: initTable[NodeId, string](),
@@ -774,6 +815,17 @@ proc programFn*(r: Resolution, key: string): Decl =
   let bare = if "::" in key: key.rsplit("::", 1)[1] else: key
   result = r.externs.getOrDefault(bare)
 
+proc memberKey(home, owner, member: string): string =
+  home & "::" & owner & "." & member
+
+proc recordMemberBody*(r: Resolution, home, owner: string, member: Decl) =
+  ## File a member of object `owner` that module `home` declares.
+  r.memberBodies[memberKey(home, owner, member.name)] = member
+
+proc memberBody*(r: Resolution, home, owner, member: string): Decl =
+  ## The member as its own module declares it, or nil.
+  r.memberBodies.getOrDefault(memberKey(home, owner, member))
+
 proc declFor*(r: Resolution, e: Expr): Decl =
   ## The declaration this expression refers to, or nil if the checker never
   ## resolved it (sketch code, a local, a builtin).
@@ -812,6 +864,18 @@ proc slabDerefOf*(r: Resolution, e: Expr): Decl =
   ## The slab whose cell the field access `e` goes through, or nil.
   if e == nil or not e.id.isSet: return nil
   r.slabDerefs.getOrDefault(e.id, nil)
+
+proc notePayloadOwners*(r: Resolution, e: Expr, owners: seq[string]) =
+  ## The access `e` finds its field in one of `owners` (see payloadOwners). A
+  ## body read more than once (a loop, a `defer:`) keeps every owner seen.
+  ensureId(e)
+  let known = r.payloadOwners.getOrDefault(e.id)
+  r.payloadOwners[e.id] = known & owners.filterIt(it notin known)
+
+proc payloadOwnersOf*(r: Resolution, e: Expr): seq[string] =
+  ## The variants `e`'s field can be found in, or empty when none is recorded.
+  if e == nil or not e.id.isSet: return
+  r.payloadOwners.getOrDefault(e.id)
 
 proc markOptWrap*(r: Resolution, e: Expr, place: Type) =
   ## `e`, a plain `T`, goes into the `?T` place `place` (see optWraps).

@@ -160,6 +160,9 @@ export typecheck_util
 import typecheck_state
 export typecheck_state
 import typecheck_flow
+import typecheck_identity       # spec 4.4c `identity:` lines
+import typecheck_edges          # spec 4.4b edges that name their fns
+import typecheck_stated         # spec 4.4b states in signatures
 export typecheck_flow
 import typecheck_transitions  # spec 4.4 sum-type transition graph
 import typecheck_decisions    # spec 6.1 decision-table analysis
@@ -565,12 +568,17 @@ proc isSealed(t: Type): bool =
     if a.name == "sealed": return true
   false
 
+proc isMove(tc: TypeChecker, e: Expr): bool =
+  ## Is the state `e` names built as a checked move: assigned to a place that
+  ## has one, or returned under a signature that states its result?
+  e.id.isSet and (e.id == tc.transitionSite or e.id in tc.returnBuilds)
+
 proc sealedEntryOnly(tc: TypeChecker, t: Type, e: Expr): bool =
   ## Is this a sealed type being constructed at a variant that is not its
   ## entry point, outside a transition and without the [unsafe] escape?
   isSealed(t) and t.variants.len > 0 and e.fieldName != t.variants[0].name and
     not e.ctorUnsafe and not tc.transitionCtx and
-    not (e.id.isSet and e.id == tc.transitionSite)
+    not tc.isMove(e)
 
 proc checkVariantPayload(tc: var TypeChecker, declared: Type, variant: string,
                          payload: Expr, sp: Span) =
@@ -622,6 +630,7 @@ proc asVariantConstruction(tc: var TypeChecker, e: Expr): Type =
          " cannot be constructed directly — sealed types start at '" &
          declared.variants[0].name & "'; reach '" & e.fieldName &
          "' via transitions, or mark [unsafe] for deserialization", e.span)
+  tc.checkBuild(e.receiver.name, e.fieldName, e, tc.isMove(e))
   tc.checkVariantPayload(declared, e.fieldName, e.dotArg, e.span)
   tc.namedType(e.receiver.name, e.span)
 
@@ -691,7 +700,7 @@ proc failIfArgMismatched(tc: var TypeChecker, sig: FnSig, recvT: Type, e: Expr) 
          typeName(pt) & " but got " & typeName(recvT) &
          tc.howTheyDiffer(recvT, pt), e.span)
 
-proc recordMemberCall(tc: TypeChecker, e: Expr, recvT: Type)
+proc recordMemberCall(tc: var TypeChecker, e: Expr, recvT: Type)
 
 proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   ## Postfix application in a fn BODY: `5.ms`, `n.toStr`. `x doSth` and
@@ -792,15 +801,72 @@ proc asPlainField(tc: var TypeChecker, e: Expr, fields: seq[FieldDef],
   nil
 
 proc receiverVariants(tc: TypeChecker, recv: Expr): (bool, seq[string]) =
-  ## The variants a payload read's receiver may hold: a tracked var's, an arm
-  ## subject's, or empty (any). `false` when a reassignment in the arm left
-  ## no variant known at all (O7).
-  if recv == nil or recv.kind != exkVar: return (true, @[])
-  if tc.varVariants.hasKey(recv.name): return (true, tc.varVariants[recv.name])
-  if tc.armVariants.hasKey(recv.name):
+  ## The variants a payload read's receiver may hold, for a sum without
+  ## `transitions:`: an arm subject's, or empty (any). `false` when a
+  ## reassignment in the arm left no variant known at all (O7).
+  if recv != nil and recv.kind == exkVar and tc.armVariants.hasKey(recv.name):
     let vs = tc.armVariants[recv.name]
     return (vs.len > 0, vs)
   (true, @[])
+
+proc failNoStateData(tn: string, e: Expr, place: string, has, can: seq[string]) =
+  ## No state, no data (TK-SC01): `c.user` where `c` can be in a state that
+  ## has no `user`. Says who has it, what the value can be here, and the way in.
+  let field = "`" & e.fieldName & "`"
+  let what = if place != "": "`" & place & "." & e.fieldName & "`" else: field
+  let who = if place != "": "`" & place & "`" else: "this value"
+  let lacking = can.filterIt(it notin has)
+  let here = if lacking.len < can.len: " can also be " & lacking.orList
+             elif can.len == 1: " is " & tn & "." & can[0]
+             else: " can only be " & can.orList
+  let owners = has.mapIt(tn & "." & it).orList
+  let fix = if place == "": "bind the value to a name first, `match` that, and use " &
+                            field & " in the " & has.orList & " arm"
+            elif lacking.len < can.len: "`match " & place & "` and use " & field &
+                                        " in the " & has.orList & " arm"
+            else: "use " & field & " only while " & who & " is " & owners
+  fail(dcScNoStateData, what & " exists only in " & owners & ", and here " & who &
+       here & ". Fix: " & fix, e.span)
+
+proc failStateTypesDiffer(tn: string, e: Expr, place: string,
+                          a, b: tuple[state: string, typ: Type]) =
+  ## Two states the value can be in both have the field, at two types.
+  fail(dcScNoStateData, "`" & (if place != "": place & "." else: "") & e.fieldName &
+       "` is " & typeName(a.typ) & " in " & tn & "." & a.state & " and " &
+       typeName(b.typ) & " in " & tn & "." & b.state & ", and the value can be " &
+       "either here. Fix: `match` it and use the field in each arm", e.span)
+
+proc payloadFields(body: Type, name: string): seq[tuple[state: string, typ: Type]] =
+  ## Every variant of the sum that declares a field `name`, with its type.
+  for v in body.variants:
+    for f in v.fields:
+      if f.name == name: result.add((v.name, f.typ))
+
+proc sameTypeOwners(has: seq[tuple[state: string, typ: Type]]): seq[string] =
+  ## The variants whose field has the first one's type: where one read of it
+  ## can find it.
+  for f in has:
+    if result.len == 0 or typesAlike(f.typ, has[0].typ): result.add f.state
+
+proc asStateField(tc: var TypeChecker, e: Expr, tn: string, body: Type): Type =
+  ## `c.user` on a sum with `transitions:` (spec 4.4b): the field must be in
+  ## every state `c` can hold here. Nil when no state has such a field, or
+  ## when only a fn of that name can be meant.
+  let has = payloadFields(body, e.fieldName)
+  if has.len == 0: return nil
+  let can = tc.exprVariants(tn, e.receiver)
+  let live = has.filterIt(it.state in can)
+  if live.len == 0 and tc.fnSigs.hasKey(e.fieldName): return nil
+  if tc.quietTransitions == 0:       # a defer body is checked where it runs
+    let place = if tc.stateKey(e.receiver) != "": placePath(e.receiver) else: ""
+    if live.len < can.len:
+      failNoStateData(tn, e, place, has.mapIt(it.state), can)
+    for f in live[1 .. ^1]:
+      if not typesAlike(f.typ, live[0].typ):
+        failStateTypesDiffer(tn, e, place, live[0], f)
+  let found = if live.len > 0: live else: has
+  notePayloadOwners(semLayer, e, sameTypeOwners(found))
+  found[0].typ
 
 proc asVariantPayloadField(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   ## `v.field` where `v` is a payload SUM. The field belongs to a VARIANT, not
@@ -819,15 +885,19 @@ proc asVariantPayloadField(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   ## consulted first.
   let body = tc.resolve(recvT)
   if body == nil or body.kind != tkSum: return nil
-  let (known, narrowed) = tc.receiverVariants(e.receiver)
-  if not known: return nil
-  for v in body.variants:
-    if narrowed.len > 0 and v.name notin narrowed: continue
-    for f in v.fields:
-      if f.name != e.fieldName: continue
-      if isUninit(f.typ): failUninitRead(e.fieldName, f.typ, e.span)
-      return f.typ
-  nil
+  # By the receiver's type as written: `recvT` is resolved, its name gone.
+  let tn = tc.transType(semLayer.typeFor(e.receiver))
+  if tn != "":
+    result = tc.asStateField(e, tn, body)
+  else:
+    let (known, narrowed) = tc.receiverVariants(e.receiver)
+    if not known: return nil
+    let has = payloadFields(body, e.fieldName).filterIt(
+      narrowed.len == 0 or it.state in narrowed)
+    if has.len == 0: return nil
+    result = has[0].typ
+    notePayloadOwners(semLayer, e, sameTypeOwners(has))
+  if result != nil and isUninit(result): failUninitRead(e.fieldName, result, e.span)
 
 var ifaceMatchModule*: string
   ## The path of the module being checked, for an interface match's report.
@@ -890,13 +960,16 @@ proc receiverKind(tc: TypeChecker, recv: Expr): (RecvKind, string) =
   elif not b.isVar: (rkLet, root.name)
   else: (rkVar, root.name)
 
-proc recordMemberCall(tc: TypeChecker, e: Expr, recvT: Type) =
+proc recordMemberCall(tc: var TypeChecker, e: Expr, recvT: Type) =
   ## `x.m` on an object `x` whose type declares member `m`.
   if recvT == nil or recvT.kind != tkNamed or
      not tc.objDecls.hasKey(recvT.name): return
   let mem = findObjectMember(tc.objDecls[recvT.name], e.fieldName)
   if mem == nil: return
   let (kind, name) = tc.receiverKind(e.receiver)
+  # The member may write any field of its object.
+  let key = tc.stateKey(e.receiver)
+  if key != "": tc.forgetPaths(key)
   memberCalls.add MemberCall(member: mem, recvKind: kind, recvName: name,
                              span: e.span, modulePath: ifaceMatchModule)
 
@@ -1079,14 +1152,18 @@ proc checkActorCall(tc: var TypeChecker, e: Expr, name: string) =
   ## call that may stand is recorded, so each backend prints the member's
   ## proc with `self` passed on.
   if name == "": return
+  # An object's own member, called bare from another: it may write any field.
+  if name in tc.objectMemberFns: tc.forgetPaths("self")
   let members = tc.actorMemberOwner.getOrDefault(name)
   let handlers = tc.actorHandlerOwner.getOrDefault(name)
   # Inside an actor, its OWN member: whichever other actor also has one.
   if tc.currentActor != "" and tc.currentActor in members:
     ensureId(e)       # a nullary call is built by the checker, id-less so far
     semLayer.actorMemberCalls[e.id] = (tc.currentActor, name)
-    # The member may write any field: a guard on one ends here (audit T3).
+    # The member may write any field: a guard on one ends here (audit T3),
+    # and what was known of its state.
     for f in tc.ownFields: tc.setNarrowed(f, false)
+    tc.forgetPaths("self")
     return
   let ownHandler = tc.currentActor != "" and tc.currentActor in handlers
   if not ownHandler and not tc.namesActorOnly(name): return
@@ -1113,17 +1190,6 @@ proc failIfNoSuchMember(tc: TypeChecker, e: Expr, recvT: Type) =
        e.fieldName & "' (another object declares one; this one does not)",
        e.span)
 
-proc takesOnlySelf(tc: TypeChecker, recvT: Type, name: string): bool =
-  ## Is `name` a member the receiver's own object declares, with nothing to
-  ## pass but the receiver? Then `x.name` is `x.name {}`: the receiver says
-  ## which member. Read as a call naming the fn, it took whichever `name` was
-  ## filed last, the enclosing object's in `self.b.getBytes` (#254).
-  if recvT == nil or recvT.kind != tkNamed or
-     not tc.objDecls.hasKey(recvT.name): return false
-  let mem = findObjectMember(tc.objDecls[recvT.name], name)
-  mem != nil and (mem.fnParams.len == 0 or
-                  mem.fnParams.len == 1 and mem.fnParams[0].name == "self")
-
 proc asRenamedFn(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   ## `x.hxSet` for an `import hx {set -> hxSet}`: the call of `hx::set`.
   let callee = renamedImport(tc.module, e.fieldName)
@@ -1137,6 +1203,15 @@ proc asRenamedFn(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   mc.callee = callee
   setCall(semLayer, e, mc)
   semLayer.typeFor(mc)
+
+proc hasNullaryMember(tc: TypeChecker, recvT: Type, name: string): bool =
+  ## Is `recvT` an object that declares a member `name` that takes nothing but
+  ## its receiver? One that takes more was given its payload on the wrong side
+  ## (`{count: 7} b.grow`), and `receiverSideHint` says so.
+  if recvT == nil or recvT.kind != tkNamed or not tc.objDecls.hasKey(recvT.name):
+    return false
+  let m = findObjectMember(tc.objDecls[recvT.name], name)
+  m != nil and m.fnParams.allIt(it.name == "self")
 
 proc asFnByName(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   ## Not a field: `x.name` resolves to a fn by LOOKUP rather than syntax.
@@ -1155,9 +1230,13 @@ proc asFnByName(tc: var TypeChecker, e: Expr, recvT: Type): Type =
          e.span)
   tc.failIfNoSuchMember(e, recvT)
   tc.recordMemberCall(e, recvT)
-  if e.dotArg != nil or tc.takesOnlySelf(recvT, e.fieldName):
-    let mc = tc.synthMethodCall(e.fieldName, e.receiver, recvT,
-                                e.dotArg, e.span)
+  # `o.a.stop`: the receiver's own member, though it is given nothing. Called as
+  # a bare name it was whichever `stop` the module saw last (A220).
+  let given = if e.dotArg == nil and tc.hasNullaryMember(recvT, e.fieldName):
+                Expr(span: e.span, kind: exkStruct)
+              else: e.dotArg
+  if given != nil:
+    let mc = tc.synthMethodCall(e.fieldName, e.receiver, recvT, given, e.span)
     setCall(semLayer, e, mc)
     return semLayer.typeFor(mc)
   let bc = Expr(span: e.span, kind: exkCall, args: @[e.receiver],
@@ -2414,8 +2493,13 @@ proc qualifyErrArm(tc: TypeChecker, arm: var MatchArm, errEnums: seq[string]) =
   arm.pattern = Pattern(span: arm.pattern.span, kind: pkVar,
                         name: owners[0] & "." & aname)
 
+proc canBe(tc: var TypeChecker, place: string, variants: seq[string]) =
+  ## What is known of `place` from here on; nothing to say when it is no place
+  ## a state is kept for, or no state is known.
+  if place != "" and variants.len > 0: tc.varVariants[place] = variants
+
 proc bindArmPattern(tc: var TypeChecker, arm: var MatchArm, subjT: Type,
-                    trackedVar, trackedType: string) =
+                    trackedVar: string, left: seq[string]) =
   ## A variant pattern narrows the subject and does NOT bind the name;
   ## an ordinary pattern binds the subject's actual type.
   ##
@@ -2428,6 +2512,8 @@ proc bindArmPattern(tc: var TypeChecker, arm: var MatchArm, subjT: Type,
   ## tc.typeDecls at all) — a real variant with nothing to track just skips
   ## the tracking half, same as a named-but-transitionless sum type already
   ## does today.
+  # What a catch-all sees; a variant pattern below narrows it further.
+  tc.canBe(trackedVar, left)
   if arm.pattern != nil and arm.pattern.kind == pkTypeTest:
     # `| Flac f ->`: `f` is the Flac the interface value holds (checked by
     # checkIfaceArms). A `let`, like any pattern binding.
@@ -2444,7 +2530,7 @@ proc bindArmPattern(tc: var TypeChecker, arm: var MatchArm, subjT: Type,
   let name = arm.pattern.name
   if arm.pattern.kind == pkVar and subjBody != nil and
      subjBody.kind == tkSum and hasVariant(subjBody, name):
-    if trackedVar != "": tc.varVariants[trackedVar] = @[name]
+    tc.canBe(trackedVar, @[name])
   elif arm.pattern.kind == pkVar and
        ("." in name or constDeclFor(tc.module, name) != nil):
     # A TAG that is not a variant: a qualified error name (qualifyErrArm
@@ -2458,6 +2544,18 @@ proc bindArmPattern(tc: var TypeChecker, arm: var MatchArm, subjT: Type,
     # undeclared name (ROADMAP S2.9).
     arm.pattern = Pattern(span: arm.pattern.span, kind: pkBind, name: name)
     tc.bindName(name, subjT, false)
+    tc.canBe(name, left)
+
+proc statesLeft(tc: TypeChecker, e: Expr, trackedVar, trackedType: string): seq[string] =
+  ## The variants a `_` arm (or one binding the whole value) can still see:
+  ## what the subject can hold, less what the arms before it matched. Empty
+  ## for a type without `transitions:`.
+  if trackedType == "": return
+  result = tc.exprVariants(trackedType, e.subject)
+  let covered = e.arms.filterIt(it.pattern != nil and it.pattern.kind == pkVar)
+                      .mapIt(it.pattern.name)
+  let left = result.filterIt(it notin covered)
+  if left.len > 0: result = left
 
 proc variantHint(tc: TypeChecker, subjT: Type): Type =
   ## What an arm BODY should be synthesized against. The channel exists here
@@ -2476,11 +2574,11 @@ proc variantHint(tc: TypeChecker, subjT: Type): Type =
      tc.typeDecls[r.name].kind == tkSum: return subjT
   nil
 
-proc synthArm(tc: var TypeChecker, arm: var MatchArm, subjT: Type, trackedVar,
-              trackedType: string): Type =
+proc synthArm(tc: var TypeChecker, arm: var MatchArm, subjT: Type,
+              trackedVar: string, left: seq[string]): Type =
   ## One arm, typed in its own scope with the subject narrowed.
   tc.pushScope()
-  tc.bindArmPattern(arm, subjT, trackedVar, trackedType)
+  tc.bindArmPattern(arm, subjT, trackedVar, left)
   tc.withExpected(tc.variantHint(subjT)):
     result = tc.synthesize(arm.body)
   tc.popScope()
@@ -2513,6 +2611,7 @@ proc synthArms(tc: var TypeChecker, e: Expr, subjT: Type, trackedVar,
                  else: ""
   let subjBody = tc.resolve(subjT)
   let outerArm = tc.armVariants
+  let left = tc.statesLeft(e, trackedVar, trackedType)
   for arm in e.arms.mitems:
     tc.varVariants = entryVariants
     tc.joinHoles([entryHoles])   # each arm starts from the entry holes
@@ -2521,7 +2620,7 @@ proc synthArms(tc: var TypeChecker, e: Expr, subjT: Type, trackedVar,
        arm.pattern != nil and arm.pattern.kind == pkVar and
        hasVariant(subjBody, arm.pattern.name):
       tc.armVariants[subjName] = @[arm.pattern.name]
-    let t = tc.synthArm(arm, subjT, trackedVar, trackedType)
+    let t = tc.synthArm(arm, subjT, trackedVar, left)
     if not alwaysExits(arm.body):            # an arm that leaves gives nothing on
       mergedExit = if firstArm: tc.varVariants
                    else: mergeVariants(mergedExit, tc.varVariants)
@@ -2749,12 +2848,12 @@ proc synthMatch(tc: var TypeChecker, e: Expr): Type =
              arm.pattern.bindAs & " ->` asks which object an INTERFACE " &
              "value holds, but the subject is " & typeName(subjT),
              arm.pattern.span)
-  # spec 4.4b: matching a tracked var narrows it to the arm's variant
+  # spec 4.4b: matching a tracked place narrows it to the arm's variant
   var trackedType = ""
   var trackedVar = ""
-  if e.subject != nil and e.subject.kind == exkVar:
+  if e.subject != nil:
     trackedType = tc.transType(subjT)
-    if trackedType != "": trackedVar = e.subject.name
+    if trackedType != "": trackedVar = tc.stateKey(e.subject)
   let errEnums = tc.matchErrEnums(e.subject)
   if errEnums.len > 0:
     for arm in e.arms.mitems: tc.qualifyErrArm(arm, errEnums)
@@ -2858,22 +2957,27 @@ proc mutatorReturnType(tc: var TypeChecker, step: var ChainStep, base: Expr,
              Expr(span: step.span, kind: exkCall, args: @[base],
                   callee: stepCallee(step))
   setStepCall(semLayer, step, sc)
-  if step.arg != nil: semLayer.typeFor(sc) else: tc.synthesize(sc)
+  if step.arg == nil: return tc.synthesize(sc)
+  tc.checkStatedArgs(sc)
+  semLayer.typeFor(sc)
 
-proc checkMutatorTransition(tc: var TypeChecker, step: ChainStep, base: Expr,
-                            baseT: Type) =
-  ## spec 4.4b: a mutator reassignment on a tracked var is a transition.
-  if base == nil or base.kind != exkVar: return
-  let tn = tc.transType(baseT)
-  if tn == "": return
-  let cur = if tc.varVariants.hasKey(base.name): tc.varVariants[base.name]
-            else: tc.allVariants(tn)
-  let next = tc.fnReturnVariants(stepMember(step), tn)
-  tc.checkTransSet(tn, cur, next, step.span)
-  tc.varVariants[base.name] = next
+proc stepMoves(tc: var TypeChecker, target: Expr, targetT, valT: Type,
+               value: Expr, sp: Span, filled: var HashSet[string]) =
+  ## One `..` step gives `target` a new value: the transitions of every state
+  ## in it (spec 4.4b), filed at once, for the next step starts from them. A
+  ## field the record was built without is given its first value by one step
+  ## only, though the chain's type still marks it: `filled` are those done.
+  let place = tc.stateKey(target)
+  if place == "": return
+  let moves = tc.checkMoves(target, targetT, valT, value, sp, filled = filled)
+  tc.checkNamedMoves(target, targetT, valT, value, sp, filled = filled)
+  tc.forgetPaths(place)
+  for (at, states) in moves:
+    tc.varVariants[at] = states
+    filled.incl at
 
 proc checkMutatorCall(tc: var TypeChecker, step: var ChainStep, e: Expr,
-                      baseT, recvT: Type) =
+                      baseT, recvT: Type, filled: var HashSet[string]) =
   ## `..fn {args}` — the receiver rides as the first parameter and the result
   ## is reassigned into the base var, so the fn must return the receiver's type.
   let retT = tc.mutatorReturnType(step, e.base, recvT)
@@ -2884,34 +2988,56 @@ proc checkMutatorCall(tc: var TypeChecker, step: var ChainStep, e: Expr,
     fail("Type Error: cannot assign " & typeName(retT) & " to " &
          typeName(baseT) & " — a '..' mutator must return the receiver's type",
          step.span)
-  tc.checkMutatorTransition(step, e.base, baseT)
+  tc.stepMoves(e.base, baseT, retT, semLayer.stepCall(step), step.span, filled)
 
 proc tryFieldSet(tc: var TypeChecker, member: string, fields: seq[FieldDef],
-                 step: var ChainStep, recvT: Type, baseName: string): bool =
+                 step: var ChainStep, recvT: Type, base: Expr,
+                 filled: var HashSet[string]): bool =
   ## Try to find and set a field. Returns true if found and handled.
   for f in fields:
     if f.name == member:
       tc.checkFieldSet(step, f, recvT)
-      if baseName != "": tc.clearUninit(baseName, member)
+      # `b ..c {v}` moves `b.c` exactly as `b.c = v` does.
+      let value = soleFieldValue(step.arg)
+      tc.stepMoves(Expr(span: step.span, kind: exkField, receiver: base,
+                        fieldName: f.name),
+                   f.typ, semLayer.typeFor(value), value, step.span, filled)
+      if base != nil and base.kind == exkVar: tc.clearUninit(base.name, member)
       return true
   false
 
+proc checkStepWrites(tc: var TypeChecker, step: ChainStep, base: Expr,
+                     recvT: Type, fields: seq[FieldDef]) =
+  ## A `..` step writes its base, and the field of a state it may name: neither
+  ## in a state only others make (TK-TR02), nor what says which one it is
+  ## (TK-TR04), unless it was built without.
+  tc.checkGuardedWrite(base)
+  tc.checkIdentityWrite(base)
+  let member = stepMember(step)
+  if not fields.anyIt(it.name == member and isUninit(it.typ)):
+    tc.failIfIdentity(recvT, member, step.span)
+  if recvT.kind == tkSum and payloadFields(recvT, member).len > 0:
+    tc.checkGuardedWrite(Expr(span: step.span, kind: exkField, receiver: base,
+                              fieldName: member))
+
 proc checkChainStep(tc: var TypeChecker, step: var ChainStep, e: Expr,
-                    baseT, recvT: Type, fields: seq[FieldDef]) =
+                    baseT, recvT: Type, fields: seq[FieldDef],
+                    filled: var HashSet[string]) =
   ## One `..name {args}` step: either it SETS a field or it calls a mutator.
   ## Both fill holes — a field set fills its own, and a mutator fills the ones
   ## its body provably assigns, which is why `c ..configure` works without
   ## pretending a mutator touched fields it never mentions.
   let base = if e.base != nil and e.base.kind == exkVar: e.base.name else: ""
   let member = stepMember(step)
+  tc.checkStepWrites(step, e.base, recvT, fields)
   let qualified = step.target != nil and step.target.kind == exkQualified
   let key = if qualified and step.target.modulePath.len > 0:
               step.target.modulePath[0] & "::" & member
             else: member
-  if not qualified and tc.tryFieldSet(member, fields, step, recvT, base):
+  if not qualified and tc.tryFieldSet(member, fields, step, recvT, e.base, filled):
     return
   if tc.fnSigs.hasKey(key) or tc.fnSigs.hasKey(member):
-    tc.checkMutatorCall(step, e, baseT, recvT)
+    tc.checkMutatorCall(step, e, baseT, recvT, filled)
     if base != "":
       for f in tc.mutatorFillsFields(member):
         tc.clearUninit(base, f)
@@ -2940,11 +3066,15 @@ proc synthChain(tc: var TypeChecker, e: Expr): Type =
   tc.failIfRegisterAccess(e)   # spec 8.1: no writing a [read] field
   let recvT = tc.resolve(result)
   let fields = tc.fieldsOf(recvT)
+  var filled: HashSet[string]
   for step in e.steps.mitems:
-    tc.checkChainStep(step, e, result, recvT, fields)
+    tc.checkChainStep(step, e, result, recvT, fields, filled)
   # `x ..fault {none}` rewrites x's fields: nothing proved under x still holds.
   let key = guardKey(e.base)
+  # Its states are what the steps left (`stepMoves`), and stay.
+  let states = tc.varVariants
   if key != "": tc.forgetPaths(key)
+  tc.varVariants = states
   # `self ..slot {none}` writes the field a bare `slot` names (audit T3).
   if key == "self":
     for step in e.steps:
@@ -3007,6 +3137,11 @@ proc bindNamedParam(tc: TypeChecker, paramName: string, actual: Type,
   ## Bind a generic type parameter by name if it matches a generic parameter.
   if paramName notin generics: return
   if bindings.hasKey(paramName):
+    # `{items: xs, value: a} push` on a `Seq[S?]`: `T` is `S?`, and the plain `S`
+    # goes in as it does into any `S?` place (markIfPlainIntoOptional).
+    let bound = bindings[paramName]
+    if absenceIsDeclared(bound) and not isWrappedType(actual) and
+       tc.compatible(actual, bound.args[0]): return
     if not tc.compatible(actual, bindings[paramName]) or
        not tc.compatible(bindings[paramName], actual):
       fail("Type Error: generic parameter '" & paramName & "' of '" &
@@ -3354,6 +3489,7 @@ proc checkGroupMember(tc: TypeChecker, want: Decl, concreteT: Type,
   # via sigForReceiver); the conformance path was not part of that fix and
   # kept taking whatever the name lookup handed back.
   let got = tc.sigForReceiver(key, concreteT)
+  failIfAsksForState(want.name, got.params, "group '" & groupName & "'", sp)
   let prov = tc.providerBindings(want, got, concreteT, binds, fnName, sp)
   let wantParams = want.fnParams
   if wantParams.len != got.params.len:
@@ -3800,9 +3936,17 @@ proc checkNamedField(tc: var TypeChecker, fnName: string, p: Param,
     tc.checkIfaceArg(iname, af.typ, payloadFieldExpr(e, af.name), what)
     return
   if not tc.compatible(af.typ, p.typ):
+    # The one param of std/seq written `Seq[T?]`: say why it is.
+    let elem = seqElem(af.typ)
+    let why = if fnName == "takeOut" and elem != nil:
+                ": `takeOut` leaves `none` in the place, so the list must be able " &
+                "to hold it. Fix: declare it `Seq[" & typeName(elem) & "?]`"
+              else: ""
     fail("Type Error: field '" & p.name & "' of call to '" & fnName &
-         "' expects " & typeName(p.typ) & " but got " & typeName(af.typ) &
-         tc.howTheyDiffer(af.typ, p.typ), af.span)
+         "' expects " & typeName(p.typ) & " but got " & typeName(af.typ) & why, af.span)
+  # `T` may have turned out to be a `S?` (`push` on a `Seq[S?]`).
+  let v = payloadFieldExpr(e, af.name)
+  if v != nil: tc.markIfPlainIntoOptional(v, af.typ, p.typ)
   tc.failIfAnonymousForNamed(payloadFieldExpr(e, af.name), af.typ, p.typ, what)
   tc.failIfCalleeReadsHole(fnName, p.name, af)
 
@@ -4557,7 +4701,10 @@ proc constructedType(tc: var TypeChecker, e: Expr, calleeName: string): Type =
   var holes = false
   var fs: seq[FieldDef]
   for d in declared: fs.add(constructedField(d, supplied, e.span, holes))
-  if holes: Type(span: e.span, kind: tkRecord, fields: fs) else: nominal
+  if not holes: return nominal
+  let body = tc.typeDecls.getOrDefault(calleeName)
+  Type(span: e.span, kind: tkRecord, fields: fs,
+       identity: if body == nil: @[] else: body.identity)
 
 const ParenBuiltinNames = ["sizeof", "alignof", "offsetof"]
   ## Mirrors parser_expr.ParenBuiltins (not imported here — the checker
@@ -4942,7 +5089,9 @@ proc stampVariantValue(tc: TypeChecker, e: Expr, owner: Type) =
   ## A plain enum keeps the bare tag.
   if owner == nil or owner.kind != tkNamed: return
   let body = tc.typeDecls.getOrDefault(owner.name)
-  if body == nil or body.kind != tkSum or not sumHasPayload(body): return
+  if body == nil or body.kind != tkSum: return
+  tc.checkBuild(owner.name, e.name, e, tc.isMove(e))
+  if not sumHasPayload(body): return
   setCall(semLayer, e, Expr(span: e.span, kind: exkField, fieldName: e.name,
           receiver: Expr(span: e.span, kind: exkVar, name: owner.name)))
 
@@ -4951,7 +5100,7 @@ proc failIfSealedBareVariant(tc: TypeChecker, owner: string, e: Expr) =
   ## variant; the BARE spelling reached the same value unchecked (audit T8a).
   let body = tc.typeDecls.getOrDefault(owner)
   if body == nil or not isSealed(body) or body.variants.len == 0 or
-     tc.transitionCtx or (e.id.isSet and e.id == tc.transitionSite) or
+     tc.transitionCtx or tc.isMove(e) or
      e.name == body.variants[0].name: return
   fail("Sealed Error: " & e.name & " cannot be constructed directly — sealed " &
        "types start at '" & body.variants[0].name & "'; reach '" &
@@ -5049,9 +5198,10 @@ proc synthVar(tc: var TypeChecker, e: Expr): Type =
   let (found, b) = tc.lookup(e.name)
   if found:
     tc.markUsed(e.name)
-    if tc.varVariants.hasKey(e.name):               # spec 4.4b, read by the session check
+    let key = tc.stateKey(e)
+    if tc.varVariants.hasKey(key):               # spec 4.4b, read by the session check
       ensureId(e)
-      semLayer.variantsAt[e.id] = tc.varVariants[e.name]
+      semLayer.variantsAt[e.id] = tc.varVariants[key]
     if tc.resolvesToOwnerField(e.name): semLayer.markOwnerField(e)
     # A BARE read hands the whole value somewhere — returned, passed on,
     # discarded — so both questions travel with it. Reading it as the
@@ -5066,6 +5216,7 @@ proc synthVar(tc: var TypeChecker, e: Expr): Type =
     tc.synthNullaryCall(e)
   elif tc.fnSigs.hasKey(e.name):
     let sig = tc.sigOf(e.name)
+    failIfAsksForState(e.name, sig.params, "a fn value", e.span)
     var ps: seq[Type]
     var names: seq[string]
     for p in sig.params:
@@ -5236,8 +5387,15 @@ proc synthList(tc: var TypeChecker, e: Expr): Type =
                    else: elemT
     item = tc.constructedAs(item, expected)
     var t: Type
-    tc.withExpected(expected): t = tc.synthesize(item)
-    tc.failIfItemMismatched(item, t, if stated: elemWant else: elemT, stated)
+    if elemWant != nil:
+      tc.withExpected(elemWant): t = tc.synthesize(item)
+    else:
+      t = tc.synthesize(item)
+    if elemWant != nil and absenceIsDeclared(elemWant) and
+       (isWrappedType(t) or tc.compatible(t, elemWant.args[0])):
+      # A list of `S?`: a plain item is present in it.
+      tc.markIfPlainIntoOptional(item, t, elemWant)
+      t = elemWant
     if isFlexible(elemT): elemT = t
   let (baseName, sizeArg) = tc.determineListBase(e, elemT)
   if isFlexible(elemT) and e.items.len == 0:
@@ -5617,18 +5775,25 @@ proc bindLoopVars(tc: var TypeChecker, iter: Pattern, elemT: Type) =
       tc.bindName(iter.elems[1].name, elemT, false)
       if tn != "": tc.varVariants[iter.elems[1].name] = tc.allVariants(tn)
 
+proc joinAll(a: Table[string, seq[string]],
+             more: seq[Table[string, seq[string]]]): Table[string, seq[string]] =
+  ## `mergeVariants` over every path that arrives here.
+  result = a
+  for m in more: result = mergeVariants(result, m)
+
 proc narrowedNames(tc: TypeChecker): HashSet[string] =
   ## Every binding in scope that a guard has narrowed.
   for sc in tc.scopes:
     for name, b in sc:
       if b.narrowed: result.incl name
 
-proc synthLoopBody(tc: var TypeChecker, body: Expr, guard = "") =
+proc synthLoopBody(tc: var TypeChecker, body: Expr, guard = "", cond: Expr = nil) =
   ## spec 4.4b: the body runs zero or more times, so it is checked against
   ## the entry set and again against entry ∪ its own exit until that stops
   ## growing (A203: a body ending Locked that starts `d = Door.Open` goes
   ## Locked -> Open the second time round); after the loop the state is that
-  ## union.
+  ## union, and what each `break` left with. A `continue` goes to the top
+  ## of the next pass.
   ##
   ## Optional narrowing (audit T1): a name narrowed on entry that the body
   ## un-narrows (`r = {n: -1} mi`) is not narrowed at the top of the next
@@ -5641,6 +5806,8 @@ proc synthLoopBody(tc: var TypeChecker, body: Expr, guard = "") =
   let entryHoles = tc.holeState()   # the body may not run (T10)
   inc tc.loopDepth
   tc.loopDeferBase.add tc.deferFrames.len
+  tc.loopScopeBase.add tc.shadowedVariants.len
+  tc.loopLeaves.add LoopLeaves()
   discard tc.synthesize(body)
   var lost = entryNarrowed - tc.narrowedNames()
   lost.excl guard
@@ -5652,14 +5819,18 @@ proc synthLoopBody(tc: var TypeChecker, body: Expr, guard = "") =
     tc.varVariants = firstExit
   var head = entryVariants
   for _ in 0 ..< 8:                 # round again while the sets grow
-    let next = mergeVariants(head, tc.varVariants)
+    let next = joinAll(mergeVariants(head, tc.varVariants), tc.loopLeaves[^1].continues)
     if sameVariants(next, head): break
     head = next
     tc.varVariants = head
+    if cond != nil: discard tc.synthesize(cond)   # read again before each pass
     discard tc.synthesize(body)
   tc.loopDeferBase.setLen tc.loopDeferBase.len - 1
   dec tc.loopDepth
-  tc.varVariants = mergeVariants(head, tc.varVariants)
+  tc.loopScopeBase.setLen tc.loopScopeBase.len - 1
+  let leaves = tc.loopLeaves.pop()
+  tc.varVariants = joinAll(mergeVariants(head, tc.varVariants),
+                           leaves.continues & leaves.breaks)
   tc.joinHoles([entryHoles])
 
 proc synthFor(tc: var TypeChecker, e: Expr): Type =
@@ -5687,7 +5858,7 @@ proc synthWhile(tc: var TypeChecker, e: Expr): Type =
       fail("Type Error: loop condition must be bool, got " & typeName(ct),
            e.whileCond.span)
   if guard != "": tc.setNarrowed(guard, true)
-  tc.synthLoopBody(e.whileBody, guard)
+  tc.synthLoopBody(e.whileBody, guard, e.whileCond)
   if guard != "": tc.setNarrowed(guard, false)
   unitType(e.span)
 
@@ -5715,7 +5886,13 @@ proc synthLoopExit(tc: var TypeChecker, e: Expr, what: string): Type =
   ## `break` / `continue` are legal only inside a loop.
   if tc.loopDepth == 0:
     fail("Control Flow Error: " & what & " outside of a loop", e.span)
-  if tc.loopDeferBase.len > 0: tc.replayAtExit(tc.loopDeferBase[^1])
+  if tc.loopDeferBase.len > 0:
+    let here = tc.varVariants
+    tc.replayDefers(tc.loopDeferBase[^1])
+    let left = tc.variantsOutside(tc.loopScopeBase[^1])
+    if e.kind == exkBreak: tc.loopLeaves[^1].breaks.add left
+    else: tc.loopLeaves[^1].continues.add left
+    tc.varVariants = here
   unitType(e.span)
 
 proc ownErrTypes(m: Module, fnName: string): seq[string] =
@@ -5790,12 +5967,11 @@ proc synthDeclAssign(tc: var TypeChecker, e: Expr) =
     tc.constructAsStated(e)
     # A NOMINAL name is kept as written: resolving `Seq16` to its `u16` body
     # would throw away the very name that says how its arithmetic behaves.
-    # So is a record's: at its bare body, the name fitted any type with those
-    # fields, and `let p: P = q` checked and built on no backend.
-    let nominal = e.declType.kind == tkNamed and
-                  (e.declType.name in tc.distinctNames or
-                   tc.isRecordDecl(tc.aliasRoot(e.declType).name))
-    let want = if nominal: e.declType else: tc.resolve(e.declType)
+    let stateful = tc.transType(e.declType)          # its states go by the name
+    let want = if e.declType.kind == tkNamed and
+                  e.declType.name in tc.distinctNames: e.declType
+               elif stateful != "": tc.namedType(stateful, e.declType.span)
+               else: tc.resolve(e.declType)
     tc.check(e.assignVal, want, what)
     # The NAME is bound at the type with the enclosing fn's `T` made the
     # named type parameter a param's type would be, so building a generic
@@ -5803,12 +5979,12 @@ proc synthDeclAssign(tc: var TypeChecker, e: Expr) =
     valT = if tc.bodyGenerics.len > 0: substType(want, tc.bodyGenerics) else: want
   else:
     valT = tc.synthesize(e.assignVal)
+  let given = tc.statesGiven(valT, e.assignVal)
   tc.bindName(e.target.name, valT, e.isMutable, span = e.span, site = e)
-  let tn = tc.transType(valT)
-  if tn != "":
+  if tc.transType(valT) != "":
     ensureId(e)
     semLayer.bindVariants[e.id] = tc.varVariants     # the others, read by `[exclusive]`
-    tc.varVariants[e.target.name] = tc.exprVariants(tn, e.assignVal)
+  tc.noteDeclared(e, valT, given)
   if isWrapper(valT):
     tc.rememberErrTypes(e.target.name, e.assignVal)
 
@@ -5923,29 +6099,24 @@ proc constructionSite(v: Expr): NodeId =
     return v.callee.id
   NodeId(0)
 
+proc fillsHole(tc: TypeChecker, target: Expr): bool =
+  ## Is `target` a field its record was built without? Its first value is
+  ## where the field starts, not a move.
+  if target == nil or target.kind != exkField or target.receiver == nil or
+     target.receiver.kind != exkVar: return false
+  let (found, b) = tc.lookup(target.receiver.name)
+  found and target.fieldName in holesOf(b.typ)
+
 proc synthAssignVal(tc: var TypeChecker, e: Expr, targetT: Type): Type =
   ## spec 4.4b: the RHS of a checked transition assignment may construct a
   ## non-initial sealed variant — the transition IS the legal path (static
   ## analogue of the old transitionTo-chain exemption).
-  let tracked = e.target != nil and e.target.kind == exkVar and
-                tc.transType(targetT) != ""
+  let tracked = tc.stateKey(e.target) != "" and tc.transType(targetT) != ""
   let prevSite = tc.transitionSite
   if tracked: tc.transitionSite = constructionSite(e.assignVal)
   tc.withExpected(targetT):
     result = tc.synthesize(e.assignVal)
   tc.transitionSite = prevSite
-
-proc checkTransition(tc: var TypeChecker, e: Expr, targetT: Type) =
-  ## spec 4.4b: a reassignment that changes variant IS a transition —
-  ## checked against the table, no user-written transitionTo needed.
-  if e.target == nil or e.target.kind != exkVar: return
-  let tn = tc.transType(targetT)
-  if tn == "": return
-  let cur = if tc.varVariants.hasKey(e.target.name): tc.varVariants[e.target.name]
-            else: tc.allVariants(tn)
-  let next = tc.exprVariants(tn, e.assignVal)
-  tc.checkTransSet(tn, cur, next, e.span)
-  tc.varVariants[e.target.name] = next
 
 proc isRegisterField(e: Expr): bool =
   ## `REG.FIELD` — a field of a `register` declaration.
@@ -5997,6 +6168,8 @@ proc forgetGuardsUnder(tc: var TypeChecker, e: Expr, valT: Type) =
   if key != "":
     tc.forgetPaths(key)
     if '.' in key and isWrapper(valT): tc.setNarrowed(key, false)
+  let place = tc.stateKey(e.target)
+  if place != "": tc.forgetPaths(place)      # its fields' states, spec 4.4b
   # A write into a slab cell reaches every reference to that cell: `b = a;
   # b.next = none` changed `a.next` too, and a guard on `a.next` said nothing
   # about it any more (audit T2). Which references alias is not known here,
@@ -6023,6 +6196,7 @@ proc synthReassign(tc: var TypeChecker, e: Expr) =
   # clearing afterwards would make the statement that fixes the hole the one
   # that reports it. (The RHS is synthesized separately below, so reading the
   # hole on the right of its own assignment is still caught.)
+  let filling = tc.fillsHole(e.target)
   if e.target != nil and e.target.kind == exkField and
      e.target.receiver != nil and e.target.receiver.kind == exkVar:
     tc.clearUninit(e.target.receiver.name, e.target.fieldName)
@@ -6036,11 +6210,17 @@ proc synthReassign(tc: var TypeChecker, e: Expr) =
   let valT = tc.synthAssignVal(e, targetT)
   if not tc.compatible(valT, targetT):
     fail("Type Error: cannot assign " & typeName(valT) & " to " &
-         typeName(targetT) & tc.howTheyDiffer(valT, targetT), e.span)
-  tc.checkTransition(e, targetT)
+         typeName(targetT), e.span)
+  # spec 4.4b: a new value is a transition of every state the target holds.
+  let moves = tc.checkMoves(e.target, targetT, valT, e.assignVal, e.span, filling)
+  tc.checkNamedMoves(e.target, targetT, valT, e.assignVal, e.span, filling)
+  tc.checkGuardedWrite(e.target)
+  tc.checkIdentityWrite(e.target, filling)
+  tc.checkIdentityWith(e.target, targetT, e.assignVal)
   if e.target != nil and e.target.kind == exkVar:
     tc.noteVarGiven(e, targetT, valT)
   tc.forgetGuardsUnder(e, valT)
+  for (place, states) in moves: tc.varVariants[place] = states
 
 proc blockValueSpan(v: Expr): Span =
   ## Where a value `if` or `match` holds an indented block as a branch or
@@ -6132,6 +6312,7 @@ proc checkReturnValue(tc: var TypeChecker, e: Expr) =
     # !T is exactly the mismatch this construct exists to bypass.
     discard tc.synthesize(e.returnVal)
     return
+  defer: tc.noteReturned(e.returnVal)
   let what = "return value of '" & tc.currentFn & "'"
   tc.failIfBareForInvariantType(e.returnVal, tc.currentRet, what)
   # `return {x: 1}` from a fn declaring `-> P`: P's construction (Y12).
@@ -6296,12 +6477,13 @@ proc synthDefer(tc: var TypeChecker, e: Expr): Type =
 
 proc replayDefers(tc: var TypeChecker, downTo: int) =
   ## The `defer:` bodies of every open block above `downTo`, innermost first,
-  ## against the variant sets here; only those that move a tracked var.
+  ## against the variant sets here; only those the sets matter to.
   var i = tc.deferFrames.high
   while i >= downTo:
     let frame = tc.deferFrames[i]
     for j in countdown(frame.high, 0):
-      if tc.movesTracked(frame[j]): discard tc.synthesize(frame[j])
+      if tc.usesTracked(frame[j]) or tc.asksForState(frame[j]):
+        discard tc.synthesize(frame[j])
     dec i
 
 proc errEnumsOwning(tc: TypeChecker, variant: string): seq[string] =
@@ -6602,6 +6784,7 @@ proc synthQualified(tc: var TypeChecker, e: Expr): Type =
          spellingHint(e.qualName), e.span)
   tc.failIfMemberRef(e, key)
   let sig = tc.sigOf(key)
+  failIfAsksForState(key, sig.params, "a fn value", e.span)
   var ps: seq[Type]
   var names: seq[string]
   for p in sig.params:
@@ -6864,7 +7047,8 @@ proc synthBracketAssign(tc: var TypeChecker, e: Expr): Type =
          br.brReceiver.name & "[...]'", e.span)
   tc.failIfMutatingIndexTarget(e)
   let recvT = tc.synthesize(br.brReceiver)
-  failIfTargetIsCall(br, e.span)
+  tc.checkGuardedWrite(br.brReceiver)
+  tc.checkIdentityWrite(br.brReceiver)
   let ac = tc.resolveIndex(br, e.brValue, recvT, e.span)
   setCall(semLayer, e, ac)
   # Same as synthBracket: a Seq write is checked against the element type
@@ -6888,6 +7072,7 @@ proc synthesize(tc: var TypeChecker, e: Expr): Type =
   # backends must see the field's real type, and the emitted record is
   # unchanged by this feature.
   setType(semLayer, e, unwrapUninit(result))
+  tc.checkStatedArgs(e)
 
 # Signature collection (the pre-pass that fills fnSigs/typeDecls/objDecls
 # before any body is checked) now lives in typecheck_collect.nim, imported
@@ -6941,9 +7126,10 @@ proc bindParam(tc: var TypeChecker, p: Param, gsub: Table[string, Type]) =
   else:
     tc.bindName(p.name, substType(p.typ, gsub), false, isParam = true)
   # spec 4.4b: a param of a tracked type enters at the FULL variant set —
-  # transitions on it need `match` narrowing first.
+  # transitions on it need `match` narrowing first — or in the states its
+  # signature names (ruling S3).
   let tn = tc.transType(p.typ)
-  if tn != "": tc.varVariants[p.name] = tc.allVariants(tn)
+  if tn != "": tc.varVariants[p.name] = tc.startingStates(p)
 
 proc bindInput(tc: var TypeChecker, params: seq[Param],
                gsub: Table[string, Type]) =
@@ -7160,8 +7346,13 @@ proc checkBoundNames(tc: TypeChecker, d: Decl) =
 
 proc checkFnDecl(tc: var TypeChecker, d: Decl) =
   ## A decision table is checked as a table; anything else as a fn body.
+  let outer = tc.currentDecl
+  tc.currentDecl = d
+  defer: tc.currentDecl = outer
   if d.isDecision:
+    tc.noteReturnBuilds(d)
     tc.checkDecisionTable(d)
+    tc.checkStatedReturns(d)
     return
   if d.isPending:
     d.pendingPlan = if d.isMocked and tc.planForMock(d.fnReturnType): ppLog
@@ -7175,7 +7366,9 @@ proc checkFnDecl(tc: var TypeChecker, d: Decl) =
     if i < d.fnGenericBounds.len and d.fnGenericBounds[i].len > 0:
       tc.currentBounds[g] = d.fnGenericBounds[i]
   tc.checkBoundNames(d)
+  tc.noteReturnBuilds(d)
   tc.checkFnBody(d.name, d.fnParams, d.fnReturnType, d.fnBody, d.fnGenerics)
+  tc.checkStatedReturns(d)
   tc.currentBounds = initTable[string, seq[Type]]()
   tc.currentErrTypes = @[]
 
@@ -7526,7 +7719,8 @@ proc checkDecl(tc: var TypeChecker, d: Decl) =
   of dkType:
     if d.typeBody != nil and d.typeBody.kind == tkRecord:
       failIfFieldInit(d.typeBody.fields, d.name)
-    checkTransitions(d)
+    checkTransitions(tc.module, d)
+    checkIdentityLine(d)
     tc.checkInvariants(d)
   of dkRegister: checkRegisterDecl(d)
   of dkBuffer: checkBufferDecl(d)
@@ -7597,10 +7791,10 @@ proc sigLine*(si: SigInfo): string =
   ## so a cached import's pending fns are listed without re-parsing it.
   var parts: seq[string]
   for p in si.params:
-    parts.add(p.name & ": " & typeName(p.typ))
+    parts.add(p.name & ": " & signatureType(p.typ))
   result = si.name & "({" & parts.join(", ") & "})"
   if si.ret != nil:
-    result.add(" -> " & typeName(si.ret))
+    result.add(" -> " & signatureType(si.ret))
   result.add("   line " & $si.line)
 
 # Module-level validation, const-purity checking, and unhandled-result
@@ -7744,6 +7938,7 @@ proc typecheckModule*(m: Module,
   # legal — `| Add {kids: Seq[Expr]}` is marked here and passes below.
   markRecursiveSums(tc.typeDeclsByName, m)
   checkRecursiveTypes(tc.typeDeclsByName, m)
+  for d in m.allDecls: tc.checkStatedSignature(d)
   checkConformance(m)      # `satisfies I` means every I member is implemented
   tc.bindConsts(m)
   failIfBadQualifiedTypes(m)

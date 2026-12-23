@@ -755,6 +755,25 @@ void setAt(T)(ref T[] items, long index, T value)
     tuckSetAt(items, index, value);
 }
 
+/// std/seq's `takeOut`: the element at `index`, moved out; `none` is left.
+TuckResult!T takeOut(T)(TuckResult!T[] items, long index)
+{
+    tuckSeqBounds(index, cast(long) items.length, "takeOut");
+    TuckResult!T value = items[cast(size_t) index];
+    items[cast(size_t) index] = tnone!T();
+    return value;
+}
+
+/// std/seq's `swap`: two elements trade places; nothing is copied.
+void swap(T)(T[] items, long a, long b)
+{
+    tuckSeqBounds(a, cast(long) items.length, "swap");
+    tuckSeqBounds(b, cast(long) items.length, "swap");
+    T t = items[cast(size_t) a];
+    items[cast(size_t) a] = items[cast(size_t) b];
+    items[cast(size_t) b] = t;
+}
+
 /// `Array[N, T]` needs its OWN pair, separate from tuckAt/tuckSetAt above.
 /// core.array's `atFixed` cannot be a plain Tuck function using `items[i]`:
 /// the bracket-index dispatch routes to whatever `fn at` is in scope, which —

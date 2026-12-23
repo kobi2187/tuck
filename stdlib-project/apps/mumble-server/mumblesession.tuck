@@ -1,0 +1,307 @@
+# mumblesession — what one client may do: every message, in every state.
+#
+# After Server::message in Mumble's src/murmur/Server.cpp and the msg* handlers
+# in src/murmur/Messages.cpp (commit d6a6f5e). Copyright (C) The Mumble
+# Developers; see LICENSE.mumble.
+#
+# `admit` decides which messages get in. The handlers of a logged-in client take
+# `c: Conn.Authenticated`, so none can run before the login, whatever `admit`
+# says. A session changes only itself: what the rest of the server has to do
+# comes back as a list of `Effect`s.
+import str
+import seq
+import mumblemsg
+import mumblelogin
+import mumbleconn
+
+type Mode:
+  | ReadWrite
+  | ReadOnly        # the database is read-only: nobody new, nothing stored
+
+type Entry:
+  | Handle
+  | Discard         # not something this client may say now
+  | Unwritable      # dropped because of read-only mode
+  | TurnAway        # a login in read-only mode: refuse it and hang up
+
+decision admit({mode: Mode, c: Conn, m: Msg}) -> Entry:
+  | _        Rejected       _                      -> Entry.Discard
+  | ReadOnly _              Authenticate           -> Entry.TurnAway
+  | _        _              Version                -> Entry.Handle
+  | _        Connected      Authenticate           -> Entry.Handle
+  | _        Connected      _                      -> Entry.Discard
+  | _        Authenticating _                      -> Entry.Discard
+  | _        _              Reject                 -> Entry.Discard
+  | _        _              ServerSync             -> Entry.Discard
+  | _        _              PermissionDenied       -> Entry.Discard
+  | _        _              ContextActionModify    -> Entry.Discard
+  | _        _              CodecVersion           -> Entry.Discard
+  | _        _              ServerConfig           -> Entry.Discard
+  | _        _              SuggestConfig          -> Entry.Discard
+  | _        _              UDPTunnel              -> Entry.Handle
+  | _        _              Ping                   -> Entry.Handle
+  | _        _              TextMessage            -> Entry.Handle
+  | _        _              CryptSetup             -> Entry.Handle
+  | _        _              VoiceTarget            -> Entry.Handle
+  | _        _              PluginDataTransmission -> Entry.Handle
+  | _        _              QueryUsers             -> Entry.Handle
+  | _        _              PermissionQuery        -> Entry.Handle
+  | _        _              UserStats              -> Entry.Handle
+  | _        _              RequestBlob            -> Entry.Handle
+  | ReadOnly _              _                      -> Entry.Unwritable
+  | _        _              Authenticate           -> Entry.Handle
+  | _        _              ChannelRemove          -> Entry.Handle
+  | _        _              ChannelState           -> Entry.Handle
+  | _        _              UserRemove             -> Entry.Handle
+  | _        _              UserState              -> Entry.Handle
+  | _        _              BanList                -> Entry.Handle
+  | _        _              ACL                    -> Entry.Handle
+  | _        _              ContextAction          -> Entry.Handle
+  | _        _              UserList               -> Entry.Handle
+
+# --- a permit to remove someone ---------------------------------------------
+
+# Being logged in is not being allowed to kick. A `Granted` permit names one
+# target, and only `checkKick` makes one.
+type KickPermit:
+  identity: target
+  | Unchecked({target: int})
+  | Granted({target: int, by: int})
+  | Denied
+  transitions:
+    Unchecked -> Granted: checkKick
+    Unchecked -> Denied
+
+fn checkKick({p: KickPermit.Unchecked, c: Conn.Authenticated, targetId: int}) -> KickPermit.Granted | KickPermit.Denied:
+  if targetId == 0 or not c.admin:       # nobody removes the SuperUser
+    return KickPermit.Denied
+  return {target: p.target, by: c.session} KickPermit.Granted
+
+# --- what a session asks of the server --------------------------------------
+
+type Effect:
+  | Send({dest: int, m: Msg})                # to one session
+  | SendChannel({channel: int, but: int, m: Msg})
+  | SendAll({m: Msg})
+  | Hello({m: Msg})                          # to this link, logged in or not
+  | Verify({session: int, name: str, password: str})
+  | Join({session: int, name: str, userId: int})
+  | Move({session: int, channel: int, selfMute: bool, selfDeaf: bool})
+  | HangUp({session: int})
+  | NotPorted({what: str})
+
+type Member:
+  session: int
+  name: str
+  userId: int
+  channel: int
+  selfMute: bool
+  selfDeaf: bool
+
+fn memberOf({members: Seq[Member], session: int}) -> Member?:
+  for i in 0 ..< members.len:
+    if members[i].session == session:
+      return members[i]
+  return none
+
+fn one({e: Effect}) -> Seq[Effect]:
+  let none0: Seq[Effect] = []
+  return {items: none0, value: e} push
+
+fn reply({c: Conn.Authenticated, m: Msg}) -> Seq[Effect]:
+  let e = {dest: c.session, m: m} Effect.Send
+  return {e: e} one
+
+fn deny({c: Conn.Authenticated, reason: str}) -> Seq[Effect]:
+  let m = {session: c.session, reason: reason} Msg.PermissionDenied
+  return {c: c, m: m} reply
+
+fn later({what: str}) -> Seq[Effect]:
+  let e = {what: what} Effect.NotPorted
+  return {e: e} one
+
+# --- a logged-in client's messages ------------------------------------------
+
+fn sendText({c: Conn.Authenticated, session: int, channel: int, message: str}) -> Seq[Effect]:
+  let nothing: Seq[Effect] = []
+  if message == "":
+    return nothing
+  let m = {actorId: c.session, session: session, channel: channel, message: message} Msg.TextMessage
+  if session >= 0:
+    let e = {dest: session, m: m} Effect.Send
+    return {e: e} one
+  let all = {channel: channel, but: c.session, m: m} Effect.SendChannel
+  return {e: all} one
+
+fn kick({p: KickPermit.Granted, reason: str}) -> Seq[Effect]:
+  let m = {session: p.target, actorId: p.by, reason: reason, ban: false} Msg.UserRemove
+  let tell = {m: m} Effect.SendAll
+  let hang = {session: p.target} Effect.HangUp
+  let first = {e: tell} one
+  return {items: first, value: hang} push
+
+fn removeUser({c: Conn.Authenticated, session: int, reason: str, ban: bool, members: Seq[Member]}) -> Seq[Effect]:
+  let nothing: Seq[Effect] = []
+  let target = {members: members, session: session} memberOf
+  if not target.ok:
+    return nothing
+  let asked = {target: session} KickPermit.Unchecked
+  let p = {p: asked, c: c, targetId: target.value.userId} checkKick
+  match p:
+    Granted:
+      if ban:
+        return {what: "UserRemove with ban"} later
+      return {p: p, reason: reason} kick
+    _: return {c: c, reason: "kick"} deny
+
+# A client changes its own state here. Changing another's needs a permit of its
+# own, which stage 3 brings.
+fn changeState({c: Conn.Authenticated, session: int, channel: int, selfMute: bool, selfDeaf: bool}) -> Seq[Effect]:
+  if session != c.session:
+    return {c: c, reason: "change another user"} deny
+  let e = {session: c.session, channel: channel, selfMute: selfMute, selfDeaf: selfDeaf} Effect.Move
+  return {e: e} one
+
+fn queryUsers({c: Conn.Authenticated, ids: Seq[int], accounts: Seq[Account]}) -> Seq[Effect]:
+  var found: Seq[int] = []
+  var names: Seq[str] = []
+  for i in 0 ..< ids.len:
+    for j in 0 ..< accounts.len:
+      if accounts[j].id == ids[i]:
+        found = {items: found, value: ids[i]} push
+        names = {items: names, value: accounts[j].name} push
+  let m = {ids: found, names: names} Msg.QueryUsers
+  return {c: c, m: m} reply
+
+fn stats({c: Conn.Authenticated, session: int, members: Seq[Member]}) -> Seq[Effect]:
+  let nothing: Seq[Effect] = []
+  let who = {members: members, session: session} memberOf
+  if not who.ok:
+    return nothing
+  let m = {session: session, name: who.value.name} Msg.UserStats
+  return {c: c, m: m} reply
+
+fn relay({c: Conn.Authenticated, receiver: int, data: str}) -> Seq[Effect]:
+  # The sender is this client, whatever the message claims.
+  let m = {sender: c.session, receiver: receiver, data: data} Msg.PluginDataTransmission
+  let e = {dest: receiver, m: m} Effect.Send
+  return {e: e} one
+
+type Room:
+  mode: Mode
+  members: Seq[Member]
+  accounts: Seq[Account]
+
+# Every message a logged-in client can send, by name: a new one does not compile
+# until it is decided here too.
+fn whenAuthenticated({c: Conn.Authenticated, m: Msg, room: Room}) -> Seq[Effect]:
+  let nothing: Seq[Effect] = []
+  match m:
+    Version: return nothing
+    Authenticate: return nothing
+    Reject: return nothing
+    ServerSync: return nothing
+    PermissionDenied: return nothing
+    ContextActionModify: return nothing
+    CodecVersion: return nothing
+    ServerConfig: return nothing
+    SuggestConfig: return nothing
+    Ping:
+      let pong = {timestamp: m.timestamp} Msg.Ping
+      return {c: c, m: pong} reply
+    TextMessage: return {c: c, session: m.session, channel: m.channel, message: m.message} sendText
+    UserRemove: return {c: c, session: m.session, reason: m.reason, ban: m.ban, members: room.members} removeUser
+    UserState: return {c: c, session: m.session, channel: m.channel, selfMute: m.selfMute, selfDeaf: m.selfDeaf} changeState
+    QueryUsers: return {c: c, ids: m.ids, accounts: room.accounts} queryUsers
+    UserStats: return {c: c, session: m.session, members: room.members} stats
+    PluginDataTransmission: return {c: c, receiver: m.receiver, data: m.data} relay
+    PermissionQuery: return {what: "PermissionQuery"} later
+    ChannelRemove: return {what: "ChannelRemove"} later
+    ChannelState: return {what: "ChannelState"} later
+    BanList: return {what: "BanList"} later
+    ACL: return {what: "ACL"} later
+    ContextAction: return {what: "ContextAction"} later
+    UserList: return {what: "UserList"} later
+    RequestBlob: return {what: "RequestBlob"} later
+    UDPTunnel: return {what: "UDPTunnel"} later
+    CryptSetup: return {what: "CryptSetup"} later
+    VoiceTarget: return {what: "VoiceTarget"} later
+
+# --- the session ------------------------------------------------------------
+
+object Session:
+  c: Conn
+  release: str
+
+  fn handle({self: Self, m: Msg, room: Room}) -> Seq[Effect]:
+    let nothing: Seq[Effect] = []
+    match self.c:
+      Connected:
+        match m:
+          Authenticate:
+            self.c = {c: self.c, name: m.username} beginAuth
+            match self.c:
+              Authenticating:
+                let e = {session: self.c.session, name: m.username, password: m.password} Effect.Verify
+                return {e: e} one
+              _: return nothing
+          _: return nothing
+      Authenticated:
+        match m:
+          Authenticate:
+            self.c = {c: self.c, tokens: m.tokens} setTokens
+            return nothing
+          _: return {c: self.c, m: m, room: room} whenAuthenticated
+      Authenticating: return nothing
+      Rejected: return nothing
+
+  fn turnAway({self: Self, kind: RejectType, reason: str}) -> Seq[Effect]:
+    self.c = Conn.Rejected
+    let m = {kind: kind, reason: reason} Msg.Reject
+    let e = {m: m} Effect.Hello
+    return {e: e} one
+
+  # A message from the client.
+  fn receive({self: Self, m: Msg, room: Room}) -> Seq[Effect]:
+    let nothing: Seq[Effect] = []
+    let entry = {mode: room.mode, c: self.c, m: m} admit
+    match entry:
+      Handle:
+        match m:
+          Version: self.release = m.release
+          _: discard
+        return self.handle {m: m, room: room}
+      TurnAway: return self.turnAway {kind: RejectType.NoNewConnections, reason: "The server is read-only"}
+      Discard: return nothing
+      Unwritable: return nothing
+
+  # The server's own verdict on a login: never a message, so no client sends one.
+  fn verdict({self: Self, l: Login.Accepted | Login.Refused}) -> Seq[Effect]:
+    let nothing: Seq[Effect] = []
+    match self.c:
+      Authenticating: self.c = {c: self.c, l: l} finishAuth
+      _: return nothing
+    match self.c:
+      Authenticated:
+        let e = {session: self.c.session, name: self.c.name, userId: self.c.userId} Effect.Join
+        return {e: e} one
+      _: discard
+    match l:
+      Refused:
+        let m = {kind: l.kind, reason: l.reason} Msg.Reject
+        let e = {m: m} Effect.Hello
+        return {e: e} one
+      _: return nothing
+
+  fn hangUp({self: Self}) -> void:
+    self.c = Conn.Rejected
+
+  # The session id of a client that is logged in.
+  fn liveSession({self: Self}) -> int?:
+    match self.c:
+      Authenticated: return self.c.session
+      _: return none
+
+fn openSession({link: int}) -> Session:
+  let c = {link: link} Conn.Connected
+  return {c: c, release: ""} Session

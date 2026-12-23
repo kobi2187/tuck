@@ -38,7 +38,7 @@ proc parseBraceParams*(p: var Parser, pSp: Span, params: var seq[Param]) =
     let paramName = p.expectName("Expected parameter name").value
     p.failIfHostKeyword(paramName, nameSp)
     discard p.expect(tkColon)
-    let paramType = p.parseType()
+    let paramType = p.parseSignatureType()
     params.add(Param(name: paramName, typ: paramType, span: pSp))
     if p.current().kind == tkComma:
       discard p.advance()
@@ -53,7 +53,7 @@ proc parseBareParam*(p: var Parser, pSp: Span): Param =
   if paramName == "self" and p.current().kind != tkColon:
     return Param(name: paramName, typ: Type(span: pSp, kind: tkNamed, name: "Self"), span: pSp)
   discard p.expect(tkColon)
-  Param(name: paramName, typ: p.parseType(), span: pSp)
+  Param(name: paramName, typ: p.parseSignatureType(), span: pSp)
 
 proc parseDeclAttrs*(p: var Parser, attrs: var seq[TypeAttr]) =
   ## [packed, align: 2, ...] — attribute bracket on a declaration (appends,
@@ -217,7 +217,7 @@ proc parseReturnType*(p: var Parser): Type =
   ## `-> T`, absent on a fn that returns nothing.
   if p.current().kind != tkArrow: return nil
   discard p.advance()
-  p.parseType()
+  p.parseSignatureType()
 
 proc parseOptionalBody*(p: var Parser): Expr =
   ## `: body`, absent on a body-less signature.
@@ -263,13 +263,42 @@ proc parseAliasBody*(p: var Parser, sp: Span, name: string,
        typeBody: aliasType)
 
 proc parseTransition*(p: var Parser): Transition =
-  ## `From -> To` — one edge of a sum type's transition table.
+  ## `From -> To`, or `From -> To: f, g`: one edge of a sum type's transition
+  ## table, and the fns that may take it.
   let tSp = p.getSpan()
   let fromState = p.expect(tkIdent, "Expected transition source state").value
   discard p.expect(tkArrow)
   let toState = p.expect(tkIdent, "Expected transition target state").value
+  var by: seq[string]
+  if p.current().kind == tkColon:
+    discard p.advance()
+    by.add p.expectName("Expected the name of a fn that takes this transition").value
+    while p.current().kind == tkComma:
+      discard p.advance()
+      by.add p.expectName("Expected a fn's name after ','").value
   if p.current().kind == tkNewline: discard p.advance()
-  Transition(`from`: fromState, to: toState, span: tSp)
+  Transition(`from`: fromState, to: toState, by: by, span: tSp)
+
+proc isIdentityLine*(p: Parser): bool =
+  ## `identity: link, session` in a type's body.
+  p.current().kind == tkIdent and p.current().value == "identity" and
+    p.peek(1).kind == tkColon
+
+proc parseIdentityLine(p: var Parser, identity: var seq[string]) =
+  ## The fields that say which one a thing is. The checker finds them.
+  if identity.len > 0:
+    p.reportError("a type has one `identity:` line: name every field on it, " &
+                  "`identity: link, session`")
+  discard p.advance()          # `identity`
+  discard p.expect(tkColon)
+  identity.add p.expectName("Expected the name of a field after `identity:`").value
+  while p.current().kind == tkComma:
+    discard p.advance()
+    identity.add p.expectName("Expected a field's name after ','").value
+  if p.current().kind != tkNewline:
+    p.reportError("`identity:` lists the names of fields, `identity: link, " &
+                  "session`, and nothing else")
+  discard p.advance()
 
 proc parseTypeField*(p: var Parser): FieldDef =
   ## `name: Type`, or `name: Type = value` — one field of a record or actor
@@ -1161,9 +1190,10 @@ proc parseRegistryDecl*(p: var Parser, sp: Span): Decl =
 
 proc parseTypeBodyLine*(p: var Parser, variants: var seq[VariantDef],
                        transitions: var seq[Transition],
-                       fields: var seq[FieldDef], members: var seq[Decl]) =
+                       fields: var seq[FieldDef], members: var seq[Decl],
+                       identity: var seq[string]) =
   ## One line of a type body: the unwritten-body marker, a variant, the
-  ## transitions block, an invariant, or a field.
+  ## transitions block, the identity line, an invariant, or a field.
   ##
   ## `...` is accepted here for the same reason `object`, `actor` and `mixin`
   ## accept it — they share parseObjectBodyLine, and `type` is the one
@@ -1186,6 +1216,8 @@ proc parseTypeBodyLine*(p: var Parser, variants: var seq[VariantDef],
     variants.add(p.parseVariant(""))
   elif p.current().kind == tkIdent and p.current().value == "transitions":
     p.parseTransitionsBlock(transitions)
+  elif p.isIdentityLine():
+    p.parseIdentityLine(identity)
   elif p.current().kind == tkAttr and p.current().value == "invariant":
     p.parseInvariantBlock(members)
   else:
@@ -1307,14 +1339,16 @@ proc parseTypeDecl*(p: var Parser, sp: Span): Decl =
   var transitions: seq[Transition]
   var fields: seq[FieldDef]
   var members: seq[Decl]
+  var identity: seq[string]
   p.indentedBlock:
-    p.parseTypeBodyLine(variants, transitions, fields, members)
+    p.parseTypeBodyLine(variants, transitions, fields, members, identity)
   let bodyType =
     if variants.len > 0:
       Type(span: sp, kind: tkSum, variants: variants,
            transitions: transitions, attrs: attrs)
     else:
       Type(span: sp, kind: tkRecord, fields: fields, attrs: attrs)
+  bodyType.identity = identity
   Decl(span: sp, kind: dkType, name: name, generics: generics,
        typeBody: bodyType, typeMembers: members)
 
@@ -1351,7 +1385,7 @@ proc parseTaskDecl*(p: var Parser, sp: Span): Decl =
   var retType: Type
   if p.current().kind == tkArrow:
     discard p.advance()
-    retType = p.parseType()
+    retType = p.parseSignatureType()
   # A task has a BODY, so `[emit: "..."]` — which names the runtime or C
   # symbol an EXTERN binds to — means nothing here. Harvested only so it can
   # be refused: dropping it silently is the swallow that hid the whole
@@ -1426,7 +1460,7 @@ proc parseDecisionDecl*(p: var Parser, sp: Span): Decl =
   let name = p.expect(tkIdent, "Expected decision name").value
   let params = parseParamList(p)
   discard p.expect(tkArrow)
-  let retType = p.parseType()
+  let retType = p.parseSignatureType()
   discard p.expect(tkColon)
   let body = p.parseDecisionBody()
   return Decl(span: sp, kind: dkFn, name: name, fnParams: params, fnReturnType: retType, fnEffects: @[], fnBody: body, isDecision: true)
