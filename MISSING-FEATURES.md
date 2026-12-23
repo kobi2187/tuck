@@ -22,11 +22,7 @@ open bugs and the measured async/concurrency gaps.
 
 ---
 
-<<<<<<< HEAD
-## A. Open bugs (5)
-=======
-## A. Open bugs (7)
->>>>>>> claude/match-field-rewrite
+## A. Open bugs (6)
 
 A bug here has a regression test written as the CORRECT behaviour, marked
 `bug_open`. Fixing one means flipping the marker to `bug_fixed`, which locks
