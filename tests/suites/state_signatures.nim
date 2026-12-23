@@ -58,8 +58,12 @@ proc no(t: var T, name, code: string, says: string) =
   t.badCheck name, says
 
 proc uses(params, body: string): string =
-  "fn f({" & params & "}) -> int:\n" & body.strip(leading = false).indent(2) &
-    "\n  return 0\n"
+  ## `body` in a fn that owes an int. Nothing may follow a `return` (TK-ST03),
+  ## so the closing one is only there when `body` does not end in its own.
+  let text = body.strip(leading = false)
+  let ends = text.splitLines[^1].startsWith("return ")
+  "fn f({" & params & "}) -> int:\n" & text.indent(2) &
+    (if ends: "\n" else: "\n  return 0\n")
 
 proc callers(t: var T) =
   t.no "a param refuses a value that can be in another state",
