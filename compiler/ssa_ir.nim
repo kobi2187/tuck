@@ -119,6 +119,12 @@ type
     blk*: BlockId        ## WHERE the read happens. Replaces the region
                          ## string: "can these two both happen" is now a
                          ## reachability question between two blocks.
+    order*: int          ## when it runs, among all of the body's reads. The
+                         ## source position does not say: `b.c = {n: b.c.n} R`
+                         ## reads its right side first.
+    store*: bool         ## the target of a field assignment: the place is
+                         ## reached to be written, and what is in it is not
+                         ## looked at
     line*, col*: int     ## the read's source position, for `tuck ssa` and
                          ## the goldens — a NodeId means nothing to a reader
 
