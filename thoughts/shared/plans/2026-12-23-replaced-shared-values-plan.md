@@ -1,6 +1,6 @@
 # Freeing a value that others may be reading (#277, #281, audit C2)
 
-Status: Part 1 (slab cells) is built, 2026-12-23. Part 2 (actor fields) is next.
+Status: Part 1 (slab cells) is built, 2026-12-23. Part 2 (actor fields) is built too, the same day.
 
 Ruled by the owner the same day:
 - code outside an actor may not write its fields (#283);

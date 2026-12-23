@@ -497,7 +497,8 @@ proc errNameFor*(module: Module, moduleName, enumName, variant: string): string 
 const ActorMembers* = {
   "waitUntil": "tuckWaitOn",
   "pingUs": "tuckPingUs",
-  "alive": "tuckAlive"}.toTable
+  "alive": "tuckAlive",
+  AskField: "tuckAsk"}.toTable
 
 proc actorMemberRt*(e: Expr): string =
   ## `Actor.waitUntil {pred: :p}`, `Actor.pingUs {withinMs: n}`, as the
@@ -505,7 +506,7 @@ proc actorMemberRt*(e: Expr): string =
   ## takes the actor's slot, or "" when `e` is not such a call. Every backend
   ## prints it as `rt(<Actor>Slot, arg)`.
   if e == nil or e.kind != exkCall or e.callee == nil or
-     e.callee.kind != exkVar or e.args.len != 2 or e.args[0] == nil or
+     e.callee.kind != exkVar or e.args.len < 2 or e.args[0] == nil or
      e.args[0].kind != exkActorRef: return ""
   ActorMembers.getOrDefault(e.callee.name)
 

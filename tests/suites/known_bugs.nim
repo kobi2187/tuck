@@ -13106,4 +13106,360 @@ fn main() -> int [io]:
     t.quietly: t.badCheck "A321: " & how & " from outside an actor", "TK-AC14"
     t.bugFixed "A321: " & how & " from outside an actor"
 
+  # A322 (#282, audit C2): a read of another actor's text, list or record went to
+  # the actor's memory from the reader's thread, while a handler replaced it: 1700
+  # wrong reads in a run on Odin. The actor makes the copy, between two messages.
+  t.src """
+import str
+
+type P = {a: int, b: int, c: int, d: int}
+
+actor Log [queue: 64]:
+  name: str = "aaaa-aaaa"
+  p: P = {a: 0, b: 0, c: 0, d: 0} P
+  n: int = 0
+  on add({v: int}):
+    let k = (v % 9).toStr
+    name = k + k + k + k + "-" + k + k + k + k
+    p = {a: v, b: v, c: v, d: v} P
+    n = n + 1
+
+fn good({s: str}) -> bool:
+  let c = {s: s, index: 0} charAt
+  return s == c + c + c + c + "-" + c + c + c + c
+
+fn done() -> bool:
+  return Log.n == 100000
+
+task feed({n: int}) -> int:
+  for i in 1 .. n: Log send add {v: i}
+  return n
+
+fn main() -> int [io]:
+  var bad = 0
+  for i in 1 .. 100000:
+    Log send add {v: i}
+    if i % 10 == 0:
+      let s = Log.name
+      if not ({s} good): bad = bad + 1
+      let p = Log.p
+      if p.a != p.b or p.b != p.c or p.c != p.d: bad = bad + 1
+  Log.waitUntil {pred: :done}
+  bad echo
+  if Log.p.a == 100000 and Log.name.len == 9 and bad == 0: return 7
+  return 1
+"""
+  t.quietly: t.hostRuns "A322: a read never sees a value being replaced, on every backend", 7
+  t.bugFixed "A322: a read never sees a value being replaced, on every backend"
+  t.src """
+import str
+import seq
+type Bk = {bids: Seq[int], n: int, tag: str}
+type Kd = {A, B}
+type Sh:
+  | Circle({r: int, nm: str})
+  | Dot
+
+actor Log [queue: 8]:
+  name: str = "a"
+  names: Seq[str] = []
+  n: int = 0
+  k: Kd = Kd.A
+  arr: Array[3, int] = [1, 2, 3]
+  st: Bk = {bids: [], n: 0, tag: ""} Bk
+  all: Seq[Bk] = []
+  last: str?
+  sh: Sh = Sh.Dot
+  on add({v: int}):
+    name = "n" + v.toStr
+    names = ["x" + v.toStr, "yy"]
+    n = v
+    k = Kd.B
+    arr[1] = v
+    st = {bids: [v, v], n: v, tag: "t" + v.toStr} Bk
+    all = all.push {item: st}
+    sh = Sh.Circle {r: v, nm: "c" + v.toStr}
+
+fn isDone() -> bool:
+  return Log.n == 3 and Log.name == "n3"
+
+fn idx() -> int [io]:
+  "idx" echo
+  return 1
+
+fn area({s: Sh}) -> int:
+  match s:
+    Circle: return s.r + s.nm.len
+    Dot: return 100
+
+task look({k: int}) -> int:
+  let t = Log.st
+  return t.n + k
+
+fn main() -> int [io]:
+  for i in 1 .. 3: Log send add {v: i}
+  Log.waitUntil {pred: :isDone}
+  let i = 1
+  var t = 0
+  t = t + Log.names[i].len + Log.names[{} idx].len + Log.names[0].len
+  t = t + Log.all[i].n + Log.all[2].bids[i] + Log.arr[i] + Log.names.len + Log.all.len
+  if Log.k == Kd.B: t = t + 1
+  t = t + ({s: Log.sh} area)
+  let sh = Log.sh
+  match sh:
+    Circle: t = t + sh.r + sh.nm.len
+    Dot: t = 0
+  for b in Log.all: t = t + b.tag.len
+  let j = Log.name + Log.st.tag
+  j echo
+  if Log.name == "n3" and Log.st.tag != "t2": t = t + 1
+  let c = Log.st
+  t = t + c.bids.len + (Log.all[0].tag + "z").len
+  t echo
+  return t
+"""
+  t.quietly: t.hostRuns "A322: every kind of place read from outside, on every backend", 42
+  t.bugFixed "A322: every kind of place read from outside, on every backend"
+  t.quietly: t.odinTracked "A322: ...and each copy is freed", 42
+  t.bugFixed "A322: ...and each copy is freed"
+  t.src """
+import str
+
+actor Bb [queue: 4]:
+  txt: str = "b"
+  seen: int = 0
+  on go({n: int}):
+    for i in 1 .. n:
+      txt = "b" + i.toStr
+      let o = Aa.txt
+      seen = seen + (if o.len > 0: 1 else: 0)
+
+actor Aa [queue: 4]:
+  txt: str = "a"
+  seen: int = 0
+  on go({n: int}):
+    for i in 1 .. n:
+      txt = "a" + i.toStr
+      let o = Bb.txt
+      seen = seen + (if o.len > 0: 1 else: 0)
+
+fn both() -> bool:
+  return Aa.seen == 2000 and Bb.seen == 2000 and Bb.txt == "b2000" and Aa.txt == "a2000"
+
+fn main() -> int [io]:
+  Aa send go {n: 2000}
+  Bb send go {n: 2000}
+  Aa.waitUntil {pred: :both}
+  return Aa.txt.len + Bb.txt.len
+"""
+  t.quietly: t.hostRuns "A322: two actors reading each other finish, on every backend", 10
+  t.bugFixed "A322: two actors reading each other finish, on every backend"
+  t.src """
+import str
+import seq
+import time
+
+actor Log [queue: 8]:
+  name: str = "a"
+  n: int = 0
+  on add({v: int}):
+    name = "n" + v.toStr
+    n = v
+
+actor Mid [queue: 8]:
+  got: str = ""
+  on take({v: int}):
+    got = Log.name + ":" + v.toStr
+
+fn sees() -> bool:
+  return Mid.got == "n5:1" and Log.name == "n5"
+
+fn five() -> bool:
+  return Log.n == 5
+
+task look({k: int}) -> int [io]:
+  {ms: 1} sleepMs
+  let t = Log.name
+  return t.len + k
+
+task spin({k: int}) -> int [io]:
+  var s = 0
+  for i in 1 .. 50:
+    s = s + Log.name.len + (Log.name + Mid.got).len * 0
+  return s + k
+
+fn main() -> int [io]:
+  Log send add {v: 5}
+  Log.waitUntil {pred: :five}
+  Mid send take {v: 1}
+  Mid.waitUntil {pred: :sees}
+  let a = {k: 1} look
+  let b = {k: 2} spin
+  let x = a
+  let y = b
+  return x + y - 100
+"""
+  t.quietly: t.hostRuns "A322: a task, a handler and a predicate read another actor, on every backend", 5
+  t.bugFixed "A322: a task, a handler and a predicate read another actor, on every backend"
+  t.src """
+import str
+device Work:
+
+device Boss:
+  serves reboot
+
+device Board:
+
+system S:
+  work: Work
+  boss: Boss
+    owns: work
+  board: Board
+    phase: boot
+
+  board -> boss: reboot
+
+actor Worker [queue: 64, fulfils: work]:
+  n: int = 3
+  nm: str = "start"
+  on bump({k: int}):
+    nm = "bumped" + k.toStr
+    n = n + 10
+
+fn reboot() [fulfils: boss]:
+  restart work
+
+fn main() -> int [fulfils: board]:
+  var bad = 0
+  for i in 1 .. 2000:
+    Worker send bump {k: i}
+    if i % 10 == 0: reboot
+    let s = Worker.nm
+    if s != "start" and s.len < 7: bad = bad + 1
+  Worker.waitUntil {pred: :any}
+  reboot
+  return bad + Worker.nm.len
+
+fn any() -> bool:
+  return true
+"""
+  t.quietly: t.hostRuns "A322: `restart` resets a text on the part's own thread, on every backend", 5
+  t.bugFixed "A322: `restart` resets a text on the part's own thread, on every backend"
+
+  # A323 (#277, audit C1): an actor's field kept every value it ever held.
+  t.src """
+import str
+import seq
+type St = {tag: str, xs: Seq[int], n: int}
+
+fn grow({b: St, v: int}) -> St [consumes: b]:
+  var r = b
+  r.xs = r.xs.push {value: v}
+  r.n = r.n + 1
+  return r
+
+fn both({a: str, b: int}) -> int:
+  return a.len * 10 + b
+
+fn same({a: str, b: str}) -> int:
+  return a.len * 10 + b.len
+
+actor Log [queue: 8]:
+  name: str = "start"
+  items: Seq[str] = ["one", "two", "three"]
+  st: St = {tag: "t", xs: [], n: 0} St
+  got: Seq[int] = []
+  err: str = ""
+  n: int = 0
+  fn wipe() -> int:
+    name = "a longer name than before"
+    items = ["z"]
+    st.tag = "changed"
+    return 1
+  fn show({s: str}) -> int:
+    let k = {} wipe
+    return s.len + k
+  on go({v: int}):
+    name = "ab" + v.toStr
+    let q1 = {s: name} show
+    got = got.push {value: q1}
+    name = "ab" + v.toStr
+    let w = {} wipe
+    let q2 = {a: name, b: w} both
+    got = got.push {value: q2}
+    items = ["one", "two", "three"]
+    var t = 0
+    for x in items:
+      let k2 = {} wipe
+      t = t + x.len + k2
+    got = got.push {value: t}
+    st = {b: st, v: v} grow
+    st = {b: st, v: v} grow
+    st = if v > 2: ({b: st, v: v} grow) else: st
+    name += "!"
+    name += name
+    name = name
+    err = if v > 1: name else: err
+    items[0] = "q" + v.toStr
+    let old = name
+    name = "x"
+    let q3 = {a: old, b: name} same
+    got = got.push {value: q3}
+    n = n + 1
+
+fn done() -> bool:
+  return Log.n == 3
+
+fn main() -> int [io]:
+  for i in 1 .. 3: Log send go {v: i}
+  Log.waitUntil {pred: :done}
+  let g = Log.got
+  for x in g: x echo
+  Log.st.tag echo
+  Log.st.xs.len echo
+  Log.items[0] echo
+  Log.err.len echo
+  return Log.st.n
+"""
+  t.quietly: t.hostRuns "A323: a value lent from an actor's field outlives its replacement, on every backend", 7
+  t.bugFixed "A323: a value lent from an actor's field outlives its replacement, on every backend"
+  t.quietly: t.odinTracked "A323: a replaced actor field is freed", 7
+  t.bugFixed "A323: a replaced actor field is freed"
+
+  # A324 (#284): an arm outside the actor read its variant's field from the
+  # actor again, which may have another variant by then.
+  const Shared = """
+import str
+
+type Sh:
+  | Circle({r: int, nm: str})
+  | Dot
+
+actor Log [queue: 8]:
+  sh: Sh = Sh.Dot
+  got: int = 0
+  on add({v: int}):
+    sh = Sh.Circle {r: v, nm: "c" + v.toStr}
+    match sh:
+      Circle: got = sh.r + sh.nm.len
+      Dot: got = 0
+
+fn done() -> bool:
+  return Log.got > 0
+
+fn main() -> int [io]:
+  Log send add {v: 3}
+  Log.waitUntil {pred: :done}
+  let it = Log.sh
+  match it:
+    Circle: return it.r + it.nm.len + Log.got
+    Dot: return 0
+"""
+  t.src Shared
+  t.quietly: t.hostRuns "A324: a match on a copy of an actor's variant, on every backend", 10
+  t.bugFixed "A324: a match on a copy of an actor's variant, on every backend"
+  t.src Shared.replace("  let it = Log.sh\n", "").replace("match it", "match Log.sh").replace("it.r + it.nm", "Log.sh.r + Log.sh.nm")
+  t.quietly: t.badCheck "A324: an arm reads the variant from the actor again", "TK-SC05"
+  t.bugFixed "A324: an arm reads the variant from the actor again"
+
   t.finish()

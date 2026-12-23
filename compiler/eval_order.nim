@@ -140,7 +140,7 @@ proc isLent(o: Order, e: Expr): bool =
 proc keepLent(o: var Order, call: Expr, start: int) =
   ## `call` gets the operands from `start` on. One lent from a slab's cell that
   ## the call may change, or that changes while it waits, is taken first (#281).
-  if o.res.slabNames.len == 0 or start == o.seen.len: return
+  if not o.res.tracksChanges or start == o.seen.len: return
   let changed = o.res.callChanges(o.m, call)
   if changed.len == 0: return
   var hit: seq[bool]

@@ -19,6 +19,11 @@
 # field. `set`, `free` and `reset` change all of it; so does `new` in a
 # contiguous slab, whose cells move when it grows.
 #
+# AN ACTOR'S FIELD is the same question (#277): a value lent from `name` in a
+# handler may be replaced by a member of the actor that the handler calls. Only
+# the actor's own code touches it (actor_reads, TK-AC14) and it handles one
+# message at a time, so no wait changes it.
+#
 # CALLS are slab_owner's: a call through a fn value may run every fn the program
 # names as one, a call through an interface every member of that name. A raise
 # runs its handlers. A call this pass has not seen may change everything.
@@ -37,6 +42,14 @@ type Keys = HashSet[CellKey]
 
 const Living = "#"
   ## Which cells are in use (`Nodes.count`, `Nodes.live`): no field's name.
+
+const ActorFields* = -1
+  ## The `slab` of a key that is a field of an actor. Two actors' fields of one
+  ## name share a key: no code changes both.
+
+proc tracksChanges*(res: Resolution): bool =
+  ## Has the program storage more than one part of it can name?
+  res.slabNames.len > 0 or res.actorNames.len > 0
 
 proc slabId(d: Decl): int = cast[int](d)
 
@@ -74,21 +87,26 @@ proc cellPaths*(res: Resolution, place: Expr): seq[CellPath] =
 
 proc cellKeys*(res: Resolution, place: Expr): Keys =
   ## The cell `place` is in, and the field of it the path goes through:
-  ## `r.at.x` is in `at`. None for a place in no cell.
+  ## `r.at.x` is in `at`. The same for an actor's field. None for any other.
   var x = place
   while x != nil:
     case x.kind
     of exkField:
       let slab = res.slabDerefOf(x)
       if slab != nil: return toHashSet([(slab: slabId(slab), field: x.fieldName)])
+      if x.receiver != nil and x.receiver.kind == exkActorRef:
+        return toHashSet([(slab: ActorFields, field: x.fieldName)])
       x = x.receiver
     of exkBracket: x = x.brReceiver
+    of exkVar:
+      if res.isOwnerField(x): result.incl (slab: ActorFields, field: x.name)
+      return
     else: return
 
 proc cellsRead*(res: Resolution, e: Expr): Keys =
   ## Every part of a cell `e` reads.
   for n in e.printed(res):
-    if n.kind == exkField: result.incl res.cellKeys(n)
+    if n.kind in {exkField, exkVar}: result.incl res.cellKeys(n)
     elif n.kind == exkSlabOp and n.slabOp in {soGet, soCount, soLive}:
       let slab = res.slabOf(n.slabRef.refName)
       let part = if n.slabOp == soGet: "" else: Living
@@ -168,8 +186,19 @@ proc writtenCells(res: Resolution, m: Module, call: Expr): Keys =
     for p in d.externWrites: result.incl res.cellKeys(writtenArg(res, call, d, p))
   if res.writesSelf(memberCallDecl(res, m, call)): result.incl res.cellKeys(call.args[0])
 
+proc ownMember*(res: Resolution, m: Module, call: Expr): Decl =
+  ## The actor's own member that `call` runs, or nil.
+  if not call.id.isSet or not res.actorMemberCalls.hasKey(call.id): return nil
+  let (owner, name) = res.actorMemberCalls[call.id]
+  for d in m.decls(dkActor):
+    if d.name != owner: continue
+    for c in d.childDecls:
+      if c != nil and c.kind == dkFn and c.name == name: return c
+
 proc reached(res: Resolution, m: Module, call: Expr): seq[Decl] =
   ## The declarations a call may run, or none when it has no single one.
+  let own = res.ownMember(m, call)
+  if own != nil: return @[own]
   for d in [calleeDecl(res, m, call), ifaceMemberDecl(res, m, call)]:
     if d != nil: return @[d]
 
@@ -207,7 +236,7 @@ proc callChanges*(res: Resolution, m: Module, call: Expr): Keys =
 proc ranBy*(res: Resolution, m: Module, n: Expr): Keys =
   ## What the node `n` may change in a cell other than by a store of its own:
   ## a slab operation, what it calls, what runs while it waits.
-  if res.slabNames.len == 0: return
+  if not res.tracksChanges: return
   if n.kind in {exkSlabOp, exkArenaReset}: result = res.ownChanges(n)
   if n.waits: result.incl res.cellChanges.whileWaiting
   let c = if n.kind == exkCall: n else: res.call(n)
@@ -235,7 +264,7 @@ iterator run(res: Resolution, e: Expr): Expr =
 proc changedBy*(res: Resolution, m: Module, e: Expr): Keys =
   ## Every part of a cell that evaluating `e` may change, or that may change
   ## while it waits.
-  if res.slabNames.len == 0: return
+  if not res.tracksChanges: return
   for n in res.run(e):
     result.incl res.ownChanges(n)
     if n.waits: result.incl res.cellChanges.whileWaiting
@@ -243,7 +272,7 @@ proc changedBy*(res: Resolution, m: Module, e: Expr): Keys =
 
 proc lendsChanging*(res: Resolution, m: Module, e: Expr): bool =
   ## Is a call in `e` lent part of a cell that it may change?
-  if res.slabNames.len == 0: return false
+  if not res.tracksChanges: return false
   for n in res.run(e):
     if n.kind == exkCall and overlap(res.callChanges(m, n), res.cellsRead(n)):
       return true
@@ -272,11 +301,16 @@ proc directly(res: Resolution, m: Module, d: Decl): (Keys, bool) =
       if n.waits: result[1] = true
       if n.kind == exkCall: result[0].incl res.writtenCells(m, n)
 
-proc callees(p: var Pass, d: Decl): seq[Decl] =
+proc callees(p: var Pass, m: Module, d: Decl): seq[Decl] =
   ## Whom running `d` may run. A signature with no body here (an interface's,
   ## or an importer's copy of a member) stands for every member of its name.
-  if d.kind == dkFn and d.fnBody == nil and not d.isExtern: p.scan.membersNamed(d.name)
-  else: p.scan.edgesFrom(d)
+  if d.kind == dkFn and d.fnBody == nil and not d.isExtern: return p.scan.membersNamed(d.name)
+  result = p.scan.edgesFrom(d)
+  for body in d.ownExprs:
+    if body == nil: continue
+    for n in semLayer.run(body):
+      let own = if n.kind == exkCall: semLayer.ownMember(m, n) else: nil
+      if own != nil: result.add own
 
 proc spreadWaits(p: var Pass) =
   var todo: seq[int]
@@ -321,14 +355,16 @@ proc gather(mods: seq[LoadedModule]): Pass =
     let (keys, waits) = semLayer.directly(homes[i], d)
     result.changes.add keys
     result.waiting.add waits
-    for c in result.callees(d):
+    for c in result.callees(homes[i], d):
       if cast[int](c) in result.at: result.callers[result.at[cast[int](c)]].add i
 
 proc whileOthersRun(p: Pass): Keys =
   ## What a wait gives other tasks the time to change: with no task, nothing.
   if not p.decls.anyIt(it.isTask): return
   for i, d in p.decls:
-    if d.isEntry: result.incl p.changes[i]
+    if not d.isEntry: continue
+    for k in p.changes[i]:
+      if k.slab != ActorFields: result.incl k
 
 proc raiseChanges(res: Resolution, facts: CellFacts): Table[string, Keys] =
   ## What raising each event may change: what its handlers do. A hosted build
@@ -341,9 +377,9 @@ proc raiseChanges(res: Resolution, facts: CellFacts): Table[string, Keys] =
       result[raiseProcName(name, v.name)] = keys
 
 proc noteCellChanges*(mods: seq[LoadedModule]) =
-  ## Fill `semLayer.cellChanges`. A program with no slab has none.
+  ## Fill `semLayer.cellChanges`. A program with no slab and no actor has none.
   semLayer.cellChanges = CellFacts()
-  if semLayer.slabNames.len == 0: return
+  if not semLayer.tracksChanges: return
   var p = gather(mods)
   p.spreadWaits()
   p.spreadChanges()

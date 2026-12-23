@@ -7,6 +7,7 @@
 # import order, same shape as nim_emit.nim for the Nim backend.
 import std/[strutils, tables, algorithm]
 import ../../[shape_pool, ast, ast_ops, resolution, ast_query, codegen_common, name_prefix]
+from ../../ownership_elab import owning
 import ../../concurrency   # --concurrency:stackless (#216)
 import ./odin_ctx, ./odin_util
 
@@ -215,18 +216,15 @@ proc actorFieldReleases(ctx: OdinCodegenCtx, m: Module): string =
   ## Every actor's heap fields, handed back at exit under TUCK_TRACK the way
   ## the slabs are: an actor is a daemon whose state lives until exit by
   ## design, and reported as a leak it hid the program's real ones (every
-  ## shard of world_server "leaked" its three Seqs). A Seq field, or each Seq
-  ## field of a record field — what its handlers own and thread. A `str` field
-  ## stays: it may hold a literal, and deleting that is a bad free.
+  ## shard of world_server "leaked" its three Seqs). A text no code replaces
+  ## stays: it is the literal it was declared with, and freeing that is a bad
+  ## free (ownership_write.ownInitials copies every other).
   for d in m.decls(dkActor):
     if isImportedCopy(d): continue
     let owner = actorSingletonName(d.name)
     for f in d.actorFields:
-      if seqElem(f.typ) != nil:
-        result.add "		delete(" & owner & "." & f.name & ")\n"
-        continue
-      for slot in seqFieldNames(ctx.res, m, f.typ):
-        result.add "		delete(" & owner & "." & f.name & "." & slot & ")\n"
+      if ctx.res.owning(m, f.typ) and (f.default == nil or f.default.kind != exkLit):
+        result.add "		rt.tuckDrop(" & owner & "." & f.name & ")\n"
 
 proc exitLines(ctx: OdinCodegenCtx, m: Module, tracks: bool): string =
   ## What the entry point runs after main and the drain, before `os.exit`

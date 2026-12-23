@@ -248,6 +248,14 @@ ask it whether a value lent from a cell must be copied first. **`arm_subject`**
 refuses a `match` arm that reads its variant's fields after something may have
 replaced the subject (TK-SC05).
 
+**An actor's fields** get the same care. `actor_writes` refuses code outside the
+actor that writes one (TK-AC14). `actor_reads`, the first pass over a backend's
+copy, turns a read of another actor's text, list or record into a small fn the
+actor runs between two messages (`tuckAsk` in each runtime); a number is read
+directly. So only the actor's own thread touches its state, `cell_changes` can
+treat a field like a slab's cell, and the old value is freed as soon as it is
+replaced.
+
 ---
 
 ## Stage 6 — Mangling: making names safe

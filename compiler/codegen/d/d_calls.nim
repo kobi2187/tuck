@@ -6,7 +6,7 @@
 # template calls, interface wrapping and dispatch, field access, and the
 # declared type a value constructs.
 
-import std/[strutils, sets, tables, options]
+import std/[strutils, sequtils, sets, tables, options]
 import ../../[ast, resolution, ast_query, twin_calls, codegen_common, record_shape, decl_index, lowering, concurrency]
 import ./d_ctx
 import ./d_literals
@@ -268,7 +268,7 @@ proc genDActorMember(ctx: var DCodegenCtx, e: Expr): string =
   # No `&` here: a `:fnRef` already emits D's address-of, and adding one gave
   # `&&tuck_done`.
   "rt." & rt & "(" & ctx.dActorPkg(e.args[0].refName) &
-    actorSlotName(e.args[0].refName) & ", " & ctx.genDExpr(e.args[1]) &
+    actorSlotName(e.args[0].refName) & ", " & e.args[1 .. ^1].mapIt(ctx.genDExpr(it)).join(", ") &
     actorMemberReads(e) & ")"
 
 proc dMemberCallee(ctx: DCodegenCtx, e: Expr): string =

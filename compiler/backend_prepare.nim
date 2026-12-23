@@ -81,6 +81,7 @@ import ownership_write
 import ownership_rules
 import ownership_dump
 import by_ref
+import actor_reads
 import pipeline
 import verbose
 
@@ -197,6 +198,8 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
   for lm in result.mods[0 ..< result.mods.high]:
     result.real[lm.id] = lm.m
   let t0 = vBegin(psLowering)
+  for lm in result.mods.mitems: askActors(semLayer, lm.m)
+                                         #    another actor's text is asked for
   for lm in result.mods:
     let ts = epochTime()
     shareElementCalls(semLayer, lm.m)   #    `xs[i]` prints the clone's operands

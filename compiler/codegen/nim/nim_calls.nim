@@ -4,7 +4,7 @@
 # constructors, combinators (renderShape), spawns and task assignment,
 # interface calls, field access.
 
-import std/[strutils, sets, options]
+import std/[strutils, sequtils, sets, options]
 import ../../[bounds_guard, ast, resolution, ast_query, codegen_common, record_shape, concurrency]
 import ./nim_type, ./nim_ctx
 
@@ -249,7 +249,7 @@ proc genActorMember(ctx: var CodegenCtx, e: Expr): string =
   let rt = actorMemberRt(e)
   if rt == "": return ""
   rt & "(" & actorSlotName(e.args[0].refName) & ", " &
-    ctx.genExpr(e.args[1]) & actorMemberReads(e) & ")"
+    e.args[1 .. ^1].mapIt(ctx.genExpr(it)).join(", ") & actorMemberReads(e) & ")"
 
 proc genConstruction(ctx: var CodegenCtx, e: Expr): string =
   ## Every exkCall, whatever produced it: `waitOn`, record construction, a sum

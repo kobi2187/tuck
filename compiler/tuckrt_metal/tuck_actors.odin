@@ -88,6 +88,11 @@ tuckStartActorFrame :: proc(drain: DrainProc, name := "") -> rawptr {
 
 tuckStartActor :: proc(drain: DrainProc, name := "") -> rawptr { return tuckStartActorFrame(drain) }
 
+// A read of another actor's field: one thread, so nothing can be changing it.
+tuckAsk :: proc {tuckAskPlain, tuckAskAt}
+tuckAskPlain :: proc(handle: rawptr, read: proc() -> $T) -> T { return read() }
+tuckAskAt :: proc(handle: rawptr, read: proc(at: $A) -> $T, at: A) -> T { return read(at) }
+
 // After a send: put the actor on the ready list unless it already is.
 tuckNotifySend :: proc "contextless" (handle: rawptr) {
 	if handle == nil do return

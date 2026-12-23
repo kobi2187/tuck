@@ -77,7 +77,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | O2 a call of the actor's own member ends views of its fields | A171 | |
 | O3 a `for` whose body writes the walked collection walks a copy of it | A171 | |
 | O6 a task owns its parameters: the caller hands over a copy or its last use, the task drops it | A172 | |
-| C1 another actor's field read into a local is a copy, never a move | A173 | C2 (may it cross threads?) still open |
+| C1 another actor's field read into a local is a copy, never a move | A173 | C2 is A322 |
 | Y12 a record literal under a stated named type is that type's construction | A174 | |
 | Y12, the rest: a bare record returned (`return`, a tail, `-> P?`) or assigned (`var s: P`, a field) as a named record, and from an imported module, built nowhere; now P's construction wherever the type is stated (found re-validating #197) | A194 | |
 | Y13 a plain value into a `T?` is wrapped for a generic `T` field and branch by branch in an `if`/`match` value | A174 | |
@@ -135,6 +135,9 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #289: `xs[c.next] += 5` ran its index twice | A319 | `eval_order.indexOnce` binds an index that makes a call |
 | GitHub #291: a write was lost when a contiguous slab grew under a member | A320 | `eval_order.onCopy`: the member runs on a copy, stored back after it |
 | GitHub #283: code outside an actor wrote its fields | A321 | `actor_writes` refuses it (TK-AC14) |
+| GitHub #282 (audit C2): a read of another actor's text, list or record raced with its handler | A322 | the actor makes the copy between two messages (`actor_reads`, `tuckAsk`) |
+| GitHub #277 (audit C1's other half): an actor's field kept every value it ever held | A323 | freed on replacement; a value lent from it is copied first when a member may replace it (`cell_changes`) |
+| GitHub #284, across actors: an arm read its variant's field from the actor again | A324 | refused (TK-SC05): match on a `let` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

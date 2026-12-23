@@ -1639,7 +1639,9 @@ proc ruleExplanation(d: DiagCode): string =
     "because the match has just checked it. That holds until something may " &
     "put another value there: an assignment to `k.sh` or to `k`, a member of " &
     "`k` that writes `sh`, a call that replaces the slab cell it is in, or " &
-    "another task while a call waits. After that the arm no longer knows the " &
+    "another task while a call waits. A field of another actor " &
+    "(`match Log.sh:`) may be replaced at any moment, by that actor's own " &
+    "thread. After that the arm no longer knows the " &
     "variant. Fix: read what you need into a `let` first, or `match` the " &
     "value again. Storing the arm's own variant (`k.sh = {w: \"x\"} Sh.Box`) " &
     "keeps it known."

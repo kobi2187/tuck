@@ -1260,6 +1260,15 @@ Counter.total                    # read public state
 **Only the actor writes its fields** (TK-AC14, ruled 2026-12-23). `Counter.total
 = 0` from outside is refused: give the actor a handler that does it, and send.
 
+**A text, list or record is read by asking the actor** (ruled 2026-12-23, #282).
+`Counter.total` is a number: it is read directly and never waits. For `Log.name`
+the actor makes the copy itself, between two messages, so the reader waits until
+the message being handled is done and never sees one half-way through. It passes
+the messages still in the queue. A task that waits this way lets other tasks run,
+and two actors may read each other. To follow the progress of a long handler, read
+a number. Each read is a copy of its own, so an arm of `match Log.sh:` may not go
+back to `Log.sh.r` (TK-SC05): `let it = Log.sh` first, and match on `it`.
+
 **A send into a full mailbox WAITS, unless the actor says otherwise**
 (`[on_full: wait | drop | assert]`, ruled 2026-09-28, #7). Every send used to
 drop silently. `wait` holds the sender until the actor has made room; `drop`

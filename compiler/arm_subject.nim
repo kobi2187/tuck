@@ -16,6 +16,10 @@
 # waits. Whether a call does is a question about the whole program, so this runs
 # after the checker, beside `cell_changes`, which answers it for slabs.
 #
+# A field of ANOTHER ACTOR may be replaced at any moment, by that actor's own
+# thread, so no arm outside the actor reads its variant's fields through one:
+# match on a `let` of it.
+#
 # Storing a variant the arm is for (`k.sh = {w: "x"} Sh.Box`) keeps the proof, in
 # the arm or in a member it calls.
 import std/[tables, sets, strutils, sequtils]
@@ -88,6 +92,7 @@ proc samePlace(a, b: Expr): bool =
   if a == nil or b == nil or a.kind != b.kind: return a == b
   case a.kind
   of exkVar: a.name == b.name
+  of exkActorRef: a.refName == b.refName
   of exkLit: a.litValue == b.litValue
   of exkField: a.fieldName == b.fieldName and samePlace(a.receiver, b.receiver)
   of exkBracket: a.brArgs.len == 1 and b.brArgs.len == 1 and
@@ -139,15 +144,6 @@ proc callOf(res: Resolution, n: Expr): Expr =
   ## The call the node `n` is, or resolved to; nil when it is none.
   result = if n.kind == exkCall: n else: res.call(n)
   if result != nil and result.kind != exkCall: result = nil
-
-proc ownMember(res: Resolution, m: Module, call: Expr): Decl =
-  ## The actor's own member that `call` runs, or nil.
-  if not call.id.isSet or not res.actorMemberCalls.hasKey(call.id): return nil
-  let (owner, name) = res.actorMemberCalls[call.id]
-  for d in m.decls(dkActor):
-    if d.name != owner: continue
-    for c in d.childDecls:
-      if c != nil and c.kind == dkFn and c.name == name: return c
 
 proc directStores(res: Resolution, m: Module, n: Expr, lets: Lets): seq[Store] =
   ## What the node `n` stores into by itself, the bodies it calls aside.
@@ -242,6 +238,7 @@ proc readsArm(w: Arm, n: Expr): bool =
 proc placeText(e: Expr): string =
   case e.kind
   of exkVar: e.name
+  of exkActorRef: e.refName
   of exkField: placeText(e.receiver) & "." & e.fieldName
   of exkBracket: placeText(e.brReceiver) & "[..]"
   else: "it"
@@ -282,7 +279,10 @@ proc readsNeedingIt(w: Arm, body: Expr): bool =
 proc armOf(res: Resolution, m: Module, e: Expr, i: int,
            lets: Lets): Arm =
   result = Arm(res: res, m: m, subject: e.subject, path: res.stepsOf(e.subject),
-               cells: res.cellPaths(e.subject), keys: res.cellsRead(e.subject), lets: lets)
+               cells: res.cellPaths(e.subject), lets: lets)
+  # What an own member stores in an actor's field, `storesOf` knows by variant.
+  for k in res.cellsRead(e.subject):
+    if k.slab != ActorFields: result.keys.incl k
   for n in e.subject.nodes:
     if n.kind == exkVar: result.names.incl n.name
   for p in e.arms[i].pattern.alternatives:
@@ -293,8 +293,33 @@ proc armOf(res: Resolution, m: Module, e: Expr, i: int,
       if inner.body == nil: continue
       for r in inner.body.nodes: result.rechecked.incl r.id
 
+proc actorOf(place: Expr): string =
+  ## The actor whose field `place` is, or is a part of.
+  var x = place
+  while x != nil:
+    case x.kind
+    of exkField: x = x.receiver
+    of exkBracket: x = x.brReceiver
+    of exkActorRef: return x.refName
+    else: return ""
+
+proc refuseShared(w: Arm, body: Expr, actor: string) =
+  let place = placeText(w.subject)
+  for n in body.nodes:
+    if not w.readsArm(n): continue
+    fail(dcScArmReplaced, "`" & place & "." & n.fieldName & "` exists only in " &
+      w.variants.join(" or ") & ", and actor '" & actor & "' may replace `" & place &
+      "` at any moment, on its own thread. Fix: `let it = " & place &
+      "`, then `match it` and read `it." & n.fieldName & "`", n.span)
+
 proc checkMatch(res: Resolution, m: Module, e: Expr,
-                lets: Lets) =
+                lets: Lets, inside: string) =
+  let actor = actorOf(e.subject)
+  if actor != "" and actor != inside:
+    for i, arm in e.arms:
+      if arm.body != nil and arm.pattern != nil:
+        refuseShared(res.armOf(m, e, i, lets), arm.body, actor)
+    return
   if res.stepsOf(e.subject).len == 0: return
   for i, arm in e.arms:
     if arm.body == nil or arm.pattern == nil: continue
@@ -314,6 +339,11 @@ proc matchesPlace*(m: Module): bool =
 proc checkArmSubjects*(res: Resolution, m: Module) =
   ## Every `match` of module `m`: no arm reads its variant's fields through a
   ## subject that something may have replaced.
+  var home: Table[NodeId, string]        # a handler or member -> its actor
+  for d in m.decls:
+    if d != nil and d.kind == dkActor:
+      for c in d.childDecls:
+        if c != nil: home[c.id] = d.name
   for d in m.allDecls:
     for body in d.ownExprs:
       if body == nil: continue
@@ -321,4 +351,4 @@ proc checkArmSubjects*(res: Resolution, m: Module) =
       for n in body.nodes:
         if n.kind != exkMatch: continue
         if lets.len == 0: lets = letsOf(body)
-        res.checkMatch(m, n, lets)
+        res.checkMatch(m, n, lets, home.getOrDefault(d.id))

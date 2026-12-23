@@ -5,7 +5,7 @@
 # by value, actor members, interface dispatch, field access, and task spawns
 # and binds (stackful and stackless).
 
-import std/[strutils, sets, tables, options]
+import std/[strutils, sequtils, sets, tables, options]
 import ../../[bounds_guard, ast, lowering, resolution, ast_query, codegen_common, twin_calls, record_shape, concurrency]
 from ../../twin_shape import seqFieldNames
 import ./odin_util, ./odin_ctx
@@ -305,7 +305,7 @@ proc genOdinActorMember(ctx: var OdinCodegenCtx, e: Expr): string =
   let rt = actorMemberRt(e)
   if rt == "": return ""
   "rt." & rt & "(" & ctx.odinActorPkg(e.args[0].refName) &
-    actorSlotName(e.args[0].refName) & ", " & ctx.genOdinExpr(e.args[1]) &
+    actorSlotName(e.args[0].refName) & ", " & e.args[1 .. ^1].mapIt(ctx.genOdinExpr(it)).join(", ") &
     actorMemberReads(e) & ")"
 
 proc providerArgs(ctx: var OdinCodegenCtx, e: Expr): seq[string] =

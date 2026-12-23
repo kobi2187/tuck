@@ -35,12 +35,12 @@
 # statement gets a block of its own only when a binding or a reset lands in
 # it.
 #
-# NOT YET: an actor's field overwritten (rule T).
 import tables, sets, strutils
 import ast, ast_ops, ast_query
 import resolution
 import ownership_rules, ownership_elab, ownership_nodes, ownership_views
 import cell_changes
+from system_super import restartSites
 import eval_order
 from twin_calls import markBuilt
 from ssa_ir import rootOf
@@ -51,6 +51,7 @@ type Writer = object
   memo: ConsumeMemo
   ps: Places
   refills: string     ## the place the enclosing assignment defines (the take)
+  refillsHalf: bool   ## ...on some paths only: then nothing takes it
   dry: bool           ## a first look: mark final reads, bind nothing
   redefined: string   ## the local the NEXT statement assigns whole, from a value that never reads it
 
@@ -72,7 +73,7 @@ proc copyNode(w: Writer, v: Expr, kind: CopyKind): Expr =
 proc taken(w: Writer, v: Expr): bool =
   ## The take: an actor's field handed over by the assignment that refills
   ## it, never seen empty.
-  w.refills.len > 0 and w.res.isOwnerField(v) and pathOf(v) == w.refills
+  w.refills.len > 0 and not w.refillsHalf and w.res.isOwnerField(v) and pathOf(v) == w.refills
 
 proc isConstruction(w: Writer, v: Expr): bool =
   ## `State.Ready`: a path that starts at a TYPE'S name builds a value of a
@@ -135,12 +136,40 @@ proc visitOne(w: var Writer, slot: var Expr, ops: seq[Operand]) =
   if k >= 0: w.visit(slot, ops[k].use, ops[k].arg)
   else: w.walk(slot, uNone, NoArg)
 
+proc takes(w: var Writer, value, field: Expr): bool =
+  ## Would `value`, put to a sink, take the actor's field `field`?
+  let place = pathOf(field)
+  for pu in w.res.placeUsesUnder(value, uSink):
+    if pu.path == place and w.res.isOwnerField(pu.read) and
+       (pu.use == uSink or pu.use == uArg and w.consumed(pu.arg)): return true
+
+proc takesHalf(w: var Writer, n: Expr): bool =
+  ## `err = if c: name else: err` takes `err` on one path and leaves an old
+  ## value to free on the other. No statement can do both, so it copies.
+  if n.target == nil or not w.res.isOwnerField(n.target): return false
+  for c in n.assignVal.printed(w.res):
+    var ways: seq[Expr]
+    case c.kind
+    of exkIf: ways = @[c.thenBranch, c.elseBranch]
+    of exkMatch:
+      for arm in c.arms: ways.add arm.body
+    else: continue
+    var taking = 0
+    for way in ways:
+      if way != nil and w.takes(way, n.target): inc taking
+    if taking notin [0, ways.len]: return true
+
+proc refill(w: var Writer, n: Expr) =
+  ## What follows is the value of the assignment `n`.
+  w.refills = if n.target != nil: pathOf(n.target) else: ""
+  w.refillsHalf = w.refills != "" and w.takesHalf(n)
+
 proc walkAssign(w: var Writer, n: Expr) =
   ## The value is a sink (copied where it is bound); the take is noticed.
-  let outer = w.refills
-  w.refills = if n.target != nil: pathOf(n.target) else: ""
+  let outer = (w.refills, w.refillsHalf)
+  w.refill(n)
   w.visit(n.assignVal, if n.viewBinding: uBorrow else: uSink, NoArg)
-  w.refills = outer
+  (w.refills, w.refillsHalf) = outer
 
 proc walk(w: var Writer, e: Expr, use: Use, arg: ArgOf) =
   ## Every operand under `e`, each decided where it is put.
@@ -166,15 +195,14 @@ proc walk(w: var Writer, e: Expr, use: Use, arg: ArgOf) =
 proc writeCopies(w: var Writer, d: Decl) =
   ## Rule S over one body: its value is the fn's result, a sink. And a `str`
   ## grown in a place the body owns frees its old bytes where a backend
-  ## frees (an actor's field is not the body's, and may hold a literal).
+  ## frees.
   w.ps = w.res.placesOf(w.m, d, w.memo)
   w.walk(d.fnBody, uSink, NoArg)
   for n in d.fnBody.nodes:
     if n.kind == exkAppend and not n.appendsElement:
       let root = rootOf(pathOf(n.appendTarget))
-      n.appendFreesOld = not w.res.isOwnerField(n.appendTarget) and
-        (w.ps.owns(root) or root == "self" and w.res.writesSelf(d) or
-         w.res.cellKeys(n.appendTarget).len > 0)
+      n.appendFreesOld = w.ps.owns(root) or root == "self" and w.res.writesSelf(d) or
+        w.res.cellKeys(n.appendTarget).len > 0
 
 # --- one-statement branches ------------------------------------------------------
 
@@ -254,13 +282,28 @@ proc separateFromSelf(w: Writer, d: Decl) =
     if not w.res.writesSelf(memberCallDecl(w.res, w.m, c)): continue
     for i in 1 .. c.args.high: w.copyShared(c.args[i], c.args[0])
 
+proc replacedFields(w: Writer): HashSet[string] =
+  ## The actor fields some code of the module stores into.
+  for d in w.m.allDecls:
+    for body in d.ownExprs:
+      if body == nil: continue
+      for n in body.nodes:
+        let place = if n.kind == exkAssign: n.target
+                    elif n.kind == exkAppend: n.appendTarget else: nil
+        for k in w.res.cellKeys(place):
+          if k.slab == ActorFields: result.incl k.field
+
 proc ownInitials(w: var Writer) =
   ## An actor's field starts with a record its members may change and free part
-  ## by part, so the texts written in it are copies, as in any record.
+  ## by part, so the texts written in it are copies, as in any record. So is a
+  ## text by itself, unless nothing ever replaces it (a `restart` in any module
+  ## does).
+  let replaced = w.replacedFields
   for d in w.m.allDecls:
     if d.kind != dkActor: continue
     for f in d.actorFields.mitems:
-      if f.default != nil and f.default.kind != exkLit:
+      if f.default != nil and (f.default.kind != exkLit or
+                               f.name in replaced or restartSites.len > 0):
         w.visit(f.default, uSink, NoArg)
 
 # --- names for values a rule needs to see bound -------------------------------
@@ -392,10 +435,10 @@ proc liftStatement(w: var Writer, s: Expr): seq[Expr] =
   var L: Lift
   case s.kind
   of exkAssign:
-    let outer = w.refills
-    w.refills = if s.target != nil: pathOf(s.target) else: ""
+    let outer = (w.refills, w.refillsHalf)
+    w.refill(s)
     w.lift(s.assignVal, uSink, NoArg, L, own = true)
-    w.refills = outer
+    (w.refills, w.refillsHalf) = outer
   of exkReturn:
     L.leaving = true
     w.lift(s.returnVal, uSink, NoArg, L)
@@ -603,11 +646,19 @@ proc dropsOld(n: Expr, plan: DropPlan, unreset: HashSet[string]): bool =
     if k.split('\t')[0] == root: return false
   true
 
+proc handsOver(w: Writer, value: Expr, place: string): bool =
+  ## Does `value` take the actor's field `place` that it refills
+  ## (`st = {b: st} apply`)? Then there is no old value left to free.
+  for n in value.printed(w.res):
+    if n.movedOut and w.res.isOwnerField(n) and n.name == place: return true
+
 proc replacesInCell(w: Writer, n: Expr): bool =
-  ## `r.name = v` through a slab reference: the cell owns the old value, and
-  ## whoever was still to read it has a copy (cell_changes, #277).
+  ## `r.name = v` through a slab reference, or an actor's own field: the cell
+  ## or the actor owns the old value, and whoever was still to read it has a
+  ## copy (cell_changes, #277).
   not n.isDecl and w.owns(w.res.typeFor(n.target)) and
-    w.res.cellKeys(n.target).len > 0
+    w.res.cellKeys(n.target).len > 0 and
+    not w.handsOver(n.assignVal, pathOf(n.target))
 
 proc overwriteDrops(w: Writer, d: Decl, plan: DropPlan,
                     unreset: HashSet[string], src: var DropSource) =

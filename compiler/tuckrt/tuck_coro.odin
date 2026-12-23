@@ -625,7 +625,6 @@ DrainProc :: proc() -> bool
 Waiter :: struct {
 	pred:      proc() -> bool,
 	doneFd:    linux.Fd,     // one byte written when the predicate holds
-	satisfied: bool,
 }
 
 @(private)
@@ -647,7 +646,8 @@ ActorSlot :: struct {
 	parked:  bool,   // asleep on `cond`. Read WITHOUT the lock: it is the
 	                 // whole fast path of a send, so it must be per-actor
 	                 // rather than a global anything.
-	waiters: [dynamic]^Waiter,
+	waiters: [dynamic]^Waiter, // predicates handed over; guarded by `lock`
+	testing: [dynamic]^Waiter, // those taken up; the actor's thread only
 	// A predicate may read SEVERAL actors (#221). It runs on the one it was
 	// handed to, so the others tell that one when they change.
 	name:     string,               // when some predicate reads this actor
@@ -663,6 +663,17 @@ ActorSlot :: struct {
 	ackId:    int,   // ATOMIC: `answered`, published for the clients
 	ackAt:    i64,   // ATOMIC: the ACTOR's clock (ns) at that answer; read only
 	                 // to answer, never on the message path
+	asks:     ^ActorAsk, // ATOMIC: the reads waiting for an answer (tuckAsk),
+	                     // newest first. Clients push, the actor takes all.
+}
+
+// One read of an actor's field from outside it, on the reader's stack until
+// `done`.
+@(private)
+ActorAsk :: struct {
+	next: ^ActorAsk,
+	run:  proc(ask: rawptr), // make the copy
+	done: bool,              // ATOMIC: the last thing the actor writes here
 }
 
 // How far an idle actor re-checks its mailbox before parking. Adaptive,
@@ -689,23 +700,34 @@ checkWaiters :: proc(slot: ^ActorSlot) {
 	// Evaluate every registered predicate and wake whoever is satisfied.
 	// ALWAYS on the actor's own thread, where the state is settled.
 	// The length check first is the "free when unused" property.
-	if len(slot.waiters) == 0 do return
+	if len(slot.waiters) > 0 {
+		sync.lock(&slot.lock)
+		for w in slot.waiters do append(&slot.testing, w)
+		clear(&slot.waiters)
+		sync.unlock(&slot.lock)
+	}
+	if len(slot.testing) == 0 do return
+	// The predicates run with no lock held: one may read another actor's
+	// text and wait for it (tuckAsk), and that actor may be taking this lock
+	// to say that it changed (wakeWatchers).
 	woken: [dynamic]^Waiter
 	defer delete(woken)
-	sync.lock(&slot.lock)
-	kept: [dynamic]^Waiter
-	for w in slot.waiters {
-		if w.satisfied do continue
+	kept := 0
+	for i in 0 ..< len(slot.testing) {
+		w := slot.testing[i]
 		if w.pred() {
-			w.satisfied = true
 			append(&woken, w)
 		} else {
-			append(&kept, w)
+			slot.testing[kept] = w
+			kept += 1
 		}
 	}
-	delete(slot.waiters)
-	slot.waiters = kept
-	sync.unlock(&slot.lock)
+	if len(woken) == 0 do return
+	resize(&slot.testing, kept)
+	if kept == 0 {
+		delete(slot.testing) // nobody left waiting
+		slot.testing = nil
+	}
 	// Outside the lock: the waiter wakes at once and must not contend for a
 	// lock it is about to stop caring about.
 	for w in woken {
@@ -797,12 +819,37 @@ answerProbe :: proc(slot: ^ActorSlot) {
 	intrinsics.atomic_store_explicit(&slot.ackId, p, .Release)
 }
 
+// Make the copies other threads wait for (tuckAsk), on the actor's own thread,
+// where no handler can be half-way through a change. Nobody asking costs one
+// relaxed load.
+@(private)
+answerAsks :: proc(slot: ^ActorSlot) {
+	if intrinsics.atomic_load_explicit(&slot.asks, .Relaxed) == nil do return
+	ask := intrinsics.atomic_exchange_explicit(&slot.asks, nil, .Acquire)
+	for ask != nil {
+		next := ask.next // the reader may be gone once `done` is set
+		ask.run(ask)
+		intrinsics.atomic_store_explicit(&ask.done, true, .Release)
+		ask = next
+	}
+}
+
+// An actor that waits for another one still answers reads of its own fields,
+// so two actors that read each other both finish.
+@(private)
+answerWhileWaiting :: proc() {
+	when !TUCK_ACTORS_SINGLE {
+		if gMySlot != nil do answerAsks(gMySlot)
+	}
+}
+
 // Emitted in the drain loop after each handled message, so a predicate sees the
 // EXACT moment it becomes true rather than once per batch. A pending ping is
 // answered at the same boundary.
 tuckCheckWaiters :: proc() {
 	if gMySlot != nil {
 		answerProbe(gMySlot)
+		answerAsks(gMySlot)
 		checkWaiters(gMySlot)
 		wakeWatchers(gMySlot)
 	}
@@ -823,6 +870,7 @@ actorMain :: proc(t: ^thread.Thread) {
 	for {
 		if slot.drain() do continue
 		answerProbe(slot)   // a ping that found the actor idle or spinning
+		answerAsks(slot)
 		checkWaiters(slot)
 		if slot.watchNew do wakeWatchers(slot)
 		// Spin for as long as spinning has been paying. A producer still
@@ -1052,11 +1100,100 @@ tuckWaitOn :: proc(handle: rawptr, pred: proc() -> bool, reads: ..string) {
 		for {
 			n, _ := linux.read(fds[0], ([^]byte)(&b)[:1])
 			if n == 1 do break
+			answerWhileWaiting()
 			if hasPending() { runNext() } else { runOnce(1) }
 		}
 	}
 	linux.close(fds[0])
 	unwatchOthers(slot, reads)
+}
+
+@(private)
+answerStep :: proc() {
+	// One step of a client waiting on the actor: let something else run.
+	answerWhileWaiting()
+	if inCoroutine() {
+		coroYield()
+	} else if hasPending() {
+		runNext()
+	} else {
+		intrinsics.cpu_relax()
+	}
+}
+
+@(private)
+ASK_SPINS :: 500 // looks at an answer before a reader starts to sleep
+@(private)
+ASK_NAP :: 50 * time.Microsecond // ...between two looks
+
+@(private)
+askSlot :: proc(slot: ^ActorSlot, ask: ^ActorAsk) {
+	// Hand `ask` to the actor and wait until it has run it. What this thread
+	// staged goes first: the reader may be waiting for its own sends to show.
+	when TUCK_ACTORS_BATCH { tuckFlushStaged() }
+	head := intrinsics.atomic_load_explicit(&slot.asks, .Relaxed)
+	for {
+		ask.next = head
+		old, ok := intrinsics.atomic_compare_exchange_weak_explicit(&slot.asks, head, ask, .Release, .Relaxed)
+		if ok do break
+		head = old
+	}
+	wakeActor(slot)
+	for steps := 0; !intrinsics.atomic_load_explicit(&ask.done, .Acquire); steps += 1 {
+		answerStep()
+		// The actor is inside a long handler: stop burning a core on it.
+		if steps > ASK_SPINS && !inCoroutine() && !hasPending() do time.sleep(ASK_NAP)
+	}
+}
+
+@(private)
+answersItself :: proc(handle: rawptr) -> bool {
+	// Is the reader already where the actor's fields may be read: on its
+	// thread, in a program with one thread, or before the actor was started?
+	when TUCK_ACTORS_SINGLE { return true } else { return handle == nil || gMySlot == (^ActorSlot)(handle) }
+}
+
+// A read of a text, list or record of another actor (`Log.name`): `read` copies
+// it, on the ACTOR's thread, between two messages, so it never sees one the
+// handler is replacing (issue #282). Like a ping it passes the mailbox, and it
+// waits as one does: a task lets other tasks run. The second form carries an
+// index (`Log.items[i]`), worked out by the reader.
+tuckAsk :: proc {tuckAskPlain, tuckAskAt}
+
+tuckAskPlain :: proc(handle: rawptr, read: proc() -> $T) -> T {
+	if answersItself(handle) do return read()
+	Ask :: struct {
+		using base: ActorAsk,
+		read:       proc() -> T,
+		value:      T,
+	}
+	ask: Ask
+	ask.read = read
+	ask.run = proc(p: rawptr) {
+		a := (^Ask)(p)
+		a.value = a.read()
+	}
+	askSlot((^ActorSlot)(handle), &ask.base)
+	return ask.value
+}
+
+tuckAskAt :: proc(handle: rawptr, read: proc(at: $A) -> $T, at: A) -> T {
+	if answersItself(handle) do return read(at)
+	Ask :: struct {
+		using base: ActorAsk,
+		read:       proc(at: A) -> T,
+		at:         A,
+		value:      T,
+	}
+	ask: Ask
+	ask.read = read
+	ask.at = at
+	ask.run = proc(p: rawptr) {
+		a := (^Ask)(p)
+		a.value = a.read(a.at)
+	}
+	askSlot((^ActorSlot)(handle), &ask.base)
+	return ask.value
 }
 
 // `Actor.pingUs {withinMs: n}` — the delay from this call to the moment the
@@ -1083,13 +1220,7 @@ tuckPingUs :: proc(handle: rawptr, withinMs: int) -> TuckResult(int) {
 	}
 	for intrinsics.atomic_load_explicit(&slot.ackId, .Acquire) < id {
 		if nowNs() >= deadline do return tnone(int)
-		if inCoroutine() {
-			coroYield()
-		} else if hasPending() {
-			runNext()
-		} else {
-			intrinsics.cpu_relax()
-		}
+		answerStep()
 	}
 	// Judged by the actor's stamp: a reply stamped after the deadline is no
 	// answer, however soon this loop got to look at it.
@@ -1173,6 +1304,7 @@ tuckAwaitRoom :: proc(handle: rawptr, actor: string) {
 	}
 	when TUCK_ACTORS_BATCH { tuckFlushStaged() }
 	tuckNotifySend(handle)
+	answerWhileWaiting()
 	if inCoroutine() {
 		coroYield()   // re-queues the caller before it suspends
 	} else if hasPending() {
