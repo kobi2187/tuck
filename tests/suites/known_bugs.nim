@@ -10078,4 +10078,94 @@ fn main() -> int [io]:
   t.quietly: t.hostRuns "A271: a void call ends a fallible void fn", 21
   t.bugFixed "A271: a void call ends a fallible void fn"
 
+  # A272 (#255, ruled 2026-12-23): a path that reached the end of a fn owing a value
+  # gave a 0 nobody wrote, on every backend. Tuck has no default values.
+  t.src """
+import console
+
+fn f({x: int}) -> int [io]:
+  if x > 0:
+    return 1
+
+fn main() -> int [io]:
+  return {x: 0} f
+"""
+  t.quietly: t.badCheck "A272: an if with no else may not end a fn that owes a value",
+    "TK-TY52.*when this `if` is not taken"
+  t.bugFixed "A272: an if with no else may not end a fn that owes a value"
+
+  # A273 (#255): ...a match arm that does not return.
+  t.src """
+type C:
+  | A
+  | B
+
+fn g({c: C}) -> int:
+  match c:
+    A: return 1
+    B:
+      let z = 1
+
+fn main() -> int:
+  return {c: C.B} g
+"""
+  t.quietly: t.badCheck "A273: a match arm without a value may not end one",
+    "TK-TY52.*can reach its end"
+  t.bugFixed "A273: a match arm without a value may not end one"
+
+  # A274 (#255): ...a `?int`, whose missing path read as present, holding 0.
+  t.src """
+fn f({x: int}) -> ?int:
+  if x > 0: return 1
+
+fn main() -> int:
+  let r = {x: 0} f
+  if r.ok: return 9
+  return 3
+"""
+  t.quietly: t.badCheck "A274: a missing path in an optional fn is refused",
+    "TK-TY52.*'f' must give"
+  t.bugFixed "A274: a missing path in an optional fn is refused"
+
+  # A275 (#255): ...a `loop:` that can break.
+  t.src """
+fn f({x: int}) -> int:
+  var i = x
+  loop:
+    i = i + 1
+    if i > 6: break
+
+fn main() -> int:
+  return {x: 0} f
+"""
+  t.quietly: t.badCheck "A275: a loop that breaks may not end one",
+    "TK-TY52.*can reach its end"
+  t.bugFixed "A275: a loop that breaks may not end one"
+
+  # A276 (#255): a `loop:` with no `break` is never left but by its `return`.
+  t.src """
+fn f({x: int}) -> int:
+  var i = x
+  loop:
+    i = i + 1
+    if i > 6: return i
+
+fn main() -> int:
+  return {x: 0} f
+"""
+  t.quietly: t.hostRuns "A276: a loop with no break may end one", 7
+  t.bugFixed "A276: a loop with no break may end one"
+
+  # A277 (#255): a `critical:` that returns leaves the fn.
+  t.src """
+fn f({x: int}) -> int:
+  critical:
+    return 7
+
+fn main() -> int:
+  return {x: 0} f
+"""
+  t.quietly: t.hostRuns "A277: a critical block that returns may end one", 7
+  t.bugFixed "A277: a critical block that returns may end one"
+
   t.finish()

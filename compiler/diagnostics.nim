@@ -156,7 +156,7 @@ type
     dcTyNotOnOptional = "TK-TY49"       ## `not` applied to a `T?`/`!T`: presence is tested with `.ok`
     dcTyFoldedName = "TK-TY50"          ## two names in one scope Nim folds to one (`my_val`, `myVal`)
     dcTyGeneratedName = "TK-TY51"       ## a type named like one the compiler makes (`<Pool>Handle`)
-    dcTyTailNoValue = "TK-TY52"         ## a fn that owes a value ends in a call that gives none
+    dcTyTailNoValue = "TK-TY52"         ## a fn that owes a value can end without one
 
     # --- CO / DE / ST / TR / CN / EF / PE / PO / SE / SM -------------------
     dcCoNotImplemented = "TK-CO01"      ## a `satisfies` member is missing
@@ -653,11 +653,13 @@ proc parseExplanation(d: DiagCode): string =
     "is visible was silently replaced by the generated type (M23), so a " &
     "construction of it built the handle. Fix: rename the type."
   of dcTyTailNoValue:
-    "A fn declared `-> int` gives an int on every path, and this one ends in a " &
-    "call that gives nothing, such as `printLine` (#255). Fix: write a " &
-    "`return` after it. `{code: 1} sys::exit` may end any fn, because it never " &
-    "returns; a fn of your own that only calls `exit` may not, because its " &
-    "`-> void` says it does return."
+    "A fn declared `-> int` gives an int on every path (#255). This one can " &
+    "reach its end without: an `if` with no `else`, a match arm that does not " &
+    "return, a loop that ends, or a last call that gives nothing, such as " &
+    "`printLine`. Tuck has no default to put there. Fix: `return` a value on " &
+    "the path that lacks one. A path may also end in `err`, or in " &
+    "`{code: 1} sys::exit`, which never returns; a fn of your own that only " &
+    "calls `exit` does not count, because its `-> void` says it returns."
   of dcTyGuardNotAlone:
     "A condition that tests `.ok` of a `T?` or `!T` is that test alone: " &
     "`if r.ok:` or `if not r.ok:` (an `elif` and a conditional `for` the " &

@@ -6923,18 +6923,30 @@ proc tailIsImplicitReturn(tc: TypeChecker, body: Expr, bodyT, ret: Type): bool =
   if isFlexible(bodyT): return false
   bodyT.kind != tkNamed or bodyT.name notin ["unit", "void"]
 
-proc failIfTailGivesNothing(name: string, body: Expr, bodyT, ret: Type) =
-  ## A fn that owes a value and ends in a call that gives none (#255, ruled
-  ## 2026-12-23). It checked, and every backend was handed `return printLine(x)`.
-  ## `exit` may end it: it never returns.
+proc owesValue(ret: Type): bool =
+  ## Must a fn declared `-> ret` give a value? Not `void`, nor `!void`.
+  if ret == nil or isNoValue(ret): return false
+  not (isWrapper(ret) and isNoValue(ret.args[0]))
+
+proc failIfEndGivesNothing(name: string, body: Expr, bodyT, ret: Type) =
+  ## A fn that owes a value and can reach its end without one (#255, ruled
+  ## 2026-12-23: Tuck has no default values, and the compiler sees which path
+  ## was left out). It checked: a tail call that gives nothing was handed to
+  ## the backends as `return printLine(x)`, and a path with no `return` gave a
+  ## 0 nobody wrote. Every path returns, fails, ends in a value or in `exit`.
+  if body == nil or not owesValue(ret) or alwaysExits(body): return
+  let last = if body.kind == exkBlock and body.stmts.len > 0: body.stmts[^1] else: body
+  if last.kind == exkTripleDot: return            # `...`: not written yet
   let tail = implicitTailValue(body)
-  if tail == nil or not isNoValue(bodyT) or isNoValue(ret): return
-  if tail.kind notin {exkCall, exkVar, exkField, exkQualified, exkIfaceCall, exkMatch}:
-    return
-  if isWrapper(ret) and ret.args.len > 0 and isNoValue(ret.args[0]): return
-  fail(dcTyTailNoValue, "'" & name & "' must give " & typeName(ret) &
-       ", but its last statement gives no value. Fix: add a `return` after it",
-       tail.span)
+  if tail != nil and not isNoValue(bodyT): return
+  let why = if tail != nil and tail.kind in {exkCall, exkVar, exkField, exkQualified, exkIfaceCall}:
+              "but its last statement gives no value. Fix: add a `return` after it"
+            elif last.kind == exkIf and last.elseBranch == nil:
+              "but gives nothing when this `if` is not taken. Fix: add an `else`, " &
+              "or a `return` after it"
+            else:
+              "but can reach its end without a value. Fix: `return` one on every path"
+  fail(dcTyTailNoValue, "'" & name & "' must give " & typeName(ret) & ", " & why, last.span)
 
 proc checkFnBody(tc: var TypeChecker, name: string, params: seq[Param],
                  ret: Type, body: Expr, generics: seq[string] = @[]) =
@@ -6974,7 +6986,7 @@ proc checkFnBody(tc: var TypeChecker, name: string, params: seq[Param],
   if ret != nil and not (ret.kind == tkNamed and ret.name == "void"):
     failIfBlockAsValue(implicitTailValue(body))
 
-    failIfTailGivesNothing(name, body, bodyT, ret)
+    failIfEndGivesNothing(name, body, bodyT, ret)
 
   if tc.tailIsImplicitReturn(body, bodyT, ret) and
      not tc.compatible(bodyT, ret):

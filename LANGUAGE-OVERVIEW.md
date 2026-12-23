@@ -1144,8 +1144,14 @@ block** (`TK-ST03`, ruled 2026-12-22 and 23): it would never run.
 a fn that owes a value, and `if not r.ok: {code: 1} exit` narrows `r` as a
 `return` does. `return {code: 1} exit` is refused: there is no value to return.
 A fn of your own that only calls `exit` does return as far as its `-> void`
-says. A fn that owes a value and ends in any other call that gives none
-(`printLine`) is refused (`TK-TY52`).
+says.
+
+**A fn that owes a value gives one on every path** (`TK-TY52`, ruled
+2026-12-23). Tuck has no default values, so a path that reaches the end without
+one is refused: an `if` with no `else`, a match arm that does not return, a loop
+that can end, or a last call that gives nothing (`printLine`). A path may also
+end in `err` or `sys::exit`. A body ending in `...` is not written yet and is
+let through.
 
 **A type two modules declare is two types** (ruled 2026-10-22, A88). Each is
 its module's own: `cli::Entry` and `map::Entry` have their own fields, and a
