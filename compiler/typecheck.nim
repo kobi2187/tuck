@@ -3943,7 +3943,8 @@ proc checkNamedField(tc: var TypeChecker, fnName: string, p: Param,
                 "to hold it. Fix: declare it `Seq[" & typeName(elem) & "?]`"
               else: ""
     fail("Type Error: field '" & p.name & "' of call to '" & fnName &
-         "' expects " & typeName(p.typ) & " but got " & typeName(af.typ) & why, af.span)
+         "' expects " & typeName(p.typ) & " but got " & typeName(af.typ) & why &
+         tc.howTheyDiffer(af.typ, p.typ), af.span)
   # `T` may have turned out to be a `S?` (`push` on a `Seq[S?]`).
   let v = payloadFieldExpr(e, af.name)
   if v != nil: tc.markIfPlainIntoOptional(v, af.typ, p.typ)
@@ -5965,9 +5966,13 @@ proc synthDeclAssign(tc: var TypeChecker, e: Expr) =
     tc.constructAsStated(e)
     # A NOMINAL name is kept as written: resolving `Seq16` to its `u16` body
     # would throw away the very name that says how its arithmetic behaves.
+    # So is a record's: at its bare body, the name fitted any type with those
+    # fields, and `let p: P = q` checked and built on no backend.
     let stateful = tc.transType(e.declType)          # its states go by the name
-    let want = if e.declType.kind == tkNamed and
-                  e.declType.name in tc.distinctNames: e.declType
+    let nominal = e.declType.kind == tkNamed and
+                  (e.declType.name in tc.distinctNames or
+                   tc.isRecordDecl(tc.aliasRoot(e.declType).name))
+    let want = if nominal: e.declType
                elif stateful != "": tc.namedType(stateful, e.declType.span)
                else: tc.resolve(e.declType)
     tc.check(e.assignVal, want, what)
@@ -6208,7 +6213,7 @@ proc synthReassign(tc: var TypeChecker, e: Expr) =
   let valT = tc.synthAssignVal(e, targetT)
   if not tc.compatible(valT, targetT):
     fail("Type Error: cannot assign " & typeName(valT) & " to " &
-         typeName(targetT), e.span)
+         typeName(targetT) & tc.howTheyDiffer(valT, targetT), e.span)
   # spec 4.4b: a new value is a transition of every state the target holds.
   let moves = tc.checkMoves(e.target, targetT, valT, e.assignVal, e.span, filling)
   tc.checkNamedMoves(e.target, targetT, valT, e.assignVal, e.span, filling)
