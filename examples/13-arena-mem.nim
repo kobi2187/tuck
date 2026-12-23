@@ -40,7 +40,7 @@ proc tuckˑfnˑmain*(): int =
   while (tuckˑvˑi < 5):
     if true:
       tuckˑvˑhandled = tuckArith(tuckˑvˑhandled, tuckˑfnˑhandle(10), ovAdd, ovTrap, "int")
-      tuckˑvˑi = tuckArith(tuckˑvˑi, 1, ovAdd, ovTrap, "int")
+      tuckˑvˑi = (tuckˑvˑi + 1)
   tuckˑarenaˑScratchSpace_reset()
   return tuckˑvˑhandled
 

@@ -12,6 +12,13 @@ import ssa_ir
 import name_prefix
 
 type
+  ArithAs* = enum
+    ## How a `+ - *` behaves when its result does not fit.
+    aaPolicy      ## as its type says: trap, wrap or saturate
+    aaFits        ## it always fits, known where it was built or proved
+    aaSaturates   ## it answers a question about a range (bounds_guard) and
+                  ## must neither stop the program nor wrap into a yes
+
   Resolution* = ref object
     ## A REF, so it can be handed from stage to stage rather than reached for.
     ## As a plain object every `proc(res: Resolution)` would have copied a
@@ -156,9 +163,9 @@ type
       ## argument — keyed by the value, holding the `?T` it goes into.
       ## lowering_optional wraps each one; assignments and returns it wraps
       ## on its own.
-    fitsAlways*: Table[NodeId, bool]
-      ## `+ - *` a pass built over values it knows the range of (a decision
-      ## table's packed key): its result fits, so no overflow check is emitted.
+    arithAs*: Table[NodeId, ArithAs]
+      ## `+ - *` that is NOT to follow its type's overflow policy, and what it
+      ## does instead (ArithAs).
     satStores*: Table[NodeId, string]
       ## A `+ - *` chain whose value is STORED into a `[saturating]` type
       ## (spec 4.1: construction, `let`/`var` init, assignment, field set),
@@ -382,7 +389,7 @@ proc copyMeaning(r: Resolution, src, dst: NodeId) =
   r.callParams.carry(src, dst)
   r.optWraps.carry(src, dst)
   r.satStores.carry(src, dst)
-  r.fitsAlways.carry(src, dst)
+  r.arithAs.carry(src, dst)
   r.slabDerefs.carry(src, dst)
   r.callTypeArgs.carry(src, dst)
   r.wraps.carry(src, dst)
@@ -569,7 +576,7 @@ proc newResolution*(): Resolution =
              bindVariants: initTable[NodeId, Table[string, seq[string]]](),
              exitVariants: initTable[NodeId, seq[(int, Table[string, seq[string]])]](),
              satStores: initTable[NodeId, string](),
-             fitsAlways: initTable[NodeId, bool](),
+             arithAs: initTable[NodeId, ArithAs](),
              slabDerefs: initTable[NodeId, Decl](),
              callTypeArgs: initTable[NodeId, seq[Type]](),
              wraps: initTable[NodeId, tuple[objName, iface: string]](),
@@ -888,13 +895,14 @@ proc markOptWrap*(r: Resolution, e: Expr, place: Type) =
   ensureId(e)
   r.optWraps[e.id] = place
 
-proc markFitsAlways*(r: Resolution, e: Expr) =
-  ## `e` is arithmetic a pass built whose result cannot overflow.
+proc markArith*(r: Resolution, e: Expr, how: ArithAs) =
+  ## `e` is arithmetic a pass built, or proved something about.
   ensureId(e)
-  r.fitsAlways[e.id] = true
+  r.arithAs[e.id] = how
 
-proc overflowNeedsNoCheck*(r: Resolution, e: Expr): bool =
-  e != nil and e.id.isSet and e.id in r.fitsAlways
+proc arithMark*(r: Resolution, e: Expr): ArithAs =
+  if e == nil or not e.id.isSet: aaPolicy
+  else: r.arithAs.getOrDefault(e.id, aaPolicy)
 
 proc markSatStore*(r: Resolution, e: Expr, base: string) =
   ## `e`, a `+ - *` chain, is stored into a `[saturating]` type over `base`.
@@ -1037,3 +1045,13 @@ proc actorMemberOf*(res: Resolution, e: Expr): (string, string) =
   ## ("", "") for any other call.
   if e != nil and res.actorMemberCalls.hasKey(e.id): res.actorMemberCalls[e.id]
   else: ("", "")
+
+iterator printed*(e: Expr, res: Resolution): Expr =
+  ## Every node under `e`, and under the calls printed in a node's place.
+  var stack = @[e]
+  while stack.len > 0:
+    let n = stack.pop()
+    if n == nil: continue
+    yield n
+    for c in n.children: stack.add c
+    if n.kind != exkCall and res.hasCall(n): stack.add res.call(n)

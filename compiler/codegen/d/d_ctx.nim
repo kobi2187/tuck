@@ -448,7 +448,8 @@ proc newDCtx*(m: Module, realModules: ModuleMap,
   if res.programErrPolicy != "": result.errPolicy = res.programErrPolicy
 
 proc genDParams*(ctx: var DCodegenCtx, params: seq[Param],
-                refSelf = false, templated = false): string =
+                refSelf = false, templated = false,
+                refs: seq[string] = @[]): string =
   ## `refSelf`: inside an object member, `self` is D's `ref` — the identical
   ## construct to the `self: var T` the Nim backend emits (verified: two
   ## bumps on one var really accumulate there, so the mutation must reach
@@ -457,7 +458,7 @@ proc genDParams*(ctx: var DCodegenCtx, params: seq[Param],
   ## through `rt.TuckResult!(T)` (A233), so a `T?` param is written by an alias.
   var parts: seq[string]
   for p in params:
-    if refSelf and p.name == "self":
+    if (refSelf and p.name == "self") or p.name in refs:
       parts.add("ref " & ctx.dType(p.typ) & " " & p.name)
     else:
       parts.add(ctx.dType(p.typ) & " " & p.name)

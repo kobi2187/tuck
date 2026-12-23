@@ -676,6 +676,8 @@ type
       # The payload-to-param mapping the checker decides for this call lives
       # in the semantic layer (resolution.argFieldsFor / callParamsFor), not
       # here — it is derived, not syntax.
+      refArgs*: seq[int]  # prepared only (by_ref): the arguments passed by
+                          # reference, each a local the callee writes
       argsExploded*: bool
         ## lowering.explodePayload made `args` the callee's params in order.
         ## A call to a one-param fn whose argument is a record literal —
@@ -1174,6 +1176,8 @@ type
                                 # parameters the body owns (rule P). A call
                                 # hands them over; the copying wrapper `f`
                                 # of a moved twin copies each one first.
+      refParams*: seq[string]   # prepared only (by_ref): the parameters taken
+                                # by reference; the body writes the caller's
       fnFulfils*: string # `[fulfils: radio]`: the system instance this fn
                          # belongs to (the system layer); "" = its module's
       isUrgent*: bool    # `on reset() [urgent]:` — taken ahead of every

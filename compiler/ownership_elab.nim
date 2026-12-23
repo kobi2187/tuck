@@ -603,14 +603,21 @@ proc uniquify(u: var Uniquify, e: Expr) =
   else:
     for c in e.children: u.uniquify(c)
 
+proc uniqueNames*(res: Resolution, m: Module) =
+  ## One name, one local, in every fn and task. Run before the first pass that
+  ## keeps an expression beside the tree (a loop's guard), which a renaming of
+  ## the tree would not reach.
+  for d in m.allFnsAndTasks:
+    if d == nil or d.fnBody == nil: continue
+    var u = Uniquify(res: res)
+    u.visible.add initHashSet[string]()
+    for p in d.fnParams: u.visible[0].incl p.name
+    u.uniquify(d.fnBody)
+
 proc dropPlan*(res: Resolution, m: Module, d: Decl): DropPlan =
   ## Rules D and M for one fn: its owned locals, and its consuming
   ## parameters (P), each with its fate where its scope ends.
   if d.fnBody == nil: return
-  var u = Uniquify(res: res)
-  u.visible.add initHashSet[string]()
-  for p in d.fnParams: u.visible[0].incl p.name
-  u.uniquify(d.fnBody)
   var w = DropWalk(res: res, m: m)
   w.scopes.add @[]
   for p in d.fnParams:

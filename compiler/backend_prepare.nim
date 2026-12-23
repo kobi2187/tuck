@@ -73,11 +73,13 @@ import lowering_combinator
 import twin_calls
 import call_args
 import ownership_nodes
-import append_fill, bounds_guard
+from ownership_elab import uniqueNames
+import append_fill, bounds_guard, arith_fits
 import ownership_check
 import ownership_write
 import ownership_rules
 import ownership_dump
+import by_ref
 import pipeline
 import verbose
 
@@ -216,15 +218,20 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
     # 7. DECISIONS BECOME NODES. Last, because every pass above reads the
     # statements they replace; an emitter then prints the node instead of
     # re-deciding from a predicate.
+    uniqueNames(semLayer, lm.m)                # a shadowing local is renamed
     materializeAppends(semLayer, lm.m)
     markFills(semLayer, lm.m)                  # a counted loop that pushes (#210)
     markBoundsGuards(semLayer, lm.m)           # accesses a loop proves in range
+    markFitting(semLayer, lm.m)                # sums that cannot overflow
     dumpParams(semLayer, lm.m)                 # TUCK_DEBUG_OWN=params (P)
     dumpDrops(semLayer, lm.m)                  # TUCK_DEBUG_OWN=drops (D, M)
     writeRules(semLayer, lm.m)                 # copies, drops, resets (S-M)
     dumpCopies(lm.m)                           # TUCK_DEBUG_OWN=copies (S)
     verifyTree(semLayer, lm.m)                 # TUCK_DEBUG_OWN=verify (V)
     vSub(lm.name, ts)
+  # 8. A CONSUMED RECORD THAT COMES BACK goes by reference. After the rules,
+  # because it reads their moves; it adds fns, so not in the loop above.
+  for lm in result.mods.mitems: passByReference(semLayer, lm.m)
   vEnd(psLowering, t0)
 
 proc prepare*(prog: seq[LoadedModule], backend: Backend,

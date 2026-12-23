@@ -4,7 +4,7 @@
 # and enum-tag qualification, `fill`, list literals, `copy`, `discard`, and an
 # enum or bool's ordinal.
 
-import std/[strutils, sets]
+import std/[strutils, sets, sequtils]
 import ../../[ast, resolution, ast_query, codegen_common]
 import ./odin_ctx
 
@@ -55,12 +55,17 @@ proc qualifiedForeignFn*(ctx: OdinCodegenCtx, name: string): string =
   let id = callableOrigin(ctx.module, ctx.realModules, name)
   if id == NoModule: "" else: ctx.pkgQualifier(id) & name
 
+proc namesInlineVariant(ctx: OdinCodegenCtx, e: Expr): bool =
+  let t = ctx.res.typeFor(e)
+  t != nil and t.kind == tkSum and t.variants.anyIt(it.name == e.name)
+
 proc genVar*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## A bare name: a checker-stamped call, a payload, a field, an enum tag, or
   ## a plain variable.
   if ctx.res.hasCall(e): return ctx.genOdinExpr(ctx.res.call(e))
   if isInputRef(e, ctx.currentParams): return ctx.genInputPayload()
   if e.name == "self" and ctx.ptrSelf: return "self^"  # member fn: deref
+  if e.name in ctx.refParams: return e.name & "^"      # by_ref: a pointer
   if ctx.res.isOwnerField(e): return "self." & e.name
   if e.name in ctx.definedVars: return e.name
   # bare enum tag: qualify with its declared owner (Odin has no module-global
@@ -70,10 +75,7 @@ proc genVar*(ctx: var OdinCodegenCtx, e: Expr): string =
   if owner != "": return owner & "." & e.name
   # A variant of an INLINE sum (`state: {Red, Green} = Red`) has no owner to
   # qualify with; Odin's implicit selector names it, the target being typed.
-  let t = ctx.res.typeFor(e)
-  if t != nil and t.kind == tkSum:
-    for v in t.variants:
-      if v.name == e.name: return "." & e.name
+  if ctx.namesInlineVariant(e): return "." & e.name
   let foreign = ctx.qualifiedForeignFn(e.name)
   if foreign != "": return foreign
   let co = constOrigin(ctx.module, ctx.realModules, e.name)

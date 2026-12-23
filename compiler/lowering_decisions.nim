@@ -91,7 +91,7 @@ proc binary(res: Resolution, op: BinOp, l, r: Expr, t: Type): Expr =
   ## packed form is limited by, so it always fits.
   result = res.typed(Expr(span: l.span, kind: exkBinary, binOp: op, left: l,
                           right: r), t)
-  res.markFitsAlways(result)
+  res.markArith(result, aaFits)
 
 proc returnOf(body: Expr): Expr =
   ## `return body` — each row's answer is the fn's result.

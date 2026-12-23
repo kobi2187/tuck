@@ -83,7 +83,8 @@ proc genDBinary*(ctx: var DCodegenCtx, e: Expr): string =
   if e.binOp in {boRangeIncl, boRangeExcl}:
     return dUnsupported("a range outside a for loop")
   if e.binOp in {boAdd, boSub, boMul}:
-    let plan = ctx.res.arithPlan(ctx.module, ctx.realModules, e)
+    let plan = ctx.res.arithPlan(ctx.module, ctx.realModules, e,
+                                 e.provedSum(ctx.fastLoops))
     if plan.active:
       let tname = ctx.dType(Type(kind: tkNamed,
                                  name: (if plan.named != "": plan.named

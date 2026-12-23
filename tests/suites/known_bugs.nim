@@ -11578,4 +11578,61 @@ fn main() -> int:
     "Arithmetic overflow on i8: -"
   t.bugFixed "A300: negating the minimum of a narrow integer traps"
 
+  # A301 (#272): the check that a loop's indexes are in range runs before the
+  # loop, for an access the loop may never reach, and must not stop there.
+  t.src """
+fn total({xs: Seq[int], k: int, n: int}) -> int:
+  var s = 0
+  for j in 0 ..< 3:
+    if k < 10:
+      s = s + xs[k * n + j]
+  return s
+
+fn main() -> int:
+  let xs = [1, 2, 3]
+  return ({xs: xs, k: 4611686018427387904, n: 4} total) + ({xs: xs, k: 0, n: 4} total)
+"""
+  t.quietly: t.hostRuns "A301: a loop's bounds check does not stop the program", 6
+  t.bugFixed "A301: a loop's bounds check does not stop the program"
+
+  # A302 (#273): the left operand is read before the call on its right, for
+  # checked arithmetic too. `w` was wrong before `int` was checked.
+  t.src """
+import time
+
+
+actor Counter [queue: 8]:
+  n: int = 0
+  w: u8 = 1
+  on bump():
+    n = n + 1
+    w = w + 1
+
+fn nap({ms: u32}) -> int [io]:
+  {ms: ms} time::sleepMs
+  return 1
+
+fn napW({ms: u32}) -> u8 [io]:
+  {ms: ms} time::sleepMs
+  return 1
+
+task bumper({k: int}) -> {r: int} [io]:
+  let w = {ms: 5} nap
+  Counter send bump {}
+  return {r: 0}
+
+task run({k: int}) -> {r: int} [io]:
+  {k: 1} bumper
+  let a = Counter.n + {ms: 30} nap
+  {k: 1} bumper
+  let b = Counter.w * {ms: 30} napW
+  return {r: a + (b ^int) * 10}
+
+fn main() -> int [io]:
+  let r = {k: 1} run
+  return r.r
+"""
+  t.quietly: t.hostRuns "A302: checked `+` reads its left operand first", 21
+  t.bugFixed "A302: checked `+` reads its left operand first"
+
   t.finish()

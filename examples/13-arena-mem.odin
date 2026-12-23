@@ -69,7 +69,7 @@ tuckˑfnˑmain :: proc () -> int {
   tuckˑvˑi := 0
   for (tuckˑvˑi < 5) {
       tuckˑvˑhandled = rt.tuckArith(tuckˑvˑhandled, tuckˑfnˑhandle(10), .Add, .Trap, "int")
-      tuckˑvˑi = rt.tuckArith(tuckˑvˑi, 1, .Add, .Trap, "int")
+      tuckˑvˑi = (tuckˑvˑi + 1)
   }
   tuckˑarenaˑScratchSpace_reset()
   return tuckˑvˑhandled

@@ -98,23 +98,19 @@ proc genUnindented(ctx: var OdinCodegenCtx, e: Expr): string =
   result = ctx.genOdinExpr(e)
   ctx.indent = saved
 
-proc guardConds(ctx: var OdinCodegenCtx, e: Expr, guards: seq[Guard]): string =
+proc guardConds(ctx: var OdinCodegenCtx, guards: seq[Guard]): string =
   ## The loop's range is in bounds for every access its guards cover.
-  let it = e.iterable
-  let lo = ctx.genOdinExpr(it.left)
-  let hi = "(" & ctx.genOdinExpr(it.right) & (if it.binOp == boRangeIncl: " + 1)" else: ")")
   var conds: seq[string]
   for g in guards:
-    let inv = if g.inv == nil: "0" else: ctx.genOdinExpr(g.inv)
-    conds.add "(" & lo & " + " & inv & " + " & $g.lo & " >= 0) && (" & hi &
-              " + " & inv & " + " & $g.hi & " <= len(" & ctx.genOdinExpr(g.recv) & "))"
+    conds.add "(" & ctx.genOdinExpr(g.low) & " >= 0) && (" &
+              ctx.genOdinExpr(g.high) & " <= len(" & ctx.genOdinExpr(g.recv) & "))"
   conds.join(" && ")
 
 proc genGuardedFor(ctx: var OdinCodegenCtx, e: Expr, ind, head: string,
                    guards: seq[Guard]): string =
   ## Its accesses are proved in range before the loop: an unchecked copy under
   ## the guard, the original (checked) otherwise (bounds_guard).
-  let cond = ctx.guardConds(e, guards)
+  let cond = ctx.guardConds(guards)
   let ind2 = ind & "  "
   inc ctx.indent
   ctx.fastLoops.incl e.id

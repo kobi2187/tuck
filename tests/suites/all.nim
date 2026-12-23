@@ -53,6 +53,8 @@ import lib_build
 import lib_iface
 import lib_jvm
 import loop_var_type
+import arith_fits
+import by_ref
 import mailbox_full
 import mangle
 import member_names
@@ -160,6 +162,8 @@ let registry: seq[Entry] = @[
   ("lib_build",           SuiteProc(lib_build.run),           false),
   ("lib_iface",           SuiteProc(lib_iface.run),           false),
   ("lib_jvm",             SuiteProc(lib_jvm.run),             false),
+  ("arith_fits",          SuiteProc(arith_fits.run),          false),
+  ("by_ref",              SuiteProc(by_ref.run),              false),
   ("loop_var_type",       SuiteProc(loop_var_type.run),       false),
   ("mailbox_full",        SuiteProc(mailbox_full.run),        false),
   ("mangle",              SuiteProc(mangle.run),              true),

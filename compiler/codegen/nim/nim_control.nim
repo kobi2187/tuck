@@ -128,17 +128,12 @@ proc loopVarNames(iter: Pattern): string =
     names.add(if el.kind == pkVar: el.name else: "_")
   names.join(", ")
 
-proc guardCond(ctx: var CodegenCtx, e: Expr, guards: seq[Guard]): string =
+proc guardCond(ctx: var CodegenCtx, guards: seq[Guard]): string =
   ## The loop's range is in bounds for every access its guards cover.
-  let r = e.iterable
-  let lo = ctx.genExpr(r.left)
-  let hi = "(" & ctx.genExpr(r.right) & (if r.binOp == boRangeIncl: " + 1)" else: ")")
   var parts: seq[string]
   for g in guards:
-    let inv = if g.inv == nil: "0" else: ctx.genExpr(g.inv)
-    parts.add "(" & lo & " + " & inv & " + " & $g.lo & " >= 0) and (" &
-              hi & " + " & inv & " + " & $g.hi & " <= len(" &
-              ctx.genExpr(g.recv) & "))"
+    parts.add "(" & ctx.genExpr(g.low) & " >= 0) and (" & ctx.genExpr(g.high) &
+              " <= len(" & ctx.genExpr(g.recv) & "))"
   parts.join(" and ")
 
 proc genFor*(ctx: var CodegenCtx, e: Expr, ind: string): string =
@@ -157,7 +152,7 @@ proc genFor*(ctx: var CodegenCtx, e: Expr, ind: string): string =
     return reserve & ind & "for " & iterStr & " in " & iterable & ":\n" & ctx.genIndented(e.body)
   # Its accesses are proved in range before the loop: an unchecked copy under
   # the guard, the original (checked) otherwise (bounds_guard).
-  let cond = ctx.guardCond(e, guards)
+  let cond = ctx.guardCond(guards)
   let head = ind & "  for " & iterStr & " in " & iterable & ":\n"
   inc ctx.indent
   ctx.fastLoops.incl e.id

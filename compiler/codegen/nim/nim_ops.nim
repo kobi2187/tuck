@@ -3,7 +3,7 @@
 # Operators: binary and unary, checked and saturating arithmetic, ranges,
 # a left operand pinned before a call reorders it, casts.
 
-import ../../[ast, resolution, ast_query, codegen_common]
+import ../../[bounds_guard, ast, resolution, ast_query, codegen_common]
 from ../../ownership_elab import comparedDeep
 import ./nim_type, ./nim_ctx
 
@@ -117,15 +117,19 @@ proc genPinnedLeft(ctx: var CodegenCtx, e: Expr): string =
 
 proc genBinary*(ctx: var CodegenCtx, e: Expr): string =
   ## A binary expression, parenthesised; `str + str` goes through `tuckConcat`.
+  ##
+  ## The pin comes first: every form below prints both operands into one
+  ## expression, and the checked `+` was printed before it once (#273).
+  if pinsLeft(e): return ctx.genPinnedLeft(e)
   if isStringConcat(e):
     return "tuckConcat(" & ctx.genExpr(e.left) & ", " & ctx.genExpr(e.right) & ")"
   let satBase = ctx.res.satStoreBase(e)
   if satBase != "": return ctx.genSatStore(e, satBase)
   if e.binOp in {boAdd, boSub, boMul}:
-    let plan = ctx.res.arithPlan(ctx.module, ctx.realModules, e)
+    let plan = ctx.res.arithPlan(ctx.module, ctx.realModules, e,
+                                 e.provedSum(ctx.fastLoops))
     if plan.active: return ctx.genCheckedArith(e, plan)
   if e.binOp in {boRangeIncl, boRangeExcl}: return ctx.genRange(e)
-  if pinsLeft(e): return ctx.genPinnedLeft(e)
   if e.binOp in {boEq, boNeq} and
      ctx.res.comparedDeep(ctx.module, ctx.res.typeFor(e.right)):
     let call = "tuckEqual(" & ctx.genExpr(e.left) & ", " & ctx.genExpr(e.right) & ")"

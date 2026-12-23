@@ -338,6 +338,10 @@ proc unshadowedCallee(ctx: OdinCodegenCtx, e: Expr, calleeStr: string): string =
       if foreign != "": return foreign
   calleeStr
 
+proc passAddresses(args: var seq[string], which: seq[int]) =
+  ## Records passed by reference (by_ref).
+  for i in which: args[i] = "&" & args[i]
+
 proc genOdinCall*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## A call in Odin, trying the special shapes first: `waitOn`, a sum
   ## variant, a member or combinator call. A member call passes `&receiver`,
@@ -373,6 +377,7 @@ proc genOdinCall*(ctx: var OdinCodegenCtx, e: Expr): string =
   # needing to take one here.
   if args.len > 0 and callWritesSelf(ctx.res, ctx.module, e):
     args[0] = "&" & args[0]
+  args.passAddresses(e.refArgs)
   let emitted = ctx.genCallWithArgs(e, calleeStr, args)
   if emitted != "": return emitted
   # Stackless (#216): a task call reached here is never bound, so it spawns
