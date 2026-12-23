@@ -516,6 +516,14 @@ import only finished ones (TK-PO03); every module in `std/` and
 `stdlib-project/modules/` is finished. Code reachable from an `[irq]` handler
 is strict and stub-free under any policy (TK-PO04).
 
+**A stub follows the policy too** (ruled 2026-12-23, #237). Calling a `pending:`
+fn, or reaching a `...`, names it on stderr and then: under a written `strict`
+it never compiled (TK-PO02); with no `errors` block the program stops with exit
+code 1; under `exit` the handler runs and it stops; under `continue` the handler
+runs and it carries on, a `!T` stub giving `Error.NotImplemented`, a `?T` stub
+nothing, and a plain `T` stub a made-up zero, warned of at compile time
+(TK-PO05). A stub that owes a fn value always stops: there is no zero to give.
+
 > **Test coverage caveat:** `continue` and the cross-module rules are tested;
 > `strict` is exercised as the default; **`exit` is untested.**
 
@@ -1083,7 +1091,7 @@ signatures with no Tuck body behind them are externs, so `tuck mock FILE`
 nothing declared-but-unused. `tuck build FILE --mock` builds with each of the
 program's OWN reachable externs (not the stdlib's) turned into a `pending`
 stub: the call is logged (`TUCK PENDING: dial invoked`) and returns the zero
-value. So an app whose C header does not exist yet still builds and runs, and
+value, whatever the error policy. So an app whose C header does not exist yet still builds and runs, and
 its log is the record of what it asked the world for. The web-downloader runs
 this way on all three backends (`tests/suites/cli_smoke.nim`, case_mock).
 
@@ -1155,7 +1163,7 @@ let through.
 
 **A type two modules declare is two types** (ruled 2026-10-22, A88). Each is
 its module's own: `cli::Entry` and `map::Entry` have their own fields, and a
-value of one is not a value of the other. A module that declares the name
+value of one is a value of the other only when the two match entirely (below). A module that declares the name
 means its own by the bare name; a module that imports exactly one of them
 means that one; a module that imports both writes `cli::Entry`, in a type
 (`{e: cli::Entry}`), a construction (`{key: k, value: v} map::Entry`) or a
@@ -1164,6 +1172,18 @@ the name carries its module from load on (`compiler/type_identity.nim`), so
 the checker and every backend tell them apart by name, and the emitted
 identifier is `tuckˑtypeˑcliˑEntry`. Only a name that does collide is
 touched.
+
+**Two record types that match entirely are one type** (ruled 2026-12-23): the
+same field names and types, in any order, and the same attributes, invariants
+and members, in one module or across two. A value of one goes anywhere the
+other does: a binding, a parameter, a `Seq`, a type parameter. When they do not
+match, the error says how (`Q has a field 'c: int', P does not`; `P is
+[packed], Q is not`). Order counts only under `[packed]`, `[align]` or
+`[volatile]`. `distinct` types, objects, sums and types with member fns are only
+ever themselves. A wider record still fills a fn's separate parameters by name;
+it does not become the narrower type. Internally the first time one is used as
+the other, `compiler/type_merge.nim` renames one to the other through the
+program and the check starts again, so the emitted code holds a single struct.
 
 ### Name mangling
 

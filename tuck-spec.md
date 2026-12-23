@@ -405,6 +405,9 @@ are silently ignored. The function receives exactly the subset it declared:
 data sendEmail   # valid — id is ignored
 ```
 
+This fills a function's separate parameters by name. It does not turn a value
+of one named type into another: see §2.5a.
+
 **Ambiguity rule:** if two functions in scope both match the flowing struct's shape,
 it is a compile error. The call site must qualify explicitly.
 
@@ -417,6 +420,25 @@ type C = A + B {state -> bState}   # rename B's 'state' field
 
 Renaming is validated left-to-right. Renaming to an already-present name is a
 compile error.
+
+### 2.5a When two record types are one (ruled 2026-12-23)
+
+Tuck passes values, so two record types that match **entirely** are the same
+type, in one module or in two:
+
+```tuck
+type Point = {x: int, y: int}
+type Pair  = {y: int, x: int}      # the same type: a Pair goes anywhere a Point does
+```
+
+Entirely means the same field names and types (a nested record type matches by
+this same rule) and the same properties: attributes, invariants, transitions
+and members. Field order counts only where the layout is fixed, as in
+`[packed]`. If anything differs they are two types, and the compiler says how:
+`Q has a field 'c: int', P does not`; `P is [packed], Q is not`.
+
+`distinct` types, objects, sum types and types with member functions of their
+own are never the same as another, whatever their fields.
 
 ### 2.6 Control Flow: Loops
 
@@ -1432,12 +1454,30 @@ object PodcastApp:
     fn syncLocal({feed: Feed}) -> !void
 ```
 
-Compiler flags control runtime behavior of `pending` functions: trap (default in
-debug), return zero value (release stub), or log and continue.
+What calling a `pending` function does follows the application's error policy
+(§4.9, ruled 2026-12-23): both state the program's stage of development. The
+call is always named on stderr first.
 
-**`...` is the same thing, written inline.** A function whose ENTIRE body is
-`...` becomes a pending stub: it is listed in the build's PENDING report and
-names itself on stderr if it is ever invoked.
+| policy | a call to a stub |
+|---|---|
+| `strict`, written out | does not compile (TK-PO02) |
+| no `errors` block | the program stops, exit code 1 |
+| `exit` | the `unhandled` handler runs, then the program stops |
+| `continue` | the handler runs and the program carries on |
+
+Under `continue`, a `-> void` stub returns, a `-> !T` stub gives the error
+`Error.NotImplemented`, a `-> ?T` stub gives nothing, and any other stub gives a
+made-up zero. That last value is not a computed one and nothing at run time
+tells it apart, so the compiler warns where the stub is declared (TK-PO05); the
+risk is the developer's. A function value, or a record holding one, has no
+zero to make up: such a stub stops the program under every policy.
+
+A `--mock` build is the exception: its stubs stand in for externs on purpose,
+so they log and give a zero under any policy.
+
+**`...` is the same thing, written inline**, as a whole body or as one branch
+of it. The function is listed in the build's PENDING report, and reaching the
+`...` does what the table above says.
 
 ```tuck
 fn balance({id: int}) -> int:

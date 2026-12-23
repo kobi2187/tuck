@@ -205,6 +205,10 @@ fn main() -> int:
   # T11/T15: record shapes hoist as named TRec structs; pending stubs are
   # function templates returning the zero value.
   t.src """
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
 pending:
   fn fetch({url: str}) -> {hits: int, title: str}
 
@@ -219,8 +223,8 @@ fn main() -> int:
            r"struct TRec_hits_title\(T_hits, T_title\) \{"
   t.emitsD "M3: pending stub is a function template",
            r"tuckˑfnˑfetch\(T0\)\(T0 p0\) \{"
-  t.emitsD "M3: pending stub logs to stderr like the Nim backend",
-           r"stderr\.writeln\(""TUCK PENDING: fetch invoked"
+  t.emitsD "M3: pending stub announces itself through the runtime",
+           r"tuckPending\(""fetch"""
   t.emitsD "M3: pending stub returns the zero value",
            r"return typeof\(return\)\.init;"
   t.runsD "M3: pending walking skeleton runs and returns the stub zero",

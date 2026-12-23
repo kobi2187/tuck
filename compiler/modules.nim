@@ -484,7 +484,8 @@ proc importedShape(d: Decl, sp: Span): Decl =
   case d.kind
   of dkType:
     Decl(kind: dkType, name: d.name, generics: d.generics,
-         typeBody: d.typeBody, typeMembers: d.typeMembers, span: sp)
+         typeBody: d.typeBody, typeMembers: d.typeMembers,
+         typeExternHeader: d.typeExternHeader, span: sp)
   of dkInterface:
     Decl(kind: dkInterface, name: d.name, ifaceMembers: d.ifaceMembers, span: sp)
   of dkRegister:

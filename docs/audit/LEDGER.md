@@ -120,6 +120,8 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #252 an error id is 32 bits (`u32`), one number on every backend, positive as a C `int`; a handler taking the code as anything else is refused; plain variants sharing a code build under a policy | A259-A261 | `ast_query.errIdCode`, `collectErrPolicy`, `genErrNameTable` |
 | GitHub #255 `sys::exit` never returns: it may end a fn or task that owes a value, a guard that exits narrows, and nothing may follow it; any other void call may not end such a fn (TK-TY52), and may end a `-> !void` one | A262-A271 | `Expr.endsProgram`, `lowerTailReturns` |
 | A fn that owes a value and can reach its end without one is refused (TK-TY52, ruled 2026-12-23: Tuck has no default values); it gave a silent 0 on every backend, and a `?T` read as present | A272-A277 | `failIfEndGivesNothing`, `alwaysExits` |
+| A stub (`pending:` or `...`) follows the application's error policy (#237, ruled 2026-12-23); every one gave a made-up zero and ran on, crashing when a fn value was owed | A278-A284 | `planFor`, `tuckPending` in the five runtimes |
+| Two record types that match entirely are one type, else the difference is named (ruled 2026-12-23); a `Q` in a `P` place checked and built nowhere | A285-A289 | `typeDifference`, `compiler/type_merge.nim` |
 
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).
@@ -144,11 +146,6 @@ chain that is compared, passed or returned rather than stored still wraps; spec 
 stores), the precedence of `-128 Temp` (it is `-(128 Temp)`, so -127 on a saturating `i8`),
 and two TK-TY16 holes the checker cannot follow: a partial record put in a
 sum payload (un/c11) and a slab `new` that omits a field (sl2) — refuse the store, or track?
-
-From GitHub, 2026-12-22: #237 (what a
-`pending:` fn returning a fnsig yields: calling it crashes on all three),
-and `let p: P = q` for a `Q` with the same fields, which checks and
-builds nowhere (refuse, or convert?).
 
 ---
 

@@ -1,36 +1,43 @@
 #+feature dynamic-literals
 package main
 
-import "core:fmt"
 import rt "./tuckrt"
 import tuckˑmodˑshapes_01_data_flow "./mod_shapes_01_data_flow"
 import tuckˑmodˑtime "./mod_time"
 
+tuck_unhandled :: proc(code: u32, site: string) {
+	rt.tuckReportUnhandled(code, site)
+}
+@(init)
+tuck_register_unhandled :: proc "contextless" () {
+	rt.tuckUnhandledHook = tuck_unhandled
+}
+
 tuckˑfnˑfetch :: proc(p0: $T0) -> tuckˑmodˑshapes_01_data_flow.TRec_hasNew_episodes_metadata(bool, int, string) {
-	fmt.println("TUCK PENDING: fetch invoked (not implemented)")
+	rt.tuckPending("fetch", true, false)
 	return {}
 }
 
 tuckˑfnˑparse :: proc(p0: $T0, p1: $T1, p2: $T2) -> tuckˑmodˑshapes_01_data_flow.TRec_episodes(int) {
-	fmt.println("TUCK PENDING: parse invoked (not implemented)")
+	rt.tuckPending("parse", true, false)
 	return {}
 }
 
 tuckˑfnˑselectEpisodes :: proc(p0: $T0) -> tuckˑmodˑshapes_01_data_flow.TRec_episodes(int) {
-	fmt.println("TUCK PENDING: selectEpisodes invoked (not implemented)")
+	rt.tuckPending("selectEpisodes", true, false)
 	return {}
 }
 
 tuckˑfnˑprocess :: proc(p0: $T0) {
-	fmt.println("TUCK PENDING: process invoked (not implemented)")
+	rt.tuckPending("process", true, false)
 }
 
 tuckˑfnˑlog :: proc(p0: $T0) {
-	fmt.println("TUCK PENDING: log invoked (not implemented)")
+	rt.tuckPending("log", true, false)
 }
 
 tuckˑfnˑplayTrack :: proc(p0: $T0, p1: $T1, p2: $T2) {
-	fmt.println("TUCK PENDING: playTrack invoked (not implemented)")
+	rt.tuckPending("playTrack", true, false)
 }
 
 

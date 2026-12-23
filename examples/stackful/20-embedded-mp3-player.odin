@@ -203,14 +203,14 @@ handleMsg_tuckˑactorˑDecoder :: proc(self: ^tuckˑactorˑDecoder, msg: tuckˑa
         self.state = tuckˑtypeˑPlayerState_Decoding{sampleRate = rate}
         raise_tuckˑregistryˑSystemEvents_PlaybackStarted()
         tuckˑregisterˑDAC_CR_EN_set(true)
-    case tuckˑtypeˑPlayerState_Decoding: ;
+    case tuckˑtypeˑPlayerState_Decoding: rt.tuckPending("play", false, true);
     }
 	case .msgPause:
     switch tuckˑm0 in self.state
     {
     case tuckˑtypeˑPlayerState_Decoding: self.state = tuckˑtypeˑPlayerState_Paused{};
-    case tuckˑtypeˑPlayerState_Idle: ;
-    case tuckˑtypeˑPlayerState_Paused: ;
+    case tuckˑtypeˑPlayerState_Idle: rt.tuckPending("pause", false, true);
+    case tuckˑtypeˑPlayerState_Paused: rt.tuckPending("pause", false, true);
     }
     tuckˑregisterˑDAC_CR_EN_set(false)
 	case .msgStop:

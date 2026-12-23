@@ -108,7 +108,7 @@ proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
   of exkReturn: ctx.genReturn(e)
   of exkRaise: ctx.genRaise(e)
   of exkDiscard: ctx.genDiscard(e)
-  of exkTripleDot: "discard"   # `...` outside a fn body: a no-op statement
+  of exkTripleDot: pendingStmt(e, "", "discard")
   of exkEnter:                  # a protocol state move: the run-time shadow follows it
     if e.partSlot == 0: "discard"
     else: "tuckPartEnter(" & $(e.partSlot - 1) & ", " & $e.stateCode & ")"

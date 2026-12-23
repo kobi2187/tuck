@@ -8,7 +8,7 @@
 import std/[strutils, sets, tables, options]
 import ../../[bounds_guard, ast, lowering, resolution, ast_query, codegen_common, twin_calls, record_shape, concurrency]
 from ../../twin_shape import seqFieldNames
-import ./odin_ctx
+import ./odin_util, ./odin_ctx
 import ./odin_literals
 
 proc genStacklessSpawn(ctx: var OdinCodegenCtx, e: Expr): string
@@ -585,6 +585,7 @@ proc genFieldAccess*(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =
   ## status test, a resolved call, a sum-variant construction, or a plain read.
   doAssert ctx.res.ifaceCallOf(e).member == "",
     "codegen_odin: an interface call reached the emitter unlowered (lowering_iface)"
+  if isErrorDotRef(e): return "u32(" & errCodeLit(e.fieldName) & ")"
   # A CHECKER-RESOLVED CALL FIRST, before the actor-field read below. Nim's
   # genFieldAccess has always tested hasCall first; Odin tested the actor
   # branch first, so `Actor.waitUntil {pred: :p}` — a static member call whose

@@ -969,10 +969,11 @@ fn main() -> int:
   return {n: 10} half
 """
   t.emits "an unwritten `-> int` body announces itself instead of returning 0",
-          "TUCK PENDING"
+          "tuckPending"
   t.omits "...and does not fall through to a bare `discard`", "= 0"
   # The message names the fn as the author wrote it, never its mangled form.
-  t.hostRuns "...on every backend", 0, "TUCK PENDING: half invoked"
+  # With no error policy the program stops there (#237).
+  t.hostRuns "...on every backend", 1, "TUCK PENDING: half invoked"
 
   # An actor body is not a fn body: there is no return value to stub and no
   # PENDING entry to make, so `...` there stays the no-op it always was.
@@ -986,7 +987,7 @@ fn main() -> int:
 """
   t.okCheck "`...` as an ACTOR body stays a plain no-op"
   t.omits "...with no PENDING entry, since an actor has no return value",
-          "TUCK PENDING"
+          "tuckPending"
   # #61: the entry point registered EVERY dkActor, while genActor defines
   # registerActor<Name> only for an actor that has something to receive — so a
   # handler-less one emitted a call to a symbol nobody declared. D already had
@@ -996,9 +997,9 @@ fn main() -> int:
   t.hostRuns "...on every backend", 4
   t.bugFixed "a handler-less actor builds"
 
-  # A `self` member keeps the old empty body: every backend's pending stub is
-  # a free generic `(payload: T)`, which would drop both the receiver and the
-  # owning type's name from the emitted symbol.
+  # A `self` member keeps its own body, which announces itself: every
+  # backend's pending stub is a free generic `(payload: T)`, which would drop
+  # both the receiver and the owning type's name from the emitted symbol.
   t.src """
 mixin Bulk:
   fn setMany(self, {n: int}) -> void:
@@ -1008,7 +1009,7 @@ fn main() -> int:
   return 5
 """
   t.omits "a `self` member is NOT turned into a free pending stub",
-          "TUCK PENDING"
+          "tuckPending"
   t.hostRuns "...and still builds", 5
 
   # --- DMA buffers, bare-metal roadmap 2.0a (spelling ruled 2026-11-23) ----

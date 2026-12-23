@@ -1,7 +1,6 @@
 module _18_alias;
 
 import rt = tuck_rt;
-import std.stdio : writeln, stderr;
 
 struct TRec_trackId_title_durationMs(T_trackId, T_title, T_durationMs) {
     T_trackId trackId;
@@ -16,7 +15,7 @@ struct TRec_id_name_length(T_id, T_name, T_length) {
 }
 
 void tuckˑfnˑplayTrack(T0, T1, T2)(T0 p0, T1 p1, T2 p2) {
-    stderr.writeln("TUCK PENDING: playTrack invoked (not implemented)");
+    rt.tuckPending("playTrack", false, true);
 }
 
 void tuckˑfnˑmain() {

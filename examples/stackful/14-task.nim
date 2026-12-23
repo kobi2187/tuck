@@ -6,7 +6,7 @@ type tuckˑtypeˑFeed* = object
   episodes*: int
 
 proc tuckˑfnˑparse*[T0](p0: T0): tuple[feed: tuckˑtypeˑFeed] =
-  stderr.writeLine("TUCK PENDING: parse invoked (not implemented)")
+  tuckPending("parse", false, true)
 
 
 proc tuckˑtaskˑfetchFeed*(url: string): TuckResult[tuple[feed: tuckˑtypeˑFeed]] =

@@ -72,6 +72,7 @@ import compiler/codegen/d/d_emit  # emitD/emitDModule: same reasoning as
                                 # nim_emit above, for the D backend.
 import compiler/ast_serializer
 import compiler/modules
+import compiler/type_merge      # two types that match entirely are one
 import compiler/type_identity   # a type name two modules declare (A88)
 import compiler/effect_manifest
 import compiler/mock_surface
@@ -1023,6 +1024,12 @@ proc sizeReport(path: string, loaded: seq[LoadedModule]) =
         "(--release requires them under it; raise with --max-complexity:N / " &
         "--max-fn-lines:N, or :0 to disable)")
 
+proc sayWarnings(path: string) =
+  ## Every waiting warning, each at its own file and line.
+  for w in takeWarnings():
+    let file = if w.path == "": path else: w.path
+    stderr.writeLine(file & ":" & $w.line & ":" & $w.col & ": " & w.msg)
+
 proc addLoadedPending(result: var seq[string], loaded: seq[LoadedModule]) =
   ## Adds each `pending` entry of the modules loaded from source; entries from
   ## imports are prefixed with their module name, the entry file's are not.
@@ -1303,11 +1310,10 @@ proc checkProgram(path: string, needBodies = false,
   # is — same file:line:col prefix — but the build carries on. Drained AFTER
   # checkOrDie so a program that fails to check reports its error and nothing
   # else; a warning beside a rejection is noise.
-  for w in takeWarnings():
-    stderr.writeLine(path & ":" & $w.line & ":" & $w.col & ": " & w.msg)
+  sayWarnings(path)
   # program checked clean: refresh the signature index for future checks —
   # unless externs were stubbed, which is not the program the index describes
-  if mocked == 0:
+  if mocked == 0 and typesMerged == 0:
     updateIndex(parentDir(absolutePath(path)), result, moduleSigs)
   report("PENDING", "unimplemented", pendingEntries(result, sigOnly))
   report("SHORTCUTS", "routed to the global error handler", shortcuts)
@@ -1757,8 +1763,7 @@ when isMainModule:
       report = ifaceReport(prog, path)
     except SemanticError as err:
       dieSemanticError(path, err)
-    for w in takeWarnings():
-      stderr.writeLine(path & ":" & $w.line & ":" & $w.col & ": " & w.msg)
+    sayWarnings(path)
     if "--json" in opts: echo pretty(report)
     else: stdout.write ifaceText(report)
   of "gen":
@@ -1768,8 +1773,7 @@ when isMainModule:
       report = ifaceReport(prog, path)
     except SemanticError as err:
       dieSemanticError(path, err)
-    for w in takeWarnings():
-      stderr.writeLine(path & ":" & $w.line & ":" & $w.col & ": " & w.msg)
+    sayWarnings(path)
     var with = ""
     var outDir = parentDir(path)
     var flags: seq[string]
@@ -2094,8 +2098,7 @@ when isMainModule:
         libReport = ifaceReport(prog, path)
       except SemanticError as err:
         dieSemanticError(path, err)
-      for w in takeWarnings():
-        stderr.writeLine(path & ":" & $w.line & ":" & $w.col & ": " & w.msg)
+      sayWarnings(path)
       for i in libReport["imports"]:
         if i["provider"].getStr == "host": libHostImports.add i["name"].getStr
     var outDir = parentDir(path)

@@ -56,8 +56,7 @@ proc genOdinReturn(ctx: var OdinCodegenCtx, e: Expr): string =
     elif isResultCarrierType(ctx.res.typeFor(v)):
       # Already a carrier: pass it through rather than wrapping it twice.
       return "return " & ctx.genOdinExpr(v)
-    elif v.kind == exkField and v.receiver != nil and v.receiver.kind == exkVar and
-       v.receiver.name == "Error":
+    elif isErrorDotRef(v):
       # Error.name → app-wide 32-bit code, hashed by the emitter
       return "return rt.terr(" & ctx.retInnerOdin & ", " &
              errCodeLit(v.fieldName) & ")"

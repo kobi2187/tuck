@@ -44,10 +44,14 @@ proc registerActortuckˑactorˑCounter*() =
   tuckˑactorˑCounterSlot = tuckStartActorFrame(draintuckˑactorˑCounter)
 
 proc tuckˑfnˑreadSensor*[T0](p0: T0): TuckResult[tuple[value: uint16]] =
-  stderr.writeLine("TUCK PENDING: readSensor invoked (not implemented)")
+  tuckPending("readSensor", false, true)
+  result.status = tsErr
+  result.err = errCode("NotImplemented")
 
 proc fetchFeed*[T0](p0: T0): TuckResult[tuple[feed: tuckˑtypeˑFeed]] =
-  stderr.writeLine("TUCK PENDING: fetchFeed invoked (not implemented)")
+  tuckPending("fetchFeed", false, true)
+  result.status = tsErr
+  result.err = errCode("NotImplemented")
 
 
 

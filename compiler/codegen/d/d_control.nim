@@ -19,11 +19,6 @@ proc genDRaise*(ctx: var DCodegenCtx, e: Expr): string =
     return "return rt.terr!(" & inner & ")(" & ctx.errCodeArg(name) & ")"
   "return rt.terr!(" & inner & ")(cast(uint)(" & ctx.genDExpr(rv) & "))"
 
-proc isErrorDotRef(v: Expr): bool =
-  ## `Error.name` — the app-wide error namespace, hashed by the emitter.
-  v.kind == exkField and v.receiver != nil and
-    v.receiver.kind == exkVar and v.receiver.name == "Error"
-
 proc genDWrappedReturn(ctx: var DCodegenCtx, v: Expr): string =
   ## The return of a fallible fn: every value leaves wrapped in the carrier.
   if v.kind == exkRaise: return ctx.genDRaise(v)

@@ -75,7 +75,8 @@ proc tuckˑfnˑstartAudio*(self: tuckˑobjectˑPodcastApp): void =
   return
 
 proc tuckˑobjectˑPodcastAppˑsetMany*(self: tuckˑobjectˑPodcastApp, pairs: seq[tuckˑtypeˑPair]): TuckResult[tuple[]] =
-  discard
+  tuckPending("setMany", false, true)
+  return terr[tuple[]](errCode("NotImplemented"))
 
 proc tuckˑobjectˑPodcastAppˑplay*(self: var tuckˑobjectˑPodcastApp, episode: tuckˑtypeˑEpisode): void =
   var tuckChain1 = self

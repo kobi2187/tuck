@@ -49,6 +49,11 @@ resources [policy: lazy]:          # the default for every kind below
   # No cap: the table grows, and the OS ulimit is the real bound.
   udp
 
+# The stubs below give a zero and the program carries on.
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
 # `acquire <raw>, <kind>` registers the OS handle an extern just produced, and
 # hands back the kind's own handle type. The RAW fd exists between the extern's
 # return and this line and nowhere else — Tuck code only ever holds a

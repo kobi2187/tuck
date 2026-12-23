@@ -574,6 +574,14 @@ proc tuckRouteUnhandled*(code: uint32, site: string) {.gcsafe.} =
     if tuckUnhandledHook != nil: tuckUnhandledHook(code, site)
     else: tuckReportUnhandled(code, site)
 
+proc tuckPending*(name: string, route, stop: static bool) =
+  ## A stub (`pending:` or `...`) was reached (owner ruling 2026-12-23): name
+  ## it, hand it to the application's `on unhandled` when the policy has one,
+  ## and stop unless that policy is `continue`.
+  tuckSay("TUCK PENDING: " & name & " invoked (not implemented)")
+  when route: tuckRouteUnhandled(errCode("NotImplemented"), name)
+  when stop: tuckStop("TUCK PENDING: stopped at " & name)
+
 type TuckMemoTable*[K, V] = object
   ## The unbounded `fn memo` cache: every distinct argument list ever seen.
   t: stdtables.Table[K, V]

@@ -102,7 +102,8 @@ struct tuckˑobjectˑPodcastApp {
 }
 
 rt.TuckResult!(rt.TuckUnit) tuckˑobjectˑPodcastAppˑsetMany(tuckˑobjectˑPodcastApp self, tuckˑtypeˑPair[] pairs) {
-    return typeof(return).init;
+    rt.tuckPending("setMany", false, true);
+    return rt.terr!(rt.TuckUnit)(0x29C502AA /* NotImplemented */);
 }
 
 void tuckˑobjectˑPodcastAppˑplay(ref tuckˑobjectˑPodcastApp self, tuckˑtypeˑEpisode episode) {

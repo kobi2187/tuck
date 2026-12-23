@@ -1,7 +1,6 @@
 #+feature dynamic-literals
 package main
 
-import "core:fmt"
 import rt "./tuckrt"
 
 TRec_status :: struct ($T_status: typeid) {
@@ -13,8 +12,16 @@ TRec_url_timeout :: struct ($T_url: typeid, $T_timeout: typeid) {
 	timeout: T_timeout,
 }
 
+tuck_unhandled :: proc(code: u32, site: string) {
+	rt.tuckReportUnhandled(code, site)
+}
+@(init)
+tuck_register_unhandled :: proc "contextless" () {
+	rt.tuckUnhandledHook = tuck_unhandled
+}
+
 tuckˑfnˑfetch :: proc(p0: $T0) -> TRec_status(int) {
-	fmt.println("TUCK PENDING: fetch invoked (not implemented)")
+	rt.tuckPending("fetch", true, false)
 	return {}
 }
 

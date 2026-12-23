@@ -190,6 +190,7 @@ type
     dcPoFinishedStub = "TK-PO02"        ## a finished (strict) library holds a stub
     dcPoFinishedImportsPartial = "TK-PO03"  ## a finished library imports a partial one
     dcPoInterruptShortcut = "TK-PO04"   ## interrupt code leaves an error unhandled or calls a stub
+    dcPoStubValue = "TK-PO05"           ## warning: under `continue`, a stub's value is made up
     dcSeConstruction = "TK-SE01"        ## a sealed type built outside a transition
     dcCxComplexity = "TK-CX01"          ## a fn has too many independent paths
     dcCxLines = "TK-CX02"               ## a fn spans too many source lines
@@ -342,7 +343,7 @@ proc categoryName*(d: DiagCode): string =
 
 const WarningCodes* = {dcTyMemberShadowsFn, dcMeArenaInert,  # ME02 retired
                        dcTmCriticalNest, dcTmStackDepth,     # reports, never gates
-                       dcCrDecoded, dcLbSkipped}
+                       dcCrDecoded, dcLbSkipped, dcPoStubValue}
   ## Codes that REPORT without stopping the build. Kept beside the registry
   ## rather than inferred from the category letters, because severity is a
   ## property of the individual diagnostic and not of its category — TY holds
@@ -367,9 +368,14 @@ proc withCode*(d: DiagCode, msg: string): string =
   ## common case; warnings call `withSeverity` directly.
   withSeverity(d, "Error", msg)
 
-type PendingWarning* = tuple[msg: string, line, col: int]
+type PendingWarning* = tuple[msg, path: string, line, col: int]
   ## A warning waiting to be printed: its text and source position. Collected
-  ## in `warnings` rather than raised, so checking continues past it.
+  ## in `warnings` rather than raised, so checking continues past it. `path`
+  ## is the imported module it is about, "" for the file being compiled.
+
+var warningPath*: string
+  ## The imported module being checked, "" for the program's own: a library's
+  ## warning named a line of the application's file.
 
 var warnings*: seq[PendingWarning]
   ## Diagnostics that do NOT stop the build.
@@ -382,7 +388,7 @@ var warnings*: seq[PendingWarning]
 proc warn*(d: DiagCode, msg: string, line, col: int) =
   ## Report without stopping. Deduplicated on the exact text and position, so
   ## a checker path reached twice does not say the same thing twice.
-  let w: PendingWarning = (withSeverity(d, "Warning", msg), line, col)
+  let w: PendingWarning = (withSeverity(d, "Warning", msg), warningPath, line, col)
   if w notin warnings: warnings.add(w)
 
 proc takeWarnings*(): seq[PendingWarning] =
@@ -1068,9 +1074,20 @@ proc ruleExplanation(d: DiagCode): string =
     "ruling 2026-11-22), and a finished library holds no stubs: no " &
     "`pending:` entry and no `...` body. Finished means the importing " &
     "application's policy cannot change it, and a stub's behaviour (trap, " &
-    "zero, log) would. Fix: implement the stub, or remove the `strict` " &
-    "block so the library is partial and follows the application's policy " &
-    "while it is in development."
+    "zero, log) would. An application that declares it says the same of the " &
+    "whole program, its partial libraries included (ruling 2026-12-23). Fix: " &
+    "implement the stub, or remove the `strict` block so the module follows " &
+    "the application's policy while it is in development."
+  of dcPoStubValue:
+    "Under `errors [policy: continue]` a program runs on past a fn that is not " &
+    "written yet (`pending:` or `...`). A `-> void` stub returns, a `!T` gives " &
+    "`Error.NotImplemented` and a `?T` is absent, so the caller sees that " &
+    "there is no answer. A plain value cannot say so: the caller gets a zero " &
+    "or an empty one nobody computed, and whatever it computes from it is " &
+    "made up too. That is the walking skeleton's bargain, and this warning " &
+    "marks where it is taken. A function has no such value, so that stub " &
+    "stops the program. To be free of the warning, implement the fn, or " &
+    "declare it `!T` or `?T` if it can really fail."
   of dcPoFinishedImportsPartial:
     "A finished library (`errors [policy: strict]`) imports a partial one. " &
     "A partial module follows the importing application's error policy, so " &

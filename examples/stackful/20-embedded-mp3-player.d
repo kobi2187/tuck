@@ -179,6 +179,7 @@ void handleMsg_tuckˑactorˑDecoder(ref tuckˑactorˑDecoder self, tuckˑactorˑ
                 tuckˑregisterˑDAC_CR_EN_set(true);
                 break;
             case tuckˑtypeˑPlayerStateKind.Decoding:
+                rt.tuckPending("play", false, true);
                 break;
             }
             break;
@@ -188,8 +189,10 @@ void handleMsg_tuckˑactorˑDecoder(ref tuckˑactorˑDecoder self, tuckˑactorˑ
                 self.state = tuckˑtypeˑPlayerState(tuckˑtypeˑPlayerStateKind.Paused);
                 break;
             case tuckˑtypeˑPlayerStateKind.Idle:
+                rt.tuckPending("pause", false, true);
                 break;
             case tuckˑtypeˑPlayerStateKind.Paused:
+                rt.tuckPending("pause", false, true);
                 break;
             }
             tuckˑregisterˑDAC_CR_EN_set(false);

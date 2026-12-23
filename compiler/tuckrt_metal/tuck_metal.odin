@@ -299,6 +299,44 @@ tuckPuts :: proc "contextless" (s: string) {
 	}
 }
 
+// --- the error policy and stubs (twins of tuck_rt.odin's) ---------------------
+
+tuckReportUnhandled :: proc(code: u32, site: string) {
+	digits: [10]u8
+	n := len(digits)
+	v := code
+	for {
+		n -= 1
+		digits[n] = u8('0' + v % 10)
+		v /= 10
+		if v == 0 do break
+	}
+	tuckPuts("TUCK UNHANDLED: error ")
+	tuckPuts(string(digits[n:]))
+	tuckPuts(" at ")
+	tuckPuts(site)
+	tuckPuts("\n")
+}
+
+tuckUnhandledHook: proc(code: u32, site: string)
+
+tuckRouteUnhandled :: proc(code: u32, site: string) {
+	if tuckUnhandledHook != nil {
+		tuckUnhandledHook(code, site)
+	} else {
+		tuckReportUnhandled(code, site)
+	}
+}
+
+// A stub (`pending:` or `...`) was reached: tuck_rt.nim's tuckPending.
+tuckPending :: proc(name: string, route, stop: bool) {
+	tuckPuts("TUCK PENDING: ")
+	tuckPuts(name)
+	tuckPuts(" invoked (not implemented)\n")
+	if route do tuckRouteUnhandled(0x29C502AA /* NotImplemented */, name)
+	if stop do tuckFatal("TUCK PENDING: stopped at ", name)
+}
+
 // --- the system layer (twin of the hosted runtime's) --------------------------
 
 // `lease.release`: the transfer is done and the buffer is the CPU's again. A

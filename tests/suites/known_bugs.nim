@@ -4933,6 +4933,10 @@ fn main() -> int:
   # generic parameter per declared one, and the call records its params like
   # any fn's. Found running the web-downloader under `--mock` (#70).
   t.src """
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
 pending:
   fn put({a: int, b: str}) -> int
 
@@ -9420,7 +9424,8 @@ fn main() -> int:
     "this list holds Sq, and this item is Rect"
   t.bugFixed "A238: a list of two object types is refused"
 
-  # A239 (#240): two records of the same fields are still two types.
+  # A239 (#240): two records of the same fields were refused in one list; they
+  # are one type since 2026-12-23 (A285).
   t.src """
 type P = {x: int}
 type Q = {x: int}
@@ -9430,9 +9435,8 @@ fn main() -> int:
   let xs = [p, q]
   return xs.len
 """
-  t.quietly: t.badCheck "A239: a list of two same-shaped records is refused",
-    "this list holds P, and this item is Q"
-  t.bugFixed "A239: a list of two same-shaped records is refused"
+  t.quietly: t.hostRuns "A239: two records that match share a list", 2
+  t.bugFixed "A239: two records that match share a list"
 
   # A240 (#240): the neighbours that stay legal: a stated interface element type.
   t.src """
@@ -10167,5 +10171,288 @@ fn main() -> int:
 """
   t.quietly: t.hostRuns "A277: a critical block that returns may end one", 7
   t.bugFixed "A277: a critical block that returns may end one"
+
+  # A278 (#237, ruled 2026-12-23). A stub followed no policy: every one gave a
+  # made-up zero and ran on, and a fnsig's zero crashed when called. It now
+  # follows the application's error policy. With none, the program stops there.
+  t.src """
+import console
+import str
+
+fnsig Counter = {} -> int
+
+fn main() [io]:
+  let c: Counter = {} makeCounter
+  let n = {} c
+  {text: n.toStr} printLine
+
+pending:
+  fn makeCounter() -> Counter [io]
+"""
+  t.quietly: t.hostRuns "A278: a stub with no policy stops the program", 1,
+    "TUCK PENDING: stopped at makeCounter"
+  t.bugFixed "A278: a stub with no policy stops the program"
+
+  # A279: `exit` runs the handler first.
+  t.src """
+import console
+
+errors [policy: exit]:
+  on unhandled({code: u32, site: str}) [io]:
+    {text: "handler " + site} printLine
+
+pending:
+  fn st() -> int
+
+fn main() -> int [io]:
+  let r = {} st
+  return 7
+"""
+  t.quietly: t.hostRuns "A279: under exit a stub runs the handler and stops", 1, "handler st"
+  t.bugFixed "A279: under exit a stub runs the handler and stops"
+
+  # A280: `continue` carries on. A fallible fn gives an error, an optional one
+  # nothing; a plain value is a made-up zero, which the compiler warns of.
+  const goOn = """
+import console
+
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}) [io]:
+    {text: "handler " + site} printLine
+
+pending:
+  fn plain() -> int
+  fn nothing() -> void
+  fn fallible() -> !int [io]
+  fn optional() -> ?int
+
+fn main() -> int [io]:
+  let a = {} plain
+  {} nothing
+  let b = {} fallible
+  if b.ok: return 1
+  if b.err != Error.NotImplemented: return 2
+  let c = {} optional
+  if c.ok: return 3
+  return 7 + a
+"""
+  t.src goOn
+  t.quietly: t.hostRuns "A280: under continue a stub carries on", 7, "handler optional"
+  t.bugFixed "A280: under continue a stub carries on"
+  t.src goOn
+  t.quietly: t.checkSays "A280: ...and a made-up value is warned of", "TK-PO05.*plain"
+  t.bugFixed "A280: ...and a made-up value is warned of"
+
+  # A281: a fn value has no zero to make up, so `continue` stops there too.
+  t.src """
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
+fnsig Counter = {} -> int
+type Holder = {n: int, f: Counter}
+
+pending:
+  fn mk() -> Holder
+
+fn main() -> int:
+  let h = {} mk
+  return 7
+"""
+  t.quietly: t.hostRuns "A281: a stub owing a fn value stops under continue", 1,
+    "TUCK PENDING: stopped at mk"
+  t.bugFixed "A281: a stub owing a fn value stops under continue"
+
+  # A282: `strict`, written out, allows no stub at all.
+  t.src """
+errors [policy: strict]
+
+fn f({n: int}) -> int:
+  ...
+
+fn main() -> int:
+  return {n: 1} f
+"""
+  t.quietly: t.badCheck "A282: strict refuses a stub", "TK-PO02.*'f' is not written yet"
+  t.bugFixed "A282: strict refuses a stub"
+
+  # A283: `...` in a branch and in a member announced nothing and gave nothing.
+  t.src """
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
+object C:
+  n: int
+
+  fn may({self: C}) -> !int [io]:
+    ...
+
+fn f({n: int}) -> ?int:
+  if n > 0:
+    return 4
+  ...
+
+fn main() -> int [io]:
+  var c = {n: 1} C
+  let r = c.may
+  if r.ok: return 1
+  let a = {n: 0} f
+  if a.ok: return 2
+  let b = {n: 1} f
+  if not b.ok: return 3
+  return b.value
+"""
+  t.quietly: t.hostRuns "A283: `...` in a branch or a member is a stub too", 4,
+    "TUCK PENDING: may invoked"
+  t.bugFixed "A283: `...` in a branch or a member is a stub too"
+
+  # A284: a partial library's stub follows the application.
+  t.src """
+import lib
+
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
+fn main() -> int:
+  let r = {} lib::st
+  return 7 + r
+"""
+  t.addFile("lib.tuck", """pending:
+  fn st() -> int
+""")
+  t.quietly: t.hostRuns "A284: a library's stub follows the application's policy", 7,
+    "TUCK PENDING: st invoked"
+  t.bugFixed "A284: a library's stub follows the application's policy"
+
+  # A285 (ruled 2026-12-23). Two record types that match entirely are one
+  # type. A `Q` was let into a `P` place and built on no backend; in a list
+  # or a type parameter it was refused. The program is now made to hold one of
+  # them (type_merge), nested types and field order included.
+  t.src """
+import seq
+type In1 = {v: int}
+type In2 = {v: int}
+type P = {a: int, i: In1, s: str}
+type Q = {s: str, i: In2, a: int}
+type Box[T] = {x: T}
+
+fn mk({n: int}) -> Q:
+  let j = {v: n} In2
+  return {a: n, i: j, s: "x"} Q
+
+fn sum({ps: Seq[P]}) -> int:
+  var t = 0
+  for p in ps:
+    t += p.a + p.i.v
+  return t
+
+fn main() -> int:
+  var qs: Seq[Q] = []
+  let m = {n: 3} mk
+  qs = {items: qs, value: m} push
+  let t = {ps: qs} sum
+  let y = {v: 9} In1
+  var p = {a: 1, i: y, s: "z"} P
+  if p == m: return 1
+  p = m
+  if p != m: return 2
+  let z = {n: 5} mk
+  let b: Box[P] = {x: z} Box
+  return t + b.x.i.v
+"""
+  t.quietly: t.hostRuns "A285: two record types that match entirely are one", 11
+  t.bugFixed "A285: two record types that match entirely are one"
+
+  # A286: across modules too, whether or not they share the name.
+  t.src """
+import liba
+import libb
+
+fn area({w: int}) -> int:
+  return w
+
+fn main() -> int:
+  let q = {n: 4} libb::mkPt
+  let k = {n: 2} liba::mkPt
+  let x = {p: q} liba::sumPt
+  let y = {s: k} libb::sumSize
+  let z = {s: k} libb::sumPt
+  return x * 10 + y + z
+"""
+  t.addFile("liba.tuck", """type Pt = {w: int, h: int}
+
+fn mkPt({n: int}) -> Pt:
+  return {w: n, h: 1} Pt
+
+fn sumPt({p: Pt}) -> int:
+  return p.w + p.h
+""")
+  t.addFile("libb.tuck", """type Pt = {w: int, h: int}
+type Size = {h: int, w: int}
+
+fn mkPt({n: int}) -> Pt:
+  return {w: n, h: 2} Pt
+
+fn sumPt({s: Pt}) -> int:
+  return s.w - s.h
+
+fn sumSize({s: Size}) -> int:
+  return s.w + s.h
+""")
+  t.quietly: t.hostRuns "A286: ...and across modules", 64
+  t.bugFixed "A286: ...and across modules"
+
+  # A287: anything else is two types, and the message says how they differ.
+  const goesTo = """
+
+fn main() -> int:
+  let q = {a: 1, b: 2, c: 3} Q
+  let p: P = q
+  return p.a
+"""
+  for (what, p, q, says) in [
+      ("an extra field", "type P = {a: int, b: int}", "type Q = {a: int, b: int, c: int}",
+       "Q has a field 'c: int', P does not"),
+      ("a field's type", "type P = {a: int, b: int, c: int}", "type Q = {a: int, b: u8, c: int}",
+       "field 'b' is u8 in Q and int in P"),
+      ("a layout", "type P [packed]:\n  a: int\n  b: int\n  c: int",
+       "type Q = {a: int, b: int, c: int}", "P is \\[packed\\], Q is not"),
+      ("an invariant", "type P:\n  a: int\n  b: int\n  c: int\n\n  invariant:\n    a < 10",
+       "type Q = {a: int, b: int, c: int}", "P has invariant a < 10, Q does not"),
+      ("an object", "object P:\n  a: int\n  b: int\n  c: int",
+       "type Q = {a: int, b: int, c: int}", "P is an object")]:
+    t.src p & "\n\n" & q & "\n" & goesTo
+    let name = "A287: " & what & " keeps two types apart"
+    t.quietly: t.badCheck name, says
+    t.bugFixed name
+
+  # A288: generic records follow the same rule, by their declarations.
+  t.src """
+type P[T] = {a: T, b: int}
+type Q[T] = {a: T, b: int}
+
+fn main() -> int:
+  let q = {a: 1, b: 2} Q
+  let p: P[int] = q
+  return p.a * 10 + p.b
+"""
+  t.quietly: t.hostRuns "A288: two generic records that match are one", 12
+  t.bugFixed "A288: two generic records that match are one"
+
+  # A289: an extra field still fills a fn's parameters by name (spec 2.5).
+  t.src """
+type Q = {a: int, b: int, c: int}
+
+fn add({a: int, b: int}) -> int:
+  return a * 10 + b
+
+fn main() -> int:
+  let q = {a: 1, b: 2, c: 3} Q
+  return q add
+"""
+  t.quietly: t.hostRuns "A289: a wider record still fills parameters by name", 12
+  t.bugFixed "A289: a wider record still fills parameters by name"
 
   t.finish()

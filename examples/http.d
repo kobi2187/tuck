@@ -1,7 +1,6 @@
 module http;
 
 import rt = tuck_rt;
-import std.stdio : writeln, stderr;
 
 struct TRec_body(T_body) {
     T_body body;
@@ -10,8 +9,11 @@ struct TRec_body(T_body) {
 enum tuckˑtypeˑHttpError { Unreachable, BadStatus }
 
 rt.TuckResult!(TRec_body!(string)) tuckˑfnˑget(T0)(T0 p0) {
-    stderr.writeln("TUCK PENDING: get invoked (not implemented)");
-    return typeof(return).init;
+    rt.tuckPending("get", false, true);
+    typeof(return) r;
+    r.status = rt.TuckStatus.Err;
+    r.err = 0x29C502AA /* NotImplemented */;
+    return r;
 }
 
 

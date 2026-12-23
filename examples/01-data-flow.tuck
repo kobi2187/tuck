@@ -3,8 +3,13 @@
 import time   # `5.ms` is a call into std/time, not a field read
 
 # Walking skeleton: these are declared but not yet implemented.
-# The compiler prints them as a TODO list on every debug build and
-# generates runnable stubs (log + zero value) so the program still runs.
+# The compiler prints them as a TODO list on every build. What calling one
+# does follows the error policy: under `continue` it is logged and gives a
+# made-up zero, so the program still runs; with no policy it stops there.
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
 pending:
   fn fetch({url: str}) -> {hasNew: bool, episodes: int, metadata: str}
   fn parse({hasNew: bool, episodes: int, metadata: str}) -> {episodes: int}

@@ -182,6 +182,7 @@ proc stubMockedExterns*(prog: var seq[LoadedModule]): int =
         m.externEmit = ""
         m.externImpl = @[]
         m.isPending = true
+        m.isMocked = true
         stubs.add m
       d.mixinMembers = kept
     if stubs.len > 0:

@@ -20,5 +20,7 @@ let tuckˑactorˑUartDriverSingleton* = tuckˑactorˑUartDriver()
 
 
 proc tuckˑfnˑreadSensor*[T0](p0: T0): TuckResult[tuple[value: uint16]] =
-  stderr.writeLine("TUCK PENDING: readSensor invoked (not implemented)")
+  tuckPending("readSensor", false, true)
+  result.status = tsErr
+  result.err = errCode("NotImplemented")
 

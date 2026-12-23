@@ -204,6 +204,10 @@ once. It is the one place the checker runs twice; generic actors, the other
 cloning pass, run before the checker because their instantiations are
 written out in the source.
 
+It also starts again when two record types turn out to be one: types that match
+entirely are the same type, so the first time a `Q` goes where a `P` is wanted
+`compiler/type_merge.nim` renames one to the other through the whole program.
+
 ### Effects
 
 `typecheck.nim` also tracks **effects** — markers like `[io]` on a function

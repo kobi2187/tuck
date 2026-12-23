@@ -1,7 +1,6 @@
 #+feature dynamic-literals
 package main
 
-import "core:fmt"
 import "core:os"
 import rt "./tuckrt"
 
@@ -31,14 +30,22 @@ tuckResourcesShutdown :: proc() {
 	rt.shutdownResources(&tuckRes_net)
 }
 
+tuck_unhandled :: proc(code: u32, site: string) {
+	rt.tuckReportUnhandled(code, site)
+}
+@(init)
+tuck_register_unhandled :: proc "contextless" () {
+	rt.tuckUnhandledHook = tuck_unhandled
+}
+
 tuckˑfnˑrawOpenUdp :: proc(p0: $T0) -> int {
-	fmt.println("TUCK PENDING: rawOpenUdp invoked (not implemented)")
+	rt.tuckPending("rawOpenUdp", true, false)
 	return {}
 }
 
 
 tuckˑfnˑopenUdp :: proc (port: u16) -> rt.TuckResult(UdpHandle) {
-  return rt.acquireResource(&tuckRes_udp, i64(tuckˑfnˑrawOpenUdp(port)), "47-resource-registry:73")
+  return rt.acquireResource(&tuckRes_udp, i64(tuckˑfnˑrawOpenUdp(port)), "47-resource-registry:78")
 }
 
 tuckˑfnˑwithScratch :: proc (n: int) -> int {

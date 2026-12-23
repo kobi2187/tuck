@@ -613,6 +613,19 @@ void tuckRouteUnhandled(uint code, string site)
     else tuckReportUnhandled(code, site);
 }
 
+/// A stub (`pending:` or `...`) was reached: tuck_rt.nim's tuckPending.
+void tuckPending(string name, bool route, bool stop)
+{
+    import core.stdc.stdlib : exit;
+    tuckSay("TUCK PENDING: ", name, " invoked (not implemented)");
+    if (route) tuckRouteUnhandled(0x29C502AA /* NotImplemented */, name);
+    if (stop)
+    {
+        tuckSay("TUCK PENDING: stopped at ", name);
+        exit(1);
+    }
+}
+
 /// Same FNV-1a fold as tuck_rt.nim's errCode, tuck_rt.odin's, and the
 /// emitter's odinErrCode: stable across builds AND across backends.
 uint errCode(string name)

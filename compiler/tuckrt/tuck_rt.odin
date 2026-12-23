@@ -42,6 +42,18 @@ tuckRouteUnhandled :: proc(code: u32, site: string) {
 	}
 }
 
+// A stub (`pending:` or `...`) was reached: tuck_rt.nim's tuckPending.
+tuckPending :: proc(name: string, route, stop: bool) {
+	tuckErrln("TUCK PENDING: ", name, " invoked (not implemented)", sep = "")
+	if route {
+		tuckRouteUnhandled(0x29C502AA /* NotImplemented */, name)
+	}
+	if stop {
+		tuckErrln("TUCK PENDING: stopped at ", name, sep = "")
+		os.exit(1)
+	}
+}
+
 // A heap copy of a str the caller will own. Emitted where the ownership
 // pass needs a LITERAL to be freeable: a local that frees its old value at
 // each overwrite cannot start from static storage (analysis_ownership, step 5).

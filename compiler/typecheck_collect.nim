@@ -271,7 +271,7 @@ proc collectSigs*(tc: var TypeChecker, decls: seq[Decl], top = true) =
     if d == nil: continue
     case d.kind
     of dkImport:
-      tc.knownModules.incl(d.name)
+      if not d.typeOnly: tc.knownModules.incl(d.name)
     of dkFn: tc.collectFnSig(d, top)
     of dkTask:
       tc.taskNames.incl(d.name)

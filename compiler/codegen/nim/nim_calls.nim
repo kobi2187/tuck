@@ -335,6 +335,7 @@ proc genFieldAccess*(ctx: var CodegenCtx, e: Expr, ind: string): string =
   ## A `.name` access: a payload field, interface dispatch, a resolved call, a
   ## sum-variant construction, an actor singleton's field, or a plain read.
   if isInputField(e, ctx.currentParams): return e.fieldName
+  if isErrorDotRef(e): return "errCode(\"" & e.fieldName & "\")"
   doAssert ctx.res.ifaceCallOf(e).member == "",
     "codegen: an interface call reached the emitter unlowered (lowering_iface)"
   if ctx.res.hasCall(e):

@@ -57,6 +57,10 @@ fn splitOnce({s: str, sep: str}) -> {key: str, val: str}:
   let right = {s: s, start: idx + 1, count: s.len - idx - 1} sliceStr
   return {key: left, val: right}
 
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    ...
+
 # A third, harder format (quoted CSV with embedded separators) — sketched as
 # a typed hole rather than hand-rolled, per the app's "prefer pending:" note.
 pending:

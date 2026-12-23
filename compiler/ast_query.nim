@@ -1447,6 +1447,16 @@ proc isUnwrittenBody*(body: Expr): bool =
   body != nil and body.kind == exkBlock and body.stmts.len == 1 and
     body.stmts[0].kind == exkTripleDot
 
+proc holdsStub*(d: Decl): bool =
+  ## Is `d` a stub, or is part of its body still `...`? A `--mock` stub is not:
+  ## the program declares that fn, and only this build stands in for it.
+  if d == nil or d.kind notin {dkFn, dkTask}: return false
+  if d.kind == dkFn and d.isPending: return not d.isMocked
+  if d.fnBody == nil: return false
+  for n in d.fnBody.nodes:
+    if n.kind == exkTripleDot: return true
+  false
+
 proc markUnimplemented*(d: Decl) =
   ## Make `d` the same thing a `pending:` signature produces: no body, a stub
   ## that names itself at runtime (genPendingStub, one per backend), and a
@@ -1460,8 +1470,8 @@ proc markUnimplemented*(d: Decl) =
   ##
   ## NOT for a `self` member: every backend's pending stub is a free generic
   ## `(payload: T)`, which drops both the receiver and the owning type's name
-  ## from the emitted symbol. A member keeps the old empty body until the
-  ## stub learns to carry a receiver.
+  ## from the emitted symbol. A member keeps its body, and the `...` in it
+  ## does what a stub does (`Expr.stubFn`).
   if d.kind != dkFn or d.takesSelf(): return
   d.isPending = true
   d.fnBody = nil
@@ -1616,6 +1626,16 @@ proc errIdCode*(name: string): uint32 =
   for c in name:
     h = (h xor uint32(c)) * 16777619'u32
   max(h and 0x7FFF_FFFF'u32, 1'u32)
+
+proc isErrorDotRef*(v: Expr): bool =
+  ## `Error.name` (spec 4.9): the app-wide error namespace. The receiver is the
+  ## word `Error`, never a declaration, and the value is the name's code.
+  v != nil and v.kind == exkField and v.receiver != nil and
+    v.receiver.kind == exkVar and v.receiver.name == "Error"
+
+const PendingErrName* = "NotImplemented"
+  ## The error a stub gives under `errors [policy: continue]`, and the code its
+  ## handler receives: `Error.NotImplemented`, as a program would write it.
 
 proc absenceIsDeclared*(t: Type): bool =
   ## `T?` / `!?T`: a type whose values include "not there". An actor field of
