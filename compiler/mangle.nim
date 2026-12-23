@@ -53,6 +53,7 @@
 # mangled name is a guess, and it breaks as soon as anything else adds one.
 import ast, sets, tables, std/options, strutils
 import resolution
+from ast_query import alternatives
 import name_prefix
 export name_prefix
 
@@ -270,9 +271,12 @@ proc mangleMatch(res: Resolution, e: Expr, names: MangleNames,
       p.bindAs = mangleName(p.bindAs, nkLocal)
       if p.testType in names and names[p.testType] == nkObject:
         p.testType = mangleName(p.testType, nkObject)
-    elif p != nil and p.kind == pkVar and p.name in names and
-         names[p.name] == nkConst and not isVariantOf(res, e.subject, p.name):
-      p.name = mangleName(p.name, nkConst)
+    else:
+      for tag in p.alternatives:
+        if tag.kind == pkVar and tag.name in names and
+           names[tag.name] == nkConst and
+           not isVariantOf(res, e.subject, tag.name):
+          tag.name = mangleName(tag.name, nkConst)
     mangleExpr(res, arm.body, names, inner, fields)
 
 proc mangleStamped(res: Resolution, e: Expr, names: MangleNames,

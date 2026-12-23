@@ -26,7 +26,7 @@ proc handleMsg*(self: tuckˑactorˑCounter, msg: tuckˑactorˑCounterMsg) =
   of msgIncrement:
     let n = msg.n
     if true:
-      self.count = (self.count + n)
+      self.count = tuckArith(self.count, n, ovAdd, ovTrap, "int")
   of msgReset:
     if true:
       self.count = 0

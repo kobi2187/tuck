@@ -150,7 +150,7 @@ handleMsg_tuckˑactorˑSignals :: proc(self: ^tuckˑactorˑSignals, msg: tuckˑa
 		preempt := msg.preempt
     tuckˑvˑwant := tuckˑdecisionˑnextPhase(self.phase, demand, preempt)
     self.phase = tuckˑvˑwant
-    self.cycles = (self.cycles + 1)
+    self.cycles = rt.tuckArith(self.cycles, 1, .Add, .Trap, "int")
 	}
 }
 

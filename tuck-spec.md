@@ -726,10 +726,11 @@ Integers carry an overflow mode declared on the type:
 ```tuck
 type SafeRPM    = u16 [saturating]   # clamps at max, never wraps
 type PacketSeq  = u8  [wrapping]     # intentional wraparound
-type ErrorCount = u32 [trapping]     # debug: panic, release: defined behavior
+type ErrorCount = u32 [trapping]     # the default, said out loud
 ```
 
-Default for primitive integers: `trapping` in debug, `wrapping` in release.
+Default for every integer, `int` and `i64` included: `trapping`, in debug and
+in release alike (ruling 2026-12-23).
 
 The **attribute** is what changes behaviour — an overflow mode implies
 `distinct`, since it is meaningless on a bare alias (an alias *is* the base
@@ -744,8 +745,8 @@ never corrupted by a transient overflow. Unlike `invariant` (spec 4.7), the
 clamp is **never stripped in release** — it is value semantics, not an
 assertion. Cost is ~3 branchless instructions (a `cmov`).
 
-Ceiling: `u64 [saturating]` has no wider intermediate, so a chain that
-overflows `u64` itself wraps before the guard sees it. Exact for u8/u16/u32.
+Ceiling: a 64-bit base has no wider intermediate, so there every operator
+saturates instead: `a + b - c` may clamp at `a + b`. Exact for the narrower ones.
 
 ### 4.2 Distinct Types / Units
 

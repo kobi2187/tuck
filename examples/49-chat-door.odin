@@ -267,7 +267,7 @@ tuckˑfnˑlogin :: proc (c: tuckˑtypeˑConn, key: int) -> tuckˑtypeˑConn {
 }
 
 tuckˑfnˑsay :: proc (c: tuckˑtypeˑConn, text: string) -> int {
-  return (c.(tuckˑtypeˑConn_Authed).user + tuckˑmodˑseq.len(text))
+  return rt.tuckArith(c.(tuckˑtypeˑConn_Authed).user, tuckˑmodˑseq.len(text), .Add, .Trap, "int")
 }
 
 tuckˑobjectˑServer :: struct {
@@ -311,10 +311,10 @@ tuckˑfnˑmain :: proc () -> int {
   tuckˑvˑwho := rt.tuckAt(tuckˑvˑs.active, 0)
   #partial switch tuckˑm0 in tuckˑvˑwho.conn
   {
-  case tuckˑtypeˑConn_Authed: tuckˑvˑscore = (tuckˑvˑscore + tuckˑfnˑsay(tuckˑvˑwho.conn, "hi!"));
+  case tuckˑtypeˑConn_Authed: tuckˑvˑscore = rt.tuckArith(tuckˑvˑscore, tuckˑfnˑsay(tuckˑvˑwho.conn, "hi!"), .Add, .Trap, "int");
   case: tuckˑvˑscore = 1;
   }
-  return (tuckˑvˑscore + len(tuckˑvˑs.waiting))
+  return rt.tuckArith(tuckˑvˑscore, len(tuckˑvˑs.waiting), .Add, .Trap, "int")
 }
 
 main :: proc() {

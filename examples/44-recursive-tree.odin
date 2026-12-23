@@ -83,8 +83,8 @@ tuckˑfnˑeval :: proc (e: tuckˑtypeˑExpr) -> int {
   switch tuckˑm0 in e
   {
   case tuckˑtypeˑExpr_Num: return tuckˑm0.value;
-  case tuckˑtypeˑExpr_Neg: return (0 - tuckˑfnˑeval(rt.tuckAt(tuckˑm0.operand, 0)));
-  case tuckˑtypeˑExpr_Add: return (tuckˑfnˑeval(rt.tuckAt(tuckˑm0.left, 0)) + tuckˑfnˑeval(rt.tuckAt(tuckˑm0.right, 0)));
+  case tuckˑtypeˑExpr_Neg: return rt.tuckArith(0, tuckˑfnˑeval(rt.tuckAt(tuckˑm0.operand, 0)), .Sub, .Trap, "int");
+  case tuckˑtypeˑExpr_Add: return rt.tuckArith(tuckˑfnˑeval(rt.tuckAt(tuckˑm0.left, 0)), tuckˑfnˑeval(rt.tuckAt(tuckˑm0.right, 0)), .Add, .Trap, "int");
   }
   return {}
 }
@@ -93,14 +93,14 @@ tuckˑfnˑdepth :: proc (e: tuckˑtypeˑExpr) -> int {
   switch tuckˑm0 in e
   {
   case tuckˑtypeˑExpr_Num: return 1;
-  case tuckˑtypeˑExpr_Neg: return (1 + tuckˑfnˑdepth(rt.tuckAt(tuckˑm0.operand, 0)));
+  case tuckˑtypeˑExpr_Neg: return rt.tuckArith(1, tuckˑfnˑdepth(rt.tuckAt(tuckˑm0.operand, 0)), .Add, .Trap, "int");
   case tuckˑtypeˑExpr_Add:
       tuckˑvˑl := tuckˑfnˑdepth(rt.tuckAt(tuckˑm0.left, 0))
       tuckˑvˑr := tuckˑfnˑdepth(rt.tuckAt(tuckˑm0.right, 0))
       if (tuckˑvˑl > tuckˑvˑr) {
-          return (1 + tuckˑvˑl)
+          return rt.tuckArith(1, tuckˑvˑl, .Add, .Trap, "int")
       }
-      return (1 + tuckˑvˑr)
+      return rt.tuckArith(1, tuckˑvˑr, .Add, .Trap, "int")
   }
   return {}
 }
@@ -112,7 +112,7 @@ tuckˑfnˑmain :: proc () -> int {
   tuckˑvˑneg: tuckˑtypeˑExpr = tuckˑtypeˑExpr_Neg{operand = rt.tuckSeqFrom([1]tuckˑtypeˑExpr{rt.tuckCopy(tuckˑvˑsum)})}
   tuckˑvˑwhole: tuckˑtypeˑExpr = tuckˑtypeˑExpr_Add{left = rt.tuckSeqFrom([1]tuckˑtypeˑExpr{tuckˑvˑsum}), right = rt.tuckSeqFrom([1]tuckˑtypeˑExpr{tuckˑvˑneg})}
   defer tuckˑtypeˑExpr_drop(tuckˑvˑwhole)
-  return ((tuckˑfnˑeval(tuckˑvˑwhole) + tuckˑfnˑdepth(tuckˑvˑwhole)) - 4)
+  return rt.tuckArith(rt.tuckArith(tuckˑfnˑeval(tuckˑvˑwhole), tuckˑfnˑdepth(tuckˑvˑwhole), .Add, .Trap, "int"), 4, .Sub, .Trap, "int")
 }
 
 main :: proc() {

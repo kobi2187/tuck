@@ -165,7 +165,7 @@ proc tuckˑfnˑlogin*(c: tuckˑtypeˑConn, key: int): tuckˑtypeˑConn =
     return c)
 
 proc tuckˑfnˑsay*(c: tuckˑtypeˑConn, text: string): int =
-  return (c.tuckˑvariantˑauthed.user + getLength(text))
+  return tuckArith(c.tuckˑvariantˑauthed.user, getLength(text), ovAdd, ovTrap, "int")
 
 proc tuckˑobjectˑServerˑadmit*(self: var tuckˑobjectˑServer, i: int, key: int): bool =
   var tuckˑvˑs = tuck_rt.takeOut(self.waiting, i)
@@ -201,8 +201,8 @@ proc tuckˑfnˑmain*(): int =
   var tuckˑvˑwho = tuck_rt.tuckAt(tuckˑvˑs.active, 0)
   (case tuckˑvˑwho.conn.kind
   of Authed:
-    tuckˑvˑscore = (tuckˑvˑscore + tuckˑfnˑsay(tuckˑvˑwho.conn, "hi!"))
+    tuckˑvˑscore = tuckArith(tuckˑvˑscore, tuckˑfnˑsay(tuckˑvˑwho.conn, "hi!"), ovAdd, ovTrap, "int")
   else:
     tuckˑvˑscore = 1)
-  return (tuckˑvˑscore + tuckˑvˑs.waiting.len)
+  return tuckArith(tuckˑvˑscore, tuckˑvˑs.waiting.len, ovAdd, ovTrap, "int")
 

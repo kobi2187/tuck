@@ -13,6 +13,7 @@ import ../lexer
 import parser_base
 import diagnostics
 from parser_stringify import opStr
+from ast_query import genPatternStr
 
 # internal mutual recursion within the expression grammar
 proc parseExpr*(p: var Parser): Expr
@@ -918,13 +919,40 @@ proc parseTypeTest(p: var Parser): Pattern =
                                    testType & " to").value
   Pattern(span: sp, kind: pkTypeTest, testType: testType, bindAs: bindAs)
 
+proc parseAlternatives(p: var Parser): Pattern =
+  ## `["GET", "DEL"]:` — one arm for any of several values (#196). Each is a
+  ## literal or a name to test: the arm says WHICH values it takes, so neither
+  ## `_` nor a pattern that takes a value apart belongs in it.
+  let sp = p.getSpan()
+  discard p.expect(tkLBracket)
+  while true:
+    if p.current().kind == tkRBracket: break
+    if p.current().kind == tkLBrace or
+       (p.current().kind == tkIdent and p.current().value == "_"):
+      p.reportError("Expected a literal or a name between `[` and `]`: the " &
+                    "arm lists the values it takes")
+    let alt = p.parsePattern()
+    result = if result == nil: alt
+             else: Pattern(span: sp, kind: pkOr, left: result, right: alt)
+    if p.current().kind != tkComma: break
+    discard p.advance()
+  discard p.expect(tkRBracket)
+  if result == nil: p.reportError("`[]` matches nothing: list the values the arm takes")
+  if result.kind != pkOr:
+    p.reportError("One value needs no brackets: write `" & genPatternStr(result) & ":`")
+
+proc parseArmPattern(p: var Parser): Pattern =
+  if p.isTypeTestArm(): p.parseTypeTest()
+  elif p.current().kind == tkLBracket: p.parseAlternatives()
+  else: p.parsePattern()
+
 proc parseMatchArm(p: var Parser): MatchArm =
   ## `| Pat -> body` and `Pat: body` are the same arm. The arrow form matches
   ## decision tables and select arms, so one shape reads across every
   ## construct that dispatches on a pattern.
   let arrowForm = p.current().kind == tkPipe
   if arrowForm: discard p.advance()
-  let pat = if p.isTypeTestArm(): p.parseTypeTest() else: p.parsePattern()
+  let pat = p.parseArmPattern()
   if arrowForm: discard p.expect(tkArrow) else: discard p.expect(tkColon)
   # arm body: a single expression on the same line, or an indented block
   let body = if p.current().kind == tkNewline: p.parseBlock()

@@ -11548,4 +11548,34 @@ fn main() -> int:
   t.quietly: t.emits "A298: ...the one read is started by name", "\"Log\"\\)"
   t.bugFixed "A298: ...the one read is started by name"
 
+  # A299: a `[pure]` fn that can stop the program (a division by zero, an
+  # overflow) did not build on Nim: the runtime's trap prints, and Nim counts
+  # that as a side effect of the fn.
+  t.src """
+fn half({n: int}) -> int [pure]:
+  return n /i 2
+
+fn wrapSum({n: u8}) -> u8 [pure]:
+  return n + 1
+
+fn main() -> int:
+  return ({n: 14} half) + (({n: 4} wrapSum) ^int)
+"""
+  t.quietly: t.hostRuns "A299: a pure fn may divide, and may overflow", 12
+  t.bugFixed "A299: a pure fn may divide, and may overflow"
+
+  # A300 (#246): `-n` is `0 - n`, checked like it. The minimum has no positive
+  # twin: only Nim's debug build stopped, and D did not build it on an `i8`.
+  t.src """
+fn neg({n: i8}) -> i8:
+  return -n
+fn main() -> int:
+  let r = {n: -128} neg
+  if r < 0: return 7
+  return 1
+"""
+  t.quietly: t.hostRuns "A300: negating the minimum of a narrow integer traps", 1,
+    "Arithmetic overflow on i8: -"
+  t.bugFixed "A300: negating the minimum of a narrow integer traps"
+
   t.finish()

@@ -173,25 +173,25 @@ handleMsg_tuckˑactorˑPipeline :: proc(self: ^tuckˑactorˑPipeline, msg: tuck�
     case tuckˑtypeˑAction.decode:
         #partial switch (self.state)
         {
-        case tuckˑtypeˑDecoderState.Idle: self.dropped = (self.dropped + 1);
+        case tuckˑtypeˑDecoderState.Idle: self.dropped = rt.tuckArith(self.dropped, 1, .Add, .Trap, "int");
         case:
             self.state = tuckˑtypeˑDecoderState.Decoding
-            self.decoded = (self.decoded + 1)
+            self.decoded = rt.tuckArith(self.decoded, 1, .Add, .Trap, "int")
         }
     case tuckˑtypeˑAction.flushThenDecode:
         #partial switch (self.state)
         {
         case tuckˑtypeˑDecoderState.Decoding:
             self.state = tuckˑtypeˑDecoderState.Draining
-            self.decoded = (self.decoded + 1)
-        case: self.dropped = (self.dropped + 1);
+            self.decoded = rt.tuckArith(self.decoded, 1, .Add, .Trap, "int")
+        case: self.dropped = rt.tuckArith(self.dropped, 1, .Add, .Trap, "int");
         }
     case tuckˑtypeˑAction.skip:
-        self.dropped = (self.dropped + 1)
+        self.dropped = rt.tuckArith(self.dropped, 1, .Add, .Trap, "int")
     }
 	case .msgOverrun:
 		n := msg.n
-    self.dropped = (self.dropped + n)
+    self.dropped = rt.tuckArith(self.dropped, n, .Add, .Trap, "int")
 	}
 }
 
@@ -247,7 +247,7 @@ tuckˑfnˑfeed :: proc (nal: tuckˑtypeˑNalKind, midFrame: bool) {
 }
 
 tuckˑfnˑdrained :: proc () -> bool {
-  return ((tuckˑactorˑPipelineSingleton.decoded + tuckˑactorˑPipelineSingleton.dropped) >= 5)
+  return (rt.tuckArith(tuckˑactorˑPipelineSingleton.decoded, tuckˑactorˑPipelineSingleton.dropped, .Add, .Trap, "int") >= 5)
 }
 
 tuckˑfnˑconfig :: proc () {
@@ -271,7 +271,7 @@ tuckˑfnˑmain :: proc () -> int {
   _ = tuckˑvˑf
   tuckˑfnˑstream()
   rt.tuckWaitOn(tuckˑactorˑPipelineSlot, tuckˑfnˑdrained)
-  return ((tuckˑactorˑPipelineSingleton.decoded * 10) + tuckˑactorˑPipelineSingleton.dropped)
+  return rt.tuckArith(rt.tuckArith(tuckˑactorˑPipelineSingleton.decoded, 10, .Mul, .Trap, "int"), tuckˑactorˑPipelineSingleton.dropped, .Add, .Trap, "int")
 }
 
 main :: proc() {

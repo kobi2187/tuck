@@ -160,7 +160,7 @@ proc handleMsg*(self: tuckˑactorˑSignals, msg: tuckˑactorˑSignalsMsg) =
     if true:
       var tuckˑvˑwant = tuckˑdecisionˑnextPhase(self.phase, demand, preempt)
       self.phase = tuckˑvˑwant
-      self.cycles = (self.cycles + 1)
+      self.cycles = tuckArith(self.cycles, 1, ovAdd, ovTrap, "int")
 
 proc draintuckˑactorˑSignals(): bool {.gcsafe.} =
   {.cast(gcsafe).}:

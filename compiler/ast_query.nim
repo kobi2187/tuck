@@ -445,6 +445,9 @@ iterator sumTypes*(m: Module): Decl =
   for d in m.decls(dkType):
     if d.typeBody != nil and d.typeBody.kind == tkSum: yield d
 
+const WideInts* = ["int", "i64", "u64", "usize"]
+  ## The integers no wider one holds the exact `+ - *` of.
+
 proc isFloatType*(m: Module, t: Type): bool =
   ## Is `t` a float: `f64`, `f32`, or a type declared as one (`type Metres =
   ## distinct f64`)?
@@ -561,6 +564,28 @@ proc patternLit*(p: Pattern): Expr =
                 litValue: if negative: p.litValue[1 .. ^1] else: p.litValue)
   if negative:
     result = Expr(span: p.span, kind: exkUnary, unaryOp: uoNeg, operand: result)
+
+proc alternatives*(p: Pattern): seq[Pattern] =
+  ## The patterns an arm tests, any of which picks it: the parts of
+  ## `["GET", "DEL"]:` (#196), or `p` alone. Every stage that asks what an arm
+  ## names asks this, so one name and several are read by the same code.
+  if p == nil: @[]
+  elif p.kind == pkOr: p.left.alternatives & p.right.alternatives
+  else: @[p]
+
+proc namesTag*(p: Pattern): bool =
+  ## Is `p` one bare variant name, so its arm knows the subject's payload? An
+  ## arm of several alternatives knows only that it is one of them.
+  p != nil and p.kind == pkVar and '.' notin p.name
+
+proc isErrTag*(p: Pattern): bool =
+  ## An error's qualified name (`ParseError.Empty`, written by the checker).
+  p.kind == pkVar and '.' in p.name
+
+proc testsError*(arm: MatchArm): bool =
+  ## Does this arm of a `match r.err` name an error?
+  for p in arm.pattern.alternatives:
+    if p.isErrTag: return true
 
 proc genPatternStr*(p: Pattern): string =
   ## A pattern's spelling as a case label. An or-pattern is its alternatives,

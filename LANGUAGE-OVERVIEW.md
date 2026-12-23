@@ -362,6 +362,21 @@ let name = match c:
   | Green -> 20
 ```
 
+One arm takes several values when they stand in brackets; any of them picks it
+(#196, `tests/suites/match_alternatives.nim`):
+
+```tuck
+match verb:
+  ["GET", "DEL"]: return 1
+  "SET": return 2
+  _: return 3
+```
+
+The brackets hold literals, variants, constants and error names, two or more,
+and each counts towards covering the subject. A name there is tested, never
+bound, and `_` is an arm of its own. A payload field every named variant has can
+be read in the arm. Decision table rows do not take brackets.
+
 **Exhaustiveness is enforced** over any closed domain: a missing variant errors
 naming it (`tests/suites/typecheck.nim`); `_` satisfies it. `match` is an expression and
 nests.
@@ -1029,18 +1044,21 @@ type PacketSeq  = u8  [wrapping]
 type ErrorCount = u32 [trapping]
 ```
 
-**Arithmetic is checked** (issue #16, step 3). `+ - *` on a narrow integer —
-`i8`/`i16`/`i32`, `u8`..`u64`, `usize`, or a type over one — **traps by default**:
+**Arithmetic is checked** (issue #16, step 3). `+ - *` and unary `-`
+on every integer — `int`, `i8`..`i64`, `u8`..`u64`, `usize`, or a type over one —
+**trap by default**:
 the program stops at the site with exit 1 and `Arithmetic overflow on <type>: <op>`,
 in release builds too, on every backend. `[wrapping]` makes a type wrap
-(`65535 + 1` is 0) and `[trapping]` says the default out loud. `int` and `i64`
-are not checked: 64 bits is enough (ruling 2026-08-25). `+=` is checked like the
-`+` it stands for.
+(`65535 + 1` is 0) and `[trapping]` says the default out loud. `+=` is checked
+like the `+` it stands for. `int` and `i64` are checked too (ruling 2026-12-23,
+#246, replacing 2026-08-25's "64 bits is enough"), so a hash that means to wrap
+is written over a `[wrapping]` type: `type Hash = u64 [wrapping]`.
 
 `[saturating]` is fully run-gated on every backend: `70000 SafeRPM` → 65535
 (wrapping would give 4464). **The clamp is a store-guard, not per-operator** —
 `a + b - c` with all 60000 yields 60000, not 5535, because clamping runs on a
-wider intermediate (`tests/suites/known_bugs.nim`).
+wider intermediate (`tests/suites/known_bugs.nim`). A 64-bit base has no wider
+one, so there each operator saturates (`tests/suites/overflow.nim`).
 
 An overflow attribute **implies `distinct`** — `distinct uint16` in Nim,
 `distinct u16` in Odin (`tests/suites/known_bugs.nim`). D emits
@@ -1048,7 +1066,7 @@ An overflow attribute **implies `distinct`** — `distinct uint16` in Nim,
 separation is enforced by Tuck's checker either way, so no program means
 something different, but the emitted D does not carry it.
 
-> **`[wrapping]` and `[trapping]` have no behavioural test** — declaration-only.
+> `[wrapping]` and `[trapping]` are run on every backend by `tests/suites/overflow.nim`.
 
 ### distinct and units
 

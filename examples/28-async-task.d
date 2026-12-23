@@ -68,7 +68,7 @@ rt.TuckHop TuckSˑtuckˑtaskˑcomputeˑ2(void* env)
     with (*tuckF)
     {
         tuckˑvˑb = tuckˑfnˑstepIo(base);
-        return TuckRetˑtuckˑtaskˑcompute(tuckF, TRec_r!(long)(r: (tuckˑvˑa.v + tuckˑvˑb.v)));
+        return TuckRetˑtuckˑtaskˑcompute(tuckF, TRec_r!(long)(r: rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑa.v, tuckˑvˑb.v, "int")));
     }
 }
 

@@ -87,7 +87,11 @@ proc intLit(res: Resolution, sp: Span, n: int): Expr =
 
 proc binary(res: Resolution, op: BinOp, l, r: Expr, t: Type): Expr =
   ## A typed binary node `l op r` of type `t`, spanned at its left operand.
-  res.typed(Expr(span: l.span, kind: exkBinary, binOp: op, left: l, right: r), t)
+  ## Its arithmetic packs the ordinals of a table's columns, whose product the
+  ## packed form is limited by, so it always fits.
+  result = res.typed(Expr(span: l.span, kind: exkBinary, binOp: op, left: l,
+                          right: r), t)
+  res.markFitsAlways(result)
 
 proc returnOf(body: Expr): Expr =
   ## `return body` — each row's answer is the fn's result.

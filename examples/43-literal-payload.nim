@@ -7,14 +7,14 @@ proc tuckˑfnˑaddTen*(value: int): int
 proc tuckˑfnˑmain*(): void
 
 proc tuckˑfnˑdouble*(value: int): int =
-  return (value * 2)
+  return tuckArith(value, 2, ovMul, ovTrap, "int")
 
 proc tuckˑfnˑaddTen*(value: int): int =
-  return (value + 10)
+  return tuckArith(value, 10, ovAdd, ovTrap, "int")
 
 proc tuckˑfnˑmain*(): void =
   var tuckˑvˑa = tuckˑfnˑdouble(5)
   var tuckˑvˑb = tuckˑfnˑaddTen(tuckˑfnˑdouble(10))
-  var tuckˑvˑtotal = (tuckˑvˑa + tuckˑvˑb)
+  var tuckˑvˑtotal = tuckArith(tuckˑvˑa, tuckˑvˑb, ovAdd, ovTrap, "int")
   tuckˑmodˑsys.exit(tuckˑvˑtotal)
 

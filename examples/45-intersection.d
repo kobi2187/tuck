@@ -146,7 +146,7 @@ void handleMsg_tuckˑactorˑSignals(ref tuckˑactorˑSignals self, tuckˑactorˑ
             auto preempt = msg.preempt;
             tuckˑtypeˑPhase tuckˑvˑwant = tuckˑdecisionˑnextPhase(self.phase, demand, preempt);
             self.phase = tuckˑvˑwant;
-            self.cycles = (self.cycles + 1L);
+            self.cycles = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(self.cycles, 1L, "int");
             break;
     }
 }

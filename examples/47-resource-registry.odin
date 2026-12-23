@@ -53,7 +53,7 @@ tuckˑfnˑwithScratch :: proc (n: int) -> int {
   defer {
     tuckˑvˑscratch = 0
   }
-  return (tuckˑvˑscratch + 1)
+  return rt.tuckArith(tuckˑvˑscratch, 1, .Add, .Trap, "int")
 }
 
 tuckˑfnˑserve :: proc (port: u16) -> int {

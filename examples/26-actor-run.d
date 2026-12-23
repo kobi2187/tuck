@@ -24,7 +24,7 @@ void handleMsg_tuckˑactorˑCounter(ref tuckˑactorˑCounter self, tuckˑactorˑ
     final switch (msg.tuckTag) {
         case tuckˑactorˑCounterMsgKind.msgAdd:
             auto n = msg.n;
-            self.total = (self.total + n);
+            self.total = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(self.total, n, "int");
             break;
     }
 }

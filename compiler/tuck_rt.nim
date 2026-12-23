@@ -392,16 +392,17 @@ type
   OvOp* = enum ovAdd, ovSub, ovMul
   OvPolicy* = enum ovTrap, ovWrap, ovSat
 
-proc tuckOverflowTrap*(ty, op: string) {.noreturn.} =
-  ## Integer overflow under `[trapping]` — the default for a narrow integer.
+proc tuckOverflowTrap*(ty, op: string) {.noreturn, noinline.} =
+  ## Integer overflow under `[trapping]` — the default for every integer.
   ## Stops AT the site, naming the type and the operator, in every build:
   ## a wrong number that keeps travelling is worse than a stopped program
   ## (ROADMAP ruling 2026-08-25 §4), so this is real code, not an assert.
   ## A standalone/freestanding image has no `appendString` compiler magic, so
   ## the descriptive message is host-only; the trap itself still stops here.
   when not defined(freestanding):
-    tuckSay("Arithmetic overflow on " & ty & ": " & op)
-    quit(1)
+    {.cast(noSideEffect).}:   # a pure fn may trap: it never returns from here
+      tuckSay("Arithmetic overflow on " & ty & ": " & op)
+      quit(1)
   else:
     # No string building on metal (no appendString magic), so a fixed text;
     # the fault record's LR names the trapping site.
@@ -433,8 +434,9 @@ proc tuckDivTrap*(ty, op: string) {.noreturn.} =
   ## overflow trap does, on every backend (audit Y2 — Nim raised a defect
   ## (1), Odin died on SIGILL (132), D on SIGFPE (136)).
   when not defined(freestanding):
-    tuckSay("Division by zero on " & ty & ": " & op)
-    quit(1)
+    {.cast(noSideEffect).}:   # a pure fn may trap: it never returns from here
+      tuckSay("Division by zero on " & ty & ": " & op)
+      quit(1)
   else:
     # As tuckOverflowTrap: a fixed text on metal, where the fault record's
     # LR names the dividing site.
@@ -481,24 +483,49 @@ proc arithWideUnsigned[T: SomeUnsignedInt](a, b: T,
     let r = a * b
     (r, a != 0 and r div a != b, true)
 
-proc arithWideSigned[T: SomeSignedInt](a, b: T, op: static OvOp): ArithRes[T] {.inline.} =
-  ## 64-bit signed: wrap through the unsigned type, then test the sign bits.
+proc cAddOverflow(a, b: int64, r: ptr int64): bool {.
+  importc: "__builtin_add_overflow", nodecl, noSideEffect.}
+proc cSubOverflow(a, b: int64, r: ptr int64): bool {.
+  importc: "__builtin_sub_overflow", nodecl, noSideEffect.}
+proc cMulOverflow(a, b: int64, r: ptr int64): bool {.
+  importc: "__builtin_mul_overflow", nodecl, noSideEffect.}
+  ## gcc's and clang's own: the operation and the processor's flag. Testing a
+  ## product by dividing it back costs ten times the multiply.
+
+proc wideSignedInVm[T: SomeSignedInt](a, b: T, op: static OvOp): (T, bool) =
+  ## The wrapped result and whether it is not the exact one, for a constant:
+  ## Nim's evaluator has no C builtins. Wraps through the unsigned type.
   let ua = cast[uint64](a)
   let ub = cast[uint64](b)
   when op == ovAdd:
     let r = cast[T](ua + ub)
-    (r, ((a xor r) and (b xor r)) < 0, b > 0)
+    (r, ((a xor r) and (b xor r)) < 0)
   elif op == ovSub:
     let r = cast[T](ua - ub)
-    (r, ((a xor b) and (a xor r)) < 0, b < 0)
+    (r, ((a xor b) and (a xor r)) < 0)
   else:
     let r = cast[T](ua * ub)
     (r, a != 0 and ((a == T(-1) and b == low(T)) or
-                    (a != T(-1) and r div a != b)), (a < 0) == (b < 0))
+                    (a != T(-1) and r div a != b)))
+
+proc arithWideSigned[T: SomeSignedInt](a, b: T, op: static OvOp): ArithRes[T] {.inline.} =
+  ## 64-bit signed. `high`: the end of the range the exact result lies past.
+  let high = when op == ovAdd: b > 0
+             elif op == ovSub: b < 0
+             else: (a < 0) == (b < 0)
+  when nimvm:
+    let (w, lost) = wideSignedInVm(a, b, op)
+    (w, lost, high)
+  else:
+    var r: int64
+    let over = when op == ovAdd: cAddOverflow(int64(a), int64(b), addr r)
+               elif op == ovSub: cSubOverflow(int64(a), int64(b), addr r)
+               else: cMulOverflow(int64(a), int64(b), addr r)
+    (T(r), over, high)
 
 proc tuckArith*[T: SomeInteger](a, b: T, op: static OvOp,
                                 pol: static OvPolicy, tn: string): T {.inline.} =
-  ## `a + b`, `a - b`, `a * b` on a narrow integer, with the overflow policy
+  ## `a + b`, `a - b`, `a * b` with the overflow policy
   ## the author's type chose: trap (the default), wrap, or saturate. `tn` is
   ## the Tuck type's name, which a trap reports.
   ## Value semantics, never stripped in release.
@@ -506,7 +533,7 @@ proc tuckArith*[T: SomeInteger](a, b: T, op: static OvOp,
     when sizeof(T) < 8: arithNarrow(a, b, op)
     elif T is SomeUnsignedInt: arithWideUnsigned(a, b, op)
     else: arithWideSigned(a, b, op)
-  if res.over:
+  if unlikely(res.over):
     when pol == ovTrap:
       tuckOverflowTrap(tn, when op == ovAdd: "+" elif op == ovSub: "-" else: "*")
     elif pol == ovSat:

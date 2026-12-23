@@ -36,7 +36,7 @@ long tuckˑfnˑwithScratch(long n) {
     scope(exit) {
         tuckˑvˑscratch = 0L;
     }
-    return (tuckˑvˑscratch + 1L);
+    return rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑscratch, 1L, "int");
 }
 
 long tuckˑfnˑserve(ushort port) {

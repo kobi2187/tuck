@@ -43,7 +43,7 @@ proc tuckˑfnˑcount*(xs: seq[tuckˑobjectˑDog]): int =
   var tuckˑvˑs = 0
   for tuckˑvˑd in xs:
     if true:
-      tuckˑvˑs = (tuckˑvˑs + 1)
+      tuckˑvˑs = tuckArith(tuckˑvˑs, 1, ovAdd, ovTrap, "int")
   return tuckˑvˑs
 
 proc tuckˑfnˑmain*(): int =

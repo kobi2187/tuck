@@ -514,7 +514,7 @@ tuckModI :: #force_inline proc "contextless" (a, b: $T, tn: string, loc := #call
 	return a % b
 }
 
-tuckArith :: proc "contextless" (a, b: $T, $op: OvOp, $pol: OvPolicy, tn: string, loc := #caller_location) -> T
+tuckArith :: #force_inline proc "contextless" (a, b: $T, $op: OvOp, $pol: OvPolicy, tn: string, loc := #caller_location) -> T
 	where intrinsics.type_is_integer(T) {
 	r: T
 	over: bool
@@ -525,7 +525,7 @@ tuckArith :: proc "contextless" (a, b: $T, $op: OvOp, $pol: OvPolicy, tn: string
 	} else {
 		r, over = intrinsics.overflow_mul(a, b)
 	}
-	if over {
+	if intrinsics.expect(over, false) {
 		when pol == .Trap {
 			opname := "*"
 			when op == .Add { opname = "+" } else when op == .Sub { opname = "-" }

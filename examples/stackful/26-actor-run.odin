@@ -20,7 +20,7 @@ handleMsg_tuckˑactorˑCounter :: proc(self: ^tuckˑactorˑCounter, msg: tuckˑa
 	switch msg.tuckTag {
 	case .msgAdd:
 		n := msg.n
-    self.total = (self.total + n)
+    self.total = rt.tuckArith(self.total, n, .Add, .Trap, "int")
 	}
 }
 

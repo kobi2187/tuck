@@ -11,7 +11,7 @@ type tuckˑtypeˑCalc* = object
   add*: tuckˑfnsigˑAdder
 
 proc tuckˑfnˑplus*(a: int, b: int): int =
-  return (a + b)
+  return tuckArith(a, b, ovAdd, ovTrap, "int")
 
 proc tuckˑfnˑmain*(): void =
   var tuckˑvˑc = tuckˑtypeˑCalc(add: tuckˑfnˑplus)

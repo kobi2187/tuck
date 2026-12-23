@@ -53,7 +53,7 @@ long tuckˑfnˑsumForward(rt.SlabRef list) {
     long tuckˑvˑtotal = 0L;
     rt.SlabRef tuckˑvˑcur = tuckˑfnˑafter(list);
     while ((tuckˑvˑcur != list)) {
-        tuckˑvˑtotal = (tuckˑvˑtotal + rt.tuckSlabCell(tuckˑslabˑNodes, tuckˑvˑcur).value.data);
+        tuckˑvˑtotal = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑtotal, rt.tuckSlabCell(tuckˑslabˑNodes, tuckˑvˑcur).value.data, "int");
         tuckˑvˑcur = tuckˑfnˑafter(tuckˑvˑcur);
     }
     return tuckˑvˑtotal;
@@ -63,7 +63,7 @@ long tuckˑfnˑsumBackward(rt.SlabRef list) {
     long tuckˑvˑtotal = 0L;
     rt.SlabRef tuckˑvˑcur = tuckˑfnˑbefore(list);
     while ((tuckˑvˑcur != list)) {
-        tuckˑvˑtotal = (tuckˑvˑtotal + rt.tuckSlabCell(tuckˑslabˑNodes, tuckˑvˑcur).value.data);
+        tuckˑvˑtotal = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑtotal, rt.tuckSlabCell(tuckˑslabˑNodes, tuckˑvˑcur).value.data, "int");
         tuckˑvˑcur = tuckˑfnˑbefore(tuckˑvˑcur);
     }
     return tuckˑvˑtotal;
@@ -77,7 +77,7 @@ struct tuckˑtypeˑDir {
 __gshared rt.SlabChunked!(tuckˑtypeˑDir) tuckˑslabˑDirs = rt.SlabChunked!(tuckˑtypeˑDir)("Dirs");
 
 void tuckˑfnˑaddFile(rt.SlabRef dir, long bytes) {
-    rt.tuckSlabCell(tuckˑslabˑDirs, dir).value.bytes = (rt.tuckSlabCell(tuckˑslabˑDirs, dir).value.bytes + bytes);
+    rt.tuckSlabCell(tuckˑslabˑDirs, dir).value.bytes = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(rt.tuckSlabCell(tuckˑslabˑDirs, dir).value.bytes, bytes, "int");
     rt.TuckResult!(rt.SlabRef) tuckˑvˑup = rt.tuckSlabCell(tuckˑslabˑDirs, dir).value.parent;
     if ((tuckˑvˑup.status == rt.TuckStatus.Ok)) {
         tuckˑfnˑaddFile(tuckˑvˑup.value, bytes);
@@ -89,7 +89,7 @@ long tuckˑfnˑdepth(rt.SlabRef dir) {
     if (!(tuckˑvˑup.status == rt.TuckStatus.Ok)) {
         return 0L;
     }
-    return (1L + tuckˑfnˑdepth(tuckˑvˑup.value));
+    return rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(1L, tuckˑfnˑdepth(tuckˑvˑup.value), "int");
 }
 
 struct tuckˑtypeˑStop {
@@ -107,7 +107,7 @@ long tuckˑfnˑlapFrom(rt.SlabRef at, rt.SlabRef start) {
     if (!(tuckˑvˑnext.status == rt.TuckStatus.Ok)) {
         return rt.tuckSlabCell(tuckˑslabˑStops, at).value.minutes;
     }
-    return (rt.tuckSlabCell(tuckˑslabˑStops, at).value.minutes + tuckˑfnˑlapFrom(tuckˑvˑnext.value, start));
+    return rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(rt.tuckSlabCell(tuckˑslabˑStops, at).value.minutes, tuckˑfnˑlapFrom(tuckˑvˑnext.value, start), "int");
 }
 
 long tuckˑfnˑlapMinutes(rt.SlabRef start) {
@@ -115,7 +115,7 @@ long tuckˑfnˑlapMinutes(rt.SlabRef start) {
     if (!(tuckˑvˑnext.status == rt.TuckStatus.Ok)) {
         return rt.tuckSlabCell(tuckˑslabˑStops, start).value.minutes;
     }
-    return (rt.tuckSlabCell(tuckˑslabˑStops, start).value.minutes + tuckˑfnˑlapFrom(tuckˑvˑnext.value, start));
+    return rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(rt.tuckSlabCell(tuckˑslabˑStops, start).value.minutes, tuckˑfnˑlapFrom(tuckˑvˑnext.value, start), "int");
 }
 
 long tuckˑfnˑmain() {

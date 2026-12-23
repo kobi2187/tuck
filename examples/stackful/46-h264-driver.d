@@ -171,11 +171,11 @@ void handleMsg_tuckˑactorˑPipeline(ref tuckˑactorˑPipeline self, tuckˑactor
             case tuckˑtypeˑAction.decode:
                 switch (self.state) {
                 case tuckˑtypeˑDecoderState.Idle:
-                    self.dropped = (self.dropped + 1L);
+                    self.dropped = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(self.dropped, 1L, "int");
                     break;
                 default:
                     self.state = tuckˑtypeˑDecoderState.Decoding;
-                    self.decoded = (self.decoded + 1L);
+                    self.decoded = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(self.decoded, 1L, "int");
                     break;
                 }
                 break;
@@ -183,21 +183,21 @@ void handleMsg_tuckˑactorˑPipeline(ref tuckˑactorˑPipeline self, tuckˑactor
                 switch (self.state) {
                 case tuckˑtypeˑDecoderState.Decoding:
                     self.state = tuckˑtypeˑDecoderState.Draining;
-                    self.decoded = (self.decoded + 1L);
+                    self.decoded = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(self.decoded, 1L, "int");
                     break;
                 default:
-                    self.dropped = (self.dropped + 1L);
+                    self.dropped = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(self.dropped, 1L, "int");
                     break;
                 }
                 break;
             case tuckˑtypeˑAction.skip:
-                self.dropped = (self.dropped + 1L);
+                self.dropped = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(self.dropped, 1L, "int");
                 break;
             }
             break;
         case tuckˑactorˑPipelineMsgKind.msgOverrun:
             auto n = msg.n;
-            self.dropped = (self.dropped + n);
+            self.dropped = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(self.dropped, n, "int");
             break;
     }
 }
@@ -254,7 +254,7 @@ void tuckˑfnˑfeed(tuckˑtypeˑNalKind nal, bool midFrame) {
 }
 
 bool tuckˑfnˑdrained() {
-    return ((tuckˑactorˑPipelineSingleton.decoded + tuckˑactorˑPipelineSingleton.dropped) >= 5L);
+    return (rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑactorˑPipelineSingleton.decoded, tuckˑactorˑPipelineSingleton.dropped, "int") >= 5L);
 }
 
 void tuckˑfnˑconfig() {
@@ -277,7 +277,7 @@ long tuckˑfnˑmain() {
     tuckˑtypeˑFrame tuckˑvˑf = __validated_tuckˑtypeˑFrame(tuckˑtypeˑFrame(width: 1920L, height: 1080L, bytes: 4096L));
     tuckˑfnˑstream();
     rt.tuckWaitOn(tuckˑactorˑPipelineSlot, &tuckˑfnˑdrained);
-    return ((tuckˑactorˑPipelineSingleton.decoded * 10L) + tuckˑactorˑPipelineSingleton.dropped);
+    return rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(rt.tuckArith!(long, rt.OvOp.Mul, rt.OvPolicy.Trap)(tuckˑactorˑPipelineSingleton.decoded, 10L, "int"), tuckˑactorˑPipelineSingleton.dropped, "int");
 }
 
 int main(string[] args) {

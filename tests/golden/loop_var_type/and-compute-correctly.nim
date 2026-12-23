@@ -15,7 +15,7 @@ proc tuckˑfnˑboth*(ps: seq[tuckˑtypeˑP], qs: seq[tuckˑtypeˑQ]): int =
     if true:
       for tuckˑvˑq in qs:
         if true:
-          tuckˑvˑs = ((tuckˑvˑs + tuckˑvˑp.n) + tuckˑvˑq.m)
+          tuckˑvˑs = tuckArith(tuckArith(tuckˑvˑs, tuckˑvˑp.n, ovAdd, ovTrap, "int"), tuckˑvˑq.m, ovAdd, ovTrap, "int")
   return tuckˑvˑs
 
 proc tuckˑfnˑmain*(): int =

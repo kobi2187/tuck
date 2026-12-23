@@ -468,7 +468,7 @@ T tuckSat(T)(ulong v) if (__traits(isUnsigned, T))
     return v > cast(ulong) T.max ? T.max : cast(T) v;
 }
 
-/// Checked arithmetic on a narrow integer (issue #16, step 3): `+ - *` with the
+/// Checked arithmetic (issue #16, step 3; #246): `+ - *` with the
 /// overflow policy the author's type chose — trap (the default), wrap or
 /// saturate. Value semantics, never stripped in release.
 enum OvOp { Add, Sub, Mul }

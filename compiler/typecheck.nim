@@ -2493,29 +2493,63 @@ proc enumsOwningVariant(tc: TypeChecker, enums: seq[string],
       for v in tc.typeDecls[en].variants:
         if v.name == variant: result.add(en)
 
-proc qualifyErrArm(tc: TypeChecker, arm: var MatchArm, errEnums: seq[string]) =
-  ## Rewrite a bare error arm to Enum.Variant so codegen emits the hashed
+proc failIfMatchedTwice(p: Pattern, name: string, seen: var HashSet[string]) =
+  if seen.containsOrIncl(name):
+    fail("Type Error: '" & name & "' is matched twice — the second arm " &
+         "can never run", p.span)
+
+proc qualifyErrName(tc: TypeChecker, p: Pattern, errEnums: seq[string]) =
+  ## Rewrite a bare error name to Enum.Variant so codegen emits the hashed
   ## code constants, failing on a typo or an ambiguous name.
-  if arm.pattern == nil or arm.pattern.kind == pkWild: return
-  if arm.pattern.kind != pkVar:
+  if p.kind != pkVar:
     fail("Type Error: match over an error code takes variant names of " &
-         errEnums.join(" | ") & " (or _)", arm.span)
-  let aname = arm.pattern.name
+         errEnums.join(" | ") & " (or _)", p.span)
+  let aname = p.name
   if "." in aname: return  # already qualified
   let owners = tc.enumsOwningVariant(errEnums, aname)
   if owners.len == 0:
     fail("Type Error: '" & aname & "' is not a variant of " &
-         errEnums.join(" | "), arm.span)
+         errEnums.join(" | "), p.span)
   if owners.len > 1:
     fail("Type Error: '" & aname & "' is ambiguous (" & owners.join(", ") &
-         ") — qualify it: " & owners[0] & "." & aname, arm.span)
-  arm.pattern = Pattern(span: arm.pattern.span, kind: pkVar,
-                        name: owners[0] & "." & aname)
+         ") — qualify it: " & owners[0] & "." & aname, p.span)
+  p.name = owners[0] & "." & aname
+
+proc qualifyErrArms(tc: TypeChecker, e: Expr, errEnums: seq[string]) =
+  ## Every error an arm names, qualified; none may be named twice.
+  var seen: HashSet[string]
+  for arm in e.arms:
+    for p in arm.pattern.alternatives:
+      if p.kind == pkWild: continue
+      tc.qualifyErrName(p, errEnums)
+      failIfMatchedTwice(p, p.name, seen)
 
 proc canBe(tc: var TypeChecker, place: string, variants: seq[string]) =
   ## What is known of `place` from here on; nothing to say when it is no place
   ## a state is kept for, or no state is known.
   if place != "" and variants.len > 0: tc.varVariants[place] = variants
+
+proc variantsNamed(p: Pattern, subjBody: Type): seq[string] =
+  ## The variants of the subject's sum an arm names, one or several.
+  if subjBody == nil or subjBody.kind != tkSum: return
+  for a in p.alternatives:
+    if a.kind == pkVar and hasVariant(subjBody, a.name): result.add a.name
+
+proc isTag(tc: TypeChecker, p: Pattern): bool =
+  ## A TAG that is not a variant: a literal, a qualified error name
+  ## (qualifyErrName wrote `ParseError.Empty`), or a declared const. Compared
+  ## against, as every backend prints it, never bound.
+  p.kind == pkLit or p.kind == pkVar and
+    ("." in p.name or constDeclFor(tc.module, p.name) != nil)
+
+proc failIfAlternativeBinds(tc: TypeChecker, p: Pattern, variants: seq[string]) =
+  ## `[Red, other]:` — a name in brackets is a value to test for. A name to
+  ## bind would take every value, whatever stands beside it.
+  for a in p.alternatives:
+    if tc.isTag(a) or a.kind == pkVar and a.name in variants: continue
+    fail("Type Error: '" & genPatternStr(a) & "' is not a value this match " &
+         "can test for: between `[` and `]` stand variants, constants and " &
+         "literals. To take every other value, write it as its own arm", a.span)
 
 proc bindArmPattern(tc: var TypeChecker, arm: var MatchArm, subjT: Type,
                     trackedVar: string, left: seq[string]) =
@@ -2539,24 +2573,18 @@ proc bindArmPattern(tc: var TypeChecker, arm: var MatchArm, subjT: Type,
     tc.bindName(arm.pattern.bindAs,
                 tc.namedType(arm.pattern.testType, arm.pattern.span), false)
     return
-  if arm.pattern == nil or arm.pattern.kind notin {pkVar, pkBind}: return
+  if arm.pattern == nil or arm.pattern.kind notin {pkVar, pkBind, pkOr}: return
   # A NAMED sum type's subject synthesizes as `tkNamed "Door"`, not the
   # tkSum body directly (only an INLINE sum field type — no name to look
   # up at all — synthesizes AS its own tkSum body). tc.resolve unwraps the
   # name for the named case and is a no-op for the inline one (already not
   # tkNamed), so one call covers both.
   let subjBody = tc.resolve(subjT)
-  let name = arm.pattern.name
-  if arm.pattern.kind == pkVar and subjBody != nil and
-     subjBody.kind == tkSum and hasVariant(subjBody, name):
-    tc.canBe(trackedVar, @[name])
-  elif arm.pattern.kind == pkVar and
-       ("." in name or constDeclFor(tc.module, name) != nil):
-    # A TAG that is not a variant: a qualified error name (qualifyErrArm
-    # wrote `ParseError.Empty`), or a declared const. Compared against, as
-    # every backend prints it, never bound.
-    discard
-  else:
+  let variants = variantsNamed(arm.pattern, subjBody)
+  if arm.pattern.kind == pkOr: tc.failIfAlternativeBinds(arm.pattern, variants)
+  if variants.len > 0: tc.canBe(trackedVar, variants)
+  elif arm.pattern.kind != pkOr and not tc.isTag(arm.pattern):
+    let name = arm.pattern.name
     # A BINDING, and marked as one: every later stage needs to know, and
     # none of them can re-derive it (it takes the subject's type). Emitted as
     # a tag it built nowhere — Nim printed a `case` label, Odin and D an
@@ -2571,8 +2599,8 @@ proc statesLeft(tc: TypeChecker, e: Expr, trackedVar, trackedType: string): seq[
   ## for a type without `transitions:`.
   if trackedType == "": return
   result = tc.exprVariants(trackedType, e.subject)
-  let covered = e.arms.filterIt(it.pattern != nil and it.pattern.kind == pkVar)
-                      .mapIt(it.pattern.name)
+  let covered = e.arms.mapIt(it.pattern.alternatives).concat
+                      .filterIt(it.kind == pkVar).mapIt(it.name)
   let left = result.filterIt(it notin covered)
   if left.len > 0: result = left
 
@@ -2635,10 +2663,8 @@ proc synthArms(tc: var TypeChecker, e: Expr, subjT: Type, trackedVar,
     tc.varVariants = entryVariants
     tc.joinHoles([entryHoles])   # each arm starts from the entry holes
     tc.armVariants = outerArm
-    if subjName != "" and subjBody != nil and subjBody.kind == tkSum and
-       arm.pattern != nil and arm.pattern.kind == pkVar and
-       hasVariant(subjBody, arm.pattern.name):
-      tc.armVariants[subjName] = @[arm.pattern.name]
+    let named = variantsNamed(arm.pattern, subjBody)
+    if subjName != "" and named.len > 0: tc.armVariants[subjName] = named
     let t = tc.synthArm(arm, subjT, trackedVar, left)
     if not alwaysExits(arm.body):            # an arm that leaves gives nothing on
       mergedExit = if firstArm: tc.varVariants
@@ -2701,7 +2727,9 @@ proc checkExhaustive(tc: TypeChecker, e: Expr, domain: seq[string]) =
     # one more tag name, so a sum matched with a binding arm read as
     # missing every variant it did not name.
     if arm.pattern == nil or arm.pattern.kind in {pkWild, pkBind}: hasWild = true
-    elif arm.pattern.kind == pkVar: covered.incl(arm.pattern.name)
+    else:
+      for p in arm.pattern.alternatives:
+        if p.kind == pkVar: covered.incl(p.name)
   if hasWild: return
   var missing: seq[string]
   for v in domain:
@@ -2789,14 +2817,14 @@ proc failIfUnknownErrArm(e: Expr) =
   let s = e.subject
   if s == nil or s.kind != exkField or s.fieldName != "err": return
   for arm in e.arms:
-    let p = arm.pattern
-    if p == nil or p.kind notin {pkVar, pkBind} or p.name.len == 0 or
-       '.' in p.name or p.name[0] notin {'A'..'Z'}: continue
-    fail(dcTyErrNeedsList,
-         "'" & p.name & "' names an error, but which enum this result's errors " &
-         "come from is not known here (a parameter, a field or a slot's " &
-         "result carries no error list). Fix: qualify the arm, `<Enum>." &
-         p.name & ":`", p.span)
+    for p in arm.pattern.alternatives:
+      if p.kind notin {pkVar, pkBind} or p.name.len == 0 or
+         '.' in p.name or p.name[0] notin {'A'..'Z'}: continue
+      fail(dcTyErrNeedsList,
+           "'" & p.name & "' names an error, but which enum this result's " &
+           "errors come from is not known here (a parameter, a field or a " &
+           "slot's result carries no error list). Fix: qualify the arm, " &
+           "`<Enum>." & p.name & ":`", p.span)
 
 proc armCatchesAll(tc: TypeChecker, p: Pattern, body: Type): bool =
   ## `_`, or a bare lowercase name that is no variant and no const: a binding.
@@ -2827,12 +2855,10 @@ proc checkArmShape(tc: TypeChecker, p: Pattern, subjT, body: Type,
   if isSum and p.kind == pkLit:
     fail("Type Error: a literal cannot match a value of " & typeName(subjT) &
          " — its arms are its variants", p.span)
+  if p.kind == pkLit: failIfMatchedTwice(p, genPatternStr(p), seen)
   if p.kind != pkVar: return
   if isSum: unqualifyOwnVariant(p, subjT, body)
-  if p.name in seen:
-    fail("Type Error: '" & p.name & "' is matched twice — the second arm " &
-         "can never run", p.span)
-  seen.incl p.name
+  failIfMatchedTwice(p, p.name, seen)
   if isSum and isMisspeltVariant(tc, p.name, body):
     fail("Type Error: '" & p.name & "' is not a variant of " & typeName(subjT) &
          " — a capitalized name in an arm is a variant, never a binding" &
@@ -2850,7 +2876,7 @@ proc checkArmShapes(tc: TypeChecker, e: Expr, subjT: Type) =
     if caught:
       fail("Type Error: this arm can never run — an arm before it catches " &
            "every value", (if arm.pattern != nil: arm.pattern.span else: arm.span))
-    tc.checkArmShape(arm.pattern, subjT, body, seen)
+    for p in arm.pattern.alternatives: tc.checkArmShape(p, subjT, body, seen)
     if tc.armCatchesAll(arm.pattern, body): caught = true
 
 proc synthMatch(tc: var TypeChecker, e: Expr): Type =
@@ -2875,7 +2901,7 @@ proc synthMatch(tc: var TypeChecker, e: Expr): Type =
     if trackedType != "": trackedVar = tc.stateKey(e.subject)
   let errEnums = tc.matchErrEnums(e.subject)
   if errEnums.len > 0:
-    for arm in e.arms.mitems: tc.qualifyErrArm(arm, errEnums)
+    tc.qualifyErrArms(e, errEnums)
   else:
     failIfUnknownErrArm(e)
     tc.checkArmShapes(e, subjT)

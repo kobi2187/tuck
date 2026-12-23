@@ -1006,6 +1006,11 @@ narrowing tool*, not a correctness proof. Judged as a proof system it fails;
 judged as "which of my 400 lines could have made this 65503", it works.
 
 ### 1. Bare `int` is the native word (64-bit on hosted targets)
+
+*Amended 2026-12-23 (#246): `int` and `i64` overflow traps as every other
+integer's does, on every backend and in release, unless the type says
+`[wrapping]` or `[saturating]`. What follows is about warnings, and stands.*
+
 64-bit ops are fast, and at that width ordinary counting and arithmetic do
 not overflow. So there is **nothing to warn about on the common path** —
 overflow is a concern only where an author *chose* a narrow type (a protocol
