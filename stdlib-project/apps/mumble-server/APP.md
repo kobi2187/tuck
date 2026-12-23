@@ -62,4 +62,13 @@ session id is never used twice, where Mumble hands them out again.
 Later stages, each its own decision: the wire (framing, Protocol Buffers, a TLS server), channels
 and permissions, voice.
 
+**What to port them from.** [mumble-port-nim](https://github.com/kobi2187/mumble-port-nim) (read at
+`201170c`) is a tested Nim port of libmumble, with test vectors: framing (`pack`), the messages
+(`protowire`, `protocodec`, `message`), TLS (`tls`, `connection`, `peer`), voice encryption
+(`voicecrypt`, `cryptocb2`) and a one-channel example server. Use it for the wire and voice. It has
+no channels, ACLs, bans or registered users: for those, and for what the server allows, Mumble's own
+C++ is still the source. States it keeps by hand, which become types here: a connection's
+`csHandshake`, `csOpen`, `csEnded`; a `User` whose empty `name` means "not logged in"; a
+`VoiceCrypt` that may not be ready; an address known only once a packet from it decrypts.
+
 Mumble is BSD-licensed; its notice is in `LICENSE.mumble`.
