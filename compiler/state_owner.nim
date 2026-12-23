@@ -456,13 +456,13 @@ proc eval(w: Walk, e: Expr, s: Env): Val =
 proc refuse(o: Origin, place, sum: string, sp: Span) =
   let whose = o.key.shown
   if o.twice:
-    fail(dcTrNotOwn, "`" & place & "` would hold the " & sum & " of `" & whose &
-         "` twice: a state belongs to one object. Fix: make a new " & sum &
-         " for the other one", sp)
-  fail(dcTrNotOwn, "`" & place & "` would get the " & sum & " of `" & whose &
-       "`: a state belongs to the object it is in, and is not moved or copied " &
-       "to another. Fix: change the " & sum & " that `" & place &
-       "` has, or give it a new one", sp)
+    fail(dcTrNotOwn, "This puts the " & sum & " of `" & whose & "` in `" & place &
+         "` twice. Each " & sum & " keeps its own story, so it is in one place. " &
+         "Fix: make a new " & sum & " for the other one", sp)
+  fail(dcTrNotOwn, "This gives the " & sum & " of `" & whose & "` to `" & place &
+       "`. Each " & sum & " keeps its own story. To change the one in `" & place &
+       "`, hand that one to the step and store what it gives back. To start " &
+       "over, give it a new " & sum, sp)
 
 proc comesHome(o: Origin, targets: Origins, all: Origins): bool =
   ## An element of the collection that is being replaced whole, when the rest of

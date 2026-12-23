@@ -971,15 +971,15 @@ proc ruleExplanation(d: DiagCode): string =
     "builds it too: `match` instead. `Conn.Authed [unsafe]` builds it " &
     "anywhere, for a test or for data read back."
   of dcTrNotOwn:
-    "A state of a type with `transitions:` belongs to the object it is in. " &
-    "What is stored in a field, an element, a global or a slab cell, or sent " &
-    "in a message, must come from that same place or be newly made; so " &
-    "`a.c = b.c`, `xs[0] = xs[1]` and a new object built with `b.c` are " &
-    "refused, in a helper fn too. Reading it, matching on it and passing it to a " &
-    "fn that only looks are free, and so is taking an object out, changing it " &
-    "and putting it back: `var s = xs[i]`, then `xs[i] = s`. Plain data in a " &
-    "state (`a.c.user`) is only data. Fix: change the state the object has " &
-    "(`a.c = {c: a.c} step`), or make a new one for it."
+    "A type with `transitions:` has a story: this connection opened, then " &
+    "logged in. Its story is its own, so you can't give one connection's login " &
+    "to another: `a.c = b.c`, `xs[0] = xs[1]` and a new object built with `b.c` " &
+    "are refused, in a helper fn too. What you store in a field, an element, a " &
+    "global or a slab cell, or send in a message, comes from that same place or " &
+    "is new. Looking is free: read it, `match` it, print it, pass it to a fn. So " &
+    "is taking an object out, changing it and putting it back: `var s = xs[i]`, " &
+    "then `xs[i] = s`. Plain data in a state (`a.c.user`) is only data. Fix: " &
+    "change the one the object has (`a.c = {c: a.c} step`), or give it a new one."
   of dcTrIdentity:
     "`identity: link` says which one a thing is by its `link`: set when it is " &
     "made, and never changed after. A transition carries it over from the same " &

@@ -65,7 +65,7 @@ const
 
 proc fields(t: var T) =
   t.no "a field does not take another object's state", uses(Two, A & "a.c = b.c"),
-    "TK-TR03\\]: `a\\.c` would get the Conn of `b\\.c`"
+    "TK-TR03\\]: This gives the Conn of `b\\.c` to `a\\.c`"
   t.yes "...it takes its own, changed", uses(Two, A & "a.c = {c: a.c} login")
   t.yes "...or a new one", uses(Two, A & "a.c = {link: 5} Conn.Open")
   t.yes "...or one a fn made", uses(Two, A & "a.c = {link: 5} fresh")
