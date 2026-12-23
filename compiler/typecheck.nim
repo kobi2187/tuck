@@ -5387,15 +5387,13 @@ proc synthList(tc: var TypeChecker, e: Expr): Type =
                    else: elemT
     item = tc.constructedAs(item, expected)
     var t: Type
-    if elemWant != nil:
-      tc.withExpected(elemWant): t = tc.synthesize(item)
-    else:
-      t = tc.synthesize(item)
+    tc.withExpected(expected): t = tc.synthesize(item)
     if elemWant != nil and absenceIsDeclared(elemWant) and
        (isWrappedType(t) or tc.compatible(t, elemWant.args[0])):
       # A list of `S?`: a plain item is present in it.
       tc.markIfPlainIntoOptional(item, t, elemWant)
       t = elemWant
+    tc.failIfItemMismatched(item, t, if stated: elemWant else: elemT, stated)
     if isFlexible(elemT): elemT = t
   let (baseName, sizeArg) = tc.determineListBase(e, elemT)
   if isFlexible(elemT) and e.items.len == 0:
