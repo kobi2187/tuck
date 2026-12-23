@@ -1807,10 +1807,9 @@ proc placeAssign*(e: Expr): bool =
   if e == nil or e.kind != exkAssign or e.isDecl or e.target == nil: return false
   var t = e.target
   while t != nil and t.kind == exkField and t.dotArg == nil: t = t.receiver
-  # Not through a member's `self`: it is passed by reference and another
-  # argument may be the same object (`k.grow {other: k}`), which the copy this
-  # replaces kept apart.
-  t != nil and t.kind == exkVar and (t == e.target or t.name != "self")
+  # Through a member's `self` too: an argument read from the same object is a
+  # copy at the call (ownership_write.separateFromSelf).
+  t != nil and t.kind == exkVar
 
 proc isRtPushCall(call: Expr): bool =
   ## A runtime `push`, its payload a struct literal or already exploded into

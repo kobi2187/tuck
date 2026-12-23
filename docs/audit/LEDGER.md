@@ -116,6 +116,11 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #246 (Y1) `int`, `i64` and unary `-` trap on overflow on every backend | A300 | `codegen_common.overflowPlan`, `checkedNegation`; `overflow` suite |
 | GitHub #272: a loop's bounds check stopped the program for an index it never computes | A301 | `bounds_guard`: the guard saturates, so an overflow answers "not proved" |
 | GitHub #273: Nim read a left operand after the call on its right when the arithmetic was checked | A302 | `nim_ops.genBinary` pins the left operand before any form is printed |
+| GitHub #267: a store into part of a place never freed the old value | A231, A303 | `ownership_elab.overwritePart`: any depth, a variant's field, an element's field, and `self` in a member that writes it |
+| An argument read from the object a member changes could see the change | A304 | `ownership_write.separateFromSelf`: such an argument is a copy |
+| Odin: a match arm read its payload from a stale copy after a member call | A305 | `odin_match.callsChangeIt`: the capture is taken by address |
+| GitHub #257: a store into a variant's field | A306 | fixed earlier; now pinned |
+| Nim lost the text `echo` makes, and a copy made when a value enters an interface | A307 | `tuckEcho`; `nim_expr` wraps the value's own bits |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

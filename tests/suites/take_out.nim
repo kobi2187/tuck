@@ -261,7 +261,7 @@ proc running(t: var T) =
   # a = 2 + 2, b = 7 (an empty place), c = 1 + 2, then 40 + 7 + 3 + 2
   t.src Runs
   t.hostRuns "the place is left empty, the others stay, `swap` trades", 52
-  # In one body: a member's `self.xs = .. push` leaks on Odin (A231).
+  # In one body: a member's `self.xs = .. push` leaked on Odin (A231).
   t.src """
 import seq
 

@@ -223,6 +223,7 @@ proc genCallWithArgs(ctx: var CodegenCtx, calleeStr: string,
   let satBase = ctx.saturatingBase(calleeStr)
   if satBase != "" and args.len == 1:
     return genSaturatingCtor(satBase, calleeStr, args[0])
+  if calleeStr == "echo": return "tuckEcho(" & args.join(", ") & ")"
   ctx.genPlainCall(calleeStr, args, callee)
 
 proc withTypeArgs(ctx: CodegenCtx, calleeStr: string, e: Expr): string =

@@ -9267,8 +9267,8 @@ fn main() -> int:
 """
   t.hostRuns "A229: ...in an object's member, a branch and a loop", 33
 
-  # A231: a member that replaces a record in its object's own field never frees
-  # the old one on Odin: `self^.c = R{..}`, with no drop before it. A `var`'s
+  # A231: a member that replaced a record in its object's own field and never freed
+  # the old one, on Odin: `self^.c = R{..}`, with no drop before it. A `var`'s
   # field is dropped (A229 above); so is the object at its scope's end. Older
   # than A229, whose test found it (2026-12-23).
   t.src TwoStrs & """
@@ -9285,7 +9285,7 @@ fn main() -> int:
   return k.c.s.len
 """
   t.quietly: t.odinTracked "A231: the record a member replaces in its object is freed", 2
-  t.bugOpen "A231: the record a member replaces in its object is freed"
+  t.bugFixed "A231: the record a member replaces in its object is freed"
   t.src """
 type P:
   | Open({link: int})
@@ -11636,3 +11636,353 @@ fn main() -> int [io]:
   t.bugFixed "A302: checked `+` reads its left operand first"
 
   t.finish()
+
+  # A303 (#267): the rest of A231's class. A store into PART of a place
+  # frees what was there: a field of a field, in a member...
+  t.src """
+import str
+import seq
+
+type R = {s: str, t: str}
+type D2 = {r: R, n: int}
+
+object Keep:
+  c: R
+  xs: Seq[int]
+  name: str
+  d: D2
+
+
+  fn turn({self: Self}) -> void:
+    self.d.r = {s: "q" + "r", t: self.d.r.s} R
+    self.d.r.s = "u" + "v"
+
+fn mk({n: int}) -> Keep:
+  let c = {s: "ab" + n.toStr, t: "lit"} R
+  let d = {r: c, n: 1} D2
+  return {c: c, xs: [1], name: "lit", d: d} Keep
+
+fn main() -> int:
+  var k = {n: 3} mk
+  k.turn
+  k.turn
+  return k.d.r.s.len
+"""
+  t.quietly: t.odinTracked "A303: a replaced field of a field is freed", 2
+  t.bugFixed "A303: a replaced field of a field is freed"
+  t.quietly: t.hostRuns "A303: a replaced field of a field is freed, the same everywhere", 2
+  t.bugFixed "A303: a replaced field of a field is freed, the same everywhere"
+
+  # ...a list a member grows...
+  t.src """
+import str
+import seq
+
+type R = {s: str, t: str}
+type D2 = {r: R, n: int}
+
+object Keep:
+  c: R
+  xs: Seq[int]
+  name: str
+  d: D2
+
+
+  fn turn({self: Self, v: int}) -> void:
+    self.xs = {items: self.xs, value: v} push
+
+fn mk({n: int}) -> Keep:
+  let c = {s: "ab" + n.toStr, t: "lit"} R
+  let d = {r: c, n: 1} D2
+  return {c: c, xs: [1], name: "lit", d: d} Keep
+
+fn main() -> int:
+  var k = {n: 3} mk
+  for i in 0 ..< 50:
+    k.turn {v: i}
+  return k.xs.len
+"""
+  t.quietly: t.odinTracked "A303: a list a member grows is freed as it moves", 51
+  t.bugFixed "A303: a list a member grows is freed as it moves"
+  t.quietly: t.hostRuns "A303: a list a member grows is freed as it moves, the same everywhere", 51
+  t.bugFixed "A303: a list a member grows is freed as it moves, the same everywhere"
+
+  # ...a field of a variant...
+  t.src """
+import str
+import seq
+
+type R = {s: str, t: str}
+type D2 = {r: R, xs: Seq[int]}
+type Sh:
+  | Box({w: str, xs: Seq[int]})
+  | Dot
+
+fn main() -> int:
+  var s = {w: "a" + "b", xs: [1, 2]} Sh.Box
+  s.w = "q" + "r"
+  s.w = s.w + "t"
+  s.xs = [3]
+  match s:
+    Box: return s.w.len * 10 + s.xs.len
+    Dot: return 0
+"""
+  t.quietly: t.odinTracked "A303: a replaced field of a variant is freed", 31
+  t.bugFixed "A303: a replaced field of a variant is freed"
+  t.quietly: t.hostRuns "A303: a replaced field of a variant is freed, the same everywhere", 31
+  t.bugFixed "A303: a replaced field of a variant is freed, the same everywhere"
+
+  # ...and a field of a list's element.
+  t.src """
+import str
+import seq
+
+type R = {s: str, t: str}
+type D2 = {r: R, xs: Seq[int]}
+type Sh:
+  | Box({w: str, xs: Seq[int]})
+  | Dot
+
+fn main() -> int:
+  let c = {s: "ab" + "c", t: "lit"} R
+  var rs = [c, c]
+  rs[0] = {s: "zz" + "c", t: "lit"} R
+  rs[1].s = "a" + "b"
+  let q = rs[1].s
+  rs[1].s = q + "k"
+  return rs[0].s.len * 10 + rs[1].s.len
+"""
+  t.quietly: t.odinTracked "A303: a replaced field of an element is freed", 33
+  t.bugFixed "A303: a replaced field of an element is freed"
+  t.quietly: t.hostRuns "A303: a replaced field of an element is freed, the same everywhere", 33
+  t.bugFixed "A303: a replaced field of an element is freed, the same everywhere"
+
+  # A304: an argument read from the object a member changes is the object as
+  # it was before the call, so the member may free what it replaces.
+  t.src """
+import str
+import seq
+
+type R = {s: str, t: str}
+type D2 = {rs: Seq[R], n: int, r: R}
+type Sh:
+  | Box({w: str, xs: Seq[int]})
+  | Dot
+type W = {sh: Sh, k: int}
+
+fn mk({n: int}) -> D2:
+  let c = {s: "ab" + n.toStr, t: "lit"} R
+  return {rs: [c, c], n: n, r: c} D2
+
+object Keep:
+  c: R
+  n: int
+
+  fn grow({self: Self, other: Keep, r: R}) -> int:
+    self.c = {s: other.c.s + "x", t: r.s} R
+    self.n = self.n + 1
+    return other.c.s.len * 10 + r.s.len
+
+  fn turn({self: Self}) -> void:
+    self.c = {s: "p" + "q", t: "m" + "m"} R
+
+  fn take({self: Self}) -> R:
+    self.n = 4
+    return self.c
+
+  fn both({self: Self}) -> int:
+    let v = self.c
+    self.turn
+    return v.s.len * 10 + self.c.s.len
+
+fn main() -> int:
+  let c = {s: "abc" + "d", t: "l" + "m"} R
+  var k = {c: c, n: 1} Keep
+  let a = k.grow {other: k, r: k.c}
+  let b = k.both
+  let t = k.take
+  k.turn
+  return a + b + t.s.len + k.c.s.len
+"""
+  t.quietly: t.odinTracked "A304: an argument read from the changed object keeps its value", 100
+  t.bugFixed "A304: an argument read from the changed object keeps its value"
+  t.quietly: t.hostRuns "A304: an argument read from the changed object keeps its value, the same everywhere", 100
+  t.bugFixed "A304: an argument read from the changed object keeps its value, the same everywhere"
+
+  # A305: Odin read a match's payload through the copy the match took, after a
+  # member call in the arm had replaced it.
+  t.src """
+import str
+import seq
+
+type R = {s: str, t: str}
+type D2 = {rs: Seq[R], n: int, r: R}
+type Sh:
+  | Box({w: str, xs: Seq[int]})
+  | Dot
+type W = {sh: Sh, k: int}
+
+fn mk({n: int}) -> D2:
+  let c = {s: "ab" + n.toStr, t: "lit"} R
+  return {rs: [c, c], n: n, r: c} D2
+
+object Keep:
+  sh: Sh
+  rs: Seq[R]
+
+  fn turn({self: Self}) -> void:
+    self.sh = {w: "z" + "z", xs: [2, 3]} Sh.Box
+    self.rs = []
+
+fn main() -> int:
+  let b0 = {w: "ab" + "c", xs: [1]} Sh.Box
+  let c = {s: "abc" + "d", t: "l" + "m"} R
+  var k = {sh: b0, rs: [c, c]} Keep
+  var t = 0
+  match k.sh:
+    Box:
+      let w = k.sh.w
+      k.turn
+      t = w.len * 10 + k.sh.w.len
+    Dot: t = 1
+  k.rs = [c, c, c]
+  for r in k.rs:
+    k.turn
+    t = t + r.s.len
+  return t
+"""
+  t.quietly: t.odinTracked "A305: a match arm sees what a member call changed", 44
+  t.bugFixed "A305: a match arm sees what a member call changed"
+  t.quietly: t.hostRuns "A305: a match arm sees what a member call changed, the same everywhere", 44
+  t.bugFixed "A305: a match arm sees what a member call changed, the same everywhere"
+
+  # ...in a member, through `self`, and after the whole subject is replaced.
+  t.src """
+import str
+import seq
+
+type Sh:
+  | Box({w: str, xs: Seq[int]})
+  | Dot
+type H = {sh: Sh, n: int}
+
+object Keep:
+  sh: Sh
+
+  fn flip({self: Self}) -> void:
+    self.sh = {w: "zz" + "z", xs: [2, 3]} Sh.Box
+
+  fn go({self: Self}) -> int:
+    match self.sh:
+      Box:
+        self.flip
+        return self.sh.w.len * 10 + self.sh.xs.len
+      Dot: return 0
+
+fn look({k: Keep}) -> int:
+  match k.sh:
+    Box:
+      var j = k
+      j.flip
+      return k.sh.w.len + j.sh.w.len
+    Dot: return 0
+
+fn main() -> int:
+  let b0 = {w: "a" + "c", xs: [1]} Sh.Box
+  var k = {sh: b0} Keep
+  let a = {k: k} look
+  let b = k.go
+  var h = {sh: b0, n: 1} H
+  match h.sh:
+    Box:
+      h = {sh: k.sh, n: 2} H
+      return a * 10 + b + h.sh.w.len
+    Dot: return 0
+"""
+  t.quietly: t.odinTracked "A305: a match arm in a member sees it too", 85
+  t.bugFixed "A305: a match arm in a member sees it too"
+  t.quietly: t.hostRuns "A305: a match arm in a member sees it too, the same everywhere", 85
+  t.bugFixed "A305: a match arm in a member sees it too, the same everywhere"
+
+  # A306 (#257): a store into a variant's field, through a holder too.
+  t.src """
+type Shape:
+  | Box({w: int, h: int})
+  | Dot
+
+type Holder:
+  s: Shape
+
+fn main() -> int:
+  var s = {w: 2, h: 3} Shape.Box
+  s.w = 5
+  s.h += 1
+  var k = {s: s} Holder
+  k.s.w = 6
+  match k.s:
+    Box:
+      return k.s.w * s.h
+    Dot:
+      return 0
+"""
+  t.quietly: t.hostRuns "A306: a variant's field can be assigned", 24
+  t.bugFixed "A306: a variant's field can be assigned"
+
+  # A307: Nim lost the text `echo` makes of a number, and the copy its
+  # constructor makes of a value put in an interface. Checked by the emission:
+  # no backend but Odin has an allocation tracker.
+  t.src """
+import seq
+import str
+
+type R = {s: str, t: str}
+
+interface Grows:
+  fn grow({self: Self, r: R}) -> int
+  fn size({self: Self}) -> int
+
+object Keep:
+  satisfies Grows
+  c: R
+  xs: Seq[int]
+
+  fn grow({self: Self, r: R}) -> int:
+    self.c = {s: "new" + r.t, t: r.s} R
+    self.xs = {items: self.xs, value: r.s.len} push
+    self.c.s = self.c.s + "!" + r.s
+    return r.s.len
+
+  fn size({self: Self}) -> int:
+    return self.c.s.len + self.xs.len
+
+object Outer:
+  k: Keep
+  ks: Seq[Keep]
+
+  fn step({self: Self}) -> int:
+    let a = self.k.grow {r: self.k.c}
+    self.ks[0].c.s = "e" + self.ks[1].c.s
+    self.ks = {items: self.ks, value: self.k} push
+    let b = self.ks[0].size
+    return a + b
+
+fn main() -> int:
+  let c = {s: "abc" + "d", t: "l" + "m"} R
+  let k = {c: c, xs: []} Keep
+  let k2 = {c: c, xs: [1, 2]} Keep
+  var gs: Seq[Grows] = [k, k2]
+  var g: Grows = k
+  let a = g.size
+  let b = 1
+  let d = 2
+  return a + b + d + g.size * 10 + gs[1].size
+"""
+  t.quietly: t.odinTracked "A307: a value printed and a value put in an interface", 53
+  t.bugFixed "A307: a value printed and a value put in an interface"
+  t.quietly: t.hostRuns "A307: a value printed and a value put in an interface, the same everywhere", 53
+  t.bugFixed "A307: a value printed and a value put in an interface, the same everywhere"
+  t.quietly: t.emits "A307: Nim puts the value's own bits in the interface", "Val: tuckBits\\("
+  t.bugFixed "A307: Nim puts the value's own bits in the interface"
+  t.src "fn main() -> void [io]:\n  let n = 5\n  n echo\n"
+  t.quietly: t.emits "A307: Nim frees the text it echoes", "tuckEcho\\("
+  t.bugFixed "A307: Nim frees the text it echoes"

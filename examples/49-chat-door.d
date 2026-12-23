@@ -176,7 +176,7 @@ bool tuckˑobjectˑServerˑadmit(ref tuckˑobjectˑServer self, long i, long key
     tuckˑvˑs.value.conn = tuckˑfnˑlogin(tuckˑvˑs.value.conn, key);
     switch (tuckˑvˑs.value.conn.kind) {
     case tuckˑtypeˑConnKind.Authed:
-        self.active = tuckˑmodˑseq.push(self.active, tuckˑvˑs.value);
+        rt.tuckPush(self.active, tuckˑvˑs.value);
         return true;
     default:
         cast(void) tuckˑvˑs;

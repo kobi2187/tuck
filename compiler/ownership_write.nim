@@ -165,8 +165,40 @@ proc writeCopies(w: var Writer, d: Decl) =
   w.walk(d.fnBody, uSink, NoArg)
   for n in d.fnBody.nodes:
     if n.kind == exkAppend and not n.appendsElement:
+      let root = rootOf(pathOf(n.appendTarget))
       n.appendFreesOld = not w.res.isOwnerField(n.appendTarget) and
-        w.ps.owns(rootOf(pathOf(n.appendTarget)))
+        (w.ps.owns(root) or root == "self" and w.res.writesSelf(d))
+
+# --- an argument that shares its storage with `self` ----------------------------
+
+proc sharesWith(res: Resolution, arg, receiver: Expr): bool =
+  ## Is `arg` read from the object `receiver` names (`k.grow {other: k.c}`)?
+  let root = rootName(receiver)
+  arg != nil and root.len > 0 and arg.kind in {exkVar, exkField, exkBracket} and
+    rootName(arg) == root
+
+proc copyShared(w: Writer, a: var Expr, receiver: Expr) =
+  if a != nil and a.kind == exkStruct:            # a payload, still whole
+    for f in a.fields.mitems: w.copyShared(f.value, receiver)
+  elif w.res.sharesWith(a, receiver) and w.owns(w.res.typeFor(a)):
+    a = w.copyNode(a, w.res.copyKindOf(w.m, w.res.typeFor(a)))
+
+proc separateFromSelf(w: Writer, d: Decl) =
+  ## A member that changes its object frees what it replaces, and an argument
+  ## read from the same object must not see that: by value semantics it is the
+  ## object as it was before the call. So it is a copy.
+  for c in w.res.callSites(d.fnBody):
+    if not w.res.writesSelf(memberCallDecl(w.res, w.m, c)): continue
+    for i in 1 .. c.args.high: w.copyShared(c.args[i], c.args[0])
+
+proc ownInitials(w: var Writer) =
+  ## An actor's field starts with a record its members may change and free part
+  ## by part, so the texts written in it are copies, as in any record.
+  for d in w.m.allDecls:
+    if d.kind != dkActor: continue
+    for f in d.actorFields.mitems:
+      if f.default != nil and f.default.kind != exkLit:
+        w.visit(f.default, uSink, NoArg)
 
 # --- names for values a rule needs to see bound -------------------------------
 
@@ -200,7 +232,7 @@ proc isTemporary(w: Writer, n: Expr): bool =
   ## operator that builds one (`a + b` on `str`). An element read is its
   ## container's.
   let c = if n.kind notin ByOwnKind and w.res.hasCall(n): w.res.call(n) else: n
-  c != nil and (c.kind in {exkCall, exkList, exkFill, exkIfaceCall} or
+  c != nil and (c.kind in {exkCall, exkList, exkFill, exkIfaceCall, exkCopy} or
                 c.kind == exkBinary and c.binOp notin {boRangeIncl, boRangeExcl}) and
     not w.res.isPlaceRead(n) and not w.res.readsElement(w.m, n) and
     w.owns(w.res.typeFor(n))
@@ -616,10 +648,13 @@ proc writeRules*(res: Resolution, m: Module) =
     for p in d.fnParams:
       if res.owning(m, p.typ) and res.consumes(m, d, p.name, w.memo):
         d.ownedParams.add p.name
+    w.separateFromSelf(d)
     res.markViews(m, d, w.memo)
     w.liftAll(d)
     w.writeCopies(d)
     sources[d.id] = w.rulesDrops(d)
+  w.ps = Places()
+  w.ownInitials()
   shareElementCalls(res, m)     # the copies written under a bracket are printed
   materializeDropsFrom(res, m, proc (d: Decl): DropSource =
     sources.getOrDefault(d.id))

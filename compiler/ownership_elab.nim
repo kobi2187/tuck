@@ -182,6 +182,7 @@ type
     loops: seq[int]                    ## scopes.len where each open loop's body began
     st: State                          ## the current path's fates
     dead: bool                         ## the current path has left its block
+    writesSelf: bool                   ## a member that changes its object
     plan: DropPlan
 
 # --- RULE G: what owning, dropping and copying a value of a type means -----
@@ -415,15 +416,32 @@ proc declare(w: var DropWalk, place: string, t: Type) =
 
 proc walkExpr(w: var DropWalk, e: Expr, use: Use)
 
-proc overwriteField(w: var DropWalk, n: Expr, path: string) =
-  ## `b.items = v`: one owned slot of an owned record loses its old value.
-  let root = rootOf(path)
-  if root notin w.slots or path.len <= root.len: return
-  let s = path[root.len + 1 .. ^1].split('.')
-  if s.len != 1 or s[0] notin w.slots[root]: return
-  let k = slotKey(root, s[0])
+proc slotHolding(w: DropWalk, target: Expr, root: string): string =
+  ## The owned slot a store into part of `root` writes to or inside: `b.items`
+  ## and `b.items[2].name` are both in slot `items`; a variant's field is in
+  ## its sum's one slot, "". The key, or "" when it is in none.
+  var t = target
+  while t.kind == exkBracket or t.receiver.kind != exkVar:
+    t = if t.kind == exkBracket: t.brReceiver else: t.receiver
+    if t.kind == exkVar: break
+  let field = if t.kind == exkField: t.fieldName else: ""
+  for s in [field, ""]:
+    if s in w.slots[root]: return slotKey(root, s)
+
+proc overwritePart(w: var DropWalk, n: Expr) =
+  ## `b.items = v`, `b.inner.name = v`, `xs[i].name = v`: part of a place
+  ## loses its old value (#267). A part is owned as long as the slot it is in:
+  ## one moved out of it was emptied there (rule M), and an element never
+  ## moves out of its container (rule U).
+  let root = rootName(n.target)
+  if root == "self" and w.writesSelf:
+    w.plan.overwrite[n.id] = fOwned     # its owner's; the body only copies it
+    return
+  if root notin w.slots: return
+  let k = w.slotHolding(n.target, root)
+  if k == "": return
   w.plan.overwrite[n.id] = w.st.getOrDefault(k, fOwned)
-  w.st[k] = fOwned
+  if pathOf(n.target) == k.replace('\t', '.'): w.st[k] = fOwned
 
 proc walkAssign(w: var DropWalk, n: Expr) =
   ## The value is evaluated (and may move things), then the place is
@@ -435,7 +453,7 @@ proc walkAssign(w: var DropWalk, n: Expr) =
   let t = n.target
   if t == nil or w.res.isOwnerField(t): return
   if t.kind == exkField:
-    w.overwriteField(n, pathOf(t))
+    w.overwritePart(n)
     return
   if t.kind != exkVar: return
   if t.name in w.slots:
@@ -618,7 +636,7 @@ proc dropPlan*(res: Resolution, m: Module, d: Decl): DropPlan =
   ## Rules D and M for one fn: its owned locals, and its consuming
   ## parameters (P), each with its fate where its scope ends.
   if d.fnBody == nil: return
-  var w = DropWalk(res: res, m: m)
+  var w = DropWalk(res: res, m: m, writesSelf: res.writesSelf(d))
   w.scopes.add @[]
   for p in d.fnParams:
     if res.owning(m, p.typ) and res.consumes(m, d, p.name, w.memo):

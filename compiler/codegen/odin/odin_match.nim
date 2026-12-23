@@ -5,7 +5,8 @@
 
 import std/[strutils, sequtils, sets]
 import ../../[ast, resolution, ast_query, codegen_common]
-from ../../ast_ops import pathOf, nodes
+from ../../ast_ops import pathOf, nodes, rootName
+from ../../ownership_views import callWrites
 import ./odin_util, ./odin_ctx
 import ./odin_literals
 
@@ -45,12 +46,20 @@ proc writesCapture(n: Expr, subject: string): bool =
   ## address to take (A224). A place without a path may be the subject.
   if n.kind == exkAssign and not n.isDecl:
     let t = pathOf(n.target)
-    return subject != "" and (t == subject or t.startsWith(subject & "."))
+    return subject != "" and t != "" and
+      (t == subject or t.startsWith(subject & ".") or subject.startsWith(t & "."))
   if n.kind == exkReset and n.resetPlace != nil and n.resetPlace.kind != exkVar:
     let t = pathOf(n.resetPlace)
     return subject == "" or t == "" or t.startsWith(subject & ".")
 
-proc armsResetCapture(e: Expr): bool =
+proc callsChangeIt(ctx: OdinCodegenCtx, body, subject: Expr): bool =
+  ## Does a call in `body` change the subject in place (`k.turn` in a match on
+  ## `k.shape`)? Not a parameter: nothing changes one, and it has no address.
+  let root = rootName(subject)
+  root != "" and (root == "self" or not ctx.currentParams.anyIt(it.name == root)) and
+    ctx.res.callWrites(ctx.module, body, root)
+
+proc armsResetCapture(ctx: OdinCodegenCtx, e: Expr): bool =
   ## An arm that writes its subject, or one of its fields, needs the capture to
   ## be the subject itself: by value it is a copy that Odin will not assign to
   ## and that goes stale. So does one that moves a field out, which resets it
@@ -62,6 +71,7 @@ proc armsResetCapture(e: Expr): bool =
     if arm.body == nil: continue
     for n in arm.body.nodes:
       if n.writesCapture(subject): return true
+    if ctx.callsChangeIt(arm.body, e.subject): return true
 
 # exkMatch in statement position: a real switch statement.
 proc genPayloadUnionMatch(ctx: var OdinCodegenCtx, e: Expr,
@@ -111,7 +121,7 @@ proc genPayloadUnionMatch(ctx: var OdinCodegenCtx, e: Expr,
   ctx.indent = oldIndent
   discard ctx.unionBinds.pop()
   let wild = e.armsHaveWild
-  let resets = e.armsResetCapture
+  let resets = ctx.armsResetCapture(e)
   ind & (if wild: "#partial switch" else: "switch") & (if resets: " &" & bindName & " in " else: " " & bindName & " in ") & subjectStr & "\n" &
     ind & "{\n" & cases.join("\n") & "\n" & ind & "}"
 

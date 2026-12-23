@@ -34,18 +34,6 @@ import call_args  # writtenArg: the argument an extern changes in place
 import twin_calls  # markBuilt: a node made after `prepare`
 from ssa_ir import rootOf
 
-proc rootName(e: Expr): string =
-  ## The local a chain of fields and index reads starts at, or "" when it
-  ## starts anywhere else (a call's result, a literal, a slab cell).
-  var x = e
-  while x != nil:
-    case x.kind
-    of exkVar: return x.name
-    of exkField: x = x.receiver
-    of exkBracket: x = x.brReceiver
-    else: return ""
-  ""
-
 proc readsPlainly(res: Resolution, e: Expr): bool =
   ## Is `e` only names, fields and index reads: a place, not a computation?
   var x = e
@@ -68,7 +56,7 @@ proc mutatesViaExtern(res: Resolution, m: Module, pu: PlaceUse): bool =
     (d.fnReturnType == nil or
      (d.fnReturnType.kind == tkNamed and d.fnReturnType.name == "void"))
 
-proc callWrites(res: Resolution, m: Module, stmt: Expr, root: string): bool =
+proc callWrites*(res: Resolution, m: Module, stmt: Expr, root: string): bool =
   ## Does a CALL in `stmt` change `root` in place: a member that writes its
   ## `self` called on it (`s.replace`), or an extern that `[writes:]` the
   ## argument it is given (`s.recs.setAt {..}`)? Neither is an assignment, so

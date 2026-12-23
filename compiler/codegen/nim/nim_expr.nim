@@ -48,6 +48,8 @@
 
 import std/[strutils, sets, tables]
 import ../../[ast, resolution, ast_query, codegen_common]
+from ../../ownership_rules import isPlaceRead
+from ../../ownership_elab import owning
 import ./nim_type, ./nim_ctx
 import ./nim_assign, ./nim_calls, ./nim_control, ./nim_literals, ./nim_match, ./nim_memory, ./nim_ops, ./nim_stmts
 export genType, nim_ctx, nim_stmts, nim_calls
@@ -62,8 +64,14 @@ proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
   if w.objName != "" and e.id notin ctx.wrapping:
     let (ifaceName, objName) = resolveWrapNames(ctx.module, w.iface, w.objName)
     ctx.wrapping.incl(e.id)
-    let inner = ctx.genExpr(e)
+    var inner = ctx.genExpr(e)
     ctx.wrapping.excl(e.id)
+    # A place wrapped where it stands is its own bits, as on Odin: Nim's
+    # constructor would copy it, and nothing would free that copy. Where the
+    # wrapped value is to own its parts, the rules wrote the copy or the move.
+    if ctx.res.isPlaceRead(e) and not e.movedOut and
+       ctx.res.owning(ctx.module, ctx.res.typeFor(e)):
+      inner = "tuckBits(" & inner & ")"
     return genInterfaceWrap(inner, ifaceName, objName)
   case e.kind
   of exkLit: ctx.genLit(e)

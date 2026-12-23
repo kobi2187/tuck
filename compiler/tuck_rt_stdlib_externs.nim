@@ -611,6 +611,25 @@ proc printLine*(text: string) =
     stdout.write(text)
     stdout.write("\n")
 
+proc tuckEcho*[T](x: T) =
+  ## `x echo`. Nim's `echo` builds a text of whatever it is given, a string
+  ## too, and leaves it: nothing collects under `--mm:none`. The line goes out
+  ## in one write, so two threads' lines do not mix.
+  mixin `$`
+  when T is string:
+    when defined(android): printLine(x)
+    else:
+      var line = newStringOfCap(x.len + 1)
+      line.add x
+      line.add '\n'
+      stdout.write(line)
+      flushFile(stdout)
+      tuckDrop(line)
+  else:
+    var text = $x
+    tuckEcho(text)
+    tuckDrop(text)
+
 proc printError*(text: string) =
   ## Writes `text` and a newline to stderr, at once.
   when defined(android): tuckLog(tuckLogError, text)
@@ -1162,7 +1181,10 @@ proc hashKey*[T](key: T): uint64 =
   elif T is SomeUnsignedInt: tuckMix(uint64(key))
   elif T is SomeSignedInt: tuckMix(cast[uint64](int64(key)))
   elif T is bool or T is enum: tuckMix(uint64(ord(key)))
-  else: hash($key)
+  else:
+    var text = $key
+    result = hash(text)
+    tuckDrop(text)
 
 # The single runtime facade: tuck_rt re-exports the async runtime so every
 # emitted program imports ONLY tuck_rt and reaches rt AND async names
