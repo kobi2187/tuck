@@ -147,6 +147,11 @@ proc propertyDifference(tc: TypeChecker, a, b: string): string =
     if t != "": return x & " has " & t & ", " & y & " does not"
   # A member fn belongs to its own type: two of one name are two fns.
   if ma.anyIt(it.startsWith("member ")): return "each has its own " & ma.filterIt(it.startsWith("member "))[0]
+  # `identity:` (spec 4.4c) is a promise one of them makes and the other does not.
+  let (ia, ib) = (sorted(tc.typeDecls[a].identity), sorted(tc.typeDecls[b].identity))
+  for (x, y, xs, ys) in [(a, b, ia, ib), (b, a, ib, ia)]:
+    let f = firstMissing(xs, ys)
+    if f != "": return x & " has `identity: " & f & "`, " & y & " does not"
   if da == nil or db == nil: return ""
   if da.generics != db.generics: return "their type parameters differ"
   if da.typeExternHeader != db.typeExternHeader:

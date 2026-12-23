@@ -11328,6 +11328,8 @@ fn main() -> int:
        "type Q = {a: int, b: int, c: int}", "P is \\[packed\\], Q is not"),
       ("an invariant", "type P:\n  a: int\n  b: int\n  c: int\n\n  invariant:\n    a < 10",
        "type Q = {a: int, b: int, c: int}", "P has invariant a < 10, Q does not"),
+      ("an identity", "type P:\n  a: int\n  b: int\n  c: int\n  identity: a",
+       "type Q = {a: int, b: int, c: int}", "P has `identity: a`, Q does not"),
       ("an object", "object P:\n  a: int\n  b: int\n  c: int",
        "type Q = {a: int, b: int, c: int}", "P is an object")]:
     t.src p & "\n\n" & q & "\n" & goesTo
