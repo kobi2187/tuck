@@ -9,8 +9,8 @@
 #       return k.sh.w.len       # refused: `w` is Box's
 #
 # Inside `Box:` a read of `k.sh.w` is not checked again: the arm proved it. A
-# plain local given a new value in the arm already lost that proof in the
-# checker (O7). Every other place can be replaced too: by an assignment to it or
+# plain local given a new value in the arm lost that proof in the checker (O7), but
+# only where no variant it may now be has the field. Every other place can be replaced too: by an assignment to it or
 # to what holds it, through another reference to its slab cell, by a member that
 # writes the field, by an extern that does, or by another task while a call
 # waits. Whether a call does is a question about the whole program, so this runs
@@ -18,7 +18,7 @@
 #
 # Storing a variant the arm is for (`k.sh = {w: "x"} Sh.Box`) keeps the proof, in
 # the arm or in a member it calls.
-import std/[tables, sets, strutils]
+import std/[tables, sets, strutils, sequtils]
 import ast, ast_ops, ast_query
 import resolution
 import cell_changes
@@ -33,9 +33,9 @@ type
     ## its slab cell with the path inside it, when it is in one.
     path: seq[string]
     cell: CellPath
-    variant: string     ## the one stored there, when it is known
+    variants: seq[string]   ## those stored there, when they are known
 
-  FieldStore = tuple[field, variant: string]
+  FieldStore = tuple[field: string, variants: seq[string]]
     ## A field of its object that a member stores into; "" is all of it.
 
   Lets = Table[string, Expr]
@@ -100,19 +100,32 @@ proc letsOf(body: Expr): Lets =
     if n.kind == exkAssign and n.isDecl and not n.isMutable and
        n.target != nil and n.target.kind == exkVar: result[n.target.name] = n.assignVal
 
-proc variantBuilt(lets: Lets, e: Expr): string =
-  ## The variant `e` builds (`{w: "x"} Sh.Box`), or a `let` given one.
-  if e == nil: return ""
+proc variantsReturned(d: Decl): seq[string] =
+  ## Those a fn is declared to return (`-> Conn.Authed`).
+  if d.kind == dkFn and d.fnReturnType != nil and d.fnReturnType.kind == tkNamed:
+    result = d.fnReturnType.states
+
+proc variantNamed(lets: Lets, e: Expr): seq[string] =
+  ## The one `e` spells, `Sh.Box`.
+  if e != nil and e.kind == exkField and e.receiver != nil and
+     e.receiver.kind == exkVar and e.receiver.name notin lets: result = @[e.fieldName]
+
+proc variantsGiven(res: Resolution, m: Module, lets: Lets, e: Expr): seq[string] =
+  ## The variants the value `e` can be: the one it builds (`{w: "x"} Sh.Box`),
+  ## those its fn returns, or what a `let` was given; empty when not known.
+  if e == nil: return
   if e.kind == exkVar:
     let given = lets.getOrDefault(e.name)
-    return if given == nil or given.kind == exkVar: "" else: lets.variantBuilt(given)
-  let at = if e.kind == exkCall: e.callee else: e
-  if at != nil and at.kind == exkField and at.receiver != nil and
-     at.receiver.kind == exkVar and at.receiver.name notin lets: result = at.fieldName
+    if given != nil and given.kind != exkVar: result = res.variantsGiven(m, lets, given)
+  elif e.kind == exkCall:
+    let d = calleeDecl(res, m, e)
+    result = if d != nil: d.variantsReturned else: lets.variantNamed(e.callee)
+  else: result = lets.variantNamed(e)
 
-proc storeAt(res: Resolution, place: Expr, field = "", variant = ""): Store =
+proc storeAt(res: Resolution, place: Expr, field = "",
+             variants: seq[string] = @[]): Store =
   ## A store into `place`, or into `field` of it.
-  result.variant = variant
+  result.variants = variants
   result.path = res.stepsOf(place)
   let cells = res.cellPaths(place)
   if cells.len > 0: result.cell = cells[0]
@@ -141,12 +154,14 @@ proc directStores(res: Resolution, m: Module, n: Expr, lets: Lets): seq[Store] =
   case n.kind
   of exkAssign:
     if not n.isDecl:
-      return @[res.storeAt(n.target, variant = lets.variantBuilt(n.assignVal))]
+      return @[res.storeAt(n.target, variants = res.variantsGiven(m, lets, n.assignVal))]
   of exkBracketAssign: return @[res.storeAt(n.brTarget)]
   of exkChain:
     for s in n.steps:
-      result.add res.storeAt(n.base, if res.stepCall(s) == nil and s.target != nil and
-                                        s.target.kind == exkVar: s.target.name else: "")
+      let c = res.stepCall(s)
+      result.add res.storeAt(n.base, if c == nil and s.target != nil and
+                                        s.target.kind == exkVar: s.target.name else: "",
+                             res.variantsGiven(m, lets, c))
     return
   else: discard
   let c = res.callOf(n)
@@ -160,7 +175,7 @@ proc selfFields(stores: seq[Store]): HashSet[FieldStore] =
   for s in stores:
     if s.path.len == 0 or s.path[0] != "self": continue
     result.incl (field: if s.path.len > 1: s.path[1] else: "",
-                 variant: if s.path.len == 2: s.variant else: "")
+                 variants: if s.path.len == 2: s.variants else: @[])
 
 proc memberStores(res: Resolution, m: Module, mem: Decl): HashSet[FieldStore] =
   ## The fields of its object that member `mem` may replace, through the members
@@ -170,7 +185,7 @@ proc memberStores(res: Resolution, m: Module, mem: Decl): HashSet[FieldStore] =
   while todo.len > 0:
     let d = todo.pop()
     if d == nil or seen.containsOrIncl(d.id): continue
-    if d.fnBody == nil: result.incl (field: "", variant: "")   # unread: any of them
+    if d.fnBody == nil: result.incl (field: "", variants: @[])   # unread: any of them
     else:
       let lets = letsOf(d.fnBody)
       for n in d.fnBody.nodes:
@@ -191,7 +206,7 @@ proc storesOf(res: Resolution, m: Module, n: Expr, lets: Lets): seq[Store] =
   let own = res.ownMember(m, c)
   if own != nil:
     for (f, v) in res.memberStores(m, own):
-      result.add Store(path: if f == "": @["self"] else: @["self", f], variant: v)
+      result.add Store(path: if f == "": @["self"] else: @["self", f], variants: v)
   if res.writesSelf(memberCallDecl(res, m, c)):
     for (f, v) in res.memberStores(m, calleeDecl(res, m, c)):
       result.add res.storeAt(res.receiverOf(c), f, v)
@@ -200,7 +215,7 @@ proc storesOf(res: Resolution, m: Module, n: Expr, lets: Lets): seq[Store] =
 
 proc keepsVariant(w: Arm, s: Store): bool =
   ## Is what `s` puts in the subject's own place one of the arm's variants?
-  s.variant in w.variants and
+  s.variants.len > 0 and s.variants.allIt(it in w.variants) and
     (s.path == w.path or w.cells.len > 0 and s.cell == w.cells[0])
 
 proc hits(w: Arm, s: Store): bool =
@@ -240,6 +255,15 @@ proc refuse(w: Arm, read, by: Expr) =
     read.fieldName & "` into a `let` before that, or `match " & place &
     "` again after it", read.span)
 
+proc settles(w: Arm, e: Expr): bool =
+  ## Does the store `e` to the subject leave its variant known? The checker
+  ## follows the state of a type with `transitions:` through each store (TK-SC01).
+  let d = w.res.declForType(w.res.typeFor(w.subject))
+  if d != nil and d.kind == dkType and d.typeBody != nil and
+     d.typeBody.kind == tkSum and d.typeBody.transitions.len > 0: return true
+  let given = w.res.variantsGiven(w.m, w.lets, e.assignVal)
+  given.len > 0 and given.allIt(it in w.variants)
+
 proc step(w: var Arm, e: Expr, s: Seen, handled: var bool): Seen =
   handled = true
   if e.kind == exkAssign:          # the value runs first, then the place is found
@@ -248,8 +272,7 @@ proc step(w: var Arm, e: Expr, s: Seen, handled: var bool): Seen =
   else: result = w.flowChildren(e, s)
   if result.dead: return
   if result.by != nil and w.readsArm(e): w.refuse(e, result.by)
-  if e.kind == exkAssign and samePlace(e.target, w.subject) and
-     w.lets.variantBuilt(e.assignVal) in w.variants: result.by = nil
+  if e.kind == exkAssign and samePlace(e.target, w.subject) and w.settles(e): result.by = nil
   elif w.replaces(e): result.by = e
 
 proc readsNeedingIt(w: Arm, body: Expr): bool =

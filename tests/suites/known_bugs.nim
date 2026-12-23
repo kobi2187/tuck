@@ -12639,6 +12639,176 @@ fn make({w: str}) -> K:
   t.quietly: t.badCheck "A313: and with that module's signatures cached", "TK-SC05"
   t.bugFixed "A313: and with that module's signatures cached"
 
+  # ...a fn declared to return the arm's variant keeps the proof, and one that
+  # may return any takes it from a plain local too.
+  t.src """
+type U = {id: int}
+type Conn:
+  | Idle({n: int})
+  | Authed({fd: int, user: U})
+  transitions:
+    Idle -> Authed
+    Authed -> Idle
+    Authed -> Authed
+
+type Sh:
+  | Box({w: str})
+  | Dot
+
+type K = {c: Conn, sh: Sh}
+
+fn keep({c: Conn.Authed, tag: int}) -> Conn.Authed:
+  return c
+
+fn drop({c: Conn.Authed}) -> Conn.Idle:
+  return {n: c.fd} Conn.Idle
+
+fn any({n: int}) -> Sh:
+  if n > 1: return {w: "a" + "b"} Sh.Box
+  return Sh.Dot
+
+fn main() -> int:
+  var c = {n: 1} Conn.Idle
+  let u = {id: 3} U
+  c = {fd: 2, user: u} Conn.Authed
+  let bx = {w: "a" + "b"} Sh.Box
+  var k = {c: c, sh: bx} K
+  var s = {w: "x" + "y"} Sh.Box
+  match k.c:
+    Authed:
+      k.c = {c: k.c, tag: 1} keep
+      return k.c.user.id
+    _: return 1
+"""
+  t.quietly: t.okCheck "A313: a store of a fn's declared variant is accepted"
+  t.bugFixed "A313: a store of a fn's declared variant is accepted"
+  t.src """
+type U = {id: int}
+type Conn:
+  | Idle({n: int})
+  | Authed({fd: int, user: U})
+  transitions:
+    Idle -> Authed
+    Authed -> Idle
+    Authed -> Authed
+
+type Sh:
+  | Box({w: str})
+  | Dot
+
+type K = {c: Conn, sh: Sh}
+
+fn keep({c: Conn.Authed, tag: int}) -> Conn.Authed:
+  return c
+
+fn drop({c: Conn.Authed}) -> Conn.Idle:
+  return {n: c.fd} Conn.Idle
+
+fn any({n: int}) -> Sh:
+  if n > 1: return {w: "a" + "b"} Sh.Box
+  return Sh.Dot
+
+fn main() -> int:
+  var c = {n: 1} Conn.Idle
+  let u = {id: 3} U
+  c = {fd: 2, user: u} Conn.Authed
+  let bx = {w: "a" + "b"} Sh.Box
+  var k = {c: c, sh: bx} K
+  var s = {w: "x" + "y"} Sh.Box
+  match c:
+    Authed:
+      c ..keep {tag: 1}
+      return c.user.id
+    _: return 1
+"""
+  t.quietly: t.okCheck "A313: a chain of one is accepted"
+  t.bugFixed "A313: a chain of one is accepted"
+  t.src """
+type U = {id: int}
+type Conn:
+  | Idle({n: int})
+  | Authed({fd: int, user: U})
+  transitions:
+    Idle -> Authed
+    Authed -> Idle
+    Authed -> Authed
+
+type Sh:
+  | Box({w: str})
+  | Dot
+
+type K = {c: Conn, sh: Sh}
+
+fn keep({c: Conn.Authed, tag: int}) -> Conn.Authed:
+  return c
+
+fn drop({c: Conn.Authed}) -> Conn.Idle:
+  return {n: c.fd} Conn.Idle
+
+fn any({n: int}) -> Sh:
+  if n > 1: return {w: "a" + "b"} Sh.Box
+  return Sh.Dot
+
+fn main() -> int:
+  var c = {n: 1} Conn.Idle
+  let u = {id: 3} U
+  c = {fd: 2, user: u} Conn.Authed
+  let bx = {w: "a" + "b"} Sh.Box
+  var k = {c: c, sh: bx} K
+  var s = {w: "x" + "y"} Sh.Box
+  match s:
+    Box:
+      s = {n: 1} any
+      return s.w.len
+    Dot: return 1
+"""
+  t.quietly: t.badCheck "A313: a local given any variant is refused", "TK-SC05"
+  t.bugFixed "A313: a local given any variant is refused"
+  t.src """
+type U = {id: int}
+type Conn:
+  | Idle({n: int})
+  | Authed({fd: int, user: U})
+  transitions:
+    Idle -> Authed
+    Authed -> Idle
+    Authed -> Authed
+
+type Sh:
+  | Box({w: str})
+  | Dot
+
+type K = {c: Conn, sh: Sh}
+
+fn keep({c: Conn.Authed, tag: int}) -> Conn.Authed:
+  return c
+
+fn drop({c: Conn.Authed}) -> Conn.Idle:
+  return {n: c.fd} Conn.Idle
+
+fn any({n: int}) -> Sh:
+  if n > 1: return {w: "a" + "b"} Sh.Box
+  return Sh.Dot
+
+fn main() -> int:
+  var c = {n: 1} Conn.Idle
+  let u = {id: 3} U
+  c = {fd: 2, user: u} Conn.Authed
+  let bx = {w: "a" + "b"} Sh.Box
+  var k = {c: c, sh: bx} K
+  var s = {w: "x" + "y"} Sh.Box
+  match s:
+    Box:
+      var t = 0
+      for i in 0 ..< 2:
+        t = t + s.w.len
+        s = {n: 1} any
+      return t
+    Dot: return 1
+"""
+  t.quietly: t.badCheck "A313: ...by the round of a loop before is refused", "TK-SC05"
+  t.bugFixed "A313: ...by the round of a loop before is refused"
+
   # A314 (#287): a text or list built in an interface call's argument is freed.
   t.src """
 interface Act:
