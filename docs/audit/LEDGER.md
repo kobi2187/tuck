@@ -138,6 +138,8 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #282 (audit C2): a read of another actor's text, list or record raced with its handler | A322 | the actor makes the copy between two messages (`actor_reads`, `tuckAsk`) |
 | GitHub #277 (audit C1's other half): an actor's field kept every value it ever held | A323 | freed on replacement; a value lent from it is copied first when a member may replace it (`cell_changes`) |
 | GitHub #284, across actors: an arm read its variant's field from the actor again | A324 | refused (TK-SC05): match on a `let` |
+| GitHub #295: a store into a list or array inside another one's element changed a copy, or did not build | A325 | `genIndexedStore` prints the container as a place, in all three backends |
+| GitHub #299: `xs[c.next] = c.n` could read `c.n` before the index ran; a text built for the value leaked | A326 | `eval_order.indicesFirst`, `ownership_write.liftStore` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

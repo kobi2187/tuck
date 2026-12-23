@@ -718,8 +718,8 @@ proc heldByAnother(v: Expr): bool =
   ## A place some other value keeps, read as it is: an element (rule U), a
   ## slab's cell, a slab `get`, or another actor's field (`Grow.name`). That
   ## last one was taken as a temporary and MOVED the actor's string into the
-  ## local, so both freed it (audit C1, an Odin segfault). Whether such a read
-  ## may cross threads at all is a separate question (C2), waiting on a ruling.
+  ## local, so both freed it (audit C1, an Odin segfault). Read from outside,
+  ## it is a copy the actor makes (`actor_reads`, #282).
   v.kind in {exkBracket, exkSlabCell} or
     (v.kind == exkSlabOp and v.slabOp == soGet) or
     (v.kind == exkField and v.receiver != nil and v.receiver.kind == exkActorRef)

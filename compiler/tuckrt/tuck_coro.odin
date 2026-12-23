@@ -703,7 +703,8 @@ checkWaiters :: proc(slot: ^ActorSlot) {
 	if len(slot.waiters) > 0 {
 		sync.lock(&slot.lock)
 		for w in slot.waiters do append(&slot.testing, w)
-		clear(&slot.waiters)
+		delete(slot.waiters)
+		slot.waiters = nil
 		sync.unlock(&slot.lock)
 	}
 	if len(slot.testing) == 0 do return

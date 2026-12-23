@@ -558,6 +558,14 @@ proc hasBracketBase*(e: Expr): bool =
   of exkField: hasBracketBase(e.receiver)
   else: false
 
+proc storesInNested*(res: Resolution, e: Expr): bool =
+  ## Is `e` a store `xs[i].ys[j] = v`, whose container is itself reached through
+  ## an index? The runtime's setter changes the container, so it is handed the
+  ## place, not the copy that reading `xs[i]` makes.
+  e.kind == exkBracketAssign and hasBracketBase(e.brTarget.brReceiver) and
+    res.hasCall(e) and res.call(e).callee.kind == exkVar and
+    res.call(e).callee.name in ["tuckSetAt", "tuckArraySetAt"]
+
 proc paramFields*(d: Decl): seq[FieldDef] =
   ## A fn's parameters as the field list `input` rebuilds them from.
   for p in d.fnParams:

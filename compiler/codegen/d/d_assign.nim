@@ -7,7 +7,7 @@
 import std/[strutils, sets]
 import ../../[ast, resolution, ast_query, twin_calls, codegen_common, decl_index, concurrency]
 import ./d_ctx
-import ./d_calls, ./d_literals
+import ./d_calls, ./d_literals, ./d_ops
 
 proc genDLocalDecl(ctx: var DCodegenCtx, e: Expr, valStr: string): string
 
@@ -100,13 +100,22 @@ proc genDAssignTarget*(ctx: var DCodegenCtx, e: Expr): string =
   if not hasBracketBase(e): return ctx.genDExpr(e)
   case e.kind
   of exkBracket:
-    ctx.genDExpr(e.brReceiver) & "[" &
+    ctx.genDAssignTarget(e.brReceiver) & "[" &
       ctx.genDExpr(e.brArgs[0]) & "]"
   of exkField:
     let base = ctx.genDAssignTarget(e.receiver)
     let inSum = ctx.sumFieldPlace(e, base)
     if inSum != "": inSum else: base & "." & e.fieldName
   else: ctx.genDExpr(e)
+
+proc genIndexedStore*(ctx: var DCodegenCtx, e: Expr): string =
+  ## `xs[i] = v`, the setter the checker chose. A container reached through
+  ## another index (`ps[i].ys[j] = v`) is printed as a place (#295).
+  if not storesInNested(ctx.res, e): return ctx.genDBracket(e)
+  let call = ctx.res.call(e)
+  let args = payloadArgs(ctx.res, ctx.module, call)
+  "rt." & call.callee.name & "(" & ctx.genDAssignTarget(args[0]) & ", " &
+    ctx.genDExpr(args[1]) & ", " & ctx.genDExpr(args[2]) & ")"
 
 proc genDLocalDecl(ctx: var DCodegenCtx, e: Expr, valStr: string): string =
   ## A name's FIRST assignment declares it, with its type stated. A STATED

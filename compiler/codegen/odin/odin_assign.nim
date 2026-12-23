@@ -33,7 +33,7 @@ proc genOdinAssignTarget*(ctx: var OdinCodegenCtx, e: Expr): string =
   if not hasBracketBase(e) and not ctx.throughPayload(e): return ctx.genOdinExpr(e)
   case e.kind
   of exkBracket:
-    ctx.genOdinExpr(e.brReceiver) & "[" &
+    ctx.genOdinAssignTarget(e.brReceiver) & "[" &
       ctx.genOdinExpr(e.brArgs[0]) & "]"
   of exkField:
     let f = sumFieldRead(ctx.res, ctx.module, e)
@@ -46,6 +46,15 @@ proc genOdinAssignTarget*(ctx: var OdinCodegenCtx, e: Expr): string =
     elif f.owner != "": "(&" & base & ".(" & pre & f.sum & "_" & f.owner & "))." & e.fieldName
     else: base & "." & e.fieldName
   else: ctx.genOdinExpr(e)
+
+proc genIndexedStore*(ctx: var OdinCodegenCtx, e: Expr): string =
+  ## `xs[i] = v`, the setter the checker chose. A container reached through
+  ## another index (`ps[i].ys[j] = v`) is printed as a place (#295).
+  if not storesInNested(ctx.res, e): return ctx.genCallResolved(e)
+  let call = ctx.res.call(e)
+  let args = payloadArgs(ctx.res, ctx.module, call)
+  genRtCall(call.callee.name, @[ctx.genOdinAssignTarget(args[0]),
+                                ctx.genOdinExpr(args[1]), ctx.genOdinExpr(args[2])])
 
 proc withAssignValidate(ctx: var OdinCodegenCtx, e: Expr,
                         stmt: string): string =

@@ -7855,7 +7855,7 @@ fn main() -> int:
   # A173 (class E, C1): `let a = Grow.name` read another actor's `str` field
   # as a temporary and MOVED it into the local, so the local and the actor
   # both freed it (an Odin segfault). The actor keeps its field; the local
-  # gets a copy. (Whether such a read may cross threads is C2, open.)
+  # gets a copy. (How such a read crosses threads is A322.)
   t.src """
 actor Grow [queue: 8]:
   name: str = "hello"
@@ -13461,5 +13461,74 @@ fn main() -> int [io]:
   t.src Shared.replace("  let it = Log.sh\n", "").replace("match it", "match Log.sh").replace("it.r + it.nm", "Log.sh.r + Log.sh.nm")
   t.quietly: t.badCheck "A324: an arm reads the variant from the actor again", "TK-SC05"
   t.bugFixed "A324: an arm reads the variant from the actor again"
+
+  # A325 (#295): a store into a list or array inside an element of another one
+  # was given a copy of the inner one, which no backend but D let it change.
+  t.src """
+import str
+type Q = {zs: Seq[str], aa: Array[2, Array[2, int]], k: int}
+type P = {ys: Array[3, str], qs: Seq[Q], n: int}
+object Ob:
+  ps: Seq[P]
+  fn put({i: int}) -> void:
+    self.ps[i].ys[1] = "o" + i.toStr
+    self.ps[i].qs[0].zs[1] = "z" + i.toStr
+    self.ps[i].qs[0].k = 4
+    self.ps[i].qs[0].aa[1][0] = 9
+
+fn main() -> int:
+  let p = {ys: ["a", "b" + "c", "d"], qs: [{zs: ["x", "y" + "y"], aa: [[1, 2], [3, 4]], k: 1} Q], n: 0} P
+  var o = {ps: [p, p]} Ob
+  o.put {i: 1}
+  var ps = o.ps
+  for i in 0 ..< 2:
+    ps[i].ys[2] = ps[i].ys[1] + "!"
+    ps[i].qs[0].aa[0][1] += 5
+  let q = ps[1].qs[0]
+  ps[1].ys[2] echo
+  return ps[1].ys[2].len * 100 + ps[0].ys[1].len * 10 + q.zs[1].len + q.k + q.aa[1][0] + q.aa[0][1] + p.qs[0].aa[1][0]
+"""
+  t.quietly: t.hostRuns "A325: `ps[i].ys[j] = v` stores in place, on every backend", 89
+  t.bugFixed "A325: `ps[i].ys[j] = v` stores in place, on every backend"
+  t.quietly: t.odinTracked "A325: ...and leaks nothing", 89
+  t.bugFixed "A325: ...and leaks nothing"
+
+  # A326 (#299): `xs[c.next] = c.n * 2 + c.next` read `c.n` before the index ran, and a
+  # text built for the value was not freed when the index made a call.
+  t.src """
+import str
+object C:
+  n: int
+  fn next() -> int:
+    self.n = self.n + 1
+    return self.n
+type P = {ys: Seq[int], nm: str, k: int}
+
+fn say({k: int}) -> int [io]:
+  k echo
+  return k
+
+fn main() -> int [io]:
+  var c = {n: 0} C
+  let p = {ys: [0, 0, 0], nm: "x", k: 0} P
+  var ps = [p, p, p, p]
+  ps[c.next].k = c.n * 10
+  ps[c.next].nm = "v" + c.n.toStr
+  ps[c.n].k = c.next
+  var g = [[0, 0, 0], [0, 0, 0]]
+  g[{k: 1} say][{k: 2} say] = {k: 7} say
+  ps[{k: 1} say].nm = "w" + ({k: 8} say).toStr
+  ps[2].nm echo
+  ps[1].nm echo
+  let m = [1, 2, 3, 4]
+  var o = [0, 0, 0, 0]
+  o[c.n] = c.next + c.n
+  return ps[1].k * 10 + ps[2].k + g[1][2] + o[3] + m[0]
+"""
+  t.quietly: t.hostRuns "A326: a store's indices run before its value, on every backend", 119,
+    "1\\n2\\n7\\n1\\n8\\nv2\\nw8"
+  t.bugFixed "A326: a store's indices run before its value, on every backend"
+  t.quietly: t.odinTracked "A326: ...and what the value needs is freed", 119
+  t.bugFixed "A326: ...and what the value needs is freed"
 
   t.finish()

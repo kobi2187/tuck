@@ -372,11 +372,27 @@ proc indexOnce(o: var Order, s: Expr) =
     o.res.setType(read[i], t)
     markBuilt(read[i])
 
+proc indicesFirst(o: var Order, s: Expr) =
+  ## `xs[c.next] = c.n`: the index runs before the value, left to right. One
+  ## that may change what the value reads is bound ahead, with the others that
+  ## do something; else the value's calls are told what the index read.
+  let (place, value) = s.storedSlot
+  if place == nil or value[] == nil: return
+  let found = place.indices
+  var early = false
+  for i in found:
+    if o.hasEffect(i) and o.affects(i, value[]): early = true
+  for k in countdown(found.high, 0):
+    if early and o.hasEffect(found[k]) and o.res.typeFor(found[k]) != nil:
+      o.ahead.add o.res.bindHere(found[k])
+    else: o.scan(found[k])
+
 proc heldAhead*(res: Resolution, m: Module, s: Expr): seq[Expr] =
   ## The bindings statement `s` needs before it, for its reads to be the
   ## values they had when they were reached.
   var o = Order(res: res, m: m)
   o.indexOnce(s)
+  o.indicesFirst(s)
   o.scan(s.valueOf)
   o.valueFirst(s)
   o.ahead

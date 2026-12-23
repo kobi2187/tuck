@@ -95,10 +95,11 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
   of exkStruct: ctx.genDStructLit(e)
   of exkList: ctx.genDList(e)
   of exkFill: ctx.genDFill(e)
-  of exkBracket, exkBracketAssign:
-    # Indexing resolved to an at()/setAt() call by the checker; a type
-    # application never reaches codegen (mirrors both other backends).
+  of exkBracket:
+    # Indexing resolved to an at() call by the checker; a type application
+    # never reaches codegen (mirrors both other backends).
     ctx.genDBracket(e)
+  of exkBracketAssign: ctx.genIndexedStore(e)
   of exkCall: ctx.genDCall(e)
   of exkCombinator: ctx.genDCombinator(e)
   of exkChain:

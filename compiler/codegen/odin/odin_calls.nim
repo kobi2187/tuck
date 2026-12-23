@@ -232,7 +232,7 @@ proc genSaturatingCtor(ctx: var OdinCodegenCtx, satT: Type,
   let satFn = if unsigned: "rt.tuckSat" else: "rt.tuckSatI"
   calleeStr & "(" & satFn & "(" & satBase & ", " & widen & "(" & arg & ")))"
 
-proc genRtCall(calleeStr: string, args: seq[string]): string =
+proc genRtCall*(calleeStr: string, args: seq[string]): string =
   ## A runtime intrinsic, by pointer or by value.
   if calleeStr in RtByPointer and args.len > 0:
     let rest = if args.len > 1: ", " & args[1..^1].join(", ") else: ""

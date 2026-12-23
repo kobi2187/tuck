@@ -430,6 +430,28 @@ proc lift(w: var Writer, n: Expr, use: Use, arg: ArgOf, L: var Lift,
     for o in w.operands(c, use, arg): w.lift(o.child, o.use, o.arg, L)
   if not own: w.liftSelf(n, use, arg, L, before)
 
+proc makesCall(w: Writer, n: Expr): bool =
+  for x in n.nodes:
+    if x.kind == exkCall or x.kind notin ByOwnKind and w.res.hasCall(x): return true
+
+proc bindIndices(w: Writer, place: Expr, L: var Lift) =
+  ## The indices of `place` that make a call (`xs[c.next]`), bound in order.
+  if place == nil or place.kind notin {exkBracket, exkField}: return
+  w.bindIndices(if place.kind == exkField: place.receiver else: place.brReceiver, L)
+  if place.kind == exkBracket:
+    for i in place.brArgs:
+      if w.makesCall(i): L.lifted.add w.res.bindHere(i)
+
+proc liftStore(w: var Writer, s: Expr, L: var Lift) =
+  ## `place[i] = v`. Finding the place only reads, once the calls in its
+  ## indices have run: they are bound first, then what `v` needs bound (rule
+  ## E, left to right).
+  w.lift(s.brTarget, uMutBorrow, NoArg, L)
+  var value: Lift
+  w.lift(s.brValue, uSink, NoArg, value)
+  if value.lifted.len > 0: w.bindIndices(s.brTarget, L)
+  L.lifted.add value.lifted
+
 proc liftStatement(w: var Writer, s: Expr): seq[Expr] =
   ## The bindings statement `s` needs before it.
   var L: Lift
@@ -438,6 +460,10 @@ proc liftStatement(w: var Writer, s: Expr): seq[Expr] =
     let outer = (w.refills, w.refillsHalf)
     w.refill(s)
     w.lift(s.assignVal, uSink, NoArg, L, own = true)
+    if L.lifted.len > 0 and not s.isDecl:
+      var first: Lift
+      w.bindIndices(s.target, first)
+      L.lifted = first.lifted & L.lifted
     (w.refills, w.refillsHalf) = outer
   of exkReturn:
     L.leaving = true
@@ -445,6 +471,7 @@ proc liftStatement(w: var Writer, s: Expr): seq[Expr] =
   of exkRaise:
     L.leaving = true
     w.lift(s.raiseVal, uSink, NoArg, L)
+  of exkBracketAssign: w.liftStore(s, L)
   of exkFor: w.lift(s.iterable, uBorrow, NoArg, L)
   of exkIf: w.lift(s.cond, uBorrow, NoArg, L)
   of exkMatch: w.lift(s.subject, uBorrow, NoArg, L)
