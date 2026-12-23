@@ -1,6 +1,8 @@
 # Freeing a value that others may be reading (#277, #281, audit C2)
 
-Status: proposal, 2026-12-23. Waiting for the owner on the two questions at the end.
+Status: proposal, 2026-12-23. Ruled by the owner the same day: code outside an
+actor may not write its fields (#283); reading a public field from outside is
+allowed and takes no lock. One question is left, at the end.
 
 ## The rule
 
@@ -52,8 +54,9 @@ outside are a plain number or `bool`. Two are not: an enum, and the order book i
   outlast the message, and a wait can last for ever.
 - **Refuse such reads from outside.** A send has no reply, so this read is how
   `main` gets a result back (`Book.st`).
-- **Lock for a whole message.** Reading would wait for a long handler to end,
-  and two actors reading each other would wait for ever.
+- **A lock around each change and each read.** It works (measured above), but
+  every handler pays for it, a change in place needs the lock for its whole
+  statement, and an actor is meant to need no locks.
 - **Publish a copy after each message.** Copies the whole order book per order.
 
 ## Part 1: slab cells (#281, half of #277)
@@ -76,41 +79,54 @@ made inside it, or through another task during a wait.
    but not the call's own arguments. Copy those that are only lent.
 3. **Loops:** `walkCopy` (`ownership_views`) copies a list its body changes, but
    looks at names, and a cell changes without its name. Ask question 1.
-4. **Matches:** Odin's `callsChangeIt` gets the same question, so an arm reads
-   the cell as it is now, as #278 does for locals.
+4. **Matches:** the arm must see the value that was matched, so the subject is
+   copied first when the arms may change the cell. Reading "the cell as it is
+   now" is wrong: if its variant changed, the arm reads a text where a number
+   is (Nim stops, D crashes, Odin reads rubbish). Plain objects have that fault
+   today (#284).
 5. **Then free on replacement** in `r.name = ..` and deeper paths: build the new
    value, take the old one out, store, free. In that order, `r.name = r.name + "x"`
    and `r.name = other.name` with both naming one cell are right.
 
 ## Part 2: actor fields (C2, the other half of #277)
 
-A field is **guarded** if it is read from outside its actor and is more than one
-machine word (a text, a list, a record). Only guarded fields change.
+The mailbox makes a *send* safe. A read of `Log.name` from `main` does not use
+it: it goes straight to the actor's memory, on `main`'s thread, while the handler
+may be replacing the value.
 
-1. **Refuse a write from outside** (question 1). Everything below depends on the
-   actor being the only writer: that is what lets a handler read its own fields
-   without the lock.
-2. **A read from outside is always a copy,** taken under the actor's lock, of the
-   smallest part asked for (`Book.st.trades` copies one number). The index in
-   `Log.items[f()]` is worked out before locking.
-3. **A handler's store:** build the new value, lock, swap, unlock, free the old.
-4. **A change in place** (`push`, `items[i] = v`, a member of the field, and
-   `st = {b: st, ..} applyBuy`, which updates the book without copying it):
-   - if nothing in the statement can wait, send, or read a guarded field, the
-     lock is held for that statement, and it stays as fast as now;
-   - otherwise it works on a copy, and only the final store is locked.
-5. **Unlock on every way out,** including an error passed up from the statement.
-6. **`--actors:single` and one-core boards** need no lock. The copy stays, as a
-   value read before a wait can be replaced during it. Boards that run actors on
-   two cores use the mailbox's lock.
-7. **Then free on replacement** in every actor field.
+- **A number, a `bool`, a plain enum:** one machine word. Read directly, as today.
+  No lock, no wait.
+- **A text, a list, a record:** the actor makes the copy itself, on its own
+  thread, between two messages, and hands it to the reader. No lock.
 
-Why it cannot lock up: nothing done under the lock can wait or take another
-lock, so nobody holds one while asking for one.
+The second is what `Actor.pingUs` does now: a request is a word in the actor's
+slot, not a message, so it passes everything waiting in the queue, and the actor
+answers it between messages (`tuckPingUs`, one load and one compare per message).
+Here the answer carries a value.
 
-What a reader gets: each field is whole, from some recent moment, as the spec
-promises. Two fields read one after the other may be from different moments, as
-today.
+1. **Refuse a write from outside** (ruled; #283), pointing to `send`.
+2. **The request:** the reader names the part it wants (`Book.st.trades` copies
+   one number), wakes the actor, and waits as `pingUs` does: a task lets other
+   tasks run. The index in `Log.items[f()]` is worked out first.
+3. **Handlers do not change.** Only the actor's thread ever touches the actor's
+   state, so `st = {b: st, ..} applyBuy` still updates in place, and nothing is
+   paid when nobody reads.
+4. **An actor waiting for an answer also gives answers,** so two actors reading
+   each other do not wait for ever. The same holds while it waits for room in a
+   full mailbox.
+5. **An actor reading its own field by name** (`Log.name` inside `Log`, or in a
+   `waitUntil` predicate it runs) reads directly.
+6. **`--actors:single` and one-core boards:** one thread, so the reader copies
+   directly.
+7. **Then free on replacement** in every actor field. The actor is the only one
+   that can be reading.
+
+What a reader gets: the value as it was between two messages, never half-way
+through one. That is more than the spec promises.
+
+**The price:** the reader waits for the current message to finish. A handler that
+never ends would never answer, so this read is not for watching one work. A
+number is, and still costs nothing.
 
 ## Order, and how each step is proved
 
@@ -119,20 +135,19 @@ today.
 | 1a. Copy before a lend that may outlive the value | every failing slab row above becomes a regression test on three backends |
 | 1b. Free replaced cell fields | leak probe at 0; `r.name = r.name + ..`; two references to one cell |
 | 2a. Refuse writes from outside | a new diagnostic with `tuck explain` text; examples unchanged |
-| 2b. Locked reads and stores, nothing freed yet | the two race programs give 0 wrong reads on three backends, in all three actor modes |
+| 2b. The actor answers reads, nothing freed yet | the two race programs give 0 wrong reads on three backends, in all three actor modes; two actors reading each other finish |
 | 2c. Free replaced actor fields | the race programs again, and flat memory over 3 million messages |
 
 Each step is its own commit. 1a and 1b are one pull request, 2a to 2c a second.
 
 **Speed limits:** `matching_engine`, `slabtrees` and `richards` within 5% of
-before on each backend. If `matching_engine` is slower, step 4 is not keeping the
-update in place.
+before on each backend.
 
 ## Checks still to make while building
 
 - An extern that lends a view of its argument (`[view: x]`): the view outlives
   the call, so the lend does too.
-- An actor part restarted by its supervisor: the resets must take the same lock.
+- An actor part restarted by its supervisor: the resets must run on its thread.
 - Values freed at exit while an actor's thread still runs.
 - Stackless tasks (`TUCK_CONCURRENCY=stackless`): the copy must live in the frame.
 
@@ -140,10 +155,7 @@ update in place.
 
 Single numbers read across threads stay as they are.
 
-## Questions for the owner
+## Question for the owner
 
-1. **May code outside an actor write its fields?** Today `Log.name = "zz"` in
-   `main` is accepted. Suggested: refuse it and point to `send`. No program in
-   the repository does it.
-2. **May reading a text, list or record from another actor wait briefly?** It
-   waits at most for the one statement that is changing the field. Suggested: yes.
+May reading a **text, list or record** from another actor wait until that actor
+finishes its current message? Suggested: yes. Numbers never wait.
