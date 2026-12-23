@@ -22,11 +22,16 @@ open bugs and the measured async/concurrency gaps.
 
 ---
 
-## A. Open bugs (6)
+## A. Open bugs (7)
 
 A bug here has a regression test written as the CORRECT behaviour, marked
 `bug_open`. Fixing one means flipping the marker to `bug_fixed`, which locks
 it in.
+
+**A231 — a member's store into its object leaks (2026-12-23).** On Odin,
+`self.c = {..} R` in an object's member stores over the old record without
+freeing it. The answer is right; the memory is lost at each call. The same
+store into a `var`'s field frees it. Pinned in `known_bugs`.
 
 **A207–A208 — an imported module's extern types (2026-12-13).** Found by
 `tuck h2tuck` (docs/android/DESIGN.md step 4), whose output is a module of

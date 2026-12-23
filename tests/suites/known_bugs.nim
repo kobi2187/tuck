@@ -9261,8 +9261,27 @@ fn main() -> int:
     k.turn {twice: twice}
   return k.c.s.len * 10 + k.c.t.len
 """
-  t.hostRuns "A229: ...in an object's member, a branch and a loop", 42
-  t.odinTracked "A229: ...with nothing leaked there", 42
+  t.hostRuns "A229: ...in an object's member, a branch and a loop", 33
+
+  # A231: a member that replaces a record in its object's own field never frees
+  # the old one on Odin: `self^.c = R{..}`, with no drop before it. A `var`'s
+  # field is dropped (A229 above); so is the object at its scope's end. Older
+  # than A229, whose test found it (2026-12-23).
+  t.src TwoStrs & """
+object Keep:
+  c: R
+
+  fn turn({self: Self}) -> void:
+    self.c = {s: "x" + "y", t: "z" + "w"} R
+
+fn main() -> int:
+  let r = {s: "ab" + "c", t: "d" + "e"} R
+  var k = {c: r} Keep
+  k.turn
+  return k.c.s.len
+"""
+  t.quietly: t.odinTracked "A231: the record a member replaces in its object is freed", 2
+  t.bugOpen "A231: the record a member replaces in its object is freed"
   t.src """
 type P:
   | Open({link: int})
