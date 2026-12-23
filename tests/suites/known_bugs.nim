@@ -12062,7 +12062,8 @@ fn main() -> int:
   t.quietly: t.hostRuns "A308: a read before a call that changes a slab", 43
   t.bugFixed "A308: a read before a call that changes a slab"
 
-  # ...a wait in which an actor takes a message...
+  # ...a wait in which an actor takes a message (`bumper` sends it well after
+  # the read, which may itself let other tasks run, #282)...
   t.src """
 import time
 
@@ -12078,14 +12079,15 @@ fn nap({ms: u32}) -> str [io]:
   return "c" + "d"
 
 task bumper({k: int}) -> {r: int} [io]:
+  {ms: 100} time::sleepMs
   Counter send bump {}
   return {r: 0}
 
 task paths({k: int}) -> {r: int} [io]:
   {k: 1} bumper
-  let c = Counter.t + {ms: 30} nap
+  let c = Counter.t + {ms: 400} nap
   {k: 1} bumper
-  let d = Counter.n + ({ms: 30} nap).len
+  let d = Counter.n + ({ms: 400} nap).len
   return {r: c.len * 10 + d}
 
 fn main() -> int [io]:

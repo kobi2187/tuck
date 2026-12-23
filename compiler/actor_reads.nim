@@ -17,7 +17,8 @@
 # A NUMBER IS READ DIRECTLY, and never waits: it is one word in the actor's own
 # memory, so it is the old value or the new one. So is the length of a text or
 # a list kept there. An element of a list is not: the list's block may be freed
-# under the reader.
+# under the reader. An actor with no handlers has no thread, and nothing changes
+# its fields: they are read directly too.
 #
 # `restart x` writes the fields of the actor x, so it goes the same way: the
 # whole reset runs on x's thread, between two messages.
@@ -29,23 +30,28 @@ import std/[tables, sets]
 import ast, ast_ops, ast_query, decl_index, resolution, name_prefix
 from system_super import restartSites
 from typecheck_util import NumericNames
+from codegen_common import collectHandlers
 
 type Pass = ref object
   res: Resolution
   m: Module
   made: seq[Decl]          ## the fns this module gains
 
+proc payloadFree(sum: Type): bool =
+  for v in sum.variants:
+    if v.fields.len > 0: return false
+  true
+
 proc oneWord(p: Pass, t: Type, depth = 0): bool =
   ## A number, a `bool`, a `char` or an enum without payloads.
-  if t == nil or t.kind != tkNamed or depth > 8: return false
+  if t == nil or depth > 8: return false
+  if t.kind != tkNamed: return t.kind == tkSum      # `{Red, Green}`: only names
   if t.name in NumericNames or t.name in ["bool", "char"]: return true
   var d = p.res.declForType(t)
   if d == nil: d = p.m.findDecl(dkType, t.name)
   if d == nil or d.kind != dkType or d.typeBody == nil: return false
-  if d.typeBody.kind != tkSum: return p.oneWord(d.typeBody, depth + 1)
-  for v in d.typeBody.variants:
-    if v.fields.len > 0: return false
-  true
+  if d.typeBody.kind == tkSum: d.typeBody.payloadFree
+  else: p.oneWord(d.typeBody, depth + 1)
 
 type Part = object
   ## A place inside an actor: `Log.st.items[i].name`.
@@ -68,6 +74,12 @@ proc partOf(p: Pass, e: Expr): Part =
     if e.brArgs[0].kind != exkLit: part.indices.insert(e, 0)
     part
   else: Part()
+
+proc answers(p: Pass, actor: string): bool =
+  ## Does `actor` have a thread to answer on? One with no handlers has none:
+  ## nothing changes its fields, so they are read directly.
+  let d = p.m.findDecl(dkActor, actor)
+  d == nil or collectHandlers(d).len > 0
 
 proc isLength(p: Pass, e: Expr): bool =
   ## `Log.items.len`, of a list or a text in the actor's own memory.
@@ -129,7 +141,7 @@ proc askReset(p: Pass, e: Expr) =
   ## A lowered `restart x`: the block of its field resets runs on x's thread.
   var actor = ""
   for s in e.stmts: actor = p.partOf(s.target).actor
-  if actor == "": return
+  if actor == "" or not p.answers(actor): return
   let yes = p.res.typed(Expr(span: e.span, kind: exkLit, id: newNodeId(),
                              litKind: lkBool, litValue: "true"),
                         Type(span: e.span, kind: tkNamed, name: "bool"))
@@ -156,7 +168,7 @@ proc visit(p: Pass, e: Expr, here: string) =
     p.askReset(e)
     return
   let part = p.partOf(e)
-  if part.actor notin ["", here] and p.visitPlace(e, part, here): return
+  if part.actor notin ["", here] and p.answers(part.actor) and p.visitPlace(e, part, here): return
   for c in e.children: p.visit(c, here)
   let call = p.res.call(e)
   if call != nil and e.kind != exkBracket:
