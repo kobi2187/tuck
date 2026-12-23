@@ -493,13 +493,26 @@ OvPolicy :: enum { Trap, Wrap, Sat }
 // can fold it, and IEEE's answer (Inf, NaN) is the one Tuck gives (#250).
 tuckDivF :: #force_inline proc "contextless" (a, b: $T) -> T { return a / b }
 
+// The way to the traps. Only a board reports where it stopped
+// (`tuck_metal.odin`); passing the place on a host made each check too big for
+// LLVM to inline the function around it.
+@(private)
+stopOver :: #force_inline proc "contextless" (ty, op: string, loc: runtime.Source_Code_Location) {
+	when ODIN_OS == .Freestanding { tuckOverflowTrap(ty, op, loc) } else { tuckOverflowTrap(ty, op) }
+}
+
+@(private)
+stopDiv :: #force_inline proc "contextless" (ty, op: string, loc: runtime.Source_Code_Location) {
+	when ODIN_OS == .Freestanding { tuckDivTrap(ty, op, loc) } else { tuckDivTrap(ty, op) }
+}
+
 // `a /i b`, truncating; the minimum divided by -1 faults on the host, so it
 // stops as an overflow.
 tuckDivI :: #force_inline proc "contextless" (a, b: $T, tn: string, loc := #caller_location) -> T
 	where intrinsics.type_is_integer(T) {
-	if b == 0 { tuckDivTrap(tn, "/i", loc) }
+	if b == 0 { stopDiv(tn, "/i", loc) }
 	when intrinsics.type_is_unsigned(T) == false {
-		if b == -1 && a == min(T) { tuckOverflowTrap(tn, "/i", loc) }
+		if b == -1 && a == min(T) { stopOver(tn, "/i", loc) }
 	}
 	return a / b
 }
@@ -507,7 +520,7 @@ tuckDivI :: #force_inline proc "contextless" (a, b: $T, tn: string, loc := #call
 // `a % b`; the minimum mod -1 is 0, which the host's divide faults on.
 tuckModI :: #force_inline proc "contextless" (a, b: $T, tn: string, loc := #caller_location) -> T
 	where intrinsics.type_is_integer(T) {
-	if b == 0 { tuckDivTrap(tn, "%", loc) }
+	if b == 0 { stopDiv(tn, "%", loc) }
 	when intrinsics.type_is_unsigned(T) == false {
 		if b == -1 { return 0 }
 	}
@@ -529,7 +542,7 @@ tuckArith :: #force_inline proc "contextless" (a, b: $T, $op: OvOp, $pol: OvPoli
 		when pol == .Trap {
 			opname := "*"
 			when op == .Add { opname = "+" } else when op == .Sub { opname = "-" }
-			tuckOverflowTrap(tn, opname, loc)
+			stopOver(tn, opname, loc)
 		} else when pol == .Sat {
 			// Which end the EXACT result is past.
 			when intrinsics.type_is_unsigned(T) {

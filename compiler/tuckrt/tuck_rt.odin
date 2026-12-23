@@ -439,7 +439,7 @@ ord :: proc(ch: string) -> int {
 // calling convention (a `"c"` proc has no Odin `context`); the trap makes the
 // context it needs itself.
 @(cold)
-tuckOverflowTrap :: proc "contextless" (ty: string, op: string, loc := #caller_location) {
+tuckOverflowTrap :: proc "contextless" (ty: string, op: string) -> ! {
 	context = runtime.default_context()
 	tuckErrln("Arithmetic overflow on ", ty, ": ", op, sep = "")
 	os.exit(1)
@@ -447,7 +447,8 @@ tuckOverflowTrap :: proc "contextless" (ty: string, op: string, loc := #caller_l
 
 // Integer `/i` or `%` by zero stops at the site with exit 1, as an overflow
 // trap does, on every backend (audit Y2: Odin died on SIGILL, exit 132).
-tuckDivTrap :: proc "contextless" (ty: string, op: string, loc := #caller_location) {
+@(cold)
+tuckDivTrap :: proc "contextless" (ty: string, op: string) -> ! {
 	context = runtime.default_context()
 	tuckErrln("Division by zero on ", ty, ": ", op, sep = "")
 	os.exit(1)
