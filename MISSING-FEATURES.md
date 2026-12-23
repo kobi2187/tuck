@@ -28,6 +28,15 @@ A bug here has a regression test written as the CORRECT behaviour, marked
 `bug_open`. Fixing one means flipping the marker to `bug_fixed`, which locks
 it in.
 
+**A231 — a member's store into its object leaks (2026-12-23).** On Odin,
+`self.c = {..} R` in an object's member stores over the old record without
+freeing it. The answer is right; the memory is lost at each call. The same
+store into a `var`'s field frees it. A list grown by a member leaks the same
+way: `self.xs = {items: self.xs, value: v} push` loses the old block each time
+it has to grow. The rules own a body's locals and consuming parameters, not an
+object's fields, which may hold a literal: this needs a rule of its own, not a
+patch. Pinned in `known_bugs`.
+
 **A207–A208 — an imported module's extern types (2026-12-13).** Found by
 `tuck h2tuck` (docs/android/DESIGN.md step 4), whose output is a module of
 `extern [c]` declarations other modules import. Pinned in `known_bugs` as the
@@ -81,7 +90,7 @@ pinned in `known_bugs` as the correct behaviour ("A195: …" to "A202: …").
   `return [{a: 1}] ` from `-> Seq[P]` checks clean and the Nim build fails (an
   anonymous tuple where `seq[P]` is expected). Same class as A49, same ruling:
   refuse with TK-TY45. Found by the irrigation program. Pin: `known_bugs` "A119".
-- **A120 — a typed local loses its variant.** `var m: M = M.Idle` then a sealed
+- **A120 — a typed local loses its variant.** **Fixed** (a forbidden move of one passed, too). `var m: M = M.Idle` then a sealed
   transition inside the `Idle:` arm is refused as a direct construction; without
   the `: M` it checks. Found by the recorder program. Pin: `known_bugs` "A120".
 - **A123 — `with` on an actor field inside a member fn did not build.**

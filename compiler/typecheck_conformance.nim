@@ -63,11 +63,11 @@ proc substSelf(t: Type, objName: string): Type =
 proc sigText(d: Decl): string =
   ## One line naming a signature, for both halves of a mismatch report.
   var ps: seq[string]
-  for p in d.fnParams: ps.add(p.name & ": " & typeName(p.typ))
+  for p in d.fnParams: ps.add(p.name & ": " & signatureType(p.typ))
   var effs: seq[string]
   for e in d.fnEffects: effs.add(effectName(e))
   result = "fn " & d.name & "({" & ps.join(", ") & "})"
-  if d.fnReturnType != nil: result.add(" -> " & typeName(d.fnReturnType))
+  if d.fnReturnType != nil: result.add(" -> " & signatureType(d.fnReturnType))
   if effs.len > 0: result.add(" [" & effs.join(", ") & "]")
 
 proc failConformance(objName, iname: string, want, got: Decl, why: string) =
@@ -118,6 +118,10 @@ proc checkParamMatch(want, got: Decl, objName, iname: string) =
         "parameter " & $(i + 1) & " is named '" & g.name &
         "', the contract calls it '" & w.name &
         "' (payload fields bind by name, so the name is part of the contract)")
+    if g.typ != nil and g.typ.kind == tkNamed and g.typ.states.len > 0:
+      failConformance(objName, iname, want, got,
+        "parameter '" & w.name & "' takes only some states of " & g.typ.name &
+        ", and a caller that holds the interface cannot see which")
     let wt = contractParamType(want, w, objName, iname)
     if not sameType(wt, g.typ):
       failConformance(objName, iname, want, got,

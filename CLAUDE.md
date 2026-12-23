@@ -77,6 +77,7 @@ reason the modes exist.
 ./tuck c  file.tuck        # compile — emit one target: Nim, --odin, or --dlang
 ./tuck b  file.tuck        # build   — emit and link a binary
 ./tuck explain TK-TY15     # what a diagnostic means, and how to fix it
+./tuck protocol file.tuck  # what the state machines allow (--write:F / --check:F for CI)
 ./tuck frames file.tuck    # stackless colouring (#216): frame fns, pause sites
 ./tuck iface file.tuck     # a library's C interface (--json: the bindings' input), docs/android/
 ./tuck gen f.tuck --with:c-header   # that interface through templates/NAME (Mustache)

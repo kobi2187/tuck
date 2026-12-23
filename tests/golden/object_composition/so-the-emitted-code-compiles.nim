@@ -1,6 +1,7 @@
 {.experimental: "codeReordering".}
 
 proc tuckˑfnˑmain*(): int
+proc tuckˑobjectˑObjˑget*(self: tuckˑobjectˑObj): int
 
 type tuckˑtypeˑA* = object
   x*: int

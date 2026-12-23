@@ -39,6 +39,10 @@ proc handoverString(e: Expr): string =
   ## `lend B to X` / `take B from X`.
   (if e.hoTake: "take " & e.hoBuffer & " from " else: "lend " & e.hoBuffer & " to ") & e.hoPart
 
+proc varText(e: Expr): string =
+  ## A name, with the `@` it was written with.
+  if e.handsOver: "@" & e.name else: e.name
+
 proc toString*(e: Expr): string
 
 proc optToString(e: Expr, prefix = ""): string =
@@ -95,7 +99,7 @@ proc toString*(e: Expr): string =
   if e == nil: return ""
   case e.kind
   of exkLit: return e.litValue
-  of exkVar: return e.name
+  of exkVar: return e.varText
   of exkField: return e.receiver.toString() & "." & e.fieldName
   of exkQualified: return qualifiedToString(e)
   of exkStruct: return structToString(e)

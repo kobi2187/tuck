@@ -199,6 +199,12 @@ RULES rather than plumbing.
 | `typecheck_state.nim` | `TypeChecker`, the scope stack, bind/lookup/resolve/fieldsOf |
 | `typecheck_util.nim` | small shared predicates (`isWrapper`, `isUninit`, `fail`) |
 | `typecheck_flow.nim` | pure pre-passes: transitions, callee scans, exits |
+| `state_trace.nim` | which states a value of a `transitions:` type can be in, through calls |
+| `typecheck_stated.nim` | states in signatures: what a call must show, what a body must return |
+| `typecheck_edges.nim` | edges that name who may take them: building, writing, moving |
+| `taken.nim` | what `takeOut` gave is put in one place, once (`@`, TK-TR06) |
+| `state_owner.nim` | a state stays with the object it is in: where each stored state came from (whole program) |
+| `protocol_manifest.nim` | `tuck protocol`: what the state machines allow, one line each, to commit and compare |
 | `typecheck_conformance.nim` | `satisfies` — does this object meet the contract (§5.2) |
 | `typecheck_pointers.nim` | where a raw pointer may and may not appear |
 | `typecheck_decisions.nim` | decision-table coverage and overlap (§6.1) |

@@ -134,3 +134,111 @@ decision pick({a: bool}) -> int:
   | false -> 6
 """
   t.hostRuns "a table is callable from a fn declared above it", 6
+
+  # --- columns whose variants carry data --------------------------------------
+  #
+  # A column tests WHICH variant a value is, never what it carries, so a sum
+  # with data is as enumerable as one without. These tables used to check and
+  # then build on no backend: the chain compared a whole value with a tag.
+  # `keyed` packs; `chained` has an open column and compares ordinals; `single`
+  # is a sum of one variant, whose tag a backend may store differently.
+  t.src """
+import wire
+
+type Only:
+  | One({n: int})
+
+type Phase:
+  | Fresh({who: str})
+  | Live({who: str, n: int})
+
+decision keyed({p: Phase, m: Msg}) -> int:
+  | Fresh Auth -> 1
+  | Live  Text -> 2
+  | _     Ping -> 3
+  | _     _    -> 4
+
+decision chained({m: Msg, n: int, ok: bool}) -> int:
+  | Auth 7 true  -> 1
+  | Text _ false -> 2
+  | Ping _ _     -> 3
+  | _    _ _     -> 4
+
+decision single({o: Only, ok: bool}) -> int:
+  | One true -> 1
+  | One false -> 2
+
+fn asked({m: Msg}) -> int:
+  let f = {who: "x"} Phase.Fresh
+  let l = {who: "x", n: 1} Phase.Live
+  let a = {p: f, m: m} keyed
+  let b = {p: l, m: m} keyed
+  let c = {m: m, n: 7, ok: true} chained
+  let d = {m: m, n: 7, ok: false} chained
+  return a * 1000 + b * 100 + c * 10 + d
+
+fn main() -> int:
+  let ma = {name: "n"} Msg.Auth
+  let mt = {text: "n"} Msg.Text
+  let mo = {n: 5} Only.One
+  let a = {m: ma} asked
+  let t = {m: mt} asked
+  let p = {m: Msg.Ping} asked
+  let o = {o: mo, ok: false} single
+  if a == 1414 and t == 4242 and p == 3333 and o == 2: return 42
+  return 1
+"""
+  t.addFile "wire.tuck", """
+type Msg:
+  | Auth({name: str})
+  | Text({text: str})
+  | Ping
+"""
+  t.okCheck "data columns: checked"
+  t.hostRuns "data columns: packed, chained and one-variant tables agree", 42
+  t.emits "data columns: Nim keys on the tag", r"ord\(m\.kind\)"
+
+  const sums = """
+type Msg:
+  | Auth({name: str})
+  | Text({text: str})
+  | Ping
+
+"""
+  t.src sums & """
+decision route({m: Msg, live: bool}) -> int:
+  | Auth _    -> 1
+  | Text true -> 2
+  | Ping _    -> 3
+"""
+  t.badCheck "data columns: a gap is proven, and named",
+    r"has a gap — no row matches \(m: Text, live: false\)"
+  t.src sums & """
+decision route({m: Msg}) -> int:
+  | Auth -> 1
+  | Text -> 2
+  | Ping -> 3
+"""
+  t.okCheck "data columns: complete without a catch-all"
+  t.src sums & """
+decision route({m: Msg}) -> int:
+  | Auth -> 1
+  | _    -> 2
+  | Ping -> 3
+"""
+  t.badCheck "data columns: a row after the catch-all is unreachable", "unreachable"
+  # A name that is no variant was only looked for when EVERY column could be
+  # listed; beside an int it reached the backends.
+  t.src sums & """
+decision route({m: Msg, n: int}) -> int:
+  | Auht 1 -> 1
+  | _    _ -> 2
+"""
+  t.badCheck "a misspelt variant beside an open column is refused",
+    "'Auht' is not a value of Msg"
+  t.src sums & """
+decision route({m: Msg, n: int}) -> int:
+  | Auth 1 -> 1
+  | _    _ -> 2
+"""
+  t.okCheck "the same row spelt right is accepted"

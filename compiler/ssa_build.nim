@@ -74,6 +74,7 @@ type
     cur: Table[Place, Table[BlockId, ValueId]]
       ## Braun's `currentDef`: place -> block -> the value live there
     here: BlockId               ## the block being filled
+    readCount: int              ## how many reads are recorded so far
     versions: Table[Place, int] ## how many values each place has so far
     loopHeads: seq[BlockId]     ## for `continue`
     loopExits: seq[BlockId]     ## for `break`
@@ -306,14 +307,16 @@ proc defKindOf(e: Expr): DefKind =
 
 proc walk(b: var Builder, e: Expr)
 
-proc noteRead(b: var Builder, e: Expr) =
+proc noteRead(b: var Builder, e: Expr, store = false) =
   ## A read of a nameable place records itself on the value it read.
   let place = pathOf(e)
   if place.len == 0: return
   let v = b.readVariable(place, b.here)
   if not v.isSet: return
   ensureId(e)
-  b.fn.values[int32(v)].uses.add Use(at: e.id, blk: b.here,
+  inc b.readCount
+  b.fn.values[int32(v)].uses.add Use(at: e.id, blk: b.here, order: b.readCount,
+                                      store: store,
                                       line: e.span.line, col: e.span.col)
   b.fn.byNode[e.id] = v
 
@@ -369,7 +372,7 @@ proc defineTo(b: var Builder, target, value: Expr) =
   # seven final uses in `46-h264-driver`'s `nal` handler alone: every
   # `self.state = ...` in every arm.
   if target.kind == exkField:
-    b.noteRead(target)
+    b.noteRead(target, store = true)
   var def = Def(kind: defKindOf(value), src: value)
   if value != nil:
     ensureId(value)

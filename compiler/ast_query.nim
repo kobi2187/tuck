@@ -34,7 +34,7 @@
 # sizes — 32,000 lines still checks in about a third of a second. The fix, when
 # a real program makes it hurt, is a name -> decl table built once per module
 # and shared by every pass, not micro-optimizing the scan.
-import ast, ast_ops, strutils, tables, sets, options, algorithm
+import ast, ast_ops, strutils, tables, sets, options, algorithm, sequtils
 import resolution
 import name_prefix
 export strutils.repeat, strutils.capitalizeAscii
@@ -851,6 +851,18 @@ proc taskCallee*(res: Resolution, m: Module, call: Expr): Decl =
   if call.callee == nil or call.callee.kind != exkVar: return nil
   m.findDecl(dkTask, call.callee.name)
 
+proc withBody(res: Resolution, m: Module, recvT: Type, member: Decl): Decl =
+  ## The declaration of `member` that has its body. An importer's copy of an
+  ## object holds its members as signatures (`modules.importedCopy`), and the
+  ## ownership rules read a body-less callee as one that borrows: a member that
+  ## keeps an argument freed what its caller in another module still held (A222).
+  if member.fnBody != nil: return member
+  let owner = m.findDecl(dkObject, memberOwner(m, recvT))
+  if owner == nil or not isImportedCopy(owner): return member
+  let whole = res.memberBody(nameOf(owner.origin), writtenName(owner),
+                              writtenName(member))
+  if whole != nil: whole else: member
+
 proc calleeDecl*(res: Resolution, m: Module, call: Expr): Decl =
   ## THE answer to "which declaration does this call reach", for every pass
   ## that needs one: the ownership rules, slab ownership, the mock surface.
@@ -862,18 +874,23 @@ proc calleeDecl*(res: Resolution, m: Module, call: Expr): Decl =
   ##     local, imported, qualified, extern (`assertCallEdges` holds it to
   ##     that);
   ##  2. a member call, by its receiver's type — never by the bare name,
-  ##     which a top-level fn may share (#50);
+  ##     which a top-level fn may share (#50), and with its body when the
+  ##     object is another module's (`withBody`);
   ##  3. a call lowering built after the check, which carries no edge: the
   ##     module's own fn by name, then the program's by its call key.
   if call == nil or call.kind != exkCall: return nil
   result = res.declFor(call)
   if result != nil: return
   result = memberCallDecl(res, m, call)
-  if result != nil: return
+  if result != nil: return res.withBody(m, memberRecvType(res, call), result)
   let key = callKey(call.callee)
   if key.len == 0: return nil
   if call.callee.kind == exkVar: result = m.findFn(key)
   if result == nil: result = res.programFn(key)
+
+proc isTakeOut*(d: Decl): bool =
+  ## std/seq's `takeOut`: its result has left the list (`[writes: items]`).
+  d != nil and d.name == "takeOut" and d.fnBody == nil and d.externWrites.len > 0
 
 proc memberCallShape(e: Expr): bool =
   ## Is `e` NOT a call with a named callee and a receiver in args[0]?
@@ -1292,6 +1309,47 @@ proc variantOwningField*(m: Module, typeName, fieldName: string): string =
       if f.name == fieldName: return v.name
   ""
 
+
+proc typesAlike*(a, b: Type): bool =
+  ## The same type, written the same way: names, applications, tuples and fn
+  ## types part by part. An inline sum or record is its own type at each place
+  ## it is written (each backend declares one there), so never alike.
+  if a == nil or b == nil or a.kind != b.kind: return a == nil and b == nil
+  proc alike(xs, ys: seq[Type]): bool =
+    xs.len == ys.len and zip(xs, ys).allIt(typesAlike(it[0], it[1]))
+  case a.kind
+  of tkNamed: a.name == b.name
+  of tkApp: typesAlike(a.base, b.base) and alike(a.args, b.args)
+  of tkTuple: alike(a.elems, b.elems)
+  of tkFunc: alike(a.params, b.params) and typesAlike(a.result, b.result)
+  of tkRecord, tkSum, tkUnion, tkEffect, tkRename: false
+
+type
+  SharedField* = object
+    ## A field several variants of a payload sum declare at one type, so one
+    ## access may find it in any of them.
+    name*: string
+    typ*: Type
+    owners*: seq[string]
+
+proc sharedFields*(body: Type): seq[SharedField] =
+  ## Every such field of the sum, in declaration order. One name at two types
+  ## makes two groups.
+  for v in body.variants:
+    for f in v.fields:
+      var known = false
+      for g in result.mitems:
+        if g.name == f.name and typesAlike(g.typ, f.typ):
+          g.owners.add v.name
+          known = true
+      if not known:
+        result.add SharedField(name: f.name, typ: f.typ, owners: @[v.name])
+  result.keepItIf(it.owners.len > 1)
+
+proc sharedAccessor*(sumName: string, f: SharedField): string =
+  ## The generated accessor that finds `f` in the live variant. Built with the
+  ## separator no Tuck name can hold, so it meets no other name.
+  sumName & KindSeparator & f.name & KindSeparator & f.owners[0]
 
 type
   BitFieldInfo* = object

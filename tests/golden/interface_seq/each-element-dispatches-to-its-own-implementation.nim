@@ -2,6 +2,8 @@
 
 proc tuckˑfnˑtotal*(xs: seq[Animal]): int
 proc tuckˑfnˑmain*(): int
+proc tuckˑobjectˑDogˑnoise*(self: tuckˑobjectˑDog): int
+proc tuckˑobjectˑCatˑnoise*(self: tuckˑobjectˑCat): int
 
 type tuckˑobjectˑDog* = object
   name*: string

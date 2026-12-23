@@ -80,14 +80,20 @@ proc movesLast(res: Resolution, m: Module, fs: seq[FieldInit], i: int): bool =
     if mentionsName(fs[k].value, root): readAgain = true
   readAgain
 
-proc finalReadsOf(res: Resolution, e: Expr, root: string): seq[Expr] =
-  ## The reads of `root` under `e` stamped as its final use, in a call the
+proc overlaps(p, q: string): bool =
+  ## Does one path hold the other, or is it the same (`b.c` and `b.c.s`)?
+  p == q or p.startsWith(q & ".") or q.startsWith(p & ".")
+
+proc finalReadsOf(res: Resolution, e: Expr, path: string): seq[Expr] =
+  ## The reads under `e` of what `path` hands on, stamped as its final use:
+  ## of the place itself, of a part of it or of what holds it. In a call the
   ## checker resolved in a node's place too (`out.len` is `len(out)`).
   for n in e.nodes:
     let c = if n.kind != exkCall and res.hasCall(n): res.call(n) else: nil
     for r in (if c != nil: @[n, c] else: @[n]):
       for x in r.nodes:
-        if x.kind == exkVar and x.name == root and res.isLastUse(x):
+        if x.kind in {exkVar, exkField} and res.isLastUse(x) and
+           pathOf(x).len > 0 and overlaps(pathOf(x), path):
           result.add x
 
 proc reorder(res: Resolution, m: Module, s: Expr) =
@@ -101,9 +107,8 @@ proc reorder(res: Resolution, m: Module, s: Expr) =
     else: kept.add s.fields[i]
   if last.len == 0: return
   for f in last:
-    let root = rootTaken(res, m, f.value)
     var finals: seq[Expr]
-    for k in kept: finals.add res.finalReadsOf(k.value, root)
+    for k in kept: finals.add res.finalReadsOf(k.value, pathOf(f.value))
     if finals.len == 0: continue
     for x in finals: res.lastUses.excl x.id
     res.markLastUse(f.value)

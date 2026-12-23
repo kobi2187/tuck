@@ -6,6 +6,8 @@ proc tuckDrop*(x: var tuckˑtypeˑPodcastPlayerLifecycle)
 
 proc tuckˑfnˑloadEpisode*(self: tuckˑobjectˑPodcastApp, episode: tuckˑtypeˑEpisode): tuckˑobjectˑPodcastApp
 proc tuckˑfnˑstartAudio*(self: tuckˑobjectˑPodcastApp): void
+proc tuckˑobjectˑPodcastAppˑsetMany*(self: tuckˑobjectˑPodcastApp, pairs: seq[tuckˑtypeˑPair]): TuckResult[tuple[]]
+proc tuckˑobjectˑPodcastAppˑplay*(self: var tuckˑobjectˑPodcastApp, episode: tuckˑtypeˑEpisode): void
 
 type tuckˑtypeˑConfig* = object
   url*: string
@@ -61,6 +63,20 @@ proc tuckDrop*(x: var tuckˑtypeˑPodcastPlayerLifecycle) =
   of Loading: tuckDrop(x.tuckˑvariantˑloading)
   of Ready: tuckDrop(x.tuckˑvariantˑready)
   of Error: tuckDrop(x.tuckˑvariantˑerror)
+
+proc tuckˑtypeˑPodcastPlayerLifecycleˑconfigˑUnloaded*(x: tuckˑtypeˑPodcastPlayerLifecycle): lent tuckˑtypeˑConfig {.inline.} =
+  case x.kind
+  of Unloaded: result = x.tuckˑvariantˑunloaded.config
+  of Loading: result = x.tuckˑvariantˑloading.config
+  of Ready: result = x.tuckˑvariantˑready.config
+  of Error: result = x.tuckˑvariantˑerror.config
+
+proc tuckˑtypeˑPodcastPlayerLifecycleˑconfigˑUnloaded*(x: var tuckˑtypeˑPodcastPlayerLifecycle): var tuckˑtypeˑConfig {.inline.} =
+  case x.kind
+  of Unloaded: result = x.tuckˑvariantˑunloaded.config
+  of Loading: result = x.tuckˑvariantˑloading.config
+  of Ready: result = x.tuckˑvariantˑready.config
+  of Error: result = x.tuckˑvariantˑerror.config
 
 type tuckˑobjectˑPodcastApp* = object
   volume*: int

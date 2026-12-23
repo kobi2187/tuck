@@ -16,7 +16,8 @@ proc genActorMemberFn*(ctx: var CodegenCtx, m: Decl, actorName: string): string 
                   name: memberProcName(actorName, m.name),
                   fnParams: @[actorSelfParam(actorName, m)] & m.fnParams,
                   fnReturnType: m.fnReturnType, fnBody: m.fnBody,
-                  fnEffects: m.fnEffects, fnDepth: m.fnDepth)
+                  fnEffects: m.fnEffects, fnDepth: m.fnDepth,
+                  ownedParams: m.ownedParams)
   ctx.genFnDecl(copy)
 
 proc genMsgTypes*(handlers: seq[ActorMsgHandler],

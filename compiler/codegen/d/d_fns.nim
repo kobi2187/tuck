@@ -249,7 +249,7 @@ proc genDTwinWrapper(ctx: var DCodegenCtx, d: Decl, fnName, tmplStr, retStr,
   ## (or each of its Seq fields) and delegate to the twin `f_moved`, which
   ## holds the body.
   result = ctx.dVisibility(d) & ctx.dCallConv(d) & retStr & " " & fnName &
-           tmplStr & "(" & ctx.genDParams(d.fnParams, refSelf) & ") {\n"
+           tmplStr & "(" & ctx.genDParams(d.fnParams, refSelf, d.fnGenerics.len > 0) & ") {\n"
   var argNames: seq[string]
   for p in d.fnParams: argNames.add(p.name)
   # The BORROWING entry: every parameter the body owns (rule P) is copied
@@ -358,7 +358,7 @@ proc genDFnDecl*(ctx: var DCodegenCtx, d: Decl, nameOverride = "",
   if movedP != "":
     result.add ctx.genDTwinWrapper(d, fnName, tmplStr, retStr, movedP, refSelf)
   result.add(ctx.dVisibility(d) & ctx.dCallConv(d) & retStr & " " & emitName & tmplStr & "(" &
-             ctx.genDParams(d.fnParams, refSelf) & ") {\n")
+             ctx.genDParams(d.fnParams, refSelf, d.fnGenerics.len > 0) & ") {\n")
   let savedMoved = ctx.movedParam
   ctx.movedParam = movedP
   ctx.indent = 1

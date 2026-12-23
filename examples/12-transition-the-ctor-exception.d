@@ -61,6 +61,14 @@ struct tuckˑtypeˑPlayerState {
         case tuckˑtypeˑPlayerStateKind.Ready: return tuckˑvariantˑready == o.tuckˑvariantˑready;
         }
     }
+    ref inout(tuckˑtypeˑConfig) tuckˑtypeˑPlayerStateˑconfigˑUnloaded() inout return {
+        switch (kind) {
+        case tuckˑtypeˑPlayerStateKind.Unloaded: return tuckˑvariantˑunloaded.config;
+        case tuckˑtypeˑPlayerStateKind.Loading: return tuckˑvariantˑloading.config;
+        case tuckˑtypeˑPlayerStateKind.Ready: return tuckˑvariantˑready.config;
+        default: assert(0, "unreachable variant");
+        }
+    }
 }
 
 enum tuckˑtypeˑMqttSessionKind { Disconnected, Connecting, Connected, Subscribing }
@@ -112,6 +120,13 @@ struct tuckˑtypeˑMqttSession {
         case tuckˑtypeˑMqttSessionKind.Connecting: return tuckˑvariantˑconnecting == o.tuckˑvariantˑconnecting;
         case tuckˑtypeˑMqttSessionKind.Connected: return tuckˑvariantˑconnected == o.tuckˑvariantˑconnected;
         case tuckˑtypeˑMqttSessionKind.Subscribing: return tuckˑvariantˑsubscribing == o.tuckˑvariantˑsubscribing;
+        }
+    }
+    ref inout(tuckˑtypeˑSocket) tuckˑtypeˑMqttSessionˑsocketˑConnected() inout return {
+        switch (kind) {
+        case tuckˑtypeˑMqttSessionKind.Connected: return tuckˑvariantˑconnected.socket;
+        case tuckˑtypeˑMqttSessionKind.Subscribing: return tuckˑvariantˑsubscribing.socket;
+        default: assert(0, "unreachable variant");
         }
     }
 }

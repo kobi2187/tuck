@@ -104,6 +104,90 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | I: E18/M11 an error raised in an imported module by a whole-program check (name folding, generated names, registries) names that module's file (`semantics.inModule`); Y19 TK-TY41 keeps the sign, a value `if`/`match` with a returning branch says so; TK-EF02 fires for any declared I/O marker on a body that does none; a block-bodied `if` taken as a value (statement form by R2) is refused, where it built to a wrong value on Odin and D | A190 | |
 | M14 (end state) a clone of a library's interface-bounded generic calls the library's private fns and its own imports' fns, as written in the library's scope (`resolution.cloneReach`: named for the clone only, emitted exported, Nim imports the module `import nil`); the caller's own code still cannot name them. A requirement call in payload form inside a bounded generic is typed from the contract (A191) | A146, A191 | |
 
+**Ruled 2026-12-22: state contracts S1-S7**, all as proposed. S1: a field of a sum type may be
+used only in a state that has it, for types with `transitions:` first; other sum types after
+measuring what that refuses. S2: moves are checked in record and actor fields too. S3: a
+signature may state the states it takes (`c: Conn.Connected | Conn.Authed`); no `when:`/`then:`,
+no `@`. S4: returning a state is a move, returning nothing changes nothing. S5: edges may be
+named, by functions of the type's own module. S6: first approved as decision rows that
+name handlers; replaced the same day, see below. S7: flat states now, combined states later. **Built:** S1's first half
+(`tests/suites/state_fields.nim`, TK-SC01). Measured for its second half: over the 328 `.tuck`
+files of `examples/`, `std/`, `stdlib-project/` and `benches/`, covering every sum type refuses
+one file (`stdlib-project/modules/std/encoding/toml.tuck`, `items` read off a `Json` call result).
+Found and fixed on the way: A210-A213, and A120. **S2 built too** (`tests/suites/state_moves.nim`,
+`compiler/state_trace.nim`): over the same 328 files it refused one program, `examples/46`, whose
+decoder went from `Idle` to `Decoding`; the example was corrected. Fixed with it: A214, A215.
+Outside S2 as built: an element of a collection, a field behind a slab reference. Replacing a whole
+record was outside too, until ruled in the same day (owner: "check whole-record replacement too"): it
+moves every state the record holds, at any depth. No `.tuck` file of the repository keeps a state in a
+record, so the corpus says nothing about its cost. A record passed through another module's fn has
+to keep its state by hand (`next with {c: b.c}`).
+**S3 and S4 built** (`tests/suites/state_signatures.nim`, `compiler/typecheck_stated.nim`,
+TK-SC02..SC04). The states ride on the type as the signature writes it (`Type.states`); every other
+stage sees plain `Conn`. Fixed with them: A216 (a type named over a sum carried no states), A217 (a
+field's move in `defer:` was not checked). As built: no states inside `?`, `!` or `Seq`, on fields or
+variables; none on handlers, `fnsig`s, interface and group members, and such a fn is no fn value; a
+`match` on a stated parameter still covers every variant or has `_`; two legal moves inside one body
+do not make a legal return, since the caller sees one.
+**S5 built** (`tests/suites/state_edges.nim`, `compiler/typecheck_edges.nim`, TK-TR02), with a list of
+fns per edge (owner: "build step 4 with the optional function list"): `Authing -> Authed: finishAuth,
+resume`. Wrappers need no naming; `[unsafe]` builds the state anywhere. As built: a fn that takes two
+values of the type, unless named, is not followed; nor, outside a fn's own `return`, is a `var` a
+result was kept in.
+
+**Ruled 2026-12-22: S6 replaced.** A decision table returns data, as today: no `:handler` rows and
+no new syntax. Its result is an enum, which is `match`ed, and the arms call the handling fns. The
+state a value starts in is stated in the fn's parameters (S3: `fn whenAuthenticated({c:
+Conn.Authenticated, m: Msg})`), so the compiler does not infer states back from a table's rows.
+Whoever holds a value in any state, such as an actor's field, `match`es it once and calls the fn
+for that state. **Built:** an input that carries data is a column like any other
+(`tests/suites/decision_tables.nim`): it built on no backend, A218. Its completeness is proven now, so
+no catch-all is needed, and a misspelt variant beside an open column is refused (A219).
+**The manifest built** (step 6; `compiler/protocol_manifest.nim`, `tests/suites/protocol_manifest.nim`):
+`tuck protocol FILE --write:F | --check:F`. Since rows name no handler, it lists the fns that take a
+state from their signatures. It also lists fields that hold a state and `[unsafe]` states, which the
+spec did not ask for.
+**Mumble stage 1 built** (step 7; `stdlib-project/apps/mumble-server`, `tests/suites/mumble_attacks.nim`):
+all 27 messages routed, the seven attacks of the spec's list refused, one transcript on Nim, Odin and D.
+It found A220 to A228, each fixed at its root; A221 (an element store that shared its value's buffer) was
+on `main` and needed none of this feature. It also showed that a state could be copied into another object
+(`sessions[0] = sessions[1]`), ruled on next.
+
+**Ruled 2026-12-22: a state belongs to its object.** Owner: "there can be many connections objects, the
+point is their fields belong to that object, tied up, should not be able to move or copied to another";
+for every type with `transitions:`, and no other type. What is stored where a state is kept must come
+from that same place or be newly made; no `Seq` special case, no `[affine]`, no marker. **Built**
+(`tests/suites/state_owner.nim`, `compiler/state_owner.nim`, TK-TR03): over the same 328 files it
+refuses none, `mumble-server` included. As built: a local is a working copy and may hold anything, the
+question is asked where a value is kept, or when a local's own field or element is written; an index is
+compared by its text, so `xs[i]` goes back to `xs[i]` until `i` or `xs` is written, and `xs[j]` with
+`j == i` is refused; swapping two by hand is refused (`swap`, below, does it); a list
+rebuilt from its own elements may still take one of them twice under two index names (`ys` pushed `xs[i]`
+and `xs[j]`), which is not seen; a fn that can't be read (extern, generic, a fn
+value, one that calls itself) gives back what it was given and keeps nothing. `check` loads the bodies
+of a program's imports when it has such a type.
+**Fixed:** a field rebuilt from its own fields (`a.c = {link: a.c.link, user: "x"} P.Authed`) stopped the
+compiler or gave empty values, on `main` too and with no `transitions:` (A229, A230).
+
+**Ruled 2026-12-23: `identity:`.** Owner: "the user defines which parts of the type are essential - must be
+explicit, no compiler guesses", as "an identity: line, with listing the field names". Version one promises
+only that the listed fields never change for the life of the object. **Built** (`tests/suites/identity.nim`,
+`compiler/typecheck_identity.nim`, `compiler/state_trace.nim`, TK-TR04, TK-TR05): over the same 328 files
+it refuses none, and `mumble-server` took it on three types with no change of code. As built: a fn of another
+module that does not state its result is not known to carry it over; an element replaced whole is not followed;
+an `object` has no such line. Not in it: tying one type to another, moving a whole object (ruled next), uniqueness.
+
+**Ruled 2026-12-23: moving a whole object, `takeOut` and `@`.** `let @s = {items: xs, index: i} takeOut`
+takes an element out of a container and leaves `none` in its place, so the list keeps its length and must be a
+`Seq[T?]`; it gives a `T?`. (An earlier entry here said the gap closes. That was a proposal, not a ruling.)
+Only a container has it: a field is not taken from. The marker is the owner's ("this way, user actively sees
+it"): `@` marks the thing itself on the move, a name without it only looks. What `takeOut` gives is bound with
+`@`, for any element type. `@s` (or `@s.value`) hands it over, once; storing plain `s` is refused where the
+element holds a type with `transitions:`. On every path where there is something in it, `@s` is stored or
+`discard`ed. Reading `s` is free before and after. A newly made object needs no `@`. No `owned`, `move` or
+`borrow`, and nothing in a signature. `{items: xs, a: 0, b: 1} swap` trades two elements in place.
+*Built: `compiler/taken.nim`, `state_owner.nim`, TK-TR06, `tests/suites/take_out.nim`; guide `docs/safer-logic.md`.*
+
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).
 A value `match` arm may not be an indented block, as a value `if` branch may not (R2/R3): it

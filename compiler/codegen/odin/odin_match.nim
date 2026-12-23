@@ -31,16 +31,29 @@ proc armsHaveWild(e: Expr): bool =
   for arm in e.arms:
     if arm.pattern != nil and arm.pattern.kind == pkWild: return true
 
+proc writesCapture(n: Expr, subject: string): bool =
+  ## Does `n` write the subject, or one of its fields? Emptying a field of
+  ## ANOTHER place (`c.name` in a match on `l`) does not, and a parameter has no
+  ## address to take (A224). A place without a path may be the subject.
+  if n.kind == exkAssign and not n.isDecl:
+    let t = pathOf(n.target)
+    return subject != "" and (t == subject or t.startsWith(subject & "."))
+  if n.kind == exkReset and n.resetPlace != nil and n.resetPlace.kind != exkVar:
+    let t = pathOf(n.resetPlace)
+    return subject == "" or t == "" or t.startsWith(subject & ".")
+
 proc armsResetCapture(e: Expr): bool =
-  ## An arm that moves a field out resets it through the capture, which Odin
-  ## only lets a by-address capture do (#138). A moved-out LOCAL (`return xs`
+  ## An arm that writes its subject, or one of its fields, needs the capture to
+  ## be the subject itself: by value it is a copy that Odin will not assign to
+  ## and that goes stale. So does one that moves a field out, which resets it
+  ## through the capture (#138). A moved-out LOCAL (`return xs`
   ## of a `var`) is reset too, but it is not the capture and needs no address;
   ## only a field of the subject does.
+  let subject = pathOf(e.subject)
   for arm in e.arms:
     if arm.body == nil: continue
     for n in arm.body.nodes:
-      if n.kind == exkReset and n.resetPlace != nil and n.resetPlace.kind != exkVar:
-        return true
+      if n.writesCapture(subject): return true
 
 # exkMatch in statement position: a real switch statement.
 proc genPayloadUnionMatch(ctx: var OdinCodegenCtx, e: Expr,
@@ -71,10 +84,11 @@ proc genPayloadUnionMatch(ctx: var OdinCodegenCtx, e: Expr,
                     elif e.subject.kind == exkVar: e.subject.name
                     elif e.subject.kind == exkField: subjectStr
                     else: ""
-  ctx.unionBinds.add((subject: subjectName, bound: bindName))
+  ctx.unionBinds.add((subject: subjectName, bound: bindName, variant: ""))
   ctx.indent += 1
   for arm in e.arms:
     let patStr = genPatternStr(arm.pattern)
+    ctx.unionBinds[^1].variant = if patStr == "_": "" else: patStr
     let armVars = ctx.definedVars     # each arm is its own scope (#143)
     let bodyStr = ctx.genOdinExpr(arm.body)
     ctx.definedVars = armVars

@@ -65,6 +65,7 @@ type
     tkBangQuestion,# !?
     tkAssign,     # =
     tkPlus, tkMinus, tkStar, tkPercent,
+    tkAt,         # `@s` — the thing itself, on the move (takeOut)
     tkSlash,                      # bare `/` — rejected; see tkSlashInt
     tkSlashInt, tkSlashFloat,     # /i /f — divide names its arithmetic (R1)
     tkEq, tkNeq, tkLt, tkGt, tkLte, tkGte,
@@ -597,6 +598,7 @@ proc scanOneChar(L: var Lexer, ch: char) =
   # the parser as tkSlash only to produce a message naming the replacement.
   of '/': L.emitOneChar(tkSlash, "/")
   of '%': L.emitOneChar(tkPercent, "%")
+  of '@': L.emitOneChar(tkAt, "@")
   of '<': L.emitOneChar(tkLt, "<")
   of '>': L.emitOneChar(tkGt, ">")
   of '(':

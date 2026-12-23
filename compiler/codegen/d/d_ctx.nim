@@ -9,7 +9,7 @@
 # dispatches, and Nim modules cannot import in a cycle. The same arrangement
 # as the Nim backend's nim_ctx.nim.
 import std/[tables, sets, strutils]
-import ../../[shape_pool, name_prefix, ast, ast_query, resolution, decl_index]
+import ../../[shape_pool, name_prefix, ast, ast_query, resolution, decl_index, codegen_common]
 
 const dPrims = {
   # Tuck int is 64-bit (ROADMAP 2026-08-25 ruling 1); D's `int` is 32-bit,
@@ -448,18 +448,23 @@ proc newDCtx*(m: Module, realModules: ModuleMap,
   if res.programErrPolicy != "": result.errPolicy = res.programErrPolicy
 
 proc genDParams*(ctx: var DCodegenCtx, params: seq[Param],
-                refSelf = false): string =
+                refSelf = false, templated = false): string =
   ## `refSelf`: inside an object member, `self` is D's `ref` — the identical
   ## construct to the `self: var T` the Nim backend emits (verified: two
   ## bumps on one var really accumulate there, so the mutation must reach
   ## the caller's value).
+  ## `templated`: D finds a template's `T` through `TuckResult!(T)`, but not
+  ## through `rt.TuckResult!(T)` (A233), so a `T?` param is written by an alias.
   var parts: seq[string]
   for p in params:
     if refSelf and p.name == "self":
       parts.add("ref " & ctx.dType(p.typ) & " " & p.name)
     else:
       parts.add(ctx.dType(p.typ) & " " & p.name)
-  parts.join(", ")
+  result = parts.join(", ")
+  if templated and "rt.TuckResult!(" in result:
+    result = result.replace("rt.TuckResult!(", "TuckResult!(")
+    ctx.used.templateAliases["TuckResult"] = "rt.TuckResult"
 
 var dExprGen*: proc(ctx: var DCodegenCtx, e: Expr): string {.nimcall.}
   ## The expression dispatch, installed by d_expr.nim at load.
@@ -474,3 +479,11 @@ var dStmtGen*: proc(ctx: var DCodegenCtx, s: Expr): string {.nimcall.}
 proc genDStmt*(ctx: var DCodegenCtx, s: Expr): string =
   ## One statement inside a block: the dispatch in d_expr.nim.
   dStmtGen(ctx, s)
+
+proc sumFieldPlace*(ctx: DCodegenCtx, e: Expr, receiver: string): string =
+  ## `receiver.field` on a payload sum, `receiver` printed already: a place to
+  ## read or to write. "" when `e` is not one.
+  let f = sumFieldRead(ctx.res, ctx.module, e, ctx.matchNarrowed.getOrDefault(receiver))
+  if f.accessor != "": receiver & "." & f.accessor & "()"
+  elif f.owner != "": receiver & "." & sumPayloadField(f.owner) & "." & e.fieldName
+  else: ""

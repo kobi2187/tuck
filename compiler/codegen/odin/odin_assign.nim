@@ -9,6 +9,16 @@ from ../../twin_shape import seqFieldNames
 import ./odin_ctx
 import ./odin_calls, ./odin_memory
 
+proc throughPayload(ctx: OdinCodegenCtx, e: Expr): bool =
+  ## Does the place `e` lie inside a payload sum's variant?
+  var at = e
+  while at != nil:
+    if at.kind == exkBracket: at = at.brReceiver
+    elif at.kind != exkField: return false
+    elif payloadSumTypeName(ctx.module, ctx.res.typeFor(at.receiver)) != "": return true
+    else: at = at.receiver
+  false
+
 proc genOdinAssignTarget*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## Emitting an assignment TARGET. A bracket index must address the element
   ## IN PLACE: the read path resolves `xs[i]` to a tuckAt() call, which
@@ -20,13 +30,21 @@ proc genOdinAssignTarget*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## Only the bracket case diverges; anything else defers to the normal
   ## emitter, which knows about field vars, stamped calls and the rest.
   if e == nil: return ""
-  if not hasBracketBase(e): return ctx.genOdinExpr(e)
+  if not hasBracketBase(e) and not ctx.throughPayload(e): return ctx.genOdinExpr(e)
   case e.kind
   of exkBracket:
     ctx.genOdinExpr(e.brReceiver) & "[" &
       ctx.genOdinExpr(e.brArgs[0]) & "]"
   of exkField:
-    ctx.genOdinAssignTarget(e.receiver) & "." & e.fieldName
+    let f = sumFieldRead(ctx.res, ctx.module, e)
+    let bound = if f.sum != "": ctx.boundVariantField(e) else: ""
+    if bound != "": return bound
+    let base = ctx.genOdinAssignTarget(e.receiver)
+    let pre = ctx.importPrefix(f.sum)
+    # A union's payload is written through its address: `x.(T).f` is a value.
+    if f.accessor != "": pre & f.accessor & "_at(&" & base & ")^"
+    elif f.owner != "": "(&" & base & ".(" & pre & f.sum & "_" & f.owner & "))." & e.fieldName
+    else: base & "." & e.fieldName
   else: ctx.genOdinExpr(e)
 
 proc withAssignValidate(ctx: var OdinCodegenCtx, e: Expr,
@@ -82,8 +100,8 @@ proc genThreadedAssign(ctx: var OdinCodegenCtx, e, threaded: Expr): string =
               not ctx.res.isOwnerField(e.target)
   if isNew: ctx.definedVars.incl(e.target.name)
   let call = movedName(base) & "(" & ctx.genCallArgs(threaded).join(", ") & ")"
-  if isNew: movedAssignTarget(ctx.res, e.target) & " := " & call
-  else: ctx.dropThenStore(e, movedAssignTarget(ctx.res, e.target), call)
+  if isNew: ctx.genOdinAssignTarget(e.target) & " := " & call
+  else: ctx.dropThenStore(e, ctx.genOdinAssignTarget(e.target), call)
 
 proc genReassign(ctx: var OdinCodegenCtx, e: Expr, valStr: string): string =
   ## An assignment to something that already exists.
@@ -112,7 +130,7 @@ proc genAppend*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## prints it. Odin's strings do not grow: `s += t` is a concatenation that
   ## frees the old bytes when the body owns them (`appendFreesOld`), and
   ## leaves them otherwise (an actor's field may hold a static literal).
-  let target = movedAssignTarget(ctx.res, e.appendTarget)
+  let target = ctx.genOdinAssignTarget(e.appendTarget)
   let value = ctx.genOdinExpr(e.appendValue)
   if e.appendsElement and e.appendFilled:   # room reserved before the loop
     "rt.tuckPushFilled(&" & target & ", " & value & ")"

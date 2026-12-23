@@ -55,7 +55,7 @@ proc main() =
   var rejTotal, rejStale = 0
   var pa03, pa09, unverified = 0
   var bad, why, stale, loose: seq[string]
-  let tmp = getTempDir() / "tuckdocsnip"
+  let tmp = getTempDir() / "tuckdocsnip-" & $getCurrentProcessId()
   createDir(tmp)
   # The fence's own indentation is markdown structure, not Tuck: a block
   # inside a list item is indented to stay in that item. Strip exactly the
@@ -177,6 +177,7 @@ proc main() =
        "  fragments (TK-PA03/09): ", fragCount, "  REJECTED: ", badCount
   echo "  of the fragments: TK-PA03 ", pa03, ", TK-PA09 ", pa09,
        "  UNVERIFIED TAILS: ", unverified
+  removeDir(tmp)
   echo "tuck-rejected blocks: ", rejTotal, "  still rejected: ",
        rejTotal - rejStale, "  STALE (now parse): ", rejStale
   echo "DEAD PATH CITATIONS: ", deadPaths.len

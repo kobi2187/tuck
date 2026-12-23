@@ -34,7 +34,7 @@
 #
 # The one thing that is genuinely per-target is the ORDINAL of an enum or bool
 # (`ord`, `int()` or a ternary, a cast), which is why `exkOrdinal` exists.
-import ast, ast_query
+import ast, ast_ops, ast_query
 import resolution
 import decision_table
 from strutils import join
@@ -93,6 +93,11 @@ proc returnOf(body: Expr): Expr =
   ## `return body` — each row's answer is the fn's result.
   Expr(span: body.span, kind: exkReturn, returnVal: body)
 
+proc ordinalOf(res: Resolution, d: Decl, i: int): Expr =
+  ## Where parameter `i`'s value stands in its type's value list.
+  res.typed(Expr(span: d.span, kind: exkOrdinal, ordinalOf: res.paramRef(d, i)),
+            intType(d.span))
+
 # --- packed ------------------------------------------------------------------
 
 proc packedKey(res: Resolution, d: Decl, domains: seq[seq[string]],
@@ -103,8 +108,7 @@ proc packedKey(res: Resolution, d: Decl, domains: seq[seq[string]],
   var stride = comboCount
   for c in 0 ..< domains.len:
     stride = stride div domains[c].len
-    var term = res.typed(Expr(span: d.span, kind: exkOrdinal,
-                              ordinalOf: res.paramRef(d, c)), intType(d.span))
+    var term = res.ordinalOf(d, c)
     if stride > 1:
       term = res.binary(boMul, term, res.intLit(d.span, stride), intType(d.span))
     result = if result == nil: term
@@ -212,21 +216,31 @@ proc columnValue(res: Resolution, d: Decl, i: int, p: Pattern): Expr =
     raiseAssert "lowering_decisions: a " & $p.kind & " column in " & d.name &
       " — a row's columns are values or `_`"
 
-proc rowCondition(res: Resolution, d: Decl, r: Row): Expr =
+proc columnTest(res: Resolution, m: Module, d: Decl, i: int, p: Pattern): Expr =
+  ## Column `i` holds what `p` names. A sum that carries data is compared by
+  ## its ORDINAL: the row names a variant, which is not a whole value of it.
+  if payloadSumTypeName(m, d.fnParams[i].typ) == "":
+    return res.binary(boEq, res.paramRef(d, i), res.columnValue(d, i, p),
+                      boolType(d.span))
+  let at = enumDomain(m, d.fnParams[i].typ).find(genPatternStr(p))
+  doAssert at >= 0, "lowering_decisions: a row of " & d.name & " names " &
+    genPatternStr(p) & ", not a variant of its column — the checker rejects that"
+  res.binary(boEq, res.ordinalOf(d, i), res.intLit(p.span, at), boolType(d.span))
+
+proc rowCondition(res: Resolution, m: Module, d: Decl, r: Row): Expr =
   ## `a == X and b == Y` over the columns that are not `_`; nil when every
   ## column is — the catch-all row.
   for i, p in r.cols:
     if p == nil or p.kind == pkWild: continue
-    let test = res.binary(boEq, res.paramRef(d, i), res.columnValue(d, i, p),
-                          boolType(d.span))
+    let test = res.columnTest(m, d, i, p)
     result = if result == nil: test
              else: res.binary(boAnd, result, test, boolType(d.span))
 
-proc lowerChained(res: Resolution, d: Decl, rows: seq[Row]): seq[Expr] =
+proc lowerChained(res: Resolution, m: Module, d: Decl, rows: seq[Row]): seq[Expr] =
   ## The CHAINED form: each row an `if cond: return body`, in order, ending at
   ## the catch-all row, which becomes the unconditional final `return`.
   for r in rows:
-    let cond = res.rowCondition(d, r)
+    let cond = res.rowCondition(m, d, r)
     if cond == nil:
       # The catch-all. Rows after it are unreachable, which the checker
       # rejects, so it is also the last.
@@ -253,7 +267,7 @@ proc lowerTable(res: Resolution, m: Module, d: Decl) =
     if allEnum and comboCount > 0 and comboCount <= MaxPackedCombos:
       res.lowerPacked(d, rows, domains, comboCount)
     else:
-      res.lowerChained(d, rows)
+      res.lowerChained(m, d, rows)
   d.fnBody = Expr(span: d.fnBody.span, kind: exkBlock, stmts: stmts)
 
 proc lowerDecisionTables*(res: Resolution, m: Module) =

@@ -3,6 +3,7 @@
 proc tuckˑfnˑloadEp*(self: tuckˑobjectˑApp, n: int): tuckˑobjectˑApp
 proc tuckˑfnˑstartAudio*(self: tuckˑobjectˑApp): void
 proc tuckˑfnˑmain*(): int
+proc tuckˑobjectˑAppˑplay*(self: var tuckˑobjectˑApp, n: int): void
 
 type tuckˑobjectˑApp* = object
   n*: int

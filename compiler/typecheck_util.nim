@@ -194,7 +194,7 @@ proc stripUninit*(t: Type): Type =
   var fs: seq[FieldDef]
   for f in t.fields:
     fs.add(FieldDef(name: f.name, typ: stripUninit(f.typ), span: f.span))
-  Type(span: t.span, kind: tkRecord, fields: fs)
+  Type(span: t.span, kind: tkRecord, fields: fs, identity: t.identity)
 
 proc anyUninit*(t: Type): bool =
   ## Does this record carry a hole, at any depth? Recursive, so an Outer whose
@@ -213,6 +213,20 @@ proc markUninit*(t: Type, sp: Span): Type =
              base: Type(span: sp, kind: tkNamed, name: UninitName))
 
 proc typeNames(ts: seq[Type]): string
+
+proc orList*(names: seq[string]): string =
+  ## `A`, `A or B`, `A, B or C`.
+  if names.len < 2: names.join("") else: names[0 .. ^2].join(", ") & " or " & names[^1]
+
+proc typeName*(t: Type): string
+
+proc signatureType*(t: Type): string =
+  ## A param's or result's type as its signature writes it, states and all.
+  result = typeName(t)
+  if t == nil or t.kind != tkNamed or t.states.len == 0: return
+  var parts: seq[string]
+  for s in t.states: parts.add result & "." & s
+  result = parts.join(" | ")
 
 proc typeName*(t: Type): string =
   ## A type as a diagnostic spells it — in source syntax where there is one:

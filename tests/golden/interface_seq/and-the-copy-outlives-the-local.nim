@@ -4,6 +4,8 @@ proc tuckˑfnˑpick*(a: Animal): Animal
 proc tuckˑfnˑmakeOne*(): Animal
 proc tuckˑfnˑhear*(a: Animal): int
 proc tuckˑfnˑmain*(): int
+proc tuckˑobjectˑDogˑnoise*(self: tuckˑobjectˑDog): int
+proc tuckˑobjectˑCatˑnoise*(self: tuckˑobjectˑCat): int
 
 type tuckˑobjectˑDog* = object
   name*: string

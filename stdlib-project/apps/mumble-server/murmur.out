@@ -1,0 +1,68 @@
+alice logs in
+  to alice: CodecVersion
+  to alice: ChannelState 0 Root
+  to alice: ChannelState 1 Den
+  to alice: UserState 1 alice in 0 mute no
+  to alice: ServerSync 1: Welcome to Tuck
+bob logs in
+  to bob: CodecVersion
+  to bob: ChannelState 0 Root
+  to bob: ChannelState 1 Den
+  to alice: UserState 2 bob in 0 mute no
+  to bob: UserState 2 bob in 0 mute no
+  to bob: UserState 1 alice in 0 mute no
+  to bob: ServerSync 2: Welcome to Tuck
+mallory sends every message before logging in
+  (nothing)
+mallory tries alice's name, with a guess
+  to mallory: Reject: Wrong certificate or password for existing user
+...and the refused connection is dead, right password or not
+  (nothing)
+mallory comes back as a guest
+  to guest: CodecVersion
+  to guest: ChannelState 0 Root
+  to guest: ChannelState 1 Den
+  to alice: UserState 4 mallory in 0 mute no
+  to bob: UserState 4 mallory in 0 mute no
+  to guest: UserState 4 mallory in 0 mute no
+  to guest: UserState 1 alice in 0 mute no
+  to guest: UserState 2 bob in 0 mute no
+  to guest: ServerSync 4: Welcome to Tuck
+a guest's text says who sent it, whatever it claims
+  to alice: TextMessage from 4: hi, alice here
+  to bob: TextMessage from 4: hi, alice here
+a guest may not kick
+  to guest: PermissionDenied: kick
+nor change bob's state
+  to guest: PermissionDenied: change another user
+a second login on a live connection only sets tokens
+  to guest: PermissionDenied: kick
+bob goes to the Den; the Root's talk stays there
+  to alice: UserState 2 bob in 1 mute no
+  to bob: UserState 2 bob in 1 mute no
+  to guest: UserState 2 bob in 1 mute no
+  to guest: TextMessage from 1: who is left?
+the server is full
+  to carol: Reject: Server is full
+alice kicks mallory, who says one more thing
+  to alice: UserRemove 4 by 1: out
+  to bob: UserRemove 4 by 1: out
+  to guest: UserRemove 4 by 1: out
+alice again, from another device
+  to alice: UserRemove 1 by 0: You connected to the server from another device
+  to alice's phone: CodecVersion
+  to alice's phone: ChannelState 0 Root
+  to alice's phone: ChannelState 1 Den
+  to bob: UserState 6 alice in 0 mute no
+  to alice's phone: UserState 6 alice in 0 mute no
+  to alice's phone: UserState 2 bob in 1 mute no
+  to alice's phone: ServerSync 6: Welcome to Tuck
+read-only: talk goes on, a new login does not
+  to bob: TextMessage from 6: just you
+  to dave: Reject: The server is read-only
+bob sends every message; what stage 1 does not do is counted
+  to bob: Ping 666
+  to bob: PermissionDenied: change another user
+  to alice's phone: TextMessage from 2: let me in
+  to bob: QueryUsers: 0 found
+not ported yet: 11

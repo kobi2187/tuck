@@ -1,0 +1,48 @@
+# What `tuck protocol` lists: tests/protocol/login.protocol is its output, and
+# tests/suites/protocol_manifest.nim changes this file in the ways a review must see.
+import wire
+
+type Act:
+  | Login
+  | Say
+  | Pong
+  | Drop
+
+decision route({c: Conn, m: Msg}) -> Act:
+  | Connected Auth -> Act.Login
+  | Authed    Text -> Act.Say
+  | _         Ping -> Act.Pong
+  | _         _    -> Act.Drop
+
+decision tries({c: Conn, failed: int}) -> bool:
+  | Connected 3 -> false
+  | _         _ -> true
+
+type Session:
+  c: Conn
+  failed: int
+
+type Peer = Conn
+
+fn sendText({c: Conn.Authed, text: str}) -> int:
+  return c.link
+
+fn begin({c: Conn.Connected, name: str}) -> Conn.Authing:
+  return {link: c.link, name: name} Conn.Authing
+
+fn hangUp({p: Peer}) -> int:
+  return 0
+
+fn count({s: Session}) -> int:
+  return s.failed
+
+fn forTests() -> Conn:
+  return {link: 0, user: "test"} Conn.Authed [unsafe]
+
+fn unrelated({n: int}) -> int:
+  return n
+
+actor Server:
+  c: Conn = Conn.Closed
+  on drop({n: int}):
+    self.c = Conn.Closed

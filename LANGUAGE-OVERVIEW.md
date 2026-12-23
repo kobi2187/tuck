@@ -608,6 +608,15 @@ type PlayerState:
     Loading  -> Unloaded     # cancel
 ```
 
+**In three sentences**, for a type with `transitions:`:
+
+1. **It only changes the ways you listed.** (`transitions:`, below)
+2. **It stays the same one.** (`identity:`)
+3. **Its story is its own.** You can't give one connection's login to another.
+
+Look at it, print it and pass it around as you like. A type that has neither line
+has none of these rules.
+
 **Reassignment IS the transition, and it is checked statically.** This is real
 flow analysis (`tests/suites/typecheck.nim`):
 
@@ -623,6 +632,251 @@ flow analysis (`tests/suites/typecheck.nim`):
 | a fn returning a construction narrows its caller | ok |
 | a loop body ending where its start has no edge from | error (the body is checked to a fixpoint) |
 | a reassignment in `defer:` | checked where it runs: its block's end, a `return`, a `break` |
+| a state given just before a `break` or `continue` | kept for what follows the loop, and for the next round |
+
+### No state, no data (TK-SC01)
+
+A field of a type with `transitions:` may be used only where **every** state the
+value can be in has that field:
+
+```tuck
+type User:
+  id: int
+
+type Conn:
+  | Connected({fd: int})
+  | Authed({fd: int, user: User})
+  | Closed
+  transitions:
+    Connected -> Authed
+    Connected -> Closed
+    Authed -> Closed
+
+fn whoIs({c: Conn}) -> int:
+  match c:
+    Authed: return c.user.id     # the only state with `user`
+    Closed: return 0
+    _: return c.fd               # what is left has `fd`
+```
+
+`return c.user.id` straight from the parameter is refused, and the message
+names the way out (`tests/suites/state_fields.nim`):
+
+```
+`c.user` exists only in Conn.Authed, and here `c` can also be Connected or
+Closed. Fix: `match c` and use `user` in the Authed arm
+```
+
+- **What is known follows the place, not just the name**: `match b.c:` over a
+  record's field, `match self.c:` in an actor. It is lost when the place, or
+  anything holding it, is written, and when a member of its owner runs.
+- **An element has no known state**: `cs[0].user` is refused; bind it and
+  `match` it. A call's result is known when the fn is this module's, or its
+  signature states its result (below).
+- **Writing a field is using it**: `c.user = u` needs the state too.
+- A field several states share is one field if it has the same type in each.
+  At two types, a use that could be either is refused.
+- A sum type **without** `transitions:` is not covered yet (ruling S1).
+
+### Every move, wherever the state lives (TK-TR01)
+
+A record's field and an actor's or object's own field move by the table too
+(`tests/suites/state_moves.nim`). A field starts a handler in any state, so a
+move not every state allows goes in a `match` arm:
+
+```tuck
+type Conn:
+  | Fresh
+  | Live({user: int})
+  | Closed
+  transitions:
+    Fresh -> Live
+    Fresh -> Closed
+    Live -> Closed
+
+fn step({c: Conn}) -> Conn:
+  match c:
+    Fresh: return {user: 1} Conn.Live
+    _: return c
+
+actor Server:
+  c: Conn = Conn.Fresh
+  on login({user: int}):
+    match self.c:
+      Fresh: self.c = {user: user} Conn.Live
+      _: discard
+  on advance({n: int}):
+    self.c = {c: self.c} step     # followed from each state on its own
+  on hangUp({n: int}):
+    self.c = Conn.Closed          # every state may close
+```
+
+- **One state at a time.** `c = {c: c} step` is legal when, from *each* state
+  `c` can be in, `step` gives that state back or one an edge leads to. It holds
+  through a `let` (`let next = {c: c} step`, then `c = next`) until `c` is
+  written, through a decision table, and as `c ..step`. It is followed through
+  fns of the same module, and through any fn whose signature states its result.
+- **Another value is not a step**: `c = {c: other} step`, and putting a saved
+  `c` back after it closed, are checked from every state both can have.
+- `b ..c {v}` is the same move as `b.c = v`. A field's first value, on a record
+  built without it, is not a move.
+- **Replacing a record replaces the states in it**, at any depth: `b = saved`
+  is refused if it could take `b.c` from `Closed` back to `Live`. `b = b with
+  {n: 2}`, `{c: b.c, n: 2} Box`, and a fn of this module that takes `b` and
+  gives it back (`b ..bump`) are followed. An unrelated record goes in a new
+  name, or under a `match` of both. A fn of another module is not followed;
+  keep the state over it: `b = next with {c: b.c}`.
+- **Not checked**: an element of a collection (`cs[0] = v`), and a field reached
+  through a slab reference. No state is kept for these places.
+
+### States in signatures (TK-SC02, TK-SC03)
+
+A fn can say which states it takes and which it gives. `Conn.Authed` is one
+state, `Conn.Connected | Conn.Authed` is either, plain `Conn` is any
+(`tests/suites/state_signatures.nim`):
+
+```tuck
+type User:
+  id: int
+
+type Conn:
+  | Connected({fd: int})
+  | Authed({fd: int, user: User})
+  | Closed
+  transitions:
+    Connected -> Authed
+    Connected -> Closed
+    Authed -> Closed
+
+fn login({c: Conn.Connected, id: int}) -> Conn.Authed | Conn.Closed:
+  if id == 0:
+    return Conn.Closed
+  let user = {id: id} User
+  return {fd: c.fd, user: user} Conn.Authed
+
+fn sendText({c: Conn.Authed, text: str}) -> int:
+  return c.user.id                        # no `match`: it can be nothing else
+
+fn talk({c: Conn.Connected}) -> int:
+  let d = {c: c, id: 7} login
+  match d:
+    Authed: return {c: d, text: "hi"} sendText
+    _: return 0
+```
+
+`{c: d, text: "hi"} sendText` outside that arm is refused, from any module and
+however the call is written:
+
+```
+`sendText` takes `c` only as Conn.Authed, and here `d` can also be Closed.
+Fix: `match d` and call it in the Authed arm
+```
+
+- **The caller** must show that every state the argument can be in is one the
+  parameter takes. It then counts on the stated result, across modules too.
+- **The body** starts with its parameter in the stated states, and every
+  `return`, and the body's last value, must be in a stated one (TK-SC03).
+- **Returning a state is a move from the parameter's** (TK-TR01), when one
+  parameter is of the type: `login` may not return `Authed` for a `Connected`
+  if that edge is not in the table, even by way of a state between. A `[sealed]`
+  state may be returned this way without `[unsafe]`. With no such parameter, or
+  two, only the state names are held to.
+- A fn that returns nothing leaves the connection as it was. An `extern`'s
+  signature is trusted.
+- **States go on a whole parameter or result of a fn or decision table**, or on
+  a task's parameter, not inside `?Conn`, `!Conn` or `Seq[Conn]`, and not on a
+  field or a variable. Handlers, `fnsig`s and interface or group members take
+  none, and a fn that asks for a state is not usable as a value (`:sendText`):
+  whoever calls through these cannot see what is asked (TK-SC04).
+- A `match` on a parameter still names every state, or ends in `_`.
+
+### Edges that name who may take them (TK-TR02)
+
+An edge may name the fns that take it, one or several. Without names, anyone
+may (`tests/suites/state_edges.nim`):
+
+```tuck
+type User:
+  id: int
+
+type Conn:
+  | Authing({fd: int})
+  | Authed({fd: int, user: User})
+  | Closed
+  transitions:
+    Authing -> Authed: finishAuth, resume
+    Authing -> Closed
+    Authed -> Closed
+
+pending:
+  fn resume({c: Conn.Authing, token: str}) -> Conn.Authed
+
+fn finishAuth({c: Conn.Authing, ok: bool}) -> Conn.Authed | Conn.Closed:
+  if not ok:
+    return Conn.Closed
+  let user = {id: 7} User
+  return {fd: c.fd, user: user} Conn.Authed
+
+fn logged({c: Conn.Authing}) -> Conn.Authed | Conn.Closed:
+  let d = {c: c, ok: true} finishAuth     # a wrapper needs no naming
+  return d
+```
+
+- **Only those fns build the state** such an edge leads to, and **only they
+  write its fields**: a new `user` on a logged-in connection is a login too.
+  Where an unnamed edge leads to the same state, anyone may build it, as a move
+  along that edge.
+- **They are fns of the type's own module**: written, a decision table,
+  `extern`, or a `pending:` stub. A fn of the same name elsewhere is not one.
+- **Everyone else calls one**, directly or through a fn that passes the result
+  on, **with the very value that moves**: `c = {c: c, ok: ok} finishAuth`.
+  `c = {c: other, ok: ok} finishAuth` is refused: one connection's login does
+  not land in another. Keep a result in a `let`, which is followed.
+- A place may be given another value in the state it is in (`c = other`, both
+  `Authed`): that value was made by who may.
+- `Conn.Authed [unsafe]` builds the state anywhere, for a test or for data read
+  back. The move still has to be a listed edge.
+- Comparing builds the state (`c == Conn.Authed`), as with `[sealed]`: use `match`.
+
+### A state stays with its object (TK-TR03)
+
+What is stored where a type with `transitions:` is kept, in a field, an element,
+a whole object, must **come from that same place or be newly made**
+(`tests/suites/state_owner.nim`):
+
+```tuck
+type Conn:
+  | Open({link: int})
+  | Authed({link: int, user: str})
+  transitions:
+    Open -> Authed
+
+type Session:
+  c: Conn
+  id: int
+
+fn login({c: Conn}) -> Conn:
+  match c:
+    Open: return {link: c.link, user: "ann"} Conn.Authed
+    Authed: return c
+
+fn enter({all: Seq[Session], i: int}) -> Seq[Session]:
+  var xs = all
+  var s = xs[i]              # taken out
+  s.c = {c: s.c} login       # changed: from its own state
+  xs[i] = s                  # put back where it was
+  # xs[0] = xs[1]            refused: another session's login
+  # s.c = xs[0].c            refused
+  # {c: xs[0].c, id: 9} Session   refused: a new object with an old state
+  return xs
+```
+
+- **Reading is free**: `match`, a local copy, passing it to a fn that looks. So is
+  copying plain data out of a state (`xs[1].c.link`).
+- **Something newly made is kept once.** Two sessions need two connections.
+- **Helpers are followed**, in other modules too. One that stores the connection
+  it is given is checked where it is called.
+- **Only types with `transitions:`.** Any other type is copied as before.
 
 ### `[sealed]`
 
@@ -637,6 +891,106 @@ let session = {socket, keepalive: 60} MqttSession.Connected [unsafe]
 ```
 
 ---
+
+### Which one it is: `identity:` (TK-TR04, TK-TR05)
+
+A type can name the fields that say **which one** a thing is
+(`tests/suites/identity.nim`):
+
+```tuck
+type Conn:
+  identity: link            # which one it is: never changes
+  | Open({link: int})
+  | Authed({link: int, user: str})
+  | Closed
+  transitions:              # what can happen to it
+    Open -> Authed
+    Authed -> Closed
+    Closed -> Open
+
+fn login({c: Conn}) -> Conn:
+  match c:
+    Open: return {link: c.link, user: "ann"} Conn.Authed   # carried over
+    _: return c
+
+fn step({c0: Conn}) -> Conn:
+  var c = c0
+  c = {c: c} login
+  match c:
+    Authed:
+      # c.link = 5                          refused: it says which one this is
+      # c = {link: 5, user: "x"} Conn.Authed    refused: that is another one
+      c = Conn.Closed                       # this one ends
+      c = {link: 5} Conn.Open               # and a new one starts
+    _: discard
+  return c
+```
+
+- **Set once.** A field that first appears in a later state is set there, and
+  stays from then on. A state without it (`Closed`) ends that thing.
+- **Carried over from the same place**: `c.link`, a `let` of it, or a fn that is
+  given `c` or `c.link` and does so. Another object's field of the same name is not
+  it, and nor is a number that happens to be equal.
+- **Several fields** go on the one line: `identity: link, session`.
+- **A plain record may have one too.** Its field can't be written
+  (`m.id = 4`, `m = m with {id: 4}`); copying it, whole or as
+  `let k = m with {id: 4}`, is free.
+- **You say so; nothing is guessed**, neither from a field's name nor from its
+  being in every state. Without the line nothing changes.
+- `{link: 5} Conn.Open [unsafe]` is for data read back.
+- An element is a slot, not a thing: `xs[i] = {link: 9} Conn.Open` puts a new one
+  in it. Take it out (`var c = xs[i]`) and it is followed.
+- It does not stop two things from being made with one number, and does not tie one
+  type to another: `session` in a `Login` and in a `Conn` are two fields.
+
+### Moving a whole thing: `takeOut` and `@` (TK-TR06)
+
+`takeOut` takes an element out of a list and leaves `none` in its place, so the
+list is a `Seq[T?]`. `@` marks the thing itself on the move; the name without it
+only looks (`tests/suites/take_out.nim`):
+
+```tuck
+import seq
+
+type Conn:
+  | Open({link: int})
+  | Closed
+  transitions:
+    Open -> Closed
+
+type Session:
+  conn: Conn
+  id: int
+
+object Server:
+  waiting: Seq[Session?]
+  active: Seq[Session]
+
+  fn admit({self: Self, i: int}) -> void:
+    let @s = {items: self.waiting, index: i} takeOut
+    if s.ok:
+      self.active = {items: self.active, value: @s.value} push
+      let id = s.value.id        # looking is free, before and after
+```
+
+- **`@s` (or `@s.value`) hands it over, once**: stored, sent, returned, or given
+  to a fn that keeps it. A second time is refused.
+- **It is not lost by accident.** On every way through where there is something
+  in `s`, it is handed over, or let go with `discard @s`. Where `s.ok` is false
+  there is nothing to do.
+- **Plain `s` only looks.** Storing it is refused where `T` holds a type with
+  `transitions:`. A `Seq[int?]` has the same marks, but its `n` may be copied.
+- **`var @s`** may be changed on the way: `s.value.conn = {c: s.value.conn} login`.
+- **What you have just made needs no `@`**, and nor does a fn's result.
+- **From a copy, it moves within the copy**: `var r = room`, take from
+  `r.waiting`, store in `r.active`, and put the whole of `r` back.
+- `{items: xs, a: 0, b: 1} swap` trades two elements in place.
+- Drop the empty places with a loop that keeps what is `.ok` and stores the new
+  list back.
+- **Not checked**: that a fn given `@n`, a plain value, does anything with it.
+
+The reasons for all of this, and how the parts work together:
+`docs/safer-logic.md`.
 
 ## 7. Numeric behaviour is always named
 
@@ -754,13 +1108,40 @@ When every column is an enum, **the compiler proves completeness and
 reachability exactly — no catch-all needed** — and emits a single `case` over a
 packed integer key, so the running program does zero comparisons.
 
+A column may be a sum whose variants **carry data**. A row names the variant
+(`Auth`), not its fields, and the table answers with data, usually an enum that
+the caller `match`es to pick the handler:
+
+```tuck
+type Msg:
+  | Auth({name: str})
+  | Text({text: str})
+  | Ping
+
+type Phase:
+  | Fresh
+  | Live
+
+type Act:
+  | Login
+  | Say
+  | Pong
+  | Drop
+
+decision route({p: Phase, m: Msg}) -> Act:
+  | Fresh Auth -> Login
+  | Live  Text -> Say
+  | _     Ping -> Pong
+  | _     _    -> Drop
+```
+
 | Case | Result |
 |---|---|
 | enum domain, complete, no catch-all | ok |
 | enum domain with a gap | error `has a gap` |
 | non-enum domain, no catch-all | error `catch-all` |
 | unreachable row | error `unreachable` |
-| enum symbol typo | error `not a value of` |
+| enum symbol typo, also beside an `int` or `str` column | error `not a value of` |
 
 First-match-wins, run-verified: row `| 2 64 _ -> 3` is the first match for
 `(2, 64, false)`, exit 3 (`tests/suites/end_to_end.nim`).
@@ -1071,6 +1452,23 @@ positions and no timestamps. `--check:effects.txt` prints each line that
 changed (`- lib.step  fn  []` / `+ lib.step  fn  [io: console]`) and exits 1, so a
 dependency that gained IO fails CI. Declared, not inferred: the file restates
 the source and cannot drift from it (`tests/suites/cli_smoke.nim`, case_manifest).
+
+**The protocol manifest** does the same for state machines. `tuck protocol FILE`
+lists, over the whole program, each state and its data, each edge and the fns it
+names, each field a state is kept in, each fn that takes or gives a state, each
+answer of each decision table (`default` where only the catch-all row gives it),
+and each state built with `[unsafe]`. `--write:PATH` saves it and `--check:PATH`
+exits 1 on any difference:
+
+```
+- fn      login.sendText  ({c: Conn.Authed})
++ fn      login.sendText  ({c: Conn})
+```
+
+The checker refuses what the declarations forbid; this is how a reviewer sees the
+declarations themselves change (`tests/suites/protocol_manifest.nim`). It reads
+signatures: a fn that reaches a state only through a field shows as the field's
+`holds` line, not as a line of its own.
 
 **The mock surface** (#70) answers "what do I have to stub to test this?"
 mechanically. Effects originate only at declared signatures, and the only
@@ -1784,7 +2182,7 @@ Queries that ask the AST a question live in `codegen_common.nim` and are shared.
 Emitters, which interleave traversal with target syntax, stay twinned and
 diffable.
 
-Current coverage: **47 compile-gated** examples, 44 Odin compiles, 46 D compiles, 23 Odin runs and 22 D runs pinned to exact exit codes. (Every number here is checked against the suite's own gate lists by `tests/suites/examples.nim`, so they cannot drift silently.)
+Current coverage: **48 compile-gated** examples, 45 Odin compiles, 47 D compiles, 24 Odin runs and 23 D runs pinned to exact exit codes. (Every number here is checked against the suite's own gate lists by `tests/suites/examples.nim`, so they cannot drift silently.)
 
 Nim-only so far: `42-net-echo` and `14-task`. Task select/timeouts (29, 30)
 are no longer on that list — both are run-gated on Odin and D as well.

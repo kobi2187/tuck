@@ -71,7 +71,7 @@ type
                                         # a local forwarder calling <alias>.<fn>
                                         # — call sites stay unqualified, as on
                                         # the Nim side
-    unionBinds*: seq[tuple[subject, bound: string]]
+    unionBinds*: seq[tuple[subject, bound, variant: string]]
                         # inside `switch v in value`: the name bound to the
                         # matched variant. A payload field is read through
                         # IT, not off the subject — Odin's union has no

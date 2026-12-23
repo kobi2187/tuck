@@ -198,6 +198,8 @@ type
     ## One `From -> To` edge of a sum type's `transitions:` table.
     `from`*: string
     to*: string
+    by*: seq[string]          # `A -> B: f, g`: the only fns of the type's module
+                              # that may take it; empty for anyone (ruling S5)
     span*: Span
 
   TypeKind* = enum
@@ -220,12 +222,19 @@ type
     ## user wrote.
     attrs*: seq[TypeAttr]
     sourceName*: Option[string]  ## see SourceName note below
+    identity*: seq[string]       ## a record's or a sum's `identity:` line: the
+                                 ## fields that say which one it is (spec 4.4c)
     case kind*: TypeKind
     of tkNamed:
       name*: string
       qualifier*: seq[string]  # `geo::Point` → @["geo"]; the checker confirms
                                # that module declares it, and every later
                                # stage reads the bare name (#36)
+      states*: seq[string]     # `c: Conn.A | Conn.B` in a fn's signature: the
+                               # states the param takes, or the result can be
+                               # in; empty for any. The type is `Conn` either
+                               # way: only the state checks (spec 4.4b,
+                               # typecheck_stated) read this, off a signature
     of tkTuple:
       elems*: seq[Type]
     of tkApp:
@@ -614,6 +623,7 @@ type
       litValue*: string
     of exkVar:
       name*: string
+      handsOver*: bool  # written `@s`: what `takeOut` gave, handed over (§4.4d)
     of exkField:
       receiver*: Expr
       fieldName*: string
@@ -692,6 +702,7 @@ type
     of exkAssign:
       target*, assignVal*: Expr
       isDecl*: bool     # true for `let x = ...` / `var x = ...`
+      takes*: bool      # `let @x = ...`: what `takeOut` gives (§4.4d)
       dropsOld*: bool   # prepared only (ownership_nodes): the target's old
                         # value is released after the new one is built and
                         # before it is stored — drop-and-replace (rules D and

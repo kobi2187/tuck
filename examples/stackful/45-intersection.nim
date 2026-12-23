@@ -13,6 +13,10 @@ proc tuckˑfnˑsettled*(): bool
 proc tuckˑfnˑreport*(d: Detector): void
 proc tuckˑfnˑdrive*(): void
 proc tuckˑfnˑmain*(): int
+proc tuckˑobjectˑLoopDetectorˑhealthy*(self: tuckˑobjectˑLoopDetector): bool
+proc tuckˑobjectˑLoopDetectorˑreads*(self: tuckˑobjectˑLoopDetector): int
+proc tuckˑobjectˑCameraDetectorˑhealthy*(self: tuckˑobjectˑCameraDetector): bool
+proc tuckˑobjectˑCameraDetectorˑreads*(self: tuckˑobjectˑCameraDetector): int
 
 type tuckˑtypeˑPhase* = enum NorthSouth, NsClearing, EastWest, EwClearing
 proc canTransition*(frm, to: tuckˑtypeˑPhase): bool =

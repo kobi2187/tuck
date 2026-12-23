@@ -147,12 +147,22 @@ proc handleMsg*(self: tuckˑactorˑPipeline, msg: tuckˑactorˑPipelineMsg) =
           self.state = tuckˑtypeˑDecoderState.Configured
       of decode:
         if true:
-          self.state = tuckˑtypeˑDecoderState.Decoding
-          self.decoded = (self.decoded + 1)
+          (case self.state
+          of Idle:
+            self.dropped = (self.dropped + 1)
+          else:
+            if true:
+              self.state = tuckˑtypeˑDecoderState.Decoding
+              self.decoded = (self.decoded + 1))
       of flushThenDecode:
         if true:
-          self.state = tuckˑtypeˑDecoderState.Draining
-          self.decoded = (self.decoded + 1)
+          (case self.state
+          of Decoding:
+            if true:
+              self.state = tuckˑtypeˑDecoderState.Draining
+              self.decoded = (self.decoded + 1)
+          else:
+            self.dropped = (self.dropped + 1))
       of skip:
         if true:
           self.dropped = (self.dropped + 1))

@@ -1,0 +1,262 @@
+# tuck protocol manifest: states, edges, tables, and who takes which state
+edge    mumbleconn.Conn  Authenticated -> Authenticated: setTokens
+edge    mumbleconn.Conn  Authenticated -> Rejected
+edge    mumbleconn.Conn  Authenticating -> Authenticated: finishAuth
+edge    mumbleconn.Conn  Authenticating -> Rejected
+edge    mumbleconn.Conn  Connected -> Authenticating
+edge    mumbleconn.Conn  Connected -> Rejected
+edge    mumblelogin.Login  Asked -> Accepted: check
+edge    mumblelogin.Login  Asked -> Refused
+edge    mumblesession.KickPermit  Unchecked -> Denied
+edge    mumblesession.KickPermit  Unchecked -> Granted: checkKick
+fn      mumbleconn.beginAuth  ({c: Conn.Connected}) -> Conn.Authenticating
+fn      mumbleconn.finishAuth  ({c: Conn.Authenticating, l: Login.Accepted | Login.Refused}) -> Conn.Authenticated | Conn.Rejected
+fn      mumbleconn.setTokens  ({c: Conn.Authenticated}) -> Conn.Authenticated
+fn      mumblelogin.check  ({l: Login.Asked}) -> Login.Accepted | Login.Refused
+fn      mumblelogin.refuse  ({l: Login.Asked}) -> Login.Refused
+fn      mumblesession.Session.handle  ({self: Session})
+fn      mumblesession.Session.hangUp  ({self: Session})
+fn      mumblesession.Session.liveSession  ({self: Session})
+fn      mumblesession.Session.receive  ({self: Session})
+fn      mumblesession.Session.turnAway  ({self: Session})
+fn      mumblesession.Session.verdict  ({self: Session, l: Login.Accepted | Login.Refused})
+fn      mumblesession.admit  ({c: Conn})
+fn      mumblesession.changeState  ({c: Conn.Authenticated})
+fn      mumblesession.checkKick  ({p: KickPermit.Unchecked, c: Conn.Authenticated}) -> KickPermit.Granted | KickPermit.Denied
+fn      mumblesession.deny  ({c: Conn.Authenticated})
+fn      mumblesession.kick  ({p: KickPermit.Granted})
+fn      mumblesession.openSession  ({}) -> Session
+fn      mumblesession.queryUsers  ({c: Conn.Authenticated})
+fn      mumblesession.relay  ({c: Conn.Authenticated})
+fn      mumblesession.removeUser  ({c: Conn.Authenticated})
+fn      mumblesession.reply  ({c: Conn.Authenticated})
+fn      mumblesession.sendText  ({c: Conn.Authenticated})
+fn      mumblesession.stats  ({c: Conn.Authenticated})
+fn      mumblesession.whenAuthenticated  ({c: Conn.Authenticated})
+holds   mumblesession.Session.c  Conn
+row     mumblesession.admit  ReadOnly Authenticated ACL -> Entry.Unwritable
+row     mumblesession.admit  ReadOnly Authenticated Authenticate -> Entry.TurnAway
+row     mumblesession.admit  ReadOnly Authenticated BanList -> Entry.Unwritable
+row     mumblesession.admit  ReadOnly Authenticated ChannelRemove -> Entry.Unwritable
+row     mumblesession.admit  ReadOnly Authenticated ChannelState -> Entry.Unwritable
+row     mumblesession.admit  ReadOnly Authenticated CodecVersion -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticated ContextAction -> Entry.Unwritable
+row     mumblesession.admit  ReadOnly Authenticated ContextActionModify -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticated CryptSetup -> Entry.Handle
+row     mumblesession.admit  ReadOnly Authenticated PermissionDenied -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticated PermissionQuery -> Entry.Handle
+row     mumblesession.admit  ReadOnly Authenticated Ping -> Entry.Handle
+row     mumblesession.admit  ReadOnly Authenticated PluginDataTransmission -> Entry.Handle
+row     mumblesession.admit  ReadOnly Authenticated QueryUsers -> Entry.Handle
+row     mumblesession.admit  ReadOnly Authenticated Reject -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticated RequestBlob -> Entry.Handle
+row     mumblesession.admit  ReadOnly Authenticated ServerConfig -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticated ServerSync -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticated SuggestConfig -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticated TextMessage -> Entry.Handle
+row     mumblesession.admit  ReadOnly Authenticated UDPTunnel -> Entry.Handle
+row     mumblesession.admit  ReadOnly Authenticated UserList -> Entry.Unwritable
+row     mumblesession.admit  ReadOnly Authenticated UserRemove -> Entry.Unwritable
+row     mumblesession.admit  ReadOnly Authenticated UserState -> Entry.Unwritable
+row     mumblesession.admit  ReadOnly Authenticated UserStats -> Entry.Handle
+row     mumblesession.admit  ReadOnly Authenticated Version -> Entry.Handle
+row     mumblesession.admit  ReadOnly Authenticated VoiceTarget -> Entry.Handle
+row     mumblesession.admit  ReadOnly Authenticating ACL -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating Authenticate -> Entry.TurnAway
+row     mumblesession.admit  ReadOnly Authenticating BanList -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating ChannelRemove -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating ChannelState -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating CodecVersion -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating ContextAction -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating ContextActionModify -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating CryptSetup -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating PermissionDenied -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating PermissionQuery -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating Ping -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating PluginDataTransmission -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating QueryUsers -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating Reject -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating RequestBlob -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating ServerConfig -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating ServerSync -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating SuggestConfig -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating TextMessage -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating UDPTunnel -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating UserList -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating UserRemove -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating UserState -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating UserStats -> Entry.Discard
+row     mumblesession.admit  ReadOnly Authenticating Version -> Entry.Handle
+row     mumblesession.admit  ReadOnly Authenticating VoiceTarget -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected ACL -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected Authenticate -> Entry.TurnAway
+row     mumblesession.admit  ReadOnly Connected BanList -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected ChannelRemove -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected ChannelState -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected CodecVersion -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected ContextAction -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected ContextActionModify -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected CryptSetup -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected PermissionDenied -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected PermissionQuery -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected Ping -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected PluginDataTransmission -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected QueryUsers -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected Reject -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected RequestBlob -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected ServerConfig -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected ServerSync -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected SuggestConfig -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected TextMessage -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected UDPTunnel -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected UserList -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected UserRemove -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected UserState -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected UserStats -> Entry.Discard
+row     mumblesession.admit  ReadOnly Connected Version -> Entry.Handle
+row     mumblesession.admit  ReadOnly Connected VoiceTarget -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected ACL -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected Authenticate -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected BanList -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected ChannelRemove -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected ChannelState -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected CodecVersion -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected ContextAction -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected ContextActionModify -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected CryptSetup -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected PermissionDenied -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected PermissionQuery -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected Ping -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected PluginDataTransmission -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected QueryUsers -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected Reject -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected RequestBlob -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected ServerConfig -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected ServerSync -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected SuggestConfig -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected TextMessage -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected UDPTunnel -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected UserList -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected UserRemove -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected UserState -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected UserStats -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected Version -> Entry.Discard
+row     mumblesession.admit  ReadOnly Rejected VoiceTarget -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticated ACL -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated Authenticate -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated BanList -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated ChannelRemove -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated ChannelState -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated CodecVersion -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticated ContextAction -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated ContextActionModify -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticated CryptSetup -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated PermissionDenied -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticated PermissionQuery -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated Ping -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated PluginDataTransmission -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated QueryUsers -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated Reject -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticated RequestBlob -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated ServerConfig -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticated ServerSync -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticated SuggestConfig -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticated TextMessage -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated UDPTunnel -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated UserList -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated UserRemove -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated UserState -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated UserStats -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated Version -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticated VoiceTarget -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticating ACL -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating Authenticate -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating BanList -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating ChannelRemove -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating ChannelState -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating CodecVersion -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating ContextAction -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating ContextActionModify -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating CryptSetup -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating PermissionDenied -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating PermissionQuery -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating Ping -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating PluginDataTransmission -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating QueryUsers -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating Reject -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating RequestBlob -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating ServerConfig -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating ServerSync -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating SuggestConfig -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating TextMessage -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating UDPTunnel -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating UserList -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating UserRemove -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating UserState -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating UserStats -> Entry.Discard
+row     mumblesession.admit  ReadWrite Authenticating Version -> Entry.Handle
+row     mumblesession.admit  ReadWrite Authenticating VoiceTarget -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected ACL -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected Authenticate -> Entry.Handle
+row     mumblesession.admit  ReadWrite Connected BanList -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected ChannelRemove -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected ChannelState -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected CodecVersion -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected ContextAction -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected ContextActionModify -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected CryptSetup -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected PermissionDenied -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected PermissionQuery -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected Ping -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected PluginDataTransmission -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected QueryUsers -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected Reject -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected RequestBlob -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected ServerConfig -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected ServerSync -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected SuggestConfig -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected TextMessage -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected UDPTunnel -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected UserList -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected UserRemove -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected UserState -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected UserStats -> Entry.Discard
+row     mumblesession.admit  ReadWrite Connected Version -> Entry.Handle
+row     mumblesession.admit  ReadWrite Connected VoiceTarget -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected ACL -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected Authenticate -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected BanList -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected ChannelRemove -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected ChannelState -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected CodecVersion -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected ContextAction -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected ContextActionModify -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected CryptSetup -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected PermissionDenied -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected PermissionQuery -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected Ping -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected PluginDataTransmission -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected QueryUsers -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected Reject -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected RequestBlob -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected ServerConfig -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected ServerSync -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected SuggestConfig -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected TextMessage -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected UDPTunnel -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected UserList -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected UserRemove -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected UserState -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected UserStats -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected Version -> Entry.Discard
+row     mumblesession.admit  ReadWrite Rejected VoiceTarget -> Entry.Discard
+state   mumbleconn.Conn.Authenticated  {link: int, session: int, name: str, userId: int, admin: bool, tokens: Seq[str]}
+state   mumbleconn.Conn.Authenticating  {link: int, session: int, name: str}
+state   mumbleconn.Conn.Connected  {link: int}
+state   mumbleconn.Conn.Rejected  {}
+state   mumblelogin.Login.Accepted  {session: int, name: str, userId: int, admin: bool}
+state   mumblelogin.Login.Asked  {session: int, name: str, password: str}
+state   mumblelogin.Login.Refused  {session: int, kind: RejectType, reason: str}
+state   mumblesession.KickPermit.Denied  {}
+state   mumblesession.KickPermit.Granted  {target: int, by: int}
+state   mumblesession.KickPermit.Unchecked  {target: int}
