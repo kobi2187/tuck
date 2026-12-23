@@ -580,6 +580,7 @@ proc armReturns(b: Expr): bool =
   ## one, or a `match` all of whose arms do (a tail `match` of `match`es, each
   ## answering with `return`, is control flow all the way down).
   if b == nil: return false
+  if b.endsProgram: return true
   case b.kind
   of exkReturn: true
   of exkBlock:
@@ -614,7 +615,7 @@ proc implicitTailValue*(body: Expr): Expr =
   ## `Open` checked clean.
   if body == nil or body.kind != exkBlock or body.stmts.len == 0: return nil
   let lastS = body.stmts[^1]
-  if lastS == nil: return nil
+  if lastS == nil or lastS.endsProgram: return nil
   # (A tail `..` chain is the base as its steps leave it: lowering_chains
   # writes that `return`, so no chain reaches here.)
   case lastS.kind

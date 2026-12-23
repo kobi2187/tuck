@@ -1137,8 +1137,15 @@ bring in share one (ruled 2026-12-22). Rename the fn at its import:
 `import haxe {Map_set -> hxSet}`. A type or a const is renamed where it is
 declared.
 
-**Nothing may follow a `return`, `break` or `continue` in its block**
-(`TK-ST03`, ruled 2026-12-22): it would never run.
+**Nothing may follow a `return`, `break`, `continue` or `sys::exit` in its
+block** (`TK-ST03`, ruled 2026-12-22 and 23): it would never run.
+
+**`sys::exit` never returns** (ruled 2026-12-23, as Nim's `quit`), so it may end
+a fn that owes a value, and `if not r.ok: {code: 1} exit` narrows `r` as a
+`return` does. `return {code: 1} exit` is refused: there is no value to return.
+A fn of your own that only calls `exit` does return as far as its `-> void`
+says. A fn that owes a value and ends in any other call that gives none
+(`printLine`) is refused (`TK-TY52`).
 
 **A type two modules declare is two types** (ruled 2026-10-22, A88). Each is
 its module's own: `cli::Entry` and `map::Entry` have their own fields, and a

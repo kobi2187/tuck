@@ -608,6 +608,9 @@ type
     movedOut*: bool  ## the ownership rules move this read of a place
                      ## (ownership_write): a backend whose assignment copies
                      ## (Nim's) prints it as a move; the rest as the read
+    endsProgram*: bool
+      ## The checker found this call to be `sys::exit`, which never returns
+      ## (#255, ruled 2026-12-23): it leaves like a `return`, and has no value.
     case kind*: ExprKind
     of exkLit:
       litKind*: LitKind

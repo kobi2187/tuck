@@ -156,6 +156,7 @@ type
     dcTyNotOnOptional = "TK-TY49"       ## `not` applied to a `T?`/`!T`: presence is tested with `.ok`
     dcTyFoldedName = "TK-TY50"          ## two names in one scope Nim folds to one (`my_val`, `myVal`)
     dcTyGeneratedName = "TK-TY51"       ## a type named like one the compiler makes (`<Pool>Handle`)
+    dcTyTailNoValue = "TK-TY52"         ## a fn that owes a value ends in a call that gives none
 
     # --- CO / DE / ST / TR / CN / EF / PE / PO / SE / SM -------------------
     dcCoNotImplemented = "TK-CO01"      ## a `satisfies` member is missing
@@ -168,7 +169,7 @@ type
     dcDeBadValue = "TK-DE03"            ## a cell is not a value of its column
     dcStTopLevel = "TK-ST01"            ## a statement at module top level
     dcStDuplicateDecl = "TK-ST02"       ## two declarations share a name
-    dcStAfterLeave = "TK-ST03"          ## a statement after `return`/`break`/`continue`
+    dcStAfterLeave = "TK-ST03"          ## a statement after `return`/`break`/`continue`/`exit`
     dcTrIllegal = "TK-TR01"             ## a transition the type does not allow
     dcCnNotConst = "TK-CN01"            ## `const` initialised at runtime
     dcEfBudget = "TK-EF01"              ## callee's effects exceed the caller's
@@ -651,6 +652,12 @@ proc parseExplanation(d: DiagCode): string =
     "declared under one of those names where the pool (or slab, arena, kind) " &
     "is visible was silently replaced by the generated type (M23), so a " &
     "construction of it built the handle. Fix: rename the type."
+  of dcTyTailNoValue:
+    "A fn declared `-> int` gives an int on every path, and this one ends in a " &
+    "call that gives nothing, such as `printLine` (#255). Fix: write a " &
+    "`return` after it. `{code: 1} sys::exit` may end any fn, because it never " &
+    "returns; a fn of your own that only calls `exit` may not, because its " &
+    "`-> void` says it does return."
   of dcTyGuardNotAlone:
     "A condition that tests `.ok` of a `T?` or `!T` is that test alone: " &
     "`if r.ok:` or `if not r.ok:` (an `elif` and a conditional `for` the " &
@@ -945,8 +952,8 @@ proc ruleExplanation(d: DiagCode): string =
     "A module's top level is declarations; the runnable program is `fn main`."
   of dcStDuplicateDecl: "Two declarations share one name."
   of dcStAfterLeave:
-    "Nothing after a `return`, `break` or `continue` in the same block ever " &
-    "runs, so a statement there is a mistake (#238, ruled 2026-12-22). Fix: " &
+    "Nothing after a `return`, `break`, `continue` or `sys::exit` in the same " &
+    "block ever runs, so a statement there is a mistake (#238, #255). Fix: " &
     "delete it, or move it above."
   of dcTrIllegal: "The type does not allow this state transition."
   of dcCnNotConst: "A `const` must be compile-time data."

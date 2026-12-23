@@ -1082,7 +1082,7 @@ proc getEnv*(name: string): TuckResult[tuple[value: string]] =
   else:
     tnone[tuple[value: string]]()
 
-proc exit*(code: int) =
+proc exit*(code: int) {.noreturn.} =
   ## Ends the process with `code` at once.
   quit(code)
 

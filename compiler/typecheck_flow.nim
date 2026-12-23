@@ -474,6 +474,7 @@ proc alwaysExits*(e: Expr): bool =
   ## True when control cannot fall out the bottom of this branch — the
   ## condition that lets an early-return guard narrow what follows it.
   if e == nil: return false
+  if e.endsProgram: return true
   case e.kind
   of exkReturn, exkRaise, exkBreak, exkContinue: true
   of exkBlock:

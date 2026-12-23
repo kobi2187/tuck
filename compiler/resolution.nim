@@ -418,6 +418,7 @@ proc setCall*(r: Resolution, e: Expr, call: Expr) =
   if e == nil: return
   ensureId(e)
   r.calls[e.id] = call
+  if call != nil: e.endsProgram = call.endsProgram
 
 proc call*(r: Resolution, e: Expr): Expr =
   ## The resolved call for this node, or nil if it did not resolve to one.

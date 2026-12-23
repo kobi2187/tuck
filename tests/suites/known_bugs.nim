@@ -9921,4 +9921,161 @@ fn main() -> int:
   t.quietly: t.hostRuns "A261: plain variants sharing a code build under a policy", 5
   t.bugFixed "A261: plain variants sharing a code build under a policy"
 
+  # A262 (#255, ruled 2026-12-23): a fn whose last statement is `exit` checked, and
+  # every backend was handed `return exit(x)`. `exit` never returns, so it may
+  # end any fn.
+  t.src """
+import sys
+
+fn fail({x: int}) -> int [io]:
+  {code: x} exit
+
+fn main() -> int [io]:
+  return {x: 3} fail
+"""
+  t.quietly: t.hostRuns "A262: exit may end a fn that owes a value", 3
+  t.bugFixed "A262: exit may end a fn that owes a value"
+
+  # A263 (#255): ...in every arm of a tail `match`.
+  t.src """
+import sys
+
+fn f({x: int}) -> int [io]:
+  match x:
+    1: {code: 1} exit
+    _: {code: 19} exit
+
+fn main() -> int [io]:
+  return {x: 0} f
+"""
+  t.quietly: t.hostRuns "A263: exit in every arm of a tail match", 19
+  t.bugFixed "A263: exit in every arm of a tail match"
+
+  # A264 (#255): ...as `x.exit`.
+  t.src """
+import sys
+
+fn f({x: int}) -> int [io]:
+  x.exit
+
+fn main() -> int [io]:
+  return {x: 16} f
+"""
+  t.quietly: t.hostRuns "A264: exit in the postfix form ends a fn", 16
+  t.bugFixed "A264: exit in the postfix form ends a fn"
+
+  # A265 (#255): ...and in a task.
+  t.src """
+import sys
+import time
+
+extern:
+  fn openSource({ms: int}) -> {fd: int} [io]
+
+task t({fd: int}) -> int [io]:
+  var got = 0
+  on select:
+    | read fd         -> {}:  got = 1
+    | timeout {10.ms} -> {}:  got = 2
+  if got == 1: return 1
+  {code: 18} exit
+
+fn main() -> int [io]:
+  let src = {ms: 300} openSource
+  let r = {fd: src.fd} t
+  return r
+"""
+  t.quietly: t.hostRuns "A265: exit may end a task that owes a value", 18
+  t.bugFixed "A265: exit may end a task that owes a value"
+
+  # A266 (#255): a guard that exits narrows what follows it, as one that returns does.
+  t.src """
+import sys
+import fs
+import console
+
+fn main() -> int [io]:
+  let r = {path: "/no"} fs::readFile
+  if not r.ok:
+    {code: 8} exit
+  {text: r.value.content} printLine
+  return 1
+"""
+  t.quietly: t.hostRuns "A266: a guard that exits narrows a result", 8
+  t.bugFixed "A266: a guard that exits narrows a result"
+
+  # A267 (#255): a fn's own `exit` is an ordinary fn.
+  t.src """
+fn exit({code: int}) -> void:
+  let z = code
+
+fn main() -> int:
+  {code: 3} exit
+  return 22
+"""
+  t.quietly: t.hostRuns "A267: a program's own exit returns", 22
+  t.bugFixed "A267: a program's own exit returns"
+
+  # A268 (#255): a statement after `exit` never runs, as after `return` (#238).
+  t.src """
+import sys
+
+fn main() -> int [io]:
+  {code: 2} exit
+  return 0
+"""
+  t.quietly: t.badCheck "A268: a statement after exit is refused",
+    "TK-ST03.*`exit` above it"
+  t.bugFixed "A268: a statement after exit is refused"
+
+  # A269 (#255): any other call that gives nothing may not end a fn that owes a value.
+  t.src """
+import console
+
+fn f({x: int}) -> int [io]:
+  {text: "a"} printLine
+
+fn main() -> int [io]:
+  return {x: 0} f
+"""
+  t.quietly: t.badCheck "A269: a void call may not end a fn that owes a value",
+    "TK-TY52.*'f' must give int"
+  t.bugFixed "A269: a void call may not end a fn that owes a value"
+
+  # A270 (#255): ...nor a fn of the program's own that only calls `exit`.
+  t.src """
+import sys
+
+fn stop({x: int}) -> void [io]:
+  {code: x} exit
+
+fn f({x: int}) -> int [io]:
+  {x: x} stop
+
+fn main() -> int [io]:
+  return {x: 6} f
+"""
+  t.quietly: t.badCheck "A270: a fn that only calls exit does not count as exit",
+    "TK-TY52.*'f' must give int"
+  t.bugFixed "A270: a fn that only calls exit does not count as exit"
+
+  # A271 (#255): ...but it may end a `-> !void` fn, which owes none. No backend built it.
+  t.src """
+import console
+
+type E:
+  | Bad
+
+fn f({x: int}) -> !void [io, error: E]:
+  if x == 1: return err E.Bad
+  {text: "a"} printLine
+
+fn main() -> int [io]:
+  let r = {x: 0} f
+  if r.ok: return 21
+  return 2
+"""
+  t.quietly: t.hostRuns "A271: a void call ends a fallible void fn", 21
+  t.bugFixed "A271: a void call ends a fallible void fn"
+
   t.finish()

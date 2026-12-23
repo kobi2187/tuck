@@ -430,12 +430,18 @@ proc returnsValue(t: Type): bool =
   ## or no type at all, as "no".
   t != nil and not (t.kind == tkNamed and t.name == "void")
 
-proc lowerTailReturns(m: Module) =
+proc givesNothing(res: Resolution, tail: Expr): bool =
+  ## Is this trailing expression a call to a `-> void` fn? Under `-> !void` it
+  ## may end the body, and there is no value to return.
+  let t = if tail == nil: nil else: res.typeFor(tail)
+  t != nil and t.kind == tkNamed and t.name in ["void", "unit"]
+
+proc lowerTailReturns(res: Resolution, m: Module) =
   ## Each value-returning fn's and task's trailing value, made a `return`.
   for d in m.allDecls:
-    if d.kind == dkFn and d.fnBody != nil and returnsValue(d.fnReturnType):
-      injectTailReturn(d.fnBody)
-    elif d.kind == dkTask and d.fnBody != nil and returnsValue(d.fnReturnType):
+    if d.kind notin {dkFn, dkTask} or d.fnBody == nil: continue
+    if returnsValue(d.fnReturnType) and
+       not res.givesNothing(implicitTailValue(d.fnBody)):
       injectTailReturn(d.fnBody)
 
 proc foldConstCalls(res: Resolution, m: Module) =
@@ -522,4 +528,4 @@ proc lowerModule*(res: Resolution, m: Module, real: ModuleMap) =
   # add it to at print time. Made here, BEFORE backend_prepare decides
   # ownership, which read a tail `xs` as a dead local and freed the Seq the
   # fn was returning (#96).
-  lowerTailReturns(m)
+  lowerTailReturns(res, m)

@@ -118,6 +118,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #253 names Nim folds to one are refused across imports too, and the first letter folds behind a prefix; a fn is renamed at its import | A252-A254 | `name_fold.checkImportFolding` |
 | A fn renamed at its import leaves its old name out of the importer's scope, on every backend; the new name works as `x.new` and as a bare nullary call | A255-A258 | `ast_query.renamedFrom` / `renamedImport` |
 | GitHub #252 an error id is 32 bits (`u32`), one number on every backend, positive as a C `int`; a handler taking the code as anything else is refused; plain variants sharing a code build under a policy | A259-A261 | `ast_query.errIdCode`, `collectErrPolicy`, `genErrNameTable` |
+| GitHub #255 `sys::exit` never returns: it may end a fn or task that owes a value, a guard that exits narrows, and nothing may follow it; any other void call may not end such a fn (TK-TY52), and may end a `-> !void` one | A262-A271 | `Expr.endsProgram`, `failIfTailGivesNothing`, `lowerTailReturns` |
 
 **Ruled 2026-11-24.** A value `if`/`match` may not have a branch that returns
 (`let x = if c: 5 else: return 0`): refused, as it already was (pin A190, AGENTS.md §3).
@@ -143,11 +144,12 @@ stores), the precedence of `-128 Temp` (it is `-(128 Temp)`, so -127 on a satura
 and two TK-TY16 holes the checker cannot follow: a partial record put in a
 sum payload (un/c11) and a slab `new` that omits a field (sl2) — refuse the store, or track?
 
-From GitHub, 2026-12-22: #255 (`return {code: x} exit` in an `-> int` fn: does `exit` never
-return, or is it refused? a void tail such as `printLine` has the same gap), #237 (what a
+From GitHub, 2026-12-22: #237 (what a
 `pending:` fn returning a fnsig yields: calling it crashes on all three),
 and `let p: P = q` for a `Q` with the same fields, which checks and
-builds nowhere (refuse, or convert?).
+builds nowhere (refuse, or convert?). Next to #255: a fn that owes a value and can run off its
+end (`if x > 0: return 1` as its last statement, or a loop) gives a silent 0 on all three
+backends (refuse, as TK-TY52 does for a call?).
 
 ---
 

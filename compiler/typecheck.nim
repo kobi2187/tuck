@@ -390,8 +390,19 @@ proc sameGenericShape(declared, actual: Type): bool =
     declared.base.kind == tkNamed and actual.base.kind == tkNamed and
     declared.base.name == actual.base.name
 
+proc isSysExit(d: Decl): bool =
+  ## Is `d` std/sys's `exit`, the one fn that never returns (#255)? A fn of
+  ## the program's own that only calls it does return, as far as its type says.
+  d != nil and d.isExtern and d.externHeader == "" and
+    d == semLayer.externs.getOrDefault("sys::exit")
+
 proc namedFnDecl(tc: TypeChecker, name: string, callee: Expr): Decl
 proc failIfWritesImmutable(tc: var TypeChecker, call: Expr, callee: Decl)
+
+proc isPostfixExit(tc: TypeChecker, recvT: Type, callee: Expr): bool =
+  ## `4.exit`: std/sys's, unless the receiver's object has an `exit` member.
+  memberDeclOf(tc.module, memberOwner(tc.module, recvT), callee.name) == nil and
+    isSysExit(tc.namedFnDecl(callee.name, callee))
 
 proc linkMethodCall(tc: TypeChecker, call: Expr, fnName: string, recvT: Type) =
   ## The edge for a call built in the METHOD form (`x.f {..}`, `x ..f {..}`).
@@ -401,7 +412,9 @@ proc linkMethodCall(tc: TypeChecker, call: Expr, fnName: string, recvT: Type) =
   ## invisible to the passes that follow edges (audit E13).
   if memberDeclOf(tc.module, memberOwner(tc.module, recvT), fnName) != nil: return
   let d = tc.namedFnDecl(fnName, call.callee)
-  if d != nil: resolveTo(semLayer, call, d)
+  if d != nil:
+    resolveTo(semLayer, call, d)
+    call.endsProgram = isSysExit(d)
 
 proc synthMethodCall(tc: var TypeChecker, fnName: string, receiver: Expr,
                      recvT: Type, argStruct: Expr, sp: Span): Expr =
@@ -700,6 +713,7 @@ proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   tc.recordMemberCall(e, recvT)
   setCall(semLayer, e, Expr(span: e.span, kind: exkCall, args: @[e.receiver],
                             callee: callee))
+  e.endsProgram = tc.isPostfixExit(recvT, callee)
   sig.ret
 
 proc failUninitRead(name: string, t: Type, sp: Span) =
@@ -4250,6 +4264,7 @@ proc asDeclaredCall(tc: var TypeChecker, e: Expr, calleeName: string): Type =
                    else: tc.namedFnDecl(calleeName, e.callee)
   if calleeDecl != nil:
     resolveTo(semLayer, e, calleeDecl)
+    e.endsProgram = isSysExit(calleeDecl)
   # The other half of TK-TY27: this call NAMED the fn, so it reaches the
   # top-level one while an object's member of the same name sits beside it.
   # Said here as well as at the receiver form, because the confusion runs
@@ -5478,6 +5493,10 @@ proc failIfNeverRuns(blk: Expr, i: int) =
   ## it, and one that read a parameter broke the SSA mirror's invariant. One
   ## after an `if` whose branches all return is legal: every backend builds it.
   if i == 0: return
+  if blk.stmts[i - 1].endsProgram:
+    fail(dcStAfterLeave, "this statement never runs: the `exit` above it ends " &
+         "the program. Fix: delete it, or move it above the `exit`",
+         blk.stmts[i].span)
   let word = case blk.stmts[i - 1].kind
              of exkReturn: "return"
              of exkBreak: "break"
@@ -6904,6 +6923,19 @@ proc tailIsImplicitReturn(tc: TypeChecker, body: Expr, bodyT, ret: Type): bool =
   if isFlexible(bodyT): return false
   bodyT.kind != tkNamed or bodyT.name notin ["unit", "void"]
 
+proc failIfTailGivesNothing(name: string, body: Expr, bodyT, ret: Type) =
+  ## A fn that owes a value and ends in a call that gives none (#255, ruled
+  ## 2026-12-23). It checked, and every backend was handed `return printLine(x)`.
+  ## `exit` may end it: it never returns.
+  let tail = implicitTailValue(body)
+  if tail == nil or not isNoValue(bodyT) or isNoValue(ret): return
+  if tail.kind notin {exkCall, exkVar, exkField, exkQualified, exkIfaceCall, exkMatch}:
+    return
+  if isWrapper(ret) and ret.args.len > 0 and isNoValue(ret.args[0]): return
+  fail(dcTyTailNoValue, "'" & name & "' must give " & typeName(ret) &
+       ", but its last statement gives no value. Fix: add a `return` after it",
+       tail.span)
+
 proc checkFnBody(tc: var TypeChecker, name: string, params: seq[Param],
                  ret: Type, body: Expr, generics: seq[string] = @[]) =
   ## Check one callable body: bind its params, bind `input`, synthesize, and
@@ -6941,6 +6973,8 @@ proc checkFnBody(tc: var TypeChecker, name: string, params: seq[Param],
   # A value body's tail `match` is its return value (implicitTailValue).
   if ret != nil and not (ret.kind == tkNamed and ret.name == "void"):
     failIfBlockAsValue(implicitTailValue(body))
+
+    failIfTailGivesNothing(name, body, bodyT, ret)
 
   if tc.tailIsImplicitReturn(body, bodyT, ret) and
      not tc.compatible(bodyT, ret):
