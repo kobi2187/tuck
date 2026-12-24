@@ -90,8 +90,10 @@ proc genActorDispatch*(ctx: CodegenCtx, d: Decl, msgTypeName: string,
     var caseBody = ""
     for p in h.params:
       # The handler owns its payload, and frees it (rule T): `var` for that.
-      let binder = if ctx.res.owning(ctx.module, p.typ): "var " else: "let "
-      caseBody.add("    " & binder & p.name & " = msg." & p.name & "\n")
+      # By its bits: Nim's `=` copies it, and nobody frees the message's.
+      caseBody.add("    " &
+        (if ctx.res.owning(ctx.module, p.typ): "var " & p.name & " = tuckBits(msg." & p.name & ")"
+         else: "let " & p.name & " = msg." & p.name) & "\n")
     handlerCases.add("  of " & msgVariantName(h.name) & ":\n" & caseBody & armBody(h.body))
     hctx.definedVars = outer
   "proc handleMsg*(self: " & d.name & ", msg: " & msgTypeName & ") =\n  case msg." & TagField & "\n" &

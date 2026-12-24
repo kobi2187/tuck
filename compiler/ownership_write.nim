@@ -322,6 +322,7 @@ type Lift = object
   lifted: seq[Expr]   ## bindings to insert before the statement, in order
   effects: bool       ## something with an effect already ran in it
   leaving: bool       ## the statement is a `return`/`raise`: nothing runs after it
+  all: Expr           ## everything the statement reads
 
 proc pure(w: Writer, n: Expr): bool =
   ## A call that can run earlier without anyone seeing: a fn with a body
@@ -364,7 +365,19 @@ proc sinksLocal(w: var Writer, op: Operand): bool =
   v != nil and v.kind == exkVar and w.owns(w.res.typeFor(v)) and
     (op.use == uSink or op.use == uArg and w.consumed(op.arg))
 
-proc liftOtherReads(w: var Writer, ops: seq[Operand], i: int, L: var Lift) =
+proc readsOf(w: Writer, e: Expr, name: string): int =
+  for n in e.printed(w.res):
+    if n.kind == exkVar and n.name == name: inc result
+
+proc deadAfter(w: Writer, call: Expr, name: string, L: Lift): bool =
+  ## Does nothing read local `name` once `call` has run? Its statement leaves,
+  ## or redefines it, and no part of that outside `call` reads it: in
+  ## `return f(v) + g(v)` the first call was given `v` to free, and the second
+  ## read it (#323).
+  (L.leaving or w.refills == name or w.redefined == name) and
+    w.readsOf(L.all, name) == w.readsOf(call, name)
+
+proc liftOtherReads(w: var Writer, call: Expr, ops: seq[Operand], i: int, L: var Lift) =
   ## Every other operand that reads the local `ops[i]` sinks, yields a plain
   ## value and runs no effect: bound ahead of the statement. If one held the
   ## local's final read, the sink holds it now.
@@ -384,7 +397,7 @@ proc liftOtherReads(w: var Writer, ops: seq[Operand], i: int, L: var Lift) =
   # (a local moved on another path and dropped at the scope's end was never
   # marked, so `return {w: v, next: v.n}` copied it, once per call).
   # `v = f(v, v.n)`: the assignment redefines `v`, so the old value is just as dead.
-  if (L.leaving or w.refills == v.name or w.redefined == v.name) and not left: w.res.markLastUseId(v.id)
+  if not left and w.deadAfter(call, v.name, L): w.res.markLastUseId(v.id)
 
 proc liftReadsBeforeSink(w: var Writer, call: Expr, L: var Lift) =
   ## `p = {p: p, k: p[0]} flipped`: the argument `p` goes to a parameter that
@@ -398,7 +411,7 @@ proc liftReadsBeforeSink(w: var Writer, call: Expr, L: var Lift) =
   if L.effects: return
   let ops = w.operands(call, uNone, NoArg)
   for i, sink in ops:
-    if w.sinksLocal(sink): w.liftOtherReads(ops, i, L)
+    if w.sinksLocal(sink): w.liftOtherReads(call, ops, i, L)
 
 proc liftSelf(w: var Writer, n: Expr, use: Use, arg: ArgOf, L: var Lift,
               before: bool) =
@@ -412,8 +425,23 @@ proc liftSelf(w: var Writer, n: Expr, use: Use, arg: ArgOf, L: var Lift,
   elif (n.kind == exkCall or w.res.hasCall(n)) and not w.pure(n):
     L.effects = true
 
-proc lift(w: var Writer, n: Expr, use: Use, arg: ArgOf, L: var Lift,
-          own = false) =
+proc takesField(w: Writer, n, child: Expr): bool =
+  ## `let g = f().tag` takes the field out of a value nothing holds: named
+  ## first, the rest of it is dropped (#296).
+  n.kind == exkField and child == n.receiver and child != nil and
+    w.owns(w.res.typeFor(n)) and w.isTemporary(child)
+
+proc lift(w: var Writer, n: Expr, use: Use, arg: ArgOf, L: var Lift, own = false)
+
+proc liftOperands(w: var Writer, n: Expr, use: Use, arg: ArgOf, L: var Lift) =
+  let c = if n.kind notin ByOwnKind and w.res.hasCall(n): w.res.call(n) else: n
+  if c.kind in {exkCall, exkStruct}: w.liftReadsBeforeSink(c, L)
+  for o in w.operands(c, use, arg):
+    w.lift(o.child, if w.takesField(c, o.child): uBorrow else: o.use, o.arg, L)
+  if not w.dry and c == n and n.kind == exkField and w.res.isPlaceRead(n):
+    w.res.markLastUseId(n.id)      # the only read of a value named just now
+
+proc lift(w: var Writer, n: Expr, use: Use, arg: ArgOf, L: var Lift, own = false) =
   ## Operands first, in the order they run, then `n` itself; `own`: `n` is
   ## the statement's bound value, already named.
   if n == nil: return
@@ -428,9 +456,7 @@ proc lift(w: var Writer, n: Expr, use: Use, arg: ArgOf, L: var Lift,
     L.effects = true
     return
   if not w.res.isPlaceRead(n):
-    let c = if n.kind notin ByOwnKind and w.res.hasCall(n): w.res.call(n) else: n
-    if c.kind in {exkCall, exkStruct}: w.liftReadsBeforeSink(c, L)
-    for o in w.operands(c, use, arg): w.lift(o.child, o.use, o.arg, L)
+    w.liftOperands(n, use, arg, L)
   if not own: w.liftSelf(n, use, arg, L, before)
 
 proc makesCall(w: Writer, n: Expr): bool =
@@ -450,16 +476,24 @@ proc liftStore(w: var Writer, s: Expr, L: var Lift) =
   ## indices have run: they are bound first, then what `v` needs bound (rule
   ## E, left to right).
   w.lift(s.brTarget, uMutBorrow, NoArg, L)
-  var value: Lift
+  var value = Lift(all: s)
   w.lift(s.brValue, uSink, NoArg, value)
   if value.lifted.len > 0: w.bindIndices(s.brTarget, L)
   L.lifted.add value.lifted
 
+proc awaitsInto(w: Writer, s: Expr): bool =
+  ## `r = {x: 1} work`, a task's result put where a value is already: awaited
+  ## into a name first, so the store is a move like any other and the old value
+  ## is dropped.
+  not s.isDecl and s.assignVal != nil and s.assignVal.kind == exkCall and
+    taskCallee(w.res, w.m, s.assignVal) != nil and w.owns(w.res.typeFor(s.assignVal))
+
 proc liftStatement(w: var Writer, s: Expr): seq[Expr] =
   ## The bindings statement `s` needs before it.
-  var L: Lift
+  var L = Lift(all: s)
   case s.kind
   of exkAssign:
+    if s.target.kind == exkVar: L.all = s.assignVal
     let outer = (w.refills, w.refillsHalf)
     w.refill(s)
     w.lift(s.assignVal, uSink, NoArg, L, own = true)
@@ -467,6 +501,7 @@ proc liftStatement(w: var Writer, s: Expr): seq[Expr] =
       var first: Lift
       w.bindIndices(s.target, first)
       L.lifted = first.lifted & L.lifted
+    if not w.dry and w.awaitsInto(s): L.lifted.add w.res.bindHere(s.assignVal)
     (w.refills, w.refillsHalf) = outer
   of exkReturn:
     L.leaving = true
@@ -585,6 +620,7 @@ proc copyInstead(w: Writer, read: Expr) =
   ## place: the read keeps its id, and a copy of it takes its position.
   let inner = Expr()
   inner[] = read[]
+  inner.movedOut = false
   read[] = w.copyNode(inner, w.res.copyKindOf(w.m, w.res.typeFor(inner)))[]
 
 # --- rule D, as a drop source ---------------------------------------------------

@@ -8,7 +8,7 @@ import ../../[bounds_guard, ast, resolution, ast_query, codegen_common]
 from ../../ownership_rules import isPlaceRead
 from ../../ownership_elab import owning
 import ./nim_type, ./nim_ctx
-import ./nim_stmts
+import ./nim_stmts, ./nim_calls
 
 # exkReturn emission: auto-wrapped tok()/terr() results, typed struct
 # literals, invariant-carrying returns, or a plain return.
@@ -77,9 +77,9 @@ proc genPlainReturn(ctx: var CodegenCtx, e: Expr): string =
     # production site: return value of an invariant-carrying type.
     # `validatesItself` keeps a construction from being wrapped twice — it
     # already validated at the construction site, on this same value.
-    let tmp = ctx.freshName("tuckInv")
-    return "return (let " & tmp & " = " & ctx.genExpr(e.returnVal) & "; validate(" &
-      tmp & "); " & tmp & ")"
+    return "return " & ctx.genValidated(ctx.res.typeFor(e.returnVal), ctx.genExpr(e.returnVal))
+  elif e.returnVal.kind == exkStruct:
+    return "return " & ctx.byBits(ctx.res.typeFor(e.returnVal), ctx.genExpr(e.returnVal))
   else: return "return " & ctx.genExpr(e.returnVal)
 
 proc genReturn*(ctx: var CodegenCtx, e: Expr): string =

@@ -22,6 +22,7 @@
 # only prints what it accepted.
 import ast, ast_ops, ast_query
 import resolution
+from std/sequtils import anyIt
 
 proc optOf(res: Resolution, t: Type, inner: Type, e: Expr,
            kind: ExprKind): Expr =
@@ -32,25 +33,25 @@ proc optOf(res: Resolution, t: Type, inner: Type, e: Expr,
              Expr(span: t.span, kind: exkAbsent, optInner: inner)
   discard res.typed(result, t)
 
-proc wrapIfPlain(res: Resolution, place: Type, v: Expr): Expr
+proc wrapped(res: Resolution, place: Type, v: Expr): Expr
 
 proc wrapTail(res: Resolution, place: Type, branch: var Expr) =
   ## One branch of a value-producing `if`/`match`: its value — the last
   ## statement of a block — wrapped where it is plain.
   if branch == nil: return
   if branch.kind == exkBlock and branch.stmts.len > 0:
-    branch.stmts[^1] = res.wrapIfPlain(place, branch.stmts[^1])
+    branch.stmts[^1] = res.wrapped(place, branch.stmts[^1])
   else:
-    branch = res.wrapIfPlain(place, branch)
+    branch = res.wrapped(place, branch)
 
-proc wrapIfPlain(res: Resolution, place: Type, v: Expr): Expr =
-  ## `v` as the `?T` that `place` holds: wrapped when it is a plain `T`,
+proc wrapped(res: Resolution, place: Type, v: Expr): Expr =
+  ## `v` as the carrier that `place` holds: wrapped when it is a plain `T`,
   ## untouched when it is already a carrier (or its type is unknown).
   ##
   ## An `if` or `match` VALUE is wrapped branch by branch: wrapped whole,
   ## `if c: 5 else: none` put the `none` inside the wrap and no backend built
   ## it (audit Y13).
-  if v == nil or not absenceIsDeclared(place): return v
+  if v == nil or v.kind == exkRaise or isErrorDotRef(v): return v
   if v.kind == exkIf:
     res.wrapTail(place, v.thenBranch)
     res.wrapTail(place, v.elseBranch)
@@ -64,6 +65,29 @@ proc wrapIfPlain(res: Resolution, place: Type, v: Expr): Expr =
   if vt == nil or isWrappedType(vt) or v.kind in {exkWrapOk, exkAbsent}:
     return v
   res.optOf(place, place.args[0], v, exkWrapOk)
+
+proc wrapIfPlain(res: Resolution, place: Type, v: Expr): Expr =
+  ## `v` as the `?T` that `place` holds; `v` itself for any other place.
+  if v == nil or not absenceIsDeclared(place): v else: res.wrapped(place, v)
+
+proc givesCarrier(res: Resolution, v: Expr): bool =
+  ## Is a branch of the value `v`, at any depth, a carrier already?
+  if v == nil: return false
+  case v.kind
+  of exkIf: res.givesCarrier(v.thenBranch) or res.givesCarrier(v.elseBranch)
+  of exkMatch: v.arms.anyIt(res.givesCarrier(it.body))
+  of exkBlock: v.stmts.len > 0 and res.givesCarrier(v.stmts[^1])
+  else: isWrappedType(res.typeFor(v))
+
+proc lowerReturns(res: Resolution, d: Decl) =
+  ## `return if c: none else: n` (#305): each backend wraps the value of a
+  ## `return` whole, or passes a carrier on, so where one branch is a carrier
+  ## the plain ones are wrapped here.
+  if d.fnBody == nil or not isWrappedType(d.fnReturnType): return
+  for n in nodes(d.fnBody):
+    if n.kind == exkReturn and n.returnVal != nil and
+       n.returnVal.kind in {exkIf, exkMatch} and res.givesCarrier(n.returnVal):
+      n.returnVal = res.wrapped(d.fnReturnType, n.returnVal)
 
 proc lowerAssigns(res: Resolution, body: Expr) =
   ## Every assignment in `body` whose target is a `?T` place, a binding
@@ -113,5 +137,7 @@ proc lowerOptionals*(res: Resolution, m: Module) =
     res.lowerAssigns(body)
     res.lowerElementWrites(body)
     res.lowerMarkedValues(body)
+  for d in m.allFnsAndTasks:
+    if d != nil: res.lowerReturns(d)
   for d in m.allDecls:
     if d.kind == dkActor: res.lowerActorFields(d)

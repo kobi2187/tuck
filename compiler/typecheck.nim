@@ -692,6 +692,8 @@ proc importedTypeHasField(tc: TypeChecker, t: Type, fields: seq[FieldDef],
   for f in fields:
     if f.name == name: return true
 
+proc payloadHere(tc: var TypeChecker, recvT: Type, e: Expr): bool
+
 proc failIfFieldShadowsFn(fields: seq[FieldDef], recvT: Type, e: Expr) =
   ## A DECLARED type's field clashing with a fn name is already caught at
   ## declaration. An ANONYMOUS record has no declaration for that check to
@@ -736,6 +738,9 @@ proc failIfNoLength(tc: TypeChecker, callee: Decl, given: Type, span: Span) =
           (t.kind == tkNamed and t.name in ["str", "string"])):
     fail(dcTyNoField, "no field 'len' on type " & typeName(given), span)
 
+proc readsField(tc: var TypeChecker, recvT: Type, fields: seq[FieldDef], e: Expr): bool =
+  tc.importedTypeHasField(recvT, fields, e.fieldName) or tc.payloadHere(recvT, e)
+
 proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   ## Postfix application in a fn BODY: `5.ms`, `n.toStr`. `x doSth` and
   ## `{value: x} doSth` are the same call — a bare receiver wraps into the
@@ -769,7 +774,8 @@ proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   # A DECLARED type that really has this field: the receiver's type decides, so
   # the field is read (#197). Only an IMPORTED type can reach here with a
   # clash; one declared in this module was refused at its declaration.
-  if tc.importedTypeHasField(recvT, recvFields, e.fieldName): return nil
+  # So is a field of the variant it holds here: asVariantPayloadField says (#304).
+  if tc.readsField(recvT, recvFields, e): return nil
   failIfFieldShadowsFn(recvFields, recvT, e)
   if fieldsCover(recvFields, sig.params) or sig.params.len != 1: return nil
   tc.failIfArgMismatched(sig, recvT, e)
@@ -903,6 +909,15 @@ proc asStateField(tc: var TypeChecker, e: Expr, tn: string, body: Type): Type =
   notePayloadOwners(semLayer, e, sameTypeOwners(found))
   found[0].typ
 
+proc payloadHere(tc: var TypeChecker, recvT: Type, e: Expr): bool =
+  ## Has a variant the receiver of `e` can hold here a field of that name?
+  let body = tc.resolve(recvT)
+  if body == nil or body.kind != tkSum: return false
+  let tn = tc.transType(recvT)
+  let (known, narrowed) = if tn != "": (true, tc.exprVariants(tn, e.receiver))
+                          else: tc.receiverVariants(e.receiver)
+  known and payloadFields(body, e.fieldName).anyIt(narrowed.len == 0 or it.state in narrowed)
+
 proc asVariantPayloadField(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   ## `v.field` where `v` is a payload SUM. The field belongs to a VARIANT, not
   ## to the sum, and getFieldsForType answers `@[]` for a sum on purpose — so
@@ -932,6 +947,10 @@ proc asVariantPayloadField(tc: var TypeChecker, e: Expr, recvT: Type): Type =
     if has.len == 0: return nil
     result = has[0].typ
     notePayloadOwners(semLayer, e, sameTypeOwners(has))
+  if result != nil and tc.fnSigs.hasKey(e.fieldName) and not tc.recvImported:
+    fail("Type Error: '" & e.fieldName & "' is both a field here and a " &
+         "declared fn — rename one; fields and fns share the call " &
+         "namespace", e.span)
   if result != nil and isUninit(result): failUninitRead(e.fieldName, result, e.span)
 
 var ifaceMatchModule*: string
@@ -2748,12 +2767,23 @@ proc variantHint(tc: TypeChecker, subjT: Type): Type =
      tc.typeDecls[r.name].kind == tkSum: return subjT
   nil
 
+proc givesNone(v: Expr): bool =
+  ## Is the value `v`, or an arm of it at any depth, a `none`?
+  if v == nil: return false
+  case v.kind
+  of exkAbsent: true
+  of exkIf: givesNone(v.thenBranch) or givesNone(v.elseBranch)
+  of exkMatch: v.arms.anyIt(givesNone(it.body))
+  else: false
+
 proc synthArm(tc: var TypeChecker, arm: var MatchArm, subjT: Type,
               trackedVar: string, left: seq[string]): Type =
   ## One arm, typed in its own scope with the subject narrowed.
   tc.pushScope()
   tc.bindArmPattern(arm, subjT, trackedVar, left)
-  tc.withExpected(tc.variantHint(subjT)):
+  # A `none` arm is the `T?` the whole match goes to, whatever the subject is.
+  let want = if givesNone(arm.body): tc.expectedType else: tc.variantHint(subjT)
+  tc.withExpected(want):
     result = tc.synthesize(arm.body)
   tc.popScope()
 
@@ -7541,6 +7571,8 @@ proc checkFnBody(tc: var TypeChecker, name: string, params: seq[Param],
   let tailV = implicitTailValue(body)
   if tailV != nil and tailV.kind == exkStruct:
     body.stmts[^1] = tc.constructedAs(tailV, ret)
+  # A tail `none`, by itself or in an arm, says no more than `return none` (#305).
+  if tailV != nil and isWrapper(ret) and givesNone(tailV): injectTailReturn(body)
   tc.closeStubTails(name, body, ret)
   let bodyT = tc.synthesize(body)
   for b in tc.valueStubTails(body, ret): b.stmts[^1].stubPlan = tc.planFor(ret)

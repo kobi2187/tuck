@@ -7,6 +7,19 @@
 import std/[strutils, sequtils, sets, options]
 import ../../[bounds_guard, ast, resolution, ast_query, codegen_common, record_shape, concurrency]
 import ./nim_type, ./nim_ctx
+from ../../ownership_elab import owning
+
+proc byBits*(ctx: CodegenCtx, t: Type, text: string): string =
+  ## `text`, a value of type `t` built here. Nim builds a `(...; tmp)` and a
+  ## returned unnamed record aside and copies it to where it goes, and nobody
+  ## frees the first: its bits go in instead.
+  if t != nil and ctx.res.owning(ctx.module, t): "tuckBits(" & text & ")" else: text
+
+proc genValidated*(ctx: var CodegenCtx, t: Type, text: string): string =
+  ## `text`, a value of the invariant-carrying type `t`, checked before it
+  ## flows on.
+  let tmp = ctx.freshName("tuckInv")
+  ctx.byBits(t, "(let " & tmp & " = " & text & "; validate(" & tmp & "); " & tmp & ")")
 
 proc renderShape(ctx: var CodegenCtx, s: RecordShape, tag: string): string =
   ## The four record combinators — bake / with / alias / merge — share one
@@ -49,8 +62,7 @@ proc renderShape(ctx: var CodegenCtx, s: RecordShape, tag: string): string =
   var lit = ctorName & "(" & parts.join(", ") & ")"
   # a rebuilt record is a production site too: its invariants must hold
   if s.invariantsOwed:
-    let tmp = ctx.freshName("tuckInv")
-    lit = "(let " & tmp & " = " & lit & "; validate(" & tmp & "); " & tmp & ")"
+    lit = ctx.genValidated(if s.ctor == ckNamedType: s.namedType else: nil, lit)
   if prefix == "": lit else: "(" & prefix & lit & ")"
 
 proc genCombinator*(ctx: var CodegenCtx, e: Expr): string =
@@ -128,8 +140,7 @@ proc genRecordCtor(ctx: var CodegenCtx, e: Expr): string =
   let ctor = ctx.genericCtorName(e, e.callee.name) & "(" & parts.join(", ") & ")"
   if not ctx.index.hasInvariants(e.callee.name): return ctor
   # production site: construction — validate before the value flows on
-  let tmp = ctx.freshName("tuckInv")
-  "(let " & tmp & " = " & ctor & "; validate(" & tmp & "); " & tmp & ")"
+  ctx.genValidated(ctx.res.typeFor(e), ctor)
 
 proc asSumVariantCall(ctx: var CodegenCtx, e: Expr): string =
   ## `Type.Variant {payload}` — a kind-tagged construction, not a call.
@@ -166,7 +177,7 @@ proc genSpawnCall(ctx: var CodegenCtx, calleeStr, callName: string,
                   args: seq[string], task: Decl): string =
   ## Calling a task SCHEDULES it as a coroutine — it runs concurrently, main
   ## drives it via tuckRun (spec §9.2). Fire-and-forget; a result-bound call
-  ## is genTaskAssignment's.
+  ## is genAwaitedValue's.
   ##
   ## The arguments are evaluated HERE and handed to the job (the rules moved
   ## or copied each one for it): a closure over them would read them later,
@@ -178,11 +189,6 @@ proc genSpawnCall(ctx: var CodegenCtx, calleeStr, callName: string,
   let spawn = if taskRetType(task) == "void": "tuckSpawnJob"
               else: "tuckSpawnJobDrop"
   spawn & "(" & callName & (if args.len > 0: ", " & args.join(", ") else: "") & ")"
-
-proc genValidatedCall(ctx: var CodegenCtx, call: string): string =
-  ## Extern boundary: the returned value validates on entry.
-  let tmp = ctx.freshName("tuckInv")
-  "(let " & tmp & " = " & call & "; validate(" & tmp & "); " & tmp & ")"
 
 proc genPlainCall(ctx: var CodegenCtx, calleeStr: string,
                   args: seq[string], callee: Decl = nil): string =
@@ -214,7 +220,9 @@ proc genPlainCall(ctx: var CodegenCtx, calleeStr: string,
   let call = callName & "(" & args.join(", ") & ")"
   if callee != nil and callee.kind == dkTask:
     return ctx.genSpawnCall(calleeStr, callName, args, callee)
-  if ctx.index.externInvRet(calleeStr) != "": return ctx.genValidatedCall(call)
+  if ctx.index.externInvRet(calleeStr) != "":
+    # Extern boundary: the returned value validates on entry.
+    return ctx.genValidated(if callee != nil: callee.fnReturnType else: nil, call)
   call
 
 proc genCallWithArgs(ctx: var CodegenCtx, calleeStr: string,
@@ -383,7 +391,7 @@ proc genCallResolved*(ctx: var CodegenCtx, e: Expr): string =
            ctx.genExpr(e.brTarget.brArgs[0]) & ", " & ctx.genExpr(e.brValue) & ")"
   if ctx.res.hasCall(e): ctx.genExpr(ctx.res.call(e)) else: ""
 
-proc genTaskAssignment*(ctx: var CodegenCtx, e: Expr): string =
+proc genAwaitedValue*(ctx: var CodegenCtx, e: Expr): string =
   ## Result-bound task call assignment with result slot and await.
   let task = ctx.taskOf(e.assignVal)
   if task == nil: return ""
@@ -410,8 +418,6 @@ proc genTaskAssignment*(ctx: var CodegenCtx, e: Expr): string =
               "tuckSpawnResultJob(" & slot & ", " & tname &
               (if argParts.len > 0: ", " & argParts.join(", ") else: "") &
               "); awaitResult(" & slot & "))"
-  if e.target.kind == exkVar and e.target.name notin ctx.definedVars and
-     not ctx.res.isOwnerField(e.target):
-    ctx.definedVars.incl(e.target.name)
-    return "var " & e.target.name & " = " & spawn
-  ctx.genExpr(e.target) & " = " & spawn
+  # Nim copies the value of a `(...; await)` where it is bound, and nobody
+  # frees the one the task made: its bits go in instead.
+  ctx.byBits(ctx.res.typeFor(e.assignVal), spawn)

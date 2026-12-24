@@ -310,7 +310,7 @@ proc tuckSlComplete*[T](s: ptr TuckSlot[T], v: sink T) {.inline.} =
 proc tuckSlFinish*[T](slot: ptr TuckSlot[T], dest: ptr T, v: sink T) {.inline.} =
   ## Where a frame's return value goes: its task slot, its caller's
   ## destination, or nowhere (a spawned task nobody awaits: dropped).
-  var v = v
+  var v = tuckBits(v)       # `=` copies its texts
   if slot != nil: tuckSlComplete(slot, tuckMove(v))
   elif dest != nil: tuckStore(dest[], tuckMove(v))
   else: tuckDrop(v)

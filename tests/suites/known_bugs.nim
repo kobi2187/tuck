@@ -14949,4 +14949,201 @@ fn main() -> int [io]:
   t.quietly: t.dTracked SentOnce, 48
   t.bugFixed SentOnce
 
+  # A365 (#296): `let g = f().tag` took the field out of a value nothing held,
+  # and the rest of it was never freed.
+  t.src """
+import str
+import seq
+
+type In = {xs: Seq[int], who: str}
+type Out = {a: In, b: In, n: int}
+type Pair = {l: Seq[int], r: str}
+
+fn inner({k: int}) -> In:
+  return {xs: [k, k], who: "w" + k.toStr} In
+
+fn mk({k: int}) -> Out:
+  let a = {k: k} inner
+  let b = {k: k + 1} inner
+  return {a: a, b: b, n: k} Out
+
+fn take({xs: Seq[int]}) -> Seq[int]:
+  var ys = xs
+  ys = {items: ys, value: 9} push
+  return ys
+
+fn ret({k: int}) -> str:
+  return ({k: k} mk).b.who
+
+fn main() -> int:
+  var t = 0
+  var keep: Seq[Seq[int]] = []
+  for i in 1 .. 20:
+    let deep = ({k: i} mk).a.xs
+    let half = ({k: i} mk).b
+    let r = {k: i} ret
+    let grown = ({k: i} mk).a.xs take
+    let kept = ({k: i} mk).a.xs
+    keep = {items: keep, value: kept} push
+    var again = "x"
+    again = ({k: i} mk).a.who
+    let c = if i > 10: ({k: i} mk).a.xs else: ({k: i} mk).b.xs
+    t = t + deep[0] - i + half.xs[0] - i + r.len + grown.len + again.len + c.len
+  return t + keep.len - 200
+"""
+  const FieldTaken = "A365: a field kept from a call's result frees the rest of it"
+  t.quietly: t.hostRuns FieldTaken, 43
+  t.bugFixed FieldTaken
+  t.quietly: t.odinTracked FieldTaken, 43
+  t.bugFixed FieldTaken
+  t.quietly: t.dTracked FieldTaken, 43
+  t.bugFixed FieldTaken
+
+  # A366 (#304): `s.w` in the arm where `s` has a field `w` called the fn `w`.
+  t.src """
+type Shape:
+  | Circle {r: int}
+  | Box {w: int, h: int}
+
+fn w({s: Shape}) -> int:
+  return 7
+
+fn f({s: Shape}) -> int:
+  match s:
+    Circle: 1
+    Box: s.w
+
+fn main() -> int:
+  let b = {w: 3, h: 4} Shape.Box
+  return {s: b} f
+"""
+  t.badCheck "A366: a payload field that is also a fn is refused, as a record's is",
+             "is both a field here and a declared fn"
+
+  # A367 (#305): `none` in tail position or in an arm, and beside a plain value.
+  t.src """
+import str
+
+fn t({n: int}) -> str?:
+  match n:
+    0: none
+    1: "one"
+    _: n.toStr
+
+fn i({n: int}) -> int?:
+  if n == 0: none else: n
+
+fn r({n: int}) -> str?:
+  let made = {n: n} t
+  return if n > 5: made else: "small"
+
+
+fn w({n: int}) -> str?:
+  let x: str? = match n:
+    0: "zero"
+    1: none
+    _: n.toStr
+  return x
+
+fn main() -> int:
+  var total = 0
+  for k in 0 .. 9:
+    let a = {n: k} t
+    let b = {n: k} i
+    let c = {n: k} r
+    let d = {n: k} w
+    if d.ok:
+      total = total + d.value.len
+    if a.ok:
+      total = total + a.value.len
+    if b.ok:
+      total = total + b.value
+    if c.ok:
+      total = total + c.value.len
+  return total
+"""
+  const NoneTail = "A367: `none` as a tail value, in an arm, and beside a plain value"
+  t.quietly: t.hostRuns NoneTail, 102
+  t.bugFixed NoneTail
+  t.quietly: t.odinTracked NoneTail, 102
+  t.bugFixed NoneTail
+  t.quietly: t.dTracked NoneTail, 102
+  t.bugFixed NoneTail
+
+  # A368 (#323): in `return f(v) + g(v)` where `f` keeps its parameter, `f` was
+  # handed `v` itself and freed it, and `g` read it.
+  t.src """
+fn join({path: str, k: str}) -> str:
+  return if path == "": k else: path + "." + k
+
+fn keep({path: str, k: str}) -> int:
+  let at = if path == "": k else: path + "." + k
+  return at.len
+
+fn plain({path: str, k: str}) -> int:
+  let at = path + "." + k
+  return at.len
+
+fn main() -> int:
+  let a = "ab"
+  let b = "cde"
+  let r = {path: a, k: b} join
+  return r.len + {path: a, k: b} keep + {path: a, k: b} plain
+"""
+  const ReadAfter = "A368: a value read again later in its statement is copied for a call that keeps it"
+  t.quietly: t.hostRuns ReadAfter, 18
+  t.bugFixed ReadAfter
+  t.quietly: t.odinTracked ReadAfter, 18
+  t.bugFixed ReadAfter
+  t.quietly: t.dTracked ReadAfter, 18
+  t.bugFixed ReadAfter
+  t.emitsOdin "A368: ...the first call gets a copy", r"keep\(tuckˑvˑa, rt\.tuckStrOwned\(tuckˑvˑb\)\)"
+
+  # A369 (#324): Nim's `=` copies a text, and the runtime's own stores used it:
+  # a message lost two copies on its way, an awaited result one, and a returned
+  # unnamed record one. Nothing but memory shows it.
+  t.src """
+import str
+
+type Tag:
+  name: str
+  n: int
+  invariant:
+    n > 0
+
+actor Keep:
+  seen: int = 0
+
+  on put({k: str}):
+    seen += k.len
+
+task work({k: str}) -> {v: str, n: int}:
+  return {v: k + "!", n: k.len}
+
+fn pair({k: str}) -> {v: str, n: int}:
+  return {v: k + "!", n: k.len}
+
+fn tag({k: str}) -> Tag:
+  return {name: k + "!", n: 1} Tag
+
+fn done() -> bool:
+  return Keep.seen == 200000 * 65
+
+fn main() -> int [io]:
+  let k = "abcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefgh"
+  for i in 1 .. 200000:
+    Keep send put {k: k + "c"}
+    let p = {k: k} pair
+    let g = {k: k} tag
+    if p.n + g.n != 65:
+      return 1
+  Keep.waitUntil {pred: :done}
+  var w = {k: k} work
+  for i in 1 .. 200000:
+    w = {k: k} work
+  return w.n - 64
+"""
+  t.quietly: t.hostPeakRss("A369: messages, awaited results and returned records do not accumulate", 32768)
+  t.bugFixed "A369: messages, awaited results and returned records do not accumulate"
+
   t.finish()

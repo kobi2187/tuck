@@ -178,6 +178,12 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | On a board D gave `int` 64 bits, and cut an `i64` for a C function to 32; a number too big for the board's `int` was found by Odin's compiler or not at all (#313) | A362 | `dPrimName` in `d_ctx.nim`; `wordIs32` in `typecheck_util.nim` |
 | `import str`, and joining two strings, did not build for a board on Odin and D (#320) | A363 | `tuckrt_metal/tuck_text.odin`; std/str in `tuckrt_d_metal/tuck_rt.d` |
 | On a board `resources` did not build on Odin and D, and a ping or `on_finish` ended in the target compiler's error on Nim, Odin and D (#319) | A364 | `tuckrt/tuck_resources.odin` (shared), `tuckrt_d_metal/tuck_rt.d`; `onFinishProc`, `failIfBarePing` in `codegen_common.nim` |
+| `let g = f().tag` never freed the rest of the call's result (#296) | A365 | `takesField`, `liftOperands` in `ownership_write.nim` |
+| `s.w` in a match arm called the fn `w` instead of reading the arm's field (#304) | A366 | `payloadHere`, `asVariantPayloadField` in `typecheck.nim` |
+| `none` was refused as a tail value or an arm, and did not build beside a plain value (#305) | A367 | `givesNone`, `synthArm` in `typecheck.nim`; `lowerReturns` in `lowering_optional.nim` |
+| In `return f(v) + g(v)`, `f` was given `v` to free and `g` read it (#323) | A368 | `deadAfter` in `ownership_write.nim` |
+| Nim lost a copy of each message, awaited result, returned unnamed record and checked record; a result awaited into a variable leaked the old one on Nim, Odin and D (#324) | A369 | `byBits`, `genValidated` in `nim_calls.nim`; `enqueue`, `tuckSlFinish`; `awaitsInto`, `copyInstead` in `ownership_write.nim` |
+| Under stackful, a task that moved or wrote its own parameter did not build on Odin (#325) | A360 | `shadowWritten` in `odin_fns.nim` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

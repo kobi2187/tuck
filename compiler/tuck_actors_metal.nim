@@ -48,7 +48,7 @@ proc enqueue*[T; Cap: static int](mb: var Mailbox[T, Cap], msg: T): bool =
     tuckCriticalExit(saved)
     return false
   let at = (int(mb.head) + int(mb.count)) mod Cap
-  mb.buf[at] = msg
+  tuckStore(mb.buf[at], msg)      # handed over: `=` copies its texts
   mb.count = mb.count + 1
   tuckCriticalExit(saved)
   true
@@ -58,7 +58,7 @@ proc takeOne[T; Cap: static int](mb: var Mailbox[T, Cap], msg: var T): bool =
   if mb.count == 0:
     tuckCriticalExit(saved)
     return false
-  msg = mb.buf[int(mb.head)]
+  tuckStore(msg, mb.buf[int(mb.head)])
   mb.head = uint16((int(mb.head) + 1) mod Cap)
   mb.count = mb.count - 1
   tuckCriticalExit(saved)
