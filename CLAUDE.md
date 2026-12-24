@@ -40,6 +40,7 @@ read it.
 
 ```sh
 nim c --hints:off -o:tuck tuck.nim   # build the compiler
+nim c -d:release --cc:clang --hints:off -o:tuck tuck.nim   # ...optimised: ~2 min to build, ~7x faster to run
 ./quick-test.sh                      # INNER LOOP: check-only, ~2s
 ./tests/run                          # every suite, every assertion (~30s)
 ./tests/run loop_var_type typecheck  # named suites (repeatable)
