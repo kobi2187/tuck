@@ -51,8 +51,8 @@ const minicoroPath = block:
   let here = currentSourcePath()
   here[0 ..< here.len - "tuck_coro.nim".len] & "vendor/minicoro"
 
-# Create a C file that includes minicoro.h with MINICORO_IMPL
-# This is the standard way to use header-only libraries
+# minicoro is header-only: one C file holds its code. A file of its own, not an
+# `{.emit.}`: Nim's incremental mode puts an emitted text in several objects.
 #
 # MCO_USE_VMEM_ALLOCATOR: allocate coroutine stacks with raw mmap (POSIX) /
 # VirtualAlloc (Windows) instead of calloc. The stack is a virtual reservation
@@ -60,11 +60,7 @@ const minicoroPath = block:
 # stack (e.g. 1MB) costs only the RAM a coroutine actually touches. Lets many
 # coroutines each reserve a generous stack without committing the memory, and
 # removes the small-fixed-stack overflow risk for deep recursion.
-{.emit: """
-#define MCO_USE_VMEM_ALLOCATOR
-#define MINICORO_IMPL
-#include "minicoro.h"
-""".}
+{.compile: "tuck_minicoro.c".}
 
 {.passC: "-I" & minicoroPath.}
 
