@@ -31,6 +31,14 @@ typedef struct tk_co {
 typedef struct { tk_co *head, *tail; } co_queue;
 
 static tk_co *running;                /* null: main's own stack */
+static tk_actor *on_main;             /* the frame actor in its drain */
+#ifdef TUCK_LIB
+enum { LIB = 1 };
+static _Thread_local bool ours;       /* this is the runtime's own thread */
+#else
+enum { LIB = 0 };
+#endif
+static bool dirty;                    /* Tuck code ran since a library's lock was taken */
 static co_queue ready_cos, idle_cos;  /* idle: asked to be run again, later */
 
 static void co_put(co_queue *q, tk_co *c) {
@@ -59,6 +67,7 @@ static tk_co *co_new(void (*fn)(void *), void *arg) {
 }
 static void co_resume(tk_co *c) {
   tk_co *outer = running;
+  dirty = true;
   running = c;
   if (mco_resume(c->mc) != MCO_SUCCESS) die(70, "tuck: a task's stack could not be resumed");
   running = outer;
@@ -91,6 +100,7 @@ static bool run_frame(void) {
   tk_frame *f = first;
   tk_hop h;
   if (!f) return false;
+  dirty = true;
   if (!(first = f->next)) last = 0;
   h = (tk_hop){f->stage, f};
   driving++;
@@ -131,11 +141,102 @@ tk_hop tk_on_stack(tk_frame *f, tk_stage next, void (*body)(void *)) {
   w->body = body;
   w->frame = f;
   w->done = w->parked = false;
+#ifdef TUCK_LIB
+  if (!ours) {                        /* the runtime's thread starts it */
+    w->parked = true;
+    co_put(&ready_cos, w->co);
+    return (tk_hop){0, 0};
+  }
+#endif
   co_resume(w->co);
   if (w->done) return (tk_hop){next, f};
   w->parked = true;
   return (tk_hop){0, 0};
 }
+
+#ifdef TUCK_LIB
+#include <errno.h>
+#include <sys/eventfd.h>
+#include <time.h>
+/* --- a library's lock ----------------------------------------------------------------
+ * First come, first served: the runtime's thread takes it again and again, and
+ * a plain mutex would let it starve the callers. */
+static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t my_turn = PTHREAD_COND_INITIALIZER, changed;
+static uint64_t tickets, now_served, changes;
+static int wanting_change, wake_fd = -1;
+static bool asleep;                   /* the runtime's thread is in epoll */
+
+static void gate_take(void) {
+  uint64_t mine = __atomic_fetch_add(&tickets, 1, __ATOMIC_RELAXED);   /* run_forever peeks */
+  while (now_served != mine) pthread_cond_wait(&my_turn, &gate);
+}
+static void gate_give(void) {
+  if (asleep && !ours && (first || ready_cos.head || (dirty && idle_cos.head))) {
+    uint64_t one = 1;
+    asleep = false;
+    if (write(wake_fd, &one, sizeof one) < 0) die(70, "tuck: the runtime's thread cannot be woken");
+  }
+  if (dirty) {
+    changes++;
+    if (wanting_change) pthread_cond_broadcast(&changed);
+  }
+  dirty = false;
+  if (++now_served != tickets) pthread_cond_broadcast(&my_turn);
+}
+static tk_held set_down(void) {
+  tk_held h = {running, on_main, driving};
+  running = 0;
+  on_main = 0;
+  driving = 0;
+  return h;
+}
+static void pick_up(tk_held h) {
+  running = h.running;
+  on_main = h.on_main;
+  driving = h.driving;
+}
+void tk_lib_take(void) {
+  pthread_mutex_lock(&gate);
+  gate_take();
+  pthread_mutex_unlock(&gate);
+  dirty = true;
+}
+tk_held tk_lib_let_go(void) {
+  tk_held h = set_down();
+  pthread_mutex_lock(&gate);
+  gate_give();
+  pthread_mutex_unlock(&gate);
+  return h;
+}
+void tk_lib_take_back(tk_held h) {
+  tk_lib_take();
+  pick_up(h);
+}
+/* A caller with nothing to run: until Tuck code has run on another thread, or
+ * `ms` have passed (-1: no limit). */
+static void wait_change(int64_t ms) {
+  struct timespec end;
+  tk_held h = set_down();
+  clock_gettime(CLOCK_MONOTONIC, &end);
+  if (ms >= 0) {
+    end.tv_nsec += (long)(ms % 1000) * 1000000;
+    end.tv_sec += (time_t)(ms / 1000) + end.tv_nsec / 1000000000;
+    end.tv_nsec %= 1000000000;
+  }
+  pthread_mutex_lock(&gate);
+  gate_give();
+  uint64_t seen = changes;
+  wanting_change++;
+  while (changes == seen)
+    if (ms < 0) pthread_cond_wait(&changed, &gate);
+    else if (pthread_cond_timedwait(&changed, &gate, &end) == ETIMEDOUT) break;
+  wanting_change--;
+  gate_take();
+  pthread_mutex_unlock(&gate);
+  pick_up(h);
+}
+#endif
 
 /* --- the reactor --------------------------------------------------------------------- */
 typedef struct wait {                 /* one stack parked, on that stack */
@@ -239,8 +340,23 @@ static void react(int64_t ms) {
   }
   if (epfd < 0) epfd = epoll_create1(EPOLL_CLOEXEC);
   if (ms > INT32_MAX) ms = INT32_MAX;
+#ifdef TUCK_LIB
+  if (ms != 0) {
+    asleep = true;
+    tk_held h = tk_lib_let_go();
+    n = epoll_wait(epfd, (struct epoll_event *)got, 64, (int)ms);
+    tk_lib_take_back(h);
+    dirty = asleep = false;
+  } else
+#endif
   n = epoll_wait(epfd, (struct epoll_event *)got, 64, (int)ms);
   for (int i = 0; i < n; i++)
+#ifdef TUCK_LIB
+    if (got[i].fd == wake_fd) {
+      uint64_t times;
+      if (read(wake_fd, &times, sizeof times) < 0) continue;   /* already taken */
+    } else
+#endif
     for (wait *w = fds[got[i].fd], *next; w; w = next) {
       next = w->next;
       if (got[i].events & (w->events | EPOLLHUP | EPOLLERR)) fire(w, true);
@@ -269,17 +385,22 @@ static bool turn(void) {
     return true;
   }
   if (!idle_cos.head) return false;
-  if (waiting || !progress) react(progress ? 0 : 1);
+  if (waiting || !progress) react(progress ? 0 : LIB ? 10 : 1);
   progress = false;
   while (idle_cos.head) co_put(&ready_cos, co_take(&idle_cos));
   return true;
 }
 /* Let the others run: how a caller that must wait for one of them does so. */
-static void give_way(void) {
+static void give_way(int64_t ms) {
   if (running) {
     co_put(&idle_cos, running);
     co_suspend();
-  } else if (!turn()) react(1);
+  }
+#ifdef TUCK_LIB
+  else if (!ours) { if (!run_frame()) wait_change(ms); }
+#endif
+  else if (!turn()) react(1);
+  (void)ms;
 }
 void tk_stop(void) { stopped = true; }
 void tk_run_tasks(void) {
@@ -292,6 +413,14 @@ void tk_run_tasks(void) {
 }
 void tk_run_until(bool (*pred)(void)) {
   while (!pred()) {
+#ifdef TUCK_LIB
+    if (!ours) {
+      if (run_frame()) continue;
+      if (asleep && !ready_cos.head && !idle_cos.head && !waiting) return;
+      wait_change(10);
+      continue;
+    }
+#endif
     if (turn()) continue;
     if (!waiting) return;             /* nothing left that could change it */
     react(10);
@@ -309,8 +438,11 @@ void tk_await_main(tk_slot *s) {
     co_suspend();
   }
   while (!s->done) {
+#ifdef TUCK_LIB
+    if (!ours) { if (!run_frame()) wait_change(-1); continue; }
+#endif
     if (turn()) continue;
-    if (!waiting) die(134, "tuck: deadlock \xE2\x80\x94 an awaited task can never finish (stackless)");
+    if (!waiting && !LIB) die(134, "tuck: deadlock \xE2\x80\x94 an awaited task can never finish (stackless)");
     react(100);
   }
 }
@@ -320,6 +452,18 @@ void tk_await_main(tk_slot *s) {
 static bool lend(int fd, bool write, int64_t ms) {
   uint64_t end = tk_mono_ns() + (uint64_t)(ms < 0 ? 0 : ms) * 1000000u;
   if (driving) die(70, "tuck: a stage waited inside the runtime outside a helper stack; please report it");
+#ifdef TUCK_LIB                       /* the runtime's thread runs the others */
+  struct pollfd only = {fd, write ? POLLOUT : POLLIN, 0};
+  tk_held h = tk_lib_let_go();
+  int got;
+  do {
+    uint64_t now = tk_mono_ns();
+    int64_t left = ms < 0 ? -1 : now >= end ? 0 : (int64_t)((end - now + 999999u) / 1000000u);
+    got = poll(&only, 1, (int)(left > INT32_MAX ? INT32_MAX : left));
+  } while (got < 0 && errno == EINTR);
+  tk_lib_take_back(h);
+  return got > 0;
+#endif
   for (;;) {
     int64_t left = -1;
     if (ms >= 0) {
@@ -365,6 +509,14 @@ static void offload(void (*fn)(void *), void *arg) {
   int done[2];
   request r = {fn, arg, 0};
   char c;
+#ifdef TUCK_LIB
+  if (!running) {
+    tk_held h = tk_lib_let_go();
+    fn(arg);
+    tk_lib_take_back(h);
+    return;
+  }
+#endif
   if (!running || !serving() || pipe(done) != 0) { fn(arg); return; }
   r.done = done[1];
   if (write(requests[1], &r, sizeof r) != (ssize_t)sizeof r) fn(arg);
@@ -377,7 +529,7 @@ static void offload(void (*fn)(void *), void *arg) {
 
 /* --- actors ----------------------------------------------------------------------------------- */
 typedef struct watcher { bool (*pred)(void); bool held; struct watcher *next; } watcher;
-static tk_actor *actors, *on_main;    /* on_main: the frame actor in its drain */
+static tk_actor *actors;
 static watcher *watchers;
 
 static void answer(tk_actor *a) {
@@ -450,7 +602,7 @@ bool tk_send(tk_actor *a, tk_box *box, const void *msg, size_t size, int on_full
       full(label, "it sent to itself, and the actor that would make room is the one waiting. "
                   "Declare `on_full: drop` or a larger `queue`");
     notify(a);
-    give_way();
+    give_way(-1);
   }
   if (a->drain) notify(a);
   return true;
@@ -460,7 +612,7 @@ bool tk_send(tk_actor *a, tk_box *box, const void *msg, size_t size, int on_full
 void tk_wait_until(bool (*pred)(void)) {
   watcher w = {pred, false, watchers}, **p = &watchers;
   watchers = &w;
-  while (!w.held && !pred()) give_way();
+  while (!w.held && !pred()) give_way(-1);
   while (*p != &w) p = &(*p)->next;
   *p = w.next;
 }
@@ -470,8 +622,9 @@ int64_t tk_ping_ns(tk_actor *a, int64_t within_ms) {
   if (!a->drain) return -1;
   notify(a);
   while (a->answered < id) {
-    if (tk_mono_ns() >= end) return -1;
-    give_way();
+    uint64_t now = tk_mono_ns();
+    if (now >= end) return -1;
+    give_way((int64_t)((end - now + 999999u) / 1000000u));
   }
   if (a->answered_at > end) return -1;
   return a->answered_at > t0 ? (int64_t)(a->answered_at - t0) : 0;
@@ -493,3 +646,33 @@ void tk_task_init(void) {
   tk_offload_hook = offload;
 #endif
 }
+
+#ifdef TUCK_LIB
+static void *run_forever(void *arg) {
+  (void)arg;
+  ours = true;
+  tk_lib_take();
+  for (;;) {
+    if (!turn()) react(INT32_MAX);
+    else if (__atomic_load_n(&tickets, __ATOMIC_RELAXED) != now_served + 1)
+      tk_lib_take_back(tk_lib_let_go());
+  }
+  return 0;
+}
+void tk_lib_start(void) {
+  pthread_condattr_t steady;
+  pthread_t t;
+  event e = {0};
+  pthread_condattr_init(&steady);
+  pthread_condattr_setclock(&steady, CLOCK_MONOTONIC);
+  pthread_cond_init(&changed, &steady);
+  wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  if (epfd < 0) epfd = epoll_create1(EPOLL_CLOEXEC);
+  e.events = EPOLLIN;
+  e.fd = wake_fd;
+  if (epoll_ctl(epfd, EPOLL_CTL_ADD, wake_fd, (struct epoll_event *)&e) != 0 ||
+      pthread_create(&t, 0, run_forever, 0) != 0)
+    die(70, "tuck: the library's own thread could not be started");
+  pthread_detach(t);
+}
+#endif

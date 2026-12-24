@@ -97,15 +97,28 @@ proc reach(g: Graph, root: Owned): seq[Owned] =
     if key(d) in g.externs:
       result.add (module, d)
       continue
-    if d.fnBody == nil: continue
-    for n in d.fnBody.nodes:
-      let callee = g.calleeOf(module, n)
-      if callee != nil:
-        work.add (g.moduleOf.getOrDefault(key(callee), module), callee)
+    for body in d.ownExprs:
+      if body == nil: continue
+      for n in body.nodes:
+        let callee = g.calleeOf(module, n)
+        if callee != nil:
+          work.add (g.moduleOf.getOrDefault(key(callee), module), callee)
+
+proc everyRoot(g: Graph): seq[Owned] =
+  ## Where the program's code can start: all the entry module's own, an
+  ## actor's handlers, select arms and initialisers among them, and in the
+  ## others what runs without a caller, which is all of that but their fns.
+  let entry = g.prog[^1]
+  for lm in g.prog:
+    for top in lm.m.decls:
+      if top == nil or top.origin != NoModule: continue
+      if lm.name != entry.name and top.kind notin {dkActor, dkSelect, dkConst, dkExpr}: continue
+      for d in top.allUnder:
+        if key(d) notin g.externs: result.add (lm.name, d)
 
 proc mockSurface*(prog: seq[LoadedModule], entryPath, root: string): seq[MockEntry] =
-  ## The externs reachable from `root` in the entry module (every top-level
-  ## fn and task of it when `root` is empty), sorted by module then name.
+  ## The externs reachable from `root` in the entry module (from anywhere the
+  ## program's code can start when `root` is empty), sorted by module then name.
   let g = graphOf(prog)
   let entry = prog[^1]
   var roots: seq[Owned]
@@ -114,9 +127,7 @@ proc mockSurface*(prog: seq[LoadedModule], entryPath, root: string): seq[MockEnt
     if d == nil: raise newException(ValueError, "no fn '" & root & "' in " & entry.path)
     roots.add (entry.name, d)
   else:
-    for d in entry.m.decls:
-      if d != nil and d.kind in {dkFn, dkTask} and d.origin == NoModule:
-        roots.add (entry.name, d)
+    roots = g.everyRoot
   let home = parentDir(absolutePath(entryPath))
   var seen: HashSet[int]
   for r in roots:

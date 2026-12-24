@@ -8,6 +8,13 @@
  * Every actor runs on the same thread, as `--actors:single` does elsewhere, so
  * no field of one is ever read half written.
  *
+ * IN A LIBRARY (TUCK_LIB) any thread of the app's may call in. One lock is held
+ * wherever Tuck code runs, so what is above stays true: it is given up only
+ * where a thread waits and while it is in a fn of the app's. A thread of the
+ * runtime's own runs the actors, the stacks and the timers between calls; a
+ * caller that waits runs ready frames itself, and never a stack: one that moved
+ * to another thread could keep the first one's `errno`.
+ *
  * TWO IMPLEMENTATIONS. tuck_task.c is a host's. tuck_metal.c is a board's: no
  * helper stack, frames from a fixed block, and every queue an interrupt can
  * touch changed with interrupts masked. */
@@ -85,6 +92,18 @@ void tk_handled(tk_actor *a);      /* after each message: pings, and who waits *
 void tk_wait_until(bool (*pred)(void));
 int64_t tk_ping_ns(tk_actor *a, int64_t within_ms);
 void tk_drain_actors(void);
+
+#ifdef TUCK_LIB
+typedef struct { struct tk_co *running; tk_actor *on_main; int driving; } tk_held;
+void tk_lib_take(void);
+tk_held tk_lib_let_go(void);       /* and what this thread was at */
+void tk_lib_take_back(tk_held h);
+void tk_lib_start(void);           /* the runtime's own thread; the lock is held */
+#define TK_ENTER() tk_lib_take()
+#define TK_LEAVE() ((void)tk_lib_let_go())
+#define TK_TO_APP() tk_held tk_held_here = tk_lib_let_go()
+#define TK_FROM_APP() tk_lib_take_back(tk_held_here)
+#endif
 
 #ifdef TUCK_METAL
 /* A registry's queued events: `drain` runs their handlers once the interrupt

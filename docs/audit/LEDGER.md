@@ -162,6 +162,9 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | A task's loop that pushes and waits wrote past its Seq on D: cut into stages it lost the `reserve` and kept the unchecked pushes | A346 | `stages.unfill` |
 | An actor's fn called `drain` or `handle`, or `sendX` beside `on X`, was defined twice in C | A347 | the `ˑˑ` names in `c_actors.nim` |
 | A kernel build took the default concurrency mode, so `TUCK_CONCURRENCY=stackful` made a module with tasks fail to build | A348 | a kernel is stackless, as a board is (`tuck.nim`) |
+| An extern that only an actor's handler, a select arm or an initialiser calls was missing from `tuck iface` and `tuck mock`, so such a library did not build | A349 | `mock_surface.reach` walks every expression a declaration owns, from `everyRoot` |
+| A D library never started its actors or ran its module's statements: `_init` only started D's runtime | A350 | `tuckLibBegin`, the entry point's boot, in `d_emit.nim` |
+| A Nim stackful library crashed when a thread other than `_init`'s awaited a task: only that thread had a reactor | A351 | `threadLoop()` in `tuck_async.nim` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

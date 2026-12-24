@@ -169,11 +169,9 @@ proc genMain(ctx: var CCodegenCtx, m: Module, mains, boot: string, handler: bool
 
 proc noMangling(name: string): string = name
 
-proc refuseModes(m: Module, real: ModuleMap, lib: bool) =
+proc refuseModes(m: Module, real: ModuleMap) =
   ## Ways of running tasks and actors C has no code for.
-  let tasks = programHasTasks(m, real)
-  if tasks and concurrencyMode == cmStackful: cUnsupported("tasks under --concurrency:stackful")
-  if lib and (tasks or programRunsActors(m, real)): cUnsupported("tasks and actors in a library")
+  if programHasTasks(m, real) and concurrencyMode == cmStackful: cUnsupported("tasks under --concurrency:stackful")
 
 proc errorPolicy(ctx: var CCodegenCtx, m: Module): bool =
   ## Reads the `errors` block; answers whether it has a handler.
@@ -194,7 +192,7 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
             lib: JsonNode = nil, mangledOf: proc (name: string): string = noMangling): CFile =
   ## The program whose modules are `mods`, dependencies first, the entry last.
   ## With `lib`, its interface report: the library that offers it (`--lib`).
-  refuseModes(mods[^1].m, real, lib != nil)
+  refuseModes(mods[^1].m, real)
   resetShapes()
   let p = newProgram(res, mods, base)
   p.lib = lib
@@ -215,7 +213,7 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   let offered = ctx.genCLib(mangledOf)
   let binds = ctx.genCBinds()
   ctx.work()
-  let entry = if lib != nil: offered & ctx.genLibInit(ctx.starting(handler) & mains)
+  let entry = if lib != nil: offered & ctx.genLibInit(ctx.starting(handler) & boot & mains)
               else: ctx.genMain(m, mains, boot, handler)
   result.usesSys = p.usesSys
   result.usesStore = p.usesStore

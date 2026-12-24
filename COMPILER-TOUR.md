@@ -432,7 +432,10 @@ ways from its twins:
 
 - **A library is C on both sides.** `--lib` appends `c_lib`'s wrappers over the
   same interface report as the other backends' (`lib_target.nim`). gcc or clang
-  builds it, since TinyCC cannot hide a symbol.
+  builds it, since TinyCC cannot hide a symbol. With tasks or actors it is
+  compiled with `TUCK_LIB`: `tuck_task.c` then has one lock, taken by each
+  exported function and given up around waits and host functions, and a thread of
+  its own for what runs between calls.
 
 - **A board links another runtime under the same calls.** `--board:` compiles
   `tuck_metal.c` in place of `tuck_task.c` and `tuck_sys.c`: frames from a fixed
@@ -442,9 +445,7 @@ ways from its twins:
   carries a `#line`, so a fault, gdb and addr2line name the Tuck line. `int`
   and `usize` are 32 bits there, `tk_int` in a shim.
 
-It has no kernel modules or Android targets yet, and no tasks or actors in a
-library. `cUnsupported` refuses what it has
-no code for with the construct's name. Every `hostRuns` in the suite also runs
+`cUnsupported` refuses what it has no code for with the construct's name. Every `hostRuns` in the suite also runs
 on C where the program is one it can print.
 
 ### The decision-table trick

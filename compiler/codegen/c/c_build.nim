@@ -67,6 +67,7 @@ proc cBuildCommand*(p: CFile, src, bin: string, release, native, noInvariants: b
   elif not cc.extractFilename.startsWith("tcc"): result.add " -O0 -fwrapv"
   if exports != "":
     result.add " -shared -fPIC -fvisibility=hidden -Wl,--version-script=" & quoteShell(exports)
+  if exports != "" and p.usesTask: result.add " -DTUCK_LIB"
   if noInvariants: result.add " -DTUCK_NO_INVARIANTS"
   result.add " " & getEnv("TUCK_C_EXTRA")   # before the files: tcc reads in order
   result.add " -I" & quoteShell(dir) & " -o " & quoteShell(bin) & " " & quoteShell(src)

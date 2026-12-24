@@ -17,6 +17,12 @@ const LibHelpers = """
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef TK_ENTER                   /* no tasks and no actors: nothing to guard */
+#define TK_ENTER() ((void)0)
+#define TK_LEAVE() ((void)0)
+#define TK_TO_APP() ((void)0)
+#define TK_FROM_APP() ((void)0)
+#endif
 #if defined(__GNUC__) || defined(__clang__)
 #define TK_EXPORT __attribute__((visibility("default")))
 #else
@@ -103,13 +109,14 @@ proc hostBody*(ctx: CCodegenCtx, i: JsonNode, ps: seq[string]): string =
            ctx.prog.lib["lifecycle"]["install"].getStr & "\");\n"
   let res = i["result"]
   case res.side
-  of "void": result.add "  " & call & ";\n"
+  of "void": result.add "  TK_TO_APP();\n  " & call & ";\n  TK_FROM_APP();\n"
   of "str", "bytes":
     # The block is the app's malloc, freed here once copied.
     let own = if res.side == "str": "tk_str" else: "tk_seq"
-    result.add "  " & sideType(res) & " tk_got = " & call & ";\n  " & own & " tk_r = " &
+    result.add "  TK_TO_APP();\n  " & sideType(res) & " tk_got = " & call & ";\n  TK_FROM_APP();\n  " & own & " tk_r = " &
                fromC(res, "tk_got") & ";\n  free((void *)tk_got.data);\n  return tk_r;\n"
-  else: result.add "  return " & call & ";\n"
+  else:
+    result.add "  TK_TO_APP();\n  " & sideType(res) & " tk_r = " & call & ";\n  TK_FROM_APP();\n  return tk_r;\n"
 
 proc hostTable(report: JsonNode): string =
   ## `tuck_<m>_Host` as the header has it, and `tuck_<m>_install`.
@@ -152,17 +159,20 @@ proc exportWrapper(ctx: var CCodegenCtx, e: JsonNode, f: FnEntry): string =
   for p in e["params"]: ctx.addParam(w, f, p, twin)
   if fails and not void: w.params.add sideType(res) & " *tk_out"
   let call = ctx.requestFn(f, initTable[string, Type](), twin = twin) & "(" & w.args.join(", ") & ")"
-  var lines = w.before
+  var lines = @["TK_ENTER();"] & w.before
   if void and not fails: lines.add call & ";"
   else:
     ctx.inModule(f.home, initTable[string, Type]()):
       lines.add ctx.shapeOf(f.d.fnReturnType).c & " tk_r = " & call & ";"
   lines.add w.after
   if fails:
+    lines.add "TK_LEAVE();"
     lines.add "if (tk_r.status != TK_OK) return tk_r.err == 0 ? -1 : (int32_t)tk_r.err;"
     if not void: lines.add "*tk_out = " & toC(res, "tk_r.value") & ";"
     lines.add "return 0;"
-  elif not void: lines.add "return " & toC(res, "tk_r") & ";"
+  else:
+    lines.add "TK_LEAVE();"
+    if not void: lines.add "return " & toC(res, "tk_r") & ";"
   "TK_EXPORT " & (if fails: "int32_t" else: sideType(res)) & " " & e["symbol"].getStr &
     paramList(w.params) & " {\n  " & lines.join("\n  ") & "\n}\n"
 
@@ -180,6 +190,8 @@ proc genCLib*(ctx: var CCodegenCtx, mangledOf: proc (name: string): string): str
     result.add ctx.exportWrapper(e, ctx.lookupFn(mangledOf(e["name"].getStr)))
 
 proc genLibInit*(ctx: CCodegenCtx, start: string): string =
-  ## `tuck_<m>_init`: what a hosted `main` runs first, once.
+  ## `tuck_<m>_init`: what a hosted `main` runs first, once; then the thread
+  ## that runs the tasks and the actors between calls.
   "TK_EXPORT void " & ctx.prog.lib["lifecycle"]["init"].getStr & "(void) {\n" &
-    "  static bool started;\n  if (started) return;\n  started = true;\n" & start & "}\n"
+    "  static bool started;\n  if (started) return;\n  started = true;\n  TK_ENTER();\n" & start &
+    (if ctx.prog.usesTask: "  tk_lib_start();\n" else: "") & "  TK_LEAVE();\n}\n"

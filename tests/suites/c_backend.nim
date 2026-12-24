@@ -90,21 +90,6 @@ fn bump({n: int}) -> int:
   t.cScript "an int is the board's word, and each statement names its Tuck line",
             onBoard & " && grep -q 'static int32_t tuckˑfnˑbump(int32_t n)' o/t.c" &
             " && grep -q '^#line 6 .*t.tuck' o/t.c && echo LINES", 0, "LINES"
-  t.src """
-public:
-  start
-
-task work({n: int}) -> int [io]:
-  n echo
-  return n
-
-fn start() [io]:
-  {n: 3} work
-"""
-  t.cScript "tasks in a library are refused by name", absolutePath("./tuck") &
-            " b t.tuck --c --lib --concurrency:stackless -o:o --root:" & t.root, 1,
-            "C backend does not yet support tasks and actors in a library"
-
 proc languageTraps(t: var T) =
   t.src """
 fn say({n: int}) -> int [io]:

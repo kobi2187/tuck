@@ -209,7 +209,7 @@ proc libDEntry*(report: JsonNode, mangledOf: proc (name: string): string): strin
     "    import core.runtime : rt_init;\n" &
     "    if (tuckLibStarted) return;\n" &
     "    if (!rt_init()) tuckLibPanic(\"" & initSym & "\", \"druntime did not start\");\n" &
-    "    tuckLibStarted = true;\n}\n\n" &
+    "    tuckLibStarted = true;\n    tuckLibBegin();\n}\n\n" &
     "extern(C) export void tuck_" & m & "_free(void* p) {\n" &
     "    import core.stdc.stdlib : free;\n    free(p);\n}\n\n"
   for e in report["exports"]:

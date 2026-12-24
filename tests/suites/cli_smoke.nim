@@ -43,6 +43,24 @@ fn main() -> void:
   # `--no-invariants` (R9) is the one way off, on every backend: the same
   # violating program runs to completion. Each backend's binary gets its own
   # suffix; a backend whose compiler is absent is skipped, as elsewhere.
+  # Reached from an actor's handler and from nowhere else (A349).
+  let inActor = d.write("handler.tuck", """
+extern [c, header: "nowhere.h"]:
+  fn dial({n: int}) -> int [io]
+
+actor Line [queue: 4]:
+  got: int = 0
+
+  on call({n: int}) [io]:
+    got = {n: n} dial
+
+fn main() -> int [io]:
+  Line send call {n: 1}
+  return 0
+""")
+  let (hrc, hout) = sh(@["./tuck", "mock", inActor, "--root:" & getCurrentDir()])
+  if hrc != 0 or not hout.contains("dial({n: int}) -> int [io]"):
+    fail "an extern only a handler calls is not listed: " & hout
   for (flag, exe, suffix) in [("", "nim", ""), ("--odin", "odin", "_odin"),
                               ("--dlang", "dmd", "_d")]:
     if findExe(exe) == "": continue

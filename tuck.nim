@@ -2367,7 +2367,7 @@ when isMainModule:
           vSub(lm.name, ts)
         let tsEntry = epochTime()
         let dPath = outDir / (base & ".d")
-        writeFile(dPath, emitD(dProg[^1].m, semLayer, dReal, base, shapes) &
+        writeFile(dPath, emitD(dProg[^1].m, semLayer, dReal, base, shapes, lib = libBuild) &
                   (if libBuild: libDEntry(libReport,
                      proc (n: string): string = mangleName(n, nkFn)) else: "") &
                   tuckSourceTrailer(absolutePath(dProg[^1].path)))

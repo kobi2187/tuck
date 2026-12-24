@@ -165,14 +165,14 @@ proc metalDEntry(ctx: DCodegenCtx, m: Module, mainFn: Decl, boot, mains: string,
     (if programRunsActors(m, ctx.realModules): "    rt.tuckDrainActors();\n" else: "") &
     "    return " & rc & ";\n}\n"
 
-proc genDEntryPoint*(ctx: DCodegenCtx, m: Module, mains: string): string =
+proc genDEntryPoint*(ctx: DCodegenCtx, m: Module, mains: string, lib = false): string =
   ## Tuck's `fn main` is a plain fn; D's entry point calls it. A
   ## value-returning `fn main` IS the process exit code — D's `int main`
   ## says exactly that natively (the Nim backend needs quit(), Odin
   ## os.exit(); this is the identical-construct rule paying off).
   let hasTasks = programHasTasks(m, ctx.realModules)
   let mainFn = mainDecl(m)
-  if mainFn == nil and mains == "": return ""
+  if mainFn == nil and mains == "" and not lib: return ""
   # The command line reaches std/sys through the runtime, which cannot read
   # it for itself in D (no global argv the way Nim's os module has one), so
   # the entry point hands it over. Emitted always: whether a program calls
@@ -189,6 +189,8 @@ proc genDEntryPoint*(ctx: DCodegenCtx, m: Module, mains: string): string =
     register.add("    " & ctx.pkgQualifierD(p) & RegisterProc & "();\n")
   if registersAnything(m): register.add("    " & RegisterProc & "();\n")
   let boot = register & dBootSequence(ctx, m, ctx.realModules, hasTasks)
+  # A library has no main: `tuck_<m>_init` (compiler/lib_d.nim) runs this.
+  if lib: return "private void tuckLibBegin() {\n" & boot & mains & "}\n"
   # Drive the loop only when TASKS exist. Actors are daemons whose drain
   # loops never finish, so running the scheduler for them after main would
   # spin forever — main owns the lifecycle and ends the program itself.
@@ -250,7 +252,7 @@ proc emitDModule*(name: string, m: Module, res: Resolution,
 
 proc emitD*(m: Module, res: Resolution,
             realModules = initTable[ModuleId, Module](),
-            moduleName = "main", shapes: ShapePool = nil): string =
+            moduleName = "main", shapes: ShapePool = nil, lib = false): string =
   ## The entry module: declarations, then D's own `main` calling tuck_main.
   ## `res` is the semantic layer typechecking produced. Taking it as an
   ## argument is the point: this stage cannot run before the one that fills
@@ -260,7 +262,7 @@ proc emitD*(m: Module, res: Resolution,
   result = "module " & dModuleName(moduleName) & ";\n\n"
   # The entry point qualifies through modules too (boot, register, slabs), so
   # it is written before the import list that names them.
-  let entry = ctx.genDEntryPoint(m, mains)
+  let entry = ctx.genDEntryPoint(m, mains, lib)
   let imports = ctx.dImports(body, mains)
   if imports.len > 0:
     result.add(imports.join("\n") & "\n\n")
