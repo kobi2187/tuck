@@ -10,6 +10,7 @@ from ../../mangle import mangleName, nkFn
 type CFile* = object
   text*: string
   usesSys*, usesStore*, usesNet*, usesTask*: bool   ## the runtime files it needs
+  threads*: bool                 ## an actor has a thread (`--actors:thread`)
   libs*, sources*: seq[string]   ## what the link line needs
   shims*: seq[string]            ## C files named from the output directory
 
@@ -127,6 +128,8 @@ proc starting(ctx: CCodegenCtx, handler: bool): string =
   ## What runs before any code of the program's.
   if handler: result.add "  tk_unhandled_hook = " & UnhandledHandlerName & ";\n"
   if ctx.prog.usesTask: result.add "  tk_task_init();\n"
+  if ctx.prog.awaitsSignals and ctx.prog.usesTask and actorThreads():
+    result.add "  tk_signals_awaited = true;\n"
   result.add ctx.prog.inits
 
 proc mainCall(ctx: var CCodegenCtx, mainFn: Decl): string =
@@ -219,6 +222,7 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   result.usesStore = p.usesStore
   result.usesNet = p.usesNet
   result.usesTask = p.usesTask
+  result.threads = p.usesTask and actorThreads()
   for lib in p.libs: result.libs.add lib
   for src in p.sources: result.sources.add src
   for src in p.shims: result.shims.add src

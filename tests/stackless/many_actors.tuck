@@ -1,0 +1,71 @@
+# Actors that read each other's text, wait on three of them at once and answer
+# pings while tasks and main fill their mailboxes. Exits 7 when nothing was lost
+# and no text was read half replaced.
+import console
+import str
+import time
+
+actor Names [queue: 4]:
+  name: str = "none"
+  items: Seq[str] = []
+  count: int = 0
+
+  on rename({to: str}):
+    name = to + "!"
+    items = [to, name]
+    count += 1
+
+  on peek({n: int}) [io]:
+    let t = Tally.label
+    count += n * 0
+
+actor Tally [queue: 4]:
+  sum: int = 0
+  label: str = "t"
+
+  on add({n: int}) [io]:
+    sum += n
+    label = "sum " + sum.toStr
+    Echo send ping {n: n}
+
+  on cross({n: int}) [io]:
+    let s = Names.name
+    sum += n * 0
+
+actor Echo [queue: 2]:
+  seen: int = 0
+
+  on ping({n: int}):
+    seen += n
+
+task feeder({n: int}) -> {v: int} [io]:
+  for i in 1 .. n:
+    Tally send add {n: 1}
+    if i % 100 == 0:
+      {ms: 1} time::sleepMs
+  return {v: n}
+
+fn both() -> bool:
+  return Tally.sum == 3000 and Echo.seen == 3000 and Names.count >= 1000
+
+fn main() -> int [io]:
+  {n: 1000} feeder
+  {n: 1000} feeder
+  var bad = 0
+  for i in 1 .. 1000:
+    Names send rename {to: "n" + i.toStr}
+    Tally send add {n: 1}
+    if i % 10 == 0:
+      Names send peek {n: 1}
+      Tally send cross {n: 1}
+      let nm = Names.name
+      let it = Names.items
+      if it.len == 2:
+        if it[0] + "!" != it[1]:
+          bad += 1
+      if not Echo.alive {withinMs: 2000}:
+        bad += 1
+  Tally.waitUntil {pred: :both}
+  let l = Tally.label
+  {text: Names.name + " " + l + " " + Echo.seen.toStr + " bad " + bad.toStr} console::printLine
+  return 7

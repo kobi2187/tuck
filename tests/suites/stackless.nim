@@ -124,7 +124,8 @@ proc flags(t: var T) =
 
 const ActorPrograms = ["examples/26-actor-run.tuck", "examples/27-actor-select.tuck",
                        "benches/savina/pingpong.tuck", "benches/savina/threadring.tuck",
-                       "tests/stackless/sends.tuck", "tests/stackless/mixed_actors.tuck"]
+                       "tests/stackless/sends.tuck", "tests/stackless/mixed_actors.tuck",
+                       "tests/stackless/many_actors.tuck"]
   ## Under --actors:single, an actor whose handlers wait only on mailboxes
   ## runs as a FRAME under stackless (phase 5): no coroutine, no stack.
 
@@ -150,12 +151,19 @@ proc actorModes(t: var T, others: seq[Backend]) =
         t.same("--actors:batch: Nim stackless matches stackful: " & p.extractFilename,
                reference, t.buildRun("stackless", bNim, flags))
       for b in others:
-        # C has frames only, and every actor on main's thread.
+        # C has frames only, and no batches.
         if b == bC and mode == "batch": continue
         for cm in (if b == bC: @["stackless"] else: @["stackful", "stackless"]):
           t.same("--actors:" & mode & ": " & b.label & " " & cm &
                  " matches Nim: " & p.extractFilename,
                  reference, t.buildRun(cm, b, flags))
+
+proc actorThreads(t: var T) =
+  ## `--actors:thread` on C, where it is asked for: elsewhere it is the default.
+  for p in ActorPrograms:
+    t.src readFile(p)
+    t.same("--actors:thread: C matches Nim: " & p.extractFilename,
+           t.buildRun("stackless", bNim), t.buildRun("stackless", bC, @["--actors:thread"]))
 
 proc actorFrames(t: var T) =
   ## Each actor program the same under --actors:single in both modes, and
@@ -230,6 +238,7 @@ proc run*(t: var T) =
     for b in others:
       t.same(b.label & " stackless matches the Nim reference: " & name,
              reference, t.buildRun("stackless", b))
+  t.actorThreads()
   t.actorFrames()
   t.actorModes(others)
   t.staticFrames(others)

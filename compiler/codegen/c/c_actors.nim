@@ -2,12 +2,15 @@
 #
 # Actors (spec Part 9). Each is one static of its own struct, a mailbox, a slot
 # the scheduler knows it by, a C fn per handler, one that empties the mailbox,
-# and one per message that puts it there. Every actor runs on main's thread, as
-# `--actors:single` does on the other backends (tuck_task.h), so a read of a
-# field from outside is a plain read.
+# and one per message that puts it there. Every actor runs on main's thread
+# (`--actors:single`, what C does unless told otherwise), so a read of a field
+# from outside is a plain read; or on its own (`--actors:thread`), and then a
+# word is read as it is and anything larger is asked for (tuck_task.h).
 import std/[sets, strutils, tables]
-import ../../[ast, ast_query, codegen_common, concurrency, resolution]
+import ../../[ast, ast_query, actor_mode, codegen_common, concurrency, resolution]
 import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops, ./c_registry, ./c_store
+
+proc actorThreads*(): bool = actorPolicy.mode == amThread and not bareBuild()
 
 type Actor = object
   d: Decl
@@ -152,7 +155,14 @@ proc actorNamed(ctx: var CCodegenCtx, name: string): Actor =
 
 # --- using one ---------------------------------------------------------------------------
 
-proc actorState*(ctx: var CCodegenCtx, name: string): string = ctx.actorNamed(name).state
+proc actorField*(ctx: var CCodegenCtx, e: Expr): string =
+  ## `Log.count`, from outside or in the actor's own code. Its thread may be
+  ## writing the word: the C compiler must read it each time it is asked for.
+  let state = ctx.actorNamed(e.receiver.refName).state
+  result = state & "." & cName(e.fieldName)
+  if not actorThreads() or ctx.owner == state: return
+  let s = ctx.shapeFor(e)
+  if s.kind in {skInt, skFloat, skBool, skEnum}: result = "(*(volatile " & s.c & " *)&" & result & ")"
 
 proc genCSend*(ctx: var CCodegenCtx, e: Expr) =
   ## `Actor send handler {payload}`.
@@ -173,12 +183,47 @@ proc genCSend*(ctx: var CCodegenCtx, e: Expr) =
     return
   cUnsupported("the message '" & e.sendHandler & "'", e)
 
+proc genAsker(ctx: var CCodegenCtx, e: Expr, read: string): string =
+  ## The fn that sends `read(args)` to the actor's thread and waits for what it
+  ## answers. The request is a struct on the asker's stack.
+  result = read & "ˑˑask"
+  let name = result
+  if not ctx.firstTime(name): return
+  let ret = ctx.shapeFor(e)
+  var params = "tk_actor *a"
+  var fields, given, passed = ""
+  for i, a in e.args[2 .. ^1]:
+    let v = ctx.shapeFor(a).c & " v" & $i
+    params.add ", " & v
+    fields.add " " & v & ";"
+    given.add ", .v" & $i & " = v" & $i
+    passed.add (if i == 0: "" else: ", ") & "r->v" & $i
+  let (keep, give) = if ret.kind == skVoid: ("", "") else: ("r->got = ", "  return r.got;\n")
+  if ret.kind != skVoid: fields.add " " & ret.c & " got;"
+  let sig = "static " & ret.c & " " & name & "(" & params & ")"
+  let struct = "struct " & name
+  ctx.prog.protos.add sig & ";\n"
+  ctx.prog.bodies.add struct & " { tk_ask ask;" & fields & " };\n" &
+    "static void " & name & "ˑrun(tk_ask *q) {\n  " & struct & " *r = (" & struct & " *)q;\n  " &
+    keep & read & "(" & passed & ");\n}\n" &
+    sig & " {\n  " & struct & " r = {.ask.run = " & name & "ˑrun" & given & "};\n" &
+    "  tk_ask_of(a, &r.ask);\n" & give & "}\n\n"
+
 proc askText(ctx: var CCodegenCtx, e: Expr): string =
-  ## A read of another actor's text, list or record. Nothing runs beside it
-  ## here, so the fn that makes the copy is called where it stands.
+  ## A read of another actor's text, list or record: a call of the fn that
+  ## makes the copy, where nothing runs beside it, or a request to that thread.
   var args: seq[string]
   for a in e.args[2 .. ^1]: args.add ctx.genCExpr(a)
-  ctx.genCExpr(e.args[1]) & "(" & args.join(", ") & ")"
+  var read = ctx.genCExpr(e.args[1])
+  if actorThreads():
+    read = ctx.genAsker(e, read)
+    args.insert "&" & ctx.actorNamed(e.args[0].refName).slot
+  read & "(" & args.join(", ") & ")"
+
+proc waitText(ctx: var CCodegenCtx, e: Expr, slot: string): string =
+  let pred = ctx.genCExpr(e.args[1])
+  if actorThreads(): "tk_wait_on(" & slot & ", " & pred & ", " & $(actorMemberReads(e) != "") & ")"
+  else: "tk_wait_until(" & pred & ")"
 
 proc asActorCall*(ctx: var CCodegenCtx, e: Expr): string =
   ## A built-in member of an actor, or its own member fn called from its own
@@ -195,7 +240,7 @@ proc asActorCall*(ctx: var CCodegenCtx, e: Expr): string =
   let slot = "&" & ctx.actorNamed(e.args[0].refName).slot
   case rt
   of "tuckAsk": ctx.askText(e)
-  of "tuckWaitOn": "tk_wait_until(" & ctx.genCExpr(e.args[1]) & ")"
+  of "tuckWaitOn": ctx.waitText(e, slot)
   of "tuckAlive": "(tk_ping_ns(" & slot & ", " & ctx.genCExpr(e.args[1]) & ") >= 0)"
   else:
     let ns = ctx.fresh()

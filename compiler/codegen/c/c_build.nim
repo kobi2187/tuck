@@ -12,6 +12,8 @@ proc firstOnPath(names: openArray[string]): string =
 
 proc cCompiler*(release: bool): string =
   ## The C compiler to use, or "" when there is none. `TUCK_CC` names one.
+  ## `release`: not TinyCC, which has no optimiser, no thread-local variables
+  ## and no way to hide a symbol.
   let wanted = getEnv("TUCK_CC")
   if wanted != "": return findExe(wanted)
   if release: firstOnPath(["clang", "gcc", "cc"])
@@ -54,7 +56,7 @@ proc cBuildCommand*(p: CFile, src, bin: string, release, native, noInvariants: b
   ## names. TinyCC can hide nothing, and two Tuck libraries in one process
   ## would then share a runtime, so a library is never its.
   ## `compiler`: another machine's, for a target that is not this one.
-  let cc = if compiler != "": compiler else: cCompiler(release or exports != "")
+  let cc = if compiler != "": compiler else: cCompiler(release or exports != "" or p.threads)
   if cc == "": return ""
   let dir = src.parentDir
   result = quoteShell(cc) & " -w"          # emitted code: nothing to warn about
@@ -68,6 +70,7 @@ proc cBuildCommand*(p: CFile, src, bin: string, release, native, noInvariants: b
   if exports != "":
     result.add " -shared -fPIC -fvisibility=hidden -Wl,--version-script=" & quoteShell(exports)
   if exports != "" and p.usesTask: result.add " -DTUCK_LIB"
+  if p.threads: result.add " -DTUCK_THREADS"
   if noInvariants: result.add " -DTUCK_NO_INVARIANTS"
   result.add " " & getEnv("TUCK_C_EXTRA")   # before the files: tcc reads in order
   result.add " -I" & quoteShell(dir) & " -o " & quoteShell(bin) & " " & quoteShell(src)

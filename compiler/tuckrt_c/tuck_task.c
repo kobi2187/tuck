@@ -8,10 +8,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
+#ifdef TUCK_THREADS
+#include <signal.h>
+#include <sys/eventfd.h>
+#endif
 #include <unistd.h>
 #define MINICORO_IMPL
 #define MCO_USE_VMEM_ALLOCATOR        /* a stack costs the pages it touches */
 #include "minicoro.h"
+
+#ifdef TUCK_THREADS
+#define OWN static _Thread_local      /* each thread's */
+#else
+#define OWN static
+#endif
 
 enum { STACK_BYTES = 1024 * 1024 };
 
@@ -30,16 +40,20 @@ typedef struct tk_co {
 } tk_co;
 typedef struct { tk_co *head, *tail; } co_queue;
 
-static tk_co *running;                /* null: main's own stack */
+OWN tk_co *running;                   /* null: the thread's own stack */
+#ifndef TUCK_THREADS
 static tk_actor *on_main;             /* the frame actor in its drain */
-#ifdef TUCK_LIB
-enum { LIB = 1 };
-static _Thread_local bool ours;       /* this is the runtime's own thread */
-#else
-enum { LIB = 0 };
 #endif
-static bool dirty;                    /* Tuck code ran since a library's lock was taken */
-static co_queue ready_cos, idle_cos;  /* idle: asked to be run again, later */
+#ifdef TUCK_LIB
+enum { LIB = 1, NAP = 10 };           /* NAP: ms between looks when nothing says when */
+static _Thread_local bool ours;       /* this is the runtime's own thread */
+#elif defined TUCK_THREADS
+enum { LIB = 0, NAP = 10 };
+#else
+enum { LIB = 0, NAP = 1 };
+#endif
+OWN bool dirty;                       /* Tuck code ran since a library's lock was taken */
+OWN co_queue ready_cos, idle_cos;  /* idle: asked to be run again, later */
 
 static void co_put(co_queue *q, tk_co *c) {
   c->next = 0;
@@ -75,8 +89,8 @@ static void co_resume(tk_co *c) {
 static void co_suspend(void) { mco_yield(running->mc); }
 
 /* --- frames ----------------------------------------------------------------------- */
-static tk_frame *first, *last;
-static int driving;                   /* stages below on main's own stack */
+OWN tk_frame *first, *last;
+OWN int driving;                      /* stages below on main's own stack */
 
 void *tk_frame_new(void *at, size_t size, tk_stage stage) {
   tk_frame *f = at ? at : tk_alloc(size);
@@ -117,7 +131,7 @@ typedef struct worker {               /* a helper stack, and what it is to run *
   bool done, parked;
   struct worker *next;
 } worker;
-static worker *idle_workers;
+OWN worker *idle_workers;
 
 static void work(void *arg) {
   worker *w = arg;
@@ -247,8 +261,69 @@ typedef struct wait {                 /* one stack parked, on that stack */
   bool ready;
   struct wait *next;                  /* the others on this fd */
 } wait;
-static int epfd = -1, fds_cap, timers_n, timers_cap, waiting;
-static wait **fds, **timers;          /* by descriptor; a heap, the soonest first */
+OWN int epfd = -1, fds_cap, timers_n, timers_cap, waiting;
+OWN wait **fds, **timers;             /* by descriptor; a heap, the soonest first */
+
+#ifdef TUCK_LIB
+#define BELL_FD wake_fd
+#endif
+#ifdef TUCK_THREADS
+/* A thread's bell. Whoever rings has first made its change visible; whoever is
+ * rung looks again after `heard`. So a change is seen by the look before the
+ * sleep, or its ring ends the sleep. */
+#define BELL_FD my_bell->fd
+static tk_bell main_bell;
+OWN tk_bell *my_bell;
+enum { LEAST_LOOKS = 128, MOST_LOOKS = 4096 };
+OWN int patience = LEAST_LOOKS;       /* looks before sleeping */
+#if defined __x86_64__ || defined __i386__
+#define PAUSE() __builtin_ia32_pause()
+#elif defined __aarch64__ || defined __arm__
+#define PAUSE() __asm__ volatile("yield")
+#else
+#define PAUSE() ((void)0)
+#endif
+static int busy;                      /* actors with something still to do */
+
+static void ring(tk_bell *b) {
+  uint64_t one = 1;
+  if (__atomic_exchange_n(&b->rung, 1, __ATOMIC_SEQ_CST)) return;
+  if (__atomic_load_n(&b->asleep, __ATOMIC_SEQ_CST) && write(b->fd, &one, sizeof one) < 0)
+    die(70, "tuck: a thread cannot be woken");
+}
+/* True: it has rung. A sleep and a wake cost more than the answer to most
+ * messages takes, so it spins first: longer while that pays, never for nothing. */
+static bool awaited(int64_t ms) {
+  for (int i = 0; ms > 0 && i < patience; i++) {
+    if (__atomic_load_n(&my_bell->rung, __ATOMIC_RELAXED)) {
+      if (patience < MOST_LOOKS) patience *= 2;
+      return true;
+    }
+    PAUSE();
+  }
+  if (patience > LEAST_LOOKS) patience /= 2;
+  __atomic_store_n(&my_bell->asleep, 1, __ATOMIC_SEQ_CST);
+  return __atomic_load_n(&my_bell->rung, __ATOMIC_SEQ_CST);
+}
+static void heard(void) {
+  __atomic_store_n(&my_bell->asleep, 0, __ATOMIC_SEQ_CST);
+  __atomic_exchange_n(&my_bell->rung, 0, __ATOMIC_SEQ_CST);
+}
+static void bell_new(tk_bell *b) {
+  b->fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  if (b->fd < 0) die(70, "tuck: no descriptor left for a thread's bell");
+}
+static void hear(tk_bell *b) {        /* this thread's reactor, with `b` in it */
+  my_bell = b;
+  epfd = epoll_create1(EPOLL_CLOEXEC);
+  struct epoll_event e = {.events = EPOLLIN, .data.fd = b->fd};
+  if (epfd < 0 || epoll_ctl(epfd, EPOLL_CTL_ADD, b->fd, &e) != 0)
+    die(70, "tuck: no descriptor left for a thread's reactor");
+}
+static bool others_busy(void) { return __atomic_load_n(&busy, __ATOMIC_SEQ_CST) > 0; }
+#else
+static bool others_busy(void) { return false; }
+#endif
 
 static void *grown(void *p, int *cap, int want, size_t each) {
   int n = *cap ? *cap : 64;
@@ -340,7 +415,11 @@ static void react(int64_t ms) {
   }
   if (epfd < 0) epfd = epoll_create1(EPOLL_CLOEXEC);
   if (ms > INT32_MAX) ms = INT32_MAX;
-#ifdef TUCK_LIB
+#ifdef TUCK_THREADS
+  if (ms != 0 && awaited(ms)) ms = 0;
+  n = epoll_wait(epfd, (struct epoll_event *)got, 64, (int)ms);
+  heard();
+#elif defined TUCK_LIB
   if (ms != 0) {
     asleep = true;
     tk_held h = tk_lib_let_go();
@@ -348,13 +427,15 @@ static void react(int64_t ms) {
     tk_lib_take_back(h);
     dirty = asleep = false;
   } else
-#endif
+    n = epoll_wait(epfd, (struct epoll_event *)got, 64, (int)ms);
+#else
   n = epoll_wait(epfd, (struct epoll_event *)got, 64, (int)ms);
+#endif
   for (int i = 0; i < n; i++)
-#ifdef TUCK_LIB
-    if (got[i].fd == wake_fd) {
+#ifdef BELL_FD
+    if (got[i].fd == BELL_FD) {
       uint64_t times;
-      if (read(wake_fd, &times, sizeof times) < 0) continue;   /* already taken */
+      if (read(BELL_FD, &times, sizeof times) < 0) continue;   /* already taken */
     } else
 #endif
     for (wait *w = fds[got[i].fd], *next; w; w = next) {
@@ -366,7 +447,7 @@ static void react(int64_t ms) {
 }
 
 /* --- running --------------------------------------------------------------------------- */
-static bool stopped, progress;
+OWN bool stopped, progress;
 
 static bool step(void) {              /* one piece of ready work */
   tk_co *c;
@@ -380,18 +461,24 @@ static bool step(void) {              /* one piece of ready work */
  * since they last looked, sleep a moment first. */
 static bool turn(void) {
   if (step()) {
-    static unsigned n;
+    OWN unsigned n;
     if (waiting && (++n & 63) == 0) react(0);
     return true;
   }
   if (!idle_cos.head) return false;
-  if (waiting || !progress) react(progress ? 0 : LIB ? 10 : 1);
+  if (waiting || !progress) react(progress ? 0 : NAP);
   progress = false;
   while (idle_cos.head) co_put(&ready_cos, co_take(&idle_cos));
   return true;
 }
+#ifdef TUCK_THREADS
+static void answer_asks(void);
+#endif
 /* Let the others run: how a caller that must wait for one of them does so. */
 static void give_way(int64_t ms) {
+#ifdef TUCK_THREADS
+  answer_asks();                      /* two actors that read each other both finish */
+#endif
   if (running) {
     co_put(&idle_cos, running);
     co_suspend();
@@ -399,7 +486,7 @@ static void give_way(int64_t ms) {
 #ifdef TUCK_LIB
   else if (!ours) { if (!run_frame()) wait_change(ms); }
 #endif
-  else if (!turn()) react(1);
+  else if (!turn()) react(ms < 0 || ms > NAP ? NAP : ms);
   (void)ms;
 }
 void tk_stop(void) { stopped = true; }
@@ -422,7 +509,7 @@ void tk_run_until(bool (*pred)(void)) {
     }
 #endif
     if (turn()) continue;
-    if (!waiting) return;             /* nothing left that could change it */
+    if (!waiting && !others_busy()) return;   /* nothing left that could change it */
     react(10);
   }
 }
@@ -495,13 +582,20 @@ static void *serve(void *arg) {
   }
   return 0;
 }
-static bool serving(void) {
+static bool start_serving(void) {
   pthread_t t;
   if (requests[0] >= 0) return true;
   if (pipe(requests) != 0) return false;
   if (pthread_create(&t, 0, serve, 0) != 0) return false;
   pthread_detach(t);
   return true;
+}
+static bool serving(void) {
+  static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
+  pthread_mutex_lock(&one);
+  bool ok = start_serving();
+  pthread_mutex_unlock(&one);
+  return ok;
 }
 /* `fn(arg)` may block in a system call (a file, a child): from a task it runs
  * on a thread of its own, and only the task waits. */
@@ -528,6 +622,32 @@ static void offload(void (*fn)(void *), void *arg) {
 }
 
 /* --- actors ----------------------------------------------------------------------------------- */
+TK_COLD static void full(const char *label, const char *why) {
+  tk_say("TUCK ACTOR ["); tk_say(label);
+  tk_say("]: mailbox full \xE2\x80\x94 "); tk_say(why);
+  tk_stop_saying();
+}
+static const char never_started[] = "the actor was never started, so nothing drains it",
+  asserted[] = "the actor declares `on_full: assert`",
+  to_itself[] = "it sent to itself, and the actor that would make room is the one waiting. "
+                "Declare `on_full: drop` or a larger `queue`";
+static bool put(tk_box *box, const void *msg, size_t size) {
+  int c = box->cur;
+  if (box->fill[c] >= box->cap) return false;
+  memcpy((char *)box->buf[c] + (size_t)box->fill[c]++ * size, msg, size);
+  return true;
+}
+static int64_t swap(tk_box *box, void **batch) {   /* the actor's side is empty */
+  int c = box->cur;
+  int64_t n = box->fill[c];
+  if (n) { box->cur = 1 - c; box->fill[c] = 0; }
+  *batch = box->buf[c];
+  return n;
+}
+
+#ifdef TUCK_THREADS
+#include "tuck_threads.h"
+#else
 typedef struct watcher { bool (*pred)(void); bool held; struct watcher *next; } watcher;
 static tk_actor *actors;
 static watcher *watchers;
@@ -575,32 +695,16 @@ void tk_actor_start(tk_actor *a, bool (*drain)(void), bool pure) {
 
 int64_t tk_box_take(tk_box *box, void **batch, size_t size) {
   (void)size;
-  int c = box->cur;
-  int64_t n = box->fill[c];
-  if (n) { box->cur = 1 - c; box->fill[c] = 0; }
-  *batch = box->buf[c];
-  return n;
-}
-static bool put(tk_box *box, const void *msg, size_t size) {
-  int c = box->cur;
-  if (box->fill[c] >= box->cap) return false;
-  memcpy((char *)box->buf[c] + (size_t)box->fill[c]++ * size, msg, size);
-  return true;
-}
-TK_COLD static void full(const char *label, const char *why) {
-  tk_say("TUCK ACTOR ["); tk_say(label);
-  tk_say("]: mailbox full \xE2\x80\x94 "); tk_say(why);
-  tk_stop_saying();
+  return swap(box, batch);
 }
 /* False: the message was not taken (`on_full: drop`). */
 bool tk_send(tk_actor *a, tk_box *box, const void *msg, size_t size, int on_full, const char *label) {
   while (!put(box, msg, size)) {
     if (on_full == TK_DROP) return false;
-    if (on_full == TK_ASSERT) full(label, "the actor declares `on_full: assert`");
-    if (!a->drain) full(label, "the actor was never started, so nothing drains it");
+    if (on_full == TK_ASSERT) full(label, asserted);
+    if (!a->drain) full(label, never_started);
     if (running ? running == a->co : on_main == a)
-      full(label, "it sent to itself, and the actor that would make room is the one waiting. "
-                  "Declare `on_full: drop` or a larger `queue`");
+      full(label, to_itself);
     notify(a);
     give_way(-1);
   }
@@ -639,8 +743,12 @@ void tk_drain_actors(void) {
   while (turn() || any_working())
     if (!first && !ready_cos.head && !idle_cos.head && any_working()) react(100);
 }
+#endif
 
 void tk_task_init(void) {
+#ifdef TUCK_THREADS
+  tk_threads_init();
+#endif
   tk_wait_hook = wait_here;
 #ifndef TUCK_TRACK                 // the count of blocks is one thread's
   tk_offload_hook = offload;

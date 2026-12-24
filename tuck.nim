@@ -160,6 +160,7 @@ run). Writes beside the source file, or into -o:DIR if given.
   --report-narrowing  list every `x ~T` cast: where, the types, and whether
                  the value was confirmed to fit or the risk is the author's
   --actors:MODE  how actors get their CPU: thread (default), single, batch
+                 (--c: single by default, or thread)
   --batch-count:N, --batch-timeout:MS  when a staged batch flushes
                  (--actors:batch only)
   --concurrency:MODE  how tasks pause: stackless (default), stackful (#216)
@@ -537,6 +538,8 @@ options:
                   batch   thread-per-actor with sends staged and handed
                           over in groups. Faster under load; a message
                           arrives when its batch flushes, not when sent.
+                --c has the first two, and `single` is its default: a thread
+                per actor needs clang or gcc, which build more slowly than tcc.
                 See compiler/actor_mode.nim for the full trade.
   --concurrency:MODE (compile/build) how a task pauses (#216). The same
                 pauses, the same order, the same results in both modes.
@@ -1715,10 +1718,15 @@ when isMainModule:
       die("tuck: no such actor mode: '" & name & "'\n" &
           "  available: " & actorModeNames())
     actorPolicy.mode = m
-    if "--c" in opts and m != amSingle:
-      die("tuck: the C backend runs every actor on main's thread (--actors:single); " &
+    if "--c" in opts and m == amBatch:
+      die("tuck: the C backend does not yet support --actors:" & $m &
+          "; it has --actors:single (its default) and --actors:thread")
+    if "--c" in opts and m == amThread and "--lib" in opts:
+      die("tuck: a C library runs its actors on one thread of its own; " &
           "it does not yet support --actors:" & $m)
-  if "--c" in opts: actorPolicy.mode = amSingle
+  # C's default is the mode its fastest compiler can build: TinyCC has no
+  # thread-local variables, which a thread per actor needs.
+  if "--c" in opts and not opts.anyIt(it.startsWith("--actors:")): actorPolicy.mode = amSingle
   var batchKnobGiven = false
   for o in opts:
     for (flag, isCount) in [("--batch-count:", true), ("--batch-timeout:", false)]:
@@ -2435,7 +2443,7 @@ when isMainModule:
       echo "wrote ", cPath
       vEnd(psEmitting, t0)
       for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c", "tuck_store.h", "tuck_store.c",
-                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c",
+                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c", "tuck_threads.h",
                 "tuck_metal.c"]:
         copyFile(getAppDir() / "compiler" / "tuckrt_c" / f, outDir / f)
       copyFile(getAppDir() / "compiler" / "vendor" / "minicoro" / "minicoro.h",

@@ -35,9 +35,72 @@ fn main() -> int [io]:
   t.cScript "a coroutine per task is refused", absolutePath("./tuck") &
             " c t.tuck --c --concurrency:stackful -o:o --root:" & t.root, 1,
             "C backend does not yet support tasks under --concurrency:stackful"
-  t.cScript "a thread per actor is refused when asked for", absolutePath("./tuck") &
-            " c t.tuck --c --actors:thread -o:o --root:" & t.root, 1,
+  t.cScript "batched sends are refused when asked for", absolutePath("./tuck") &
+            " c t.tuck --c --actors:batch -o:o --root:" & t.root, 1,
+            "does not yet support --actors:batch"
+  t.cScript "a thread per actor in a library is refused", absolutePath("./tuck") &
+            " b t.tuck --c --lib --actors:thread -o:o --root:" & t.root, 1,
             "does not yet support --actors:thread"
+  # An actor in a long handler: main goes on, and a ping says it is busy. Under
+  # `single` the handler would run inside the ping. Nothing is left unfreed.
+  t.src """
+import str
+import time
+
+actor Slow [queue: 4]:
+  done: int = 0
+  name: str = ""
+
+  on grind({ms: u32}) [io]:
+    {ms: ms} time::sleepMs
+    name = "ground " + ms.toStr
+    done += 1
+
+fn over() -> bool:
+  return Slow.done == 1
+
+fn main() -> int [io]:
+  Slow send grind {ms: 300}
+  if Slow.alive {withinMs: 50}:
+    return 1
+  if Slow.done != 0:
+    return 2
+  Slow.waitUntil {pred: :over}
+  if not Slow.alive {withinMs: 1000}:
+    return 3
+  let n = Slow.name
+  if n != "ground 300":
+    return 4
+  return 42
+"""
+  t.cScript "--actors:thread: an actor works while main goes on", "export TUCK_C_EXTRA=-DTUCK_TRACK; " &
+            t.tuckC("--actors:thread") & " o/t_c", 42, ""
+  # The kernel gives a signal to any thread that does not block it (#317: the
+  # other backends' actor threads do not).
+  t.src """
+import sys
+import time
+
+actor Idle [queue: 4]:
+  n: int = 0
+
+  on add({k: int}):
+    n += k
+
+fn main() -> int [io]:
+  Idle send add {k: 1}
+  {ms: 20} time::sleepMs
+  {number: 15} sys::watchSignal
+  let r = {line: "kill -TERM $PPID"} sys::runCommand
+  let s = {timeoutMs: 1000} sys::nextSignal
+  if not s.ok:
+    return 2
+  if s.value.number == 15:
+    return 5
+  return 1
+"""
+  t.cScript "--actors:thread: a signal a program awaits does not end it",
+            t.tuckC("--actors:thread --max-fn-lines:0") & " o/t_c", 5, ""
   t.src "fn main() -> int:\n  return 0\n"
   t.cScript "two targets at once are refused", absolutePath("./tuck") &
             " c t.tuck --c --dlang -o:o", 1, "mutually exclusive"

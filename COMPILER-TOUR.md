@@ -427,8 +427,14 @@ ways from its twins:
   returns a `tk_hop` to the driver in `tuck_task.c`, since C promises no tail
   calls. An actor that waits only on mailboxes is a frame too; one that does
   more gets a stack (minicoro). A socket, a timer and a signal wait in one
-  `epoll`, and a file read runs on a worker thread. So C is always
-  `--concurrency:stackless --actors:single`, and refuses the other modes.
+  `epoll`, and a file read runs on a worker thread. C is always
+  `--concurrency:stackless`, and `--actors:single` unless told otherwise.
+- **`--actors:thread` gives each actor all of that to itself** (`TUCK_THREADS`,
+  `tuck_threads.h`): the scheduler's variables are thread-local, and a thread that
+  changes what another waits for (mail, room, an answer, a condition) rings its one
+  bell. It is not C's default, as it is elsewhere, because TinyCC has no
+  thread-local variables: such a program is built by clang or gcc. `--actors:batch`
+  is refused.
 
 - **A library is C on both sides.** `--lib` appends `c_lib`'s wrappers over the
   same interface report as the other backends' (`lib_target.nim`). gcc or clang

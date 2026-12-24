@@ -8,6 +8,12 @@
  * Every actor runs on the same thread, as `--actors:single` does elsewhere, so
  * no field of one is ever read half written.
  *
+ * A THREAD PER ACTOR (TUCK_THREADS, `--actors:thread`). Each has all of the
+ * above to itself: what a handler starts runs on its actor's thread. Threads
+ * share a mailbox, under its actor's lock, and a word of what is asked of an
+ * actor. Whoever changes something another thread waits for rings that thread's
+ * bell, and every wait is one loop: look, and sleep until the bell.
+ *
  * IN A LIBRARY (TUCK_LIB) any thread of the app's may call in. One lock is held
  * wherever Tuck code runs, so what is above stays true: it is given up only
  * where a thread waits and while it is in a fn of the app's. A thread of the
@@ -74,6 +80,37 @@ typedef struct {
   int64_t fill[2], cap;            /* on a board a ring, and the message it handles */
   int cur;
 } tk_box;
+#ifdef TUCK_THREADS
+#include <pthread.h>
+typedef struct { int fd, rung, asleep; } tk_bell;
+typedef struct tk_ask {             /* a read made on the actor's thread */
+  void (*run)(struct tk_ask *);
+  tk_bell *from;
+  struct tk_ask *next;
+  int done;
+} tk_ask;
+typedef struct tk_actor {           /* all zero is one not started yet */
+  bool (*drain)(void);
+  pthread_t thread;
+  tk_bell bell;
+  pthread_mutex_t lock;             /* guards the boxes and the next five */
+  bool mail, idle;                  /* idle: not counted in `busy` */
+  tk_bell *hungry;                  /* who waits for room */
+  struct waiting *waits;            /* conditions handed over, not yet tested */
+  bool leaving;
+  struct waiting *testing;          /* its own thread's */
+  int asked, wide;                  /* what to look at; waits that read others too */
+  tk_ask *asks;
+  int64_t probe, answered;
+  uint64_t answered_at;
+  struct tk_actor *next;
+} tk_actor;
+void tk_ask_of(tk_actor *a, tk_ask *ask);
+/* Until `pred` holds: `a` tests it after each message. `wide`: it reads other
+ * actors as well. */
+void tk_wait_on(tk_actor *a, bool (*pred)(void), bool wide);
+extern bool tk_signals_awaited;     /* some task takes signals as values */
+#else
 typedef struct tk_actor {
   tk_frame frame;                  /* first: an actor that never waits is a frame */
   bool (*drain)(void);
@@ -83,6 +120,7 @@ typedef struct tk_actor {
   uint64_t answered_at;
   struct tk_actor *next;
 } tk_actor;
+#endif
 enum { TK_WAIT, TK_ASSERT, TK_DROP };   /* a full mailbox: `on_full` */
 
 void tk_actor_start(tk_actor *a, bool (*drain)(void), bool pure);

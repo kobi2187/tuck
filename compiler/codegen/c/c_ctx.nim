@@ -82,6 +82,7 @@ type
     modPaths*: Table[ModuleId, string]   ## each module's file
     lib*: JsonNode                  ## the `--lib` interface, nil for a program
     usesSys*, usesStore*, usesNet*, usesTask*: bool   ## which runtime files it needs
+    awaitsSignals*: bool
     frames*: Table[string, CFrame]  ## by C name
     refTypes*: HashSet[string]      ## the resource kinds' handle types
     libs*, sources*: OrderedSet[string]  ## what the link needs

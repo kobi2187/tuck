@@ -118,7 +118,11 @@ void tk_pending(tk_str name, bool route, bool stops) {
 /* -DTUCK_TRACK: count the blocks, and exit 90 when one was never freed. */
 #ifdef TUCK_TRACK
 static int64_t blocks;
+#ifdef TUCK_THREADS
+#define COUNT(n) ((void)__atomic_add_fetch(&blocks, (n), __ATOMIC_RELAXED))
+#else
 #define COUNT(n) (blocks += (n))
+#endif
 #else
 #define COUNT(n) ((void)0)
 #endif

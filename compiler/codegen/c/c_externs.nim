@@ -178,6 +178,13 @@ proc refuseOnBoard(f: FnEntry, name: string) =
   if bareBuild() and name in Hosted:
     cUnsupported("the extern '" & f.d.name.writtenSpelling & "' " & bareName())
 
+proc noteUse(ctx: var CCodegenCtx, name: string) =
+  ## The runtime files `name` is in.
+  if name in InSys: ctx.prog.usesSys = true
+  if name == "watchSignal": ctx.prog.awaitsSignals = true
+  if name in InNet: ctx.prog.usesNet = true
+  if name in InTask: ctx.prog.usesTask = true
+
 proc genCExtern*(ctx: var CCodegenCtx, f: FnEntry, cname: string) =
   ## The C fn for one binding of a runtime extern.
   let name = if f.d.externEmit != "": f.d.externEmit else: f.d.name
@@ -189,9 +196,7 @@ proc genCExtern*(ctx: var CCodegenCtx, f: FnEntry, cname: string) =
       ctx.hostBody(host, ps) & "}\n"
     return
   refuseOnBoard(f, name)
-  if name in InSys: ctx.prog.usesSys = true
-  if name in InNet: ctx.prog.usesNet = true
-  if name in InTask: ctx.prog.usesTask = true
+  ctx.noteUse(name)
   var b = ExternBody(ret: ctx.shapeOf(f.d.fnReturnType))
   for p in f.d.fnParams:
     b.ps.add cName(p.name)

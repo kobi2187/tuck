@@ -443,7 +443,7 @@ proc asDeclaredField(ctx: var CCodegenCtx, e: Expr): string =
   if e.receiver == nil: return ""
   if ctx.isActorSelf(e.receiver): return ctx.owner & "." & cName(e.fieldName)
   case e.receiver.kind
-  of exkActorRef: ctx.actorState(e.receiver.refName) & "." & cName(e.fieldName)
+  of exkActorRef: ctx.actorField(e)
   of exkRegisterRef: ctx.genCRegisterRead(e)
   else: ctx.asBufferField(e)
 
