@@ -627,6 +627,7 @@ proc armReturns(b: Expr): bool =
     for arm in b.arms:
       if not armReturns(arm.body): return false
     true
+  of exkIf: b.isMatch and armReturns(b.thenBranch) and armReturns(b.elseBranch)
   else: false
 
 proc matchArmsReturn*(m: Expr): bool =
@@ -634,6 +635,10 @@ proc matchArmsReturn*(m: Expr): bool =
   ## ending in `return`, a bare `return`, or a nested `match` that returns in
   ## every arm. Such a match is already the function's result and must not be
   ## wrapped in another return.
+  if m.kind == exkIf:            # a match on a `T?`: the arms are its branches
+    let rest = m.elseBranch
+    return armReturns(m.thenBranch) or
+      (if rest.kind == exkIf and rest.isMatch: matchArmsReturn(rest) else: armReturns(rest))
   for arm in m.arms:
     if armReturns(arm.body): return true
   false
@@ -663,7 +668,9 @@ proc implicitTailValue*(body: Expr): Expr =
     # case expression whose branches never produce a value. (A decision
     # table — subject == nil — keeps its per-row returns.)
     if lastS.subject != nil and not matchArmsReturn(lastS): lastS else: nil
-  of exkReturn, exkRaise, exkIf, exkFor, exkWhile, exkBreak, exkContinue,
+  of exkIf:
+    if lastS.isMatch and not matchArmsReturn(lastS): lastS else: nil
+  of exkReturn, exkRaise, exkFor, exkWhile, exkBreak, exkContinue,
      exkAssign, exkAppend, exkDrop, exkReset, exkBlock, exkSelect, exkSend, exkDiscard,
      exkTripleDot, exkEnter, exkHandover, exkRestart:
     nil
@@ -795,10 +802,24 @@ proc isRecordConstruction*(m: Module, e: Expr): bool =
     e.callee != nil and e.callee.kind == exkVar and
     isRecordType(m, e.callee.name)
 
+type StatusCase* = enum
+  ## What a `T?`, `T!` or `T?!` can be: the arms of a match on one.
+  scOk = "ok", scNone = "none", scErr = "err"
+
+proc fieldOf*(c: StatusCase): string =
+  ## The field that asks "is it this case?". `ok` is Tuck's own; the other two
+  ## no program can spell (`wrapper_match` builds them).
+  if c == scOk: "ok" else: $c & "?"
+
+proc statusAsked*(e: Expr): StatusCase =
+  ## Which case the status test `e` asks about.
+  for c in StatusCase:
+    if e.fieldName == fieldOf(c): return c
+
 proc isResultStatusTest*(e: Expr): bool =
   ## `r.ok` on a !T/?T value is a STATUS test, not a field read.
   if e == nil or e.kind != exkField: return false
-  if e.fieldName != "ok" or e.receiver == nil: return false
+  if e.fieldName notin ["ok", "none?", "err?"] or e.receiver == nil: return false
   let rt = semLayer.typeFor(e.receiver)
   rt != nil and rt.kind == tkApp and rt.base != nil and
     rt.base.kind == tkNamed and rt.base.name in ["!", "?", "!?"]

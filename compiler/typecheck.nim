@@ -161,6 +161,7 @@ import typecheck_state
 export typecheck_state
 import typecheck_flow
 import typecheck_identity       # spec 4.4c `identity:` lines
+import wrapper_match            # `match r:` on a `T?`/`T!`: `ok`, `none`, `err`
 import typecheck_edges          # spec 4.4b edges that name their fns
 import typecheck_stated         # spec 4.4b states in signatures
 export typecheck_flow
@@ -494,12 +495,22 @@ proc synthMethodCall(tc: var TypeChecker, fnName: string, receiver: Expr,
 # synthFieldAccess reads as the ordered list of what `a.b` can mean — the
 # order matters and is the real content of this part of the checker.
 
+proc pathNarrowable(tc: TypeChecker, key: string): bool =
+  ## A field path narrows off a name in scope. What a call may do to the place
+  ## behind it, `arm_subject` asks once every body is checked (TK-SC05).
+  let dot = key.find('.')
+  dot < 0 or tc.lookup(key[0 ..< dot]).found
+
 proc unwrapGuarded(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   ## `.value` is legal only under this result's own `if x.ok` guard — on a
   ## name or a field path of names (`r.fault`).
   let key = guardKey(e.receiver)
-  if key == "" or not tc.isNarrowed(key):
-    let n = if key != "": key else: "<result>"
+  if key == "" or not tc.pathNarrowable(key):
+    fail("Type Error: unhandled " & typeName(recvT) & " — a test of it here " &
+         "proves nothing about the next read, which may find another value. " &
+         "Fix: `let r = ...` first, then `if r.ok:` and read r.value inside", e.span)
+  if not tc.isNarrowed(key):
+    let n = key
     fail("Type Error: unhandled " & typeName(recvT) & " — guard it " &
          "first: `if " & n & ".ok:` and read .value inside, or " &
          "`if not " & n & ".ok:` with a return, which narrows " &
@@ -509,7 +520,7 @@ proc unwrapGuarded(tc: var TypeChecker, e: Expr, recvT: Type): Type =
 proc asResultIntrospection(tc: var TypeChecker, e: Expr): Type =
   ## `.ok` / `.err` / `.value` on a !T/?T — introspection IS the handling,
   ## unwrapping is a plain if rather than special syntax.
-  if e.fieldName notin ["ok", "err", "value"] or e.receiver == nil or
+  if e.fieldName notin ["ok", "err", "value", "none?", "err?"] or e.receiver == nil or
      e.receiver.kind notin {exkVar, exkField}: return nil
   # Set BEFORE the receiver is synthesized: synthVar reads this flag to tell a
   # bare read (the whole value travels) from a presence read (`.ok`/`.value`,
@@ -523,7 +534,7 @@ proc asResultIntrospection(tc: var TypeChecker, e: Expr): Type =
   if e.receiver.kind == exkVar and e.fieldName == "err":
     tc.markErrSeen(e.receiver.name)
   case e.fieldName
-  of "ok": Type(span: e.span, kind: tkNamed, name: "bool")
+  of "ok", "none?", "err?": Type(span: e.span, kind: tkNamed, name: "bool")
   of "value": tc.unwrapGuarded(e, recvT)
   else: Type(span: e.span, kind: tkNamed, name: "u32")
     # .err — the runtime's real carrier type (TuckResult.err: uint32,
@@ -979,7 +990,7 @@ proc recordMemberCall(tc: var TypeChecker, e: Expr, recvT: Type) =
   let (kind, name) = tc.receiverKind(e.receiver)
   # The member may write any field of its object.
   let key = tc.stateKey(e.receiver)
-  if key != "": tc.forgetPaths(key)
+  if key != "": tc.forgetStates(key)
   memberCalls.add MemberCall(member: mem, recvKind: kind, recvName: name,
                              span: e.span, modulePath: ifaceMatchModule)
 
@@ -1163,17 +1174,16 @@ proc checkActorCall(tc: var TypeChecker, e: Expr, name: string) =
   ## proc with `self` passed on.
   if name == "": return
   # An object's own member, called bare from another: it may write any field.
-  if name in tc.objectMemberFns: tc.forgetPaths("self")
+  if name in tc.objectMemberFns: tc.forgetStates("self")
   let members = tc.actorMemberOwner.getOrDefault(name)
   let handlers = tc.actorHandlerOwner.getOrDefault(name)
   # Inside an actor, its OWN member: whichever other actor also has one.
   if tc.currentActor != "" and tc.currentActor in members:
     ensureId(e)       # a nullary call is built by the checker, id-less so far
     semLayer.actorMemberCalls[e.id] = (tc.currentActor, name)
-    # The member may write any field: a guard on one ends here (audit T3),
-    # and what was known of its state.
-    for f in tc.ownFields: tc.setNarrowed(f, false)
-    tc.forgetPaths("self")
+    # The member may write any field: what was known of its state ends here.
+    # Whether a guard on one does (audit T3), `arm_subject` asks of the member.
+    tc.forgetStates("self")
     return
   let ownHandler = tc.currentActor != "" and tc.currentActor in handlers
   if not ownHandler and not tc.namesActorOnly(name): return
@@ -2390,17 +2400,6 @@ proc checkCondition(tc: var TypeChecker, cond: Expr, sp: Span) =
     fail("Type Error: if condition must be bool, got " & typeName(condT),
          cond.span)
 
-proc pathNarrowable(tc: TypeChecker, key: string): bool =
-  ## A field path narrows only off a plain RECORD root: a record is a value
-  ## nothing else holds, so its fields change only by assignment, which the
-  ## checker sees. An OBJECT's member fns may rewrite its fields behind a call.
-  let dot = key.find('.')
-  if dot < 0: return true
-  let (found, b) = tc.lookup(key[0 ..< dot])
-  if not found or b.typ == nil: return false
-  let t = tc.resolve(b.typ)
-  not (t != nil and t.kind == tkNamed and tc.objDecls.hasKey(t.name))
-
 proc okGuardName(tc: TypeChecker, cond: Expr): string =
   ## `if r.ok:` narrows r inside the then-branch ONLY — outside the guard the
   ## value is still the wrapped type (strict, scope-limited). `r` may be a
@@ -2800,14 +2799,13 @@ proc checkIfaceArms(tc: TypeChecker, e: Expr, iname: string) =
       rec.covered.add(n)
   ifaceMatches.add(rec)
 
-proc failIfWrapperSubject(e: Expr, subjT: Type) =
-  ## A result or optional is read through `.ok`/`.value`, or its error through
-  ## `match r.err`. Matching the carrier itself discarded the error silently
-  ## while `discard r` is refused (audit T7).
-  if not isWrapper(subjT): return
-  fail("Type Error: unhandled " & typeName(subjT) & " — a match cannot take a " &
-       "result or optional as its subject: test `.ok` and match `.value`, or " &
-       "match the error with `match r.err:`", e.subject.span)
+proc failIfNoneArm(e: Expr, subjT: Type) =
+  ## `none:` in a match on what is never absent.
+  if isFlexible(subjT): return
+  for arm in e.arms:
+    if arm.pattern != nil and isNoneArm(arm.pattern):
+      fail(dcTyWrapperArm, "`none` is a case of a `T?`, and this matches on " &
+           typeName(subjT) & ", which is never absent", arm.pattern.span)
 
 proc failIfUnknownErrArm(e: Expr) =
   ## `match r.err` where nothing says which enums r's errors come from — a
@@ -2879,10 +2877,26 @@ proc checkArmShapes(tc: TypeChecker, e: Expr, subjT: Type) =
     for p in arm.pattern.alternatives: tc.checkArmShape(p, subjT, body, seen)
     if tc.armCatchesAll(arm.pattern, body): caught = true
 
+proc synthWrapperMatch(tc: var TypeChecker, e: Expr, subjT: Type): Type =
+  ## A match on a `T?`, `T!` or `T?!`, typed as the tests it stands for.
+  let cases = wrapperCases(e, subjT)
+  # Only an arm that names `err` answers the error of a `T?!` (spec 4.9).
+  if scErr in cases.named and e.subject.kind == exkVar:
+    tc.markErrSeen(e.subject.name)
+  let tests = testsOf(e, subjT, cases)
+  tests.id = e.id
+  e[] = tests[]
+  fillIdsIn(e)
+  tc.synthIf(e)
+
 proc synthMatch(tc: var TypeChecker, e: Expr): Type =
   ## A match types every arm to one type, then checks it covers its subject.
+  # Matching on a name asks what it is; it does not pass the value on.
+  tc.wrapperFieldRead = e.subject != nil and e.subject.kind == exkVar
   let subjT = tc.synthesize(e.subject)
-  failIfWrapperSubject(e, subjT)
+  tc.wrapperFieldRead = false
+  if isWrapper(subjT): return tc.synthWrapperMatch(e, subjT)
+  failIfNoneArm(e, subjT)
   if subjT != nil and subjT.kind == tkNamed and
      tc.ifaceDecls.hasKey(subjT.name):
     tc.checkIfaceArms(e, subjT.name)
@@ -5087,7 +5101,7 @@ proc synthNone(tc: var TypeChecker, e: Expr): Type =
   ## needs to print an absent value of it.
   let want = tc.expectedType
   if want == nil or want.kind != tkApp or want.base == nil or
-     want.base.kind != tkNamed or want.base.name != "?" or want.args.len != 1:
+     want.base.kind != tkNamed or want.base.name notin ["?", "!?"] or want.args.len != 1:
     fail(dcTyNoneNoPlace,
          "`none` is an absent `T?`, and nothing here says which T — " &
          (if want == nil or isFlexible(want): "this place expects no type"

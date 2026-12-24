@@ -400,6 +400,12 @@ proc forgetPaths*(tc: var TypeChecker, prefix: string) =
   ## were proved on is gone.
   tc.dropPaths(proc (p: string): bool = p.startsWith(prefix & "."))
 
+proc forgetStates*(tc: var TypeChecker, prefix: string) =
+  ## The states known of the paths under `prefix`, but not their `.ok` guards:
+  ## a member ran, and `arm_subject` asks which fields it stores into.
+  for p in toSeq(tc.varVariants.keys):
+    if p.startsWith(prefix & "."): tc.varVariants.del(p)
+
 proc popScope*(tc: var TypeChecker) =
   ## Dropping a scope undoes the variant state of everything it BOUND.
   ##

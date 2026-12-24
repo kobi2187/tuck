@@ -325,6 +325,14 @@ proc bufferOrLeaseField(ctx: var CodegenCtx, e: Expr): string =
     return ctx.genExpr(e.receiver)
   ""
 
+proc nimField(e: Expr): string =
+  ## The field `e` reads, as the runtime names it: a match on a `T?` asks for
+  ## `none` and `err` by names no program can write.
+  case e.fieldName
+  of "none?": "absent"
+  of "err?": "failed"
+  else: e.fieldName
+
 proc genFieldAccess*(ctx: var CodegenCtx, e: Expr, ind: string): string =
   ## A `.name` access: a payload field, interface dispatch, a resolved call, a
   ## sum-variant construction, an actor singleton's field, or a plain read.
@@ -348,7 +356,7 @@ proc genFieldAccess*(ctx: var CodegenCtx, e: Expr, ind: string): string =
   if dma != "": return dma
   let sumField = ctx.genPayloadSumField(e)
   if sumField != "": return sumField
-  ctx.genExpr(e.receiver) & "." & e.fieldName
+  ctx.genExpr(e.receiver) & "." & nimField(e)
 
 proc genCallExpr*(ctx: var CodegenCtx, e: Expr): string =
   ## An [io] call is a suspend point (the effect marker IS the async

@@ -158,6 +158,7 @@ type
     dcTyFoldedName = "TK-TY50"          ## two names in one scope Nim folds to one (`my_val`, `myVal`)
     dcTyGeneratedName = "TK-TY51"       ## a type named like one the compiler makes (`<Pool>Handle`)
     dcTyTailNoValue = "TK-TY52"         ## a fn that owes a value can end without one
+    dcTyWrapperArm = "TK-TY53"          ## an arm of a match on a `T?`/`T!` that is none of its cases
 
     # --- CO / DE / ST / TR / CN / EF / PE / PO / SE / SM -------------------
     dcCoNotImplemented = "TK-CO01"      ## a `satisfies` member is missing
@@ -679,6 +680,15 @@ proc parseExplanation(d: DiagCode): string =
     "the path that lacks one. A path may also end in `err`, or in " &
     "`{code: 1} sys::exit`, which never returns; a fn of your own that only " &
     "calls `exit` does not count, because its `-> void` says it returns."
+  of dcTyWrapperArm:
+    "A `T?`, a `T!` and a `T?!` are one sum with up to three cases: `ok`, " &
+    "there is a value; `none`, there is none (not in a `T!`); `err`, it " &
+    "failed (not in a `T?`). A match on one names those cases, and `ok:` " &
+    "reads the value as `r.value`:\n\n" &
+    "    match r:\n      ok: r.value\n      none: 0\n\n" &
+    "The subject is a name or a field of one, so there is something to read " &
+    "`.value` from: write `let r = {n: 1} find` first. In `err:`, " &
+    "`match r.err:` asks which error it is. Ruled 2026-12-24."
   of dcTyGuardNotAlone:
     "A condition that tests `.ok` of a `T?` or `!T` is that test alone: " &
     "`if r.ok:` or `if not r.ok:` (an `elif` and a conditional `for` the " &
@@ -1644,7 +1654,10 @@ proc ruleExplanation(d: DiagCode): string =
     "thread. After that the arm no longer knows the " &
     "variant. Fix: read what you need into a `let` first, or `match` the " &
     "value again. Storing the arm's own variant (`k.sh = {w: \"x\"} Sh.Box`) " &
-    "keeps it known."
+    "keeps it known. A `T?` or `T!` is such a sum too, `ok | none | err`: " &
+    "`if r.last.ok:` is its `ok` arm, and `r.last.value` is read under the " &
+    "same rule. Fix: `let it = r.last` before the test and use `it`, or test " &
+    "`r.last.ok` again after the call."
   of dcTmCriticalNest:
     "A `critical:` block already disables interrupts for everything inside " &
     "it, so a `critical:` inside another adds nothing and hides the real " &

@@ -919,6 +919,12 @@ proc parseTypeTest(p: var Parser): Pattern =
                                    testType & " to").value
   Pattern(span: sp, kind: pkTypeTest, testType: testType, bindAs: bindAs)
 
+proc parseArmCase(p: var Parser): Pattern =
+  ## One pattern of an arm; `none` is a case of a `T?`, and a keyword.
+  if p.current().kind != tkNone: return p.parsePattern()
+  result = Pattern(span: p.getSpan(), kind: pkVar, name: "none")
+  discard p.advance()
+
 proc parseAlternatives(p: var Parser): Pattern =
   ## `["GET", "DEL"]:` — one arm for any of several values (#196). Each is a
   ## literal or a name to test: the arm says WHICH values it takes, so neither
@@ -931,7 +937,7 @@ proc parseAlternatives(p: var Parser): Pattern =
        (p.current().kind == tkIdent and p.current().value == "_"):
       p.reportError("Expected a literal or a name between `[` and `]`: the " &
                     "arm lists the values it takes")
-    let alt = p.parsePattern()
+    let alt = p.parseArmCase()
     result = if result == nil: alt
              else: Pattern(span: sp, kind: pkOr, left: result, right: alt)
     if p.current().kind != tkComma: break
@@ -944,7 +950,7 @@ proc parseAlternatives(p: var Parser): Pattern =
 proc parseArmPattern(p: var Parser): Pattern =
   if p.isTypeTestArm(): p.parseTypeTest()
   elif p.current().kind == tkLBracket: p.parseAlternatives()
-  else: p.parsePattern()
+  else: p.parseArmCase()
 
 proc parseMatchArm(p: var Parser): MatchArm =
   ## `| Pat -> body` and `Pat: body` are the same arm. The arrow form matches

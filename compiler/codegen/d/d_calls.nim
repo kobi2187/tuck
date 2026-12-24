@@ -529,7 +529,8 @@ proc genDField*(ctx: var DCodegenCtx, e: Expr): string =
   if isResultStatusTest(e):
     # parenthesised: a guard may negate it (`!r.ok`), and the `!` would
     # otherwise bind to the receiver alone
-    return "(" & ctx.genDExpr(e.receiver) & ".status == rt.TuckStatus.Ok)"
+    return "(" & ctx.genDExpr(e.receiver) & ".status == rt.TuckStatus." &
+      [scOk: "Ok", scNone: "Absent", scErr: "Err"][statusAsked(e)] & ")"
   if isLenOnSized(ctx.res, e):
     # cast: D's .length is size_t (unsigned); Tuck's len is a signed int.
     # Unsigned would poison later arithmetic (n - bigger wraps, comparisons

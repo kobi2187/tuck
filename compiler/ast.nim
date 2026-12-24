@@ -701,6 +701,8 @@ type
       stmts*: seq[Expr]
     of exkIf:
       cond*, thenBranch*, elseBranch*: Expr
+      isMatch*: bool     # a `match` on a `T?`/`T!` (wrapper_match), so as a
+                         # fn's last statement its value is the fn's result
     of exkMatch:
       subject*: Expr
       arms*: seq[MatchArm]

@@ -479,13 +479,32 @@ of `?` links is walked with `up = up.value.parent` (#98). Assigning a `?T` to a
 narrowed name ends its narrowing there: the guard held for the old value.
 A guard narrows a **field path** of a record too — `if not b.n.ok: return`
 then `b.n.value` (A78, `known_bugs`). Re-binding or assigning the root (or a
-prefix), and a `..n` update, forget it; an **object** root does not narrow,
-since a member may rewrite its fields. **A guard stands alone in its
+prefix), and a `..n` update, forget it, and so does a call that may replace the
+field: another member of its object, or a fn given a reference to its slab cell
+(`TK-SC05`, #290). Copy it first (`let it = r.last`, `if it.ok:`) or test it
+again after the call. Another actor may replace its own field at any moment, so
+there the copy is the only way. **A guard stands alone in its
 condition**: `if x.ok and y > 0:`, `if not a.ok or not b.ok:` and the like are
 refused (`TK-TY46`, ruled 2026-10-22), in an `elif` and a conditional `for`
 too, because a guard mixed into `and`/`or` reads as one and narrows nothing.
 Nest the tests, or give each guard its own early return. A presence test may
 still be combined where it guards nothing: `let both = a.ok and b.ok`.
+
+**`match` names the cases** (ruled 2026-12-24). The three types are one sum,
+`ok | none | err`: a `T?` has no `err`, a `T!` no `none`, a `T?!` all three.
+
+```tuck
+match r:
+  ok: r.value
+  none: 0
+  err: 1
+```
+
+Every case is covered, or `_` takes the rest (it does not answer the error of a
+`T?!`: name `err`). The subject is a name or a field of one, so `let r = ...`
+comes first. An arm that is none of the cases is `TK-TY53`. `match r.err:`
+asks which error it is. The match IS those tests: `.value` in `ok:` follows
+the rules of a guard.
 
 Every unhandled shape is rejected with `unhandled`: arithmetic on `!T`, payload
 access, `or`-defaulting, a bare statement drop, an unhandled pool `acquire`.

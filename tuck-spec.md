@@ -1282,6 +1282,11 @@ construction is still a hole (TK-TY16): `none` is absence on purpose, an
 omission is not. A plain `T` goes into any `T?` place as it is and is present
 there.
 
+**`match r:` names the cases `ok`, `none` and `err`** (ruled 2026-12-24): those
+its type has, all of them or a final `_`. `ok:` reads `r.value`. It is the same
+as testing them with `if`, so a call that may replace `r` ends what an arm or
+an `if r.ok:` proved (TK-SC05), as in a match on any sum.
+
 **An `if r.ok` guard answers ONE question.** For `!T` and for `?T` that is the
 only question there is, so the guard is complete handling. `!?T` asks two —
 *did it fail* and *was it absent* — over the same tri-state carrier, and

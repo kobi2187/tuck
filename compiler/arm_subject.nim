@@ -20,6 +20,11 @@
 # thread, so no arm outside the actor reads its variant's fields through one:
 # match on a `let` of it.
 #
+# `if r.last.ok:` is the `ok` arm of a match on `r.last` (#290): inside it, and
+# after an `if not r.last.ok: return`, `r.last.value` is read unchecked under the
+# same proof, and what ends the one ends the other. A name needs no walk: the
+# checker sees every store to it.
+#
 # Storing a variant the arm is for (`k.sh = {w: "x"} Sh.Box`) keeps the proof, in
 # the arm or in a member it calls.
 import std/[tables, sets, strutils, sequtils]
@@ -29,7 +34,8 @@ import cell_changes
 import call_args
 import flow_walk
 import diagnostics
-from typecheck_util import fail
+from typecheck_util import fail, isWrapper
+from typecheck_flow import guardKey
 
 type
   Store = object
@@ -54,6 +60,7 @@ type
     m: Module
     fs: FlowState[Seen]
     subject: Expr
+    isGuard: bool                 ## the subject is one `.ok` tests
     path: seq[string]
     cells: seq[CellPath]
     keys: HashSet[CellKey]
@@ -127,6 +134,13 @@ proc variantsGiven(res: Resolution, m: Module, lets: Lets, e: Expr): seq[string]
     result = if d != nil: d.variantsReturned else: lets.variantNamed(e.callee)
   else: result = lets.variantNamed(e)
 
+proc stored(res: Resolution, m: Module, lets: Lets, place, value: Expr): seq[string] =
+  ## The variants `value` can be once it is in `place`: a plain `T` in a `T?` is `ok`.
+  let t = res.typeFor(value)
+  if isWrapper(res.typeFor(place)):
+    if t != nil and not isWrapper(t) and value.kind != exkAbsent: result = @["ok"]
+  else: result = res.variantsGiven(m, lets, value)
+
 proc storeAt(res: Resolution, place: Expr, field = "",
              variants: seq[string] = @[]): Store =
   ## A store into `place`, or into `field` of it.
@@ -150,7 +164,7 @@ proc directStores(res: Resolution, m: Module, n: Expr, lets: Lets): seq[Store] =
   case n.kind
   of exkAssign:
     if not n.isDecl:
-      return @[res.storeAt(n.target, variants = res.variantsGiven(m, lets, n.assignVal))]
+      return @[res.storeAt(n.target, variants = res.stored(m, lets, n.target, n.assignVal))]
   of exkBracketAssign: return @[res.storeAt(n.brTarget)]
   of exkChain:
     for s in n.steps:
@@ -232,6 +246,7 @@ proc readsArm(w: Arm, n: Expr): bool =
   ## Is `n` a field of the arm's variant, read through the subject?
   if n.kind != exkField or n.id in w.rechecked or not samePlace(n.receiver, w.subject):
     return false
+  if w.isGuard: return n.fieldName == "value"
   for v in w.res.payloadOwnersOf(n):
     if v in w.variants: return true
 
@@ -246,6 +261,11 @@ proc placeText(e: Expr): string =
 proc refuse(w: Arm, read, by: Expr) =
   let place = placeText(w.subject)
   let what = if by.kind in {exkAssign, exkBracketAssign, exkChain}: "the store" else: "the call"
+  if w.isGuard:
+    fail(dcScArmReplaced, "`" & place & ".value` is there only while `" & place &
+      ".ok`, and " & what & " on line " & $by.span.line & " may have replaced `" &
+      place & "` since that was tested. Fix: `let it = " & place &
+      "` before the test, and use `it`, or test `" & place & ".ok` again", read.span)
   fail(dcScArmReplaced, "`" & place & "." & read.fieldName & "` exists only in " &
     w.variants.join(" or ") & ", and " & what & " on line " & $by.span.line &
     " may have replaced `" & place & "` since this arm began. Fix: read `" &
@@ -258,8 +278,25 @@ proc settles(w: Arm, e: Expr): bool =
   let d = w.res.declForType(w.res.typeFor(w.subject))
   if d != nil and d.kind == dkType and d.typeBody != nil and
      d.typeBody.kind == tkSum and d.typeBody.transitions.len > 0: return true
-  let given = w.res.variantsGiven(w.m, w.lets, e.assignVal)
+  let given = w.res.stored(w.m, w.lets, w.subject, e.assignVal)
   given.len > 0 and given.allIt(it in w.variants)
+
+proc okTested(cond: Expr): (Expr, bool) =
+  ## `p.ok` or `not p.ok`: the place, and whether it is `ok` where that is true.
+  if cond == nil: return
+  if cond.kind == exkUnary and cond.unaryOp == uoNot:
+    let (place, there) = okTested(cond.operand)
+    return (place, not there)
+  if cond.kind == exkField and cond.fieldName == "ok": return (cond.receiver, true)
+
+proc narrowIf(w: var Arm, cond: Expr, s: Seen): (Seen, Seen) =
+  ## A test of the subject proves it again, on the side where it is `ok`.
+  ## Declared before `step`: the walk made there finds it only then.
+  result = (s, s)
+  if not w.isGuard: return
+  let (place, there) = okTested(cond)
+  if place == nil or not samePlace(place, w.subject): return
+  if there: result[0].by = nil else: result[1].by = nil
 
 proc step(w: var Arm, e: Expr, s: Seen, handled: var bool): Seen =
   handled = true
@@ -276,15 +313,18 @@ proc readsNeedingIt(w: Arm, body: Expr): bool =
   for n in body.nodes:
     if w.readsArm(n): return true
 
+proc watching(res: Resolution, m: Module, subject: Expr, lets: Lets): Arm =
+  result = Arm(res: res, m: m, subject: subject, path: res.stepsOf(subject),
+               cells: res.cellPaths(subject), lets: lets)
+  # What an own member stores in an actor's field, `storesOf` knows by variant.
+  for k in res.cellsRead(subject):
+    if k.slab != ActorFields: result.keys.incl k
+  for n in subject.nodes:
+    if n.kind == exkVar: result.names.incl n.name
+
 proc armOf(res: Resolution, m: Module, e: Expr, i: int,
            lets: Lets): Arm =
-  result = Arm(res: res, m: m, subject: e.subject, path: res.stepsOf(e.subject),
-               cells: res.cellPaths(e.subject), lets: lets)
-  # What an own member stores in an actor's field, `storesOf` knows by variant.
-  for k in res.cellsRead(e.subject):
-    if k.slab != ActorFields: result.keys.incl k
-  for n in e.subject.nodes:
-    if n.kind == exkVar: result.names.incl n.name
+  result = res.watching(m, e.subject, lets)
   for p in e.arms[i].pattern.alternatives:
     if p.kind == pkVar: result.variants.add p.name.rsplit('.', 1)[^1]
   for n in e.arms[i].body.nodes:
@@ -326,15 +366,51 @@ proc checkMatch(res: Resolution, m: Module, e: Expr,
     var w = res.armOf(m, e, i, lets)
     if w.readsNeedingIt(arm.body): discard w.walkBody(arm.body, Seen())
 
+proc testOf(n: Expr): Expr =
+  ## The place whose `.ok` the `if` or the loop `n` tests; nil when it is none.
+  if n.kind == exkIf: okTested(n.cond)[0]
+  elif n.kind == exkWhile: okTested(n.whileCond)[0]
+  else: nil
+
+proc checkGuards(res: Resolution, m: Module, body: Expr, tests: seq[Expr], lets: Lets) =
+  ## Each place `body` tests with `.ok`: no `.value` of it is read once
+  ## something may have replaced it since. That a test comes first, the checker
+  ## has seen to.
+  var done: HashSet[string]
+  for place in tests:
+    let key = guardKey(place)
+    if key == "" or done.containsOrIncl(key): continue
+    if place.kind == exkVar and not res.isOwnerField(place): continue
+    if not isWrapper(res.typeFor(place)): continue
+    var w = res.watching(m, place, lets)
+    w.isGuard = true
+    w.variants = @["ok"]
+    if w.path.len > 0 and w.readsNeedingIt(body): discard w.walkBody(body, Seen())
+
 proc matchesPlace*(m: Module): bool =
-  ## Does the module `match` on more than a name? Then whether an arm may read
-  ## its subject is asked of the fns it calls, in every module.
+  ## Does the module `match` on more than a name, or test the `.ok` of a field?
+  ## Then whether what follows may read it is asked of the fns it calls, in
+  ## every module.
   for d in m.allDecls:
     for body in d.ownExprs:
       if body == nil: continue
       for n in body.nodes:
         if n.kind == exkMatch and n.subject != nil and
            n.subject.kind in {exkField, exkBracket}: return true
+        let place = testOf(n)
+        if place != nil and place.kind == exkField: return true
+
+proc checkBody(res: Resolution, m: Module, body: Expr, inside: string) =
+  ## The matches and the `.ok` tests of one body, in the actor `inside` or none.
+  var lets: Lets
+  var tests: seq[Expr]
+  for n in body.nodes:
+    let place = testOf(n)
+    if place != nil: tests.add place
+    if n.kind != exkMatch: continue
+    if lets.len == 0: lets = letsOf(body)
+    res.checkMatch(m, n, lets, inside)
+  if tests.len > 0: res.checkGuards(m, body, tests, letsOf(body))
 
 proc checkArmSubjects*(res: Resolution, m: Module) =
   ## Every `match` of module `m`: no arm reads its variant's fields through a
@@ -346,9 +422,4 @@ proc checkArmSubjects*(res: Resolution, m: Module) =
         if c != nil: home[c.id] = d.name
   for d in m.allDecls:
     for body in d.ownExprs:
-      if body == nil: continue
-      var lets: Lets
-      for n in body.nodes:
-        if n.kind != exkMatch: continue
-        if lets.len == 0: lets = letsOf(body)
-        res.checkMatch(m, n, lets, home.getOrDefault(d.id))
+      if body != nil: res.checkBody(m, body, home.getOrDefault(d.id))

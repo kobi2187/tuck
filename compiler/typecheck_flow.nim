@@ -624,7 +624,7 @@ proc guardKey*(e: Expr): string =
   ## `.value`, whose answer may differ the next time it is read. "" otherwise.
   if e == nil: return ""
   if e.kind == exkVar: return e.name
-  if e.kind != exkField or e.fieldName in ["ok", "value", "err"]: return ""
+  if e.kind != exkField or e.fieldName in ["ok", "value", "err", "none?", "err?"]: return ""
   let root = guardKey(e.receiver)
   if root == "": "" else: root & "." & e.fieldName
 

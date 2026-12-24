@@ -553,6 +553,14 @@ proc ok*[T](r: TuckResult[T]): bool {.inline.} =
   ## Did the result succeed (not failed, not absent)?
   r.status == tsOk
 
+proc absent*[T](r: TuckResult[T]): bool {.inline.} =
+  ## Is there no value, with no error either (a `T?` that is `none`)?
+  r.status == tsAbsent
+
+proc failed*[T](r: TuckResult[T]): bool {.inline.} =
+  ## Did it end in an error?
+  r.status == tsErr
+
 proc tok*[T](v: T): TuckResult[T] {.inline.} =
   ## A successful result carrying `v`. The result takes `v` by its bits: it
   ## was built (or moved) for this, and an assignment would copy it and leak

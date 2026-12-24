@@ -611,7 +611,8 @@ proc genFieldAccess*(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =
   if isResultStatusTest(e):
     # parenthesised: a guard may negate it (`!r.ok`), and `!x == y` would
     # otherwise bind the `!` to the receiver alone
-    return "(" & ctx.genOdinExpr(e.receiver) & ".status == .Ok)"
+    return "(" & ctx.genOdinExpr(e.receiver) & ".status == ." &
+      [scOk: "Ok", scNone: "Absent", scErr: "Err"][statusAsked(e)] & ")"
   if isInputField(e, ctx.currentParams): return e.fieldName
   if isLenOnSized(ctx.res, e): return "len(" & ctx.genOdinExpr(e.receiver) & ")"
   let lease = ctx.leaseField(e)

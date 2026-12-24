@@ -4364,8 +4364,10 @@ fn g({b: Box}) -> int:
 fn main() -> int:
   return 0
 """
-  t.badCheck "...and an object's field does not narrow", "unhandled"
-  t.bugFixed "...and an object's field does not narrow"
+  # Until #290 it did not narrow at all, as a member may rewrite it. Now the
+  # calls after the guard are asked whether one does (A328).
+  t.okCheck "...and an object's field narrows too"
+  t.bugFixed "...and an object's field narrows too"
 
   # A79. `r = f(r.b)` moved `r.b` into the call and then reset it AFTER the
   # new `r` was stored, wiping the new value's `b` (issue #167). Found writing
@@ -5528,8 +5530,8 @@ fn main() -> int:
     | _ -> return 1
   return 0
 """
-  t.quietly: t.badCheck "A180: a match cannot take a result or optional as its subject", "cannot take a result or optional"
-  t.bugFixed "A180: a match cannot take a result or optional as its subject"
+  t.quietly: t.badCheck "A180: a match on an optional that names no case tests nothing", "TK-TY53"
+  t.bugFixed "A180: a match on an optional that names no case tests nothing"
 
   # A181 (audit T8a): `Door.Locked` was refused for a sealed type, but the bare
   # spelling `Locked` reached the same value unchecked.
@@ -6987,7 +6989,7 @@ fn main() -> int:
   Cell.waitUntil {pred: :done}
   return Cell.total
 """
-  t.quietly: t.badCheck "A164: a call of the actor's own member ends field guards", "unhandled"
+  t.quietly: t.badCheck "A164: a call of the actor's own member ends field guards", "TK-SC05"
   t.bugFixed "A164: a call of the actor's own member ends field guards"
 
   # A165 (class C, T10): TK-TY16 holes laundered through a second call, a
@@ -13532,5 +13534,520 @@ fn main() -> int [io]:
   t.bugFixed "A326: a store's indices run before its value, on every backend"
   t.quietly: t.odinTracked "A326: ...and what the value needs is freed", 119
   t.bugFixed "A326: ...and what the value needs is freed"
+
+  # A327: a `T?`, `T!` or `T?!` is one sum, `ok | none | err`, and a match on
+  # one names its cases (ruled 2026-12-24). It was refused, and `none` had no
+  # place in a `T?!`.
+  t.src """
+import console
+type E:
+  | Bad
+  | Worse
+
+fn find({n: int}) -> int?:
+  if n < 0:
+    return none
+  return n
+
+fn risky({n: int}) -> int! [io, error: E]:
+  if n < 0:
+    return err E.Bad
+  return n
+
+fn both({n: int}) -> int?! [io, error: E]:
+  if n < 0:
+    return err E.Worse
+  if n == 0:
+    return none
+  return n
+
+fn viaOpt({n: int}) -> int:
+  let r = {n: n} find
+  match r:
+    ok: r.value
+    none: 100
+
+fn viaErr({n: int}) -> int [io]:
+  let r = {n: n} risky
+  match r:
+    err:
+      match r.err:
+        Bad: return 200
+        Worse: return 201
+    | ok -> return r.value
+
+fn viaBoth({n: int}) -> int [io]:
+  let r = {n: n} both
+  let k = match r:
+    none: 1000
+    ok: r.value
+    err: 2000
+  return k
+
+fn errOnly({n: int}) -> int [io]:
+  let r = {n: n} both
+  match r:
+    err: return 7
+    [ok, none]: return 8
+
+fn noneOnly({n: int}) -> int [io]:
+  let r = {n: n} both
+  match r:
+    none: return 7
+    [ok, err]: return 8
+
+type Box = {o: str?, k: int}
+
+fn main() -> int [io]:
+  if ({n: 5} viaOpt) != 5:
+    return 1
+  if ({n: -5} viaOpt) != 100:
+    return 2
+  if ({n: 5} viaErr) != 5:
+    return 3
+  if ({n: -5} viaErr) != 200:
+    return 4
+  if ({n: 5} viaBoth) != 5:
+    return 5
+  if ({n: 0} viaBoth) != 1000:
+    return 6
+  if ({n: -5} viaBoth) != 2000:
+    return 7
+  if ({n: -5} errOnly) != 7:
+    return 8
+  if ({n: 0} errOnly) != 8:
+    return 9
+  if ({n: 1} errOnly) != 8:
+    return 10
+  if ({n: -5} noneOnly) != 8:
+    return 11
+  if ({n: 0} noneOnly) != 7:
+    return 12
+  let b = {o: "abc", k: 1} Box
+  match b.o:
+    ok:
+      {text: b.o.value} console::printLine
+    _:
+      {text: "nothing"} console::printLine
+  return 0
+"""
+  t.quietly: t.hostRuns "A327: a match on `T?`, `T!` and `T?!`, on every backend", 0, "abc"
+  t.bugFixed "A327: a match on `T?`, `T!` and `T?!`, on every backend"
+  t.quietly: t.odinTracked "A327: ...and what it reads is freed", 0
+  t.bugFixed "A327: ...and what it reads is freed"
+  t.src """
+fn find({n: int}) -> int?:
+  if n < 0:
+    return none
+  return n
+
+fn main() -> int:
+  let r = {n: 3} find
+  match r:
+    ok: return 1
+"""
+  t.quietly: t.badCheck "A327: a match on a `T?` covers `none`", "missing `none`"
+  t.bugFixed "A327: a match on a `T?` covers `none`"
+  t.src """
+fn find({n: int}) -> int?:
+  if n < 0:
+    return none
+  return n
+
+fn main() -> int:
+  let r = {n: 3} find
+  match r:
+    ok: return 1
+    err: return 2
+"""
+  t.quietly: t.badCheck "A327: a `T?` has no `err`", "TK-TY53"
+  t.bugFixed "A327: a `T?` has no `err`"
+  t.src """
+fn find({n: int}) -> int?:
+  if n < 0:
+    return none
+  return n
+
+fn main() -> int:
+  let r = {n: 3} find
+  match {n: 3} find:
+    ok: return 1
+    none: return 1
+"""
+  t.quietly: t.badCheck "A327: a match on an optional reads a name", "TK-TY53"
+  t.bugFixed "A327: a match on an optional reads a name"
+  t.src """
+fn find({n: int}) -> int?:
+  if n < 0:
+    return none
+  return n
+
+fn main() -> int:
+  let r = {n: 3} find
+  match r:
+    ok: return r.value
+    none: return r.value
+"""
+  t.quietly: t.badCheck "A327: `.value` is not there in `none:`", "unhandled"
+  t.bugFixed "A327: `.value` is not there in `none:`"
+  t.src """
+fn find({n: int}) -> int?:
+  if n < 0:
+    return none
+  return n
+
+fn main() -> int:
+  let r = {n: 3} find
+  let k = 3
+  match k:
+    none: return 1
+    _: return 2
+"""
+  t.quietly: t.badCheck "A327: `none` is no case of an int", "TK-TY53"
+  t.bugFixed "A327: `none` is no case of an int"
+  t.src """
+type Fault:
+  | Bad
+
+fn both({n: int}) -> int?! [io, error: Fault]:
+  if n < 0:
+    return err Fault.Bad
+  if n == 0:
+    return none
+  return n
+
+fn main() -> int [io]:
+  let r = {n: 1} both
+  match r:
+    ok: return r.value
+    _: return 2
+"""
+  t.quietly: t.badCheck "A327: `_` does not answer the error of a `T?!`", "answered absence, not the error"
+  t.bugFixed "A327: `_` does not answer the error of a `T?!`"
+  t.src """
+actor Log [queue: 4]:
+  last: int? = none
+  on add({k: int}):
+    last = k
+
+fn main() -> int:
+  Log send add {k: 5}
+  match Log.last:
+    ok: return Log.last.value
+    none: return 9
+"""
+  t.quietly: t.badCheck "A327: another actor's field is copied before a match", "TK-TY53"
+  t.bugFixed "A327: another actor's field is copied before a match"
+  t.src """
+actor Log [queue: 4]:
+  last: int? = none
+  on add({k: int}):
+    last = k
+
+fn main() -> int:
+  Log send add {k: 5}
+  let last = Log.last
+  match last:
+    ok: return last.value
+    none: return 9
+"""
+  t.quietly: t.hostRuns "A327: ...and the copy is matched on", 5
+  t.bugFixed "A327: ...and the copy is matched on"
+
+  # A328 (#290): `if r.o.ok:` is the `ok` arm of a match on `r.o`, so what may
+  # replace `r.o` ends what it proved. A call that emptied the field left
+  # `.value` reading an absent text as an empty one.
+  t.src """
+type Node:
+  o: str?
+
+slab Nodes = Node
+
+fn wipe({r: NodesRef}) -> int:
+  r.o = none
+  return 1
+
+fn main() -> int:
+  let r = Nodes.new {o: "a" + "b"}
+  if r.o.ok:
+    let k = {r: r} wipe
+    return r.o.value.len
+  return 9
+"""
+  t.quietly: t.badCheck "A328: a call that may replace the field ends an `.ok` test", "TK-SC05"
+  t.bugFixed "A328: a call that may replace the field ends an `.ok` test"
+  t.src """
+type Node:
+  o: str?
+
+slab Nodes = Node
+
+fn wipe({r: NodesRef}) -> int:
+  r.o = none
+  return 1
+
+fn main() -> int:
+  let r = Nodes.new {o: "a" + "b"}
+  if not r.o.ok:
+    return 1
+  if true:
+    let k = {r: r} wipe
+    return r.o.value.len
+  return 9
+"""
+  t.quietly: t.badCheck "A328: ...after an early return too", "TK-SC05"
+  t.bugFixed "A328: ...after an early return too"
+  t.src """
+type Node:
+  o: str?
+
+slab Nodes = Node
+
+fn wipe({r: NodesRef}) -> int:
+  r.o = none
+  return 1
+
+fn main() -> int:
+  let r = Nodes.new {o: "a" + "b"}
+  match r.o:
+    ok:
+      let k = {r: r} wipe
+      return r.o.value.len
+    none:
+      return 9
+"""
+  t.quietly: t.badCheck "A328: ...and in a match's `ok:`", "TK-SC05"
+  t.bugFixed "A328: ...and in a match's `ok:`"
+  t.src """
+object Box:
+  o: str?
+  k: int
+  fn wipe():
+    self.o = none
+  fn bump():
+    self.k = self.k + 1
+  fn fine() -> int:
+    if self.o.ok:
+      self.wipe
+      return self.o.value.len
+    return 0
+  fn len() -> int:
+    match self.o:
+      ok: return self.o.value.len + 10
+      none: return 50
+
+fn main() -> int:
+  var b = {o: "a" + "bc", k: 1} Box
+  let x = b.fine
+  let y = b.len
+  b.wipe
+  let z = b.len
+  return x + y + z
+"""
+  t.quietly: t.badCheck "A328: ...and a member that stores into it", "TK-SC05"
+  t.bugFixed "A328: ...and a member that stores into it"
+  t.src """
+object Box:
+  o: str?
+  k: int
+  fn wipe():
+    self.o = none
+  fn bump():
+    self.k = self.k + 1
+  fn fine() -> int:
+    if self.o.ok:
+      self.bump
+      return self.o.value.len
+    return 0
+  fn len() -> int:
+    match self.o:
+      ok: return self.o.value.len + 10
+      none: return 50
+
+fn main() -> int:
+  var b = {o: "a" + "bc", k: 1} Box
+  if b.o.ok:
+    b.bump
+    let n = b.o.value.len
+    b.wipe
+    return n + b.o.value.len
+  return 1
+"""
+  t.quietly: t.badCheck "A328: ...on an object a name holds", "TK-SC05"
+  t.bugFixed "A328: ...on an object a name holds"
+  t.src """
+actor Log [queue: 4]:
+  last: int? = none
+  on add({k: int}):
+    last = k
+
+fn main() -> int:
+  Log send add {k: 5}
+  if Log.last.ok:
+    return Log.last.value
+  return 9
+"""
+  t.quietly: t.badCheck "A328: another actor's field is copied before a test", "let r = "
+  t.bugFixed "A328: another actor's field is copied before a test"
+  t.src """
+type Node:
+  o: str?
+
+slab Nodes = Node
+
+fn wipe({r: NodesRef}) -> int:
+  r.o = none
+  return 1
+
+fn main() -> int:
+  let r = Nodes.new {o: "a" + "b"}
+  let it = r.o
+  if it.ok:
+    let k = {r: r} wipe
+    let n = it.value.len
+    Nodes.free {r: r}
+    return n
+  return 9
+"""
+  t.quietly: t.hostRuns "A328: a copy taken before the test keeps its value", 2
+  t.bugFixed "A328: a copy taken before the test keeps its value"
+  t.src """
+type Node:
+  o: str?
+
+slab Nodes = Node
+
+fn wipe({r: NodesRef}) -> int:
+  r.o = none
+  return 1
+
+fn main() -> int:
+  let r = Nodes.new {o: "a" + "b"}
+  if r.o.ok:
+    let k = {r: r} wipe
+    if r.o.ok:
+      let n = r.o.value.len
+      Nodes.free {r: r}
+      return n
+    let n = 4
+    Nodes.free {r: r}
+    return n
+  return 9
+"""
+  t.quietly: t.hostRuns "A328: a second test proves it again", 4
+  t.bugFixed "A328: a second test proves it again"
+  t.src """
+type Node:
+  o: str?
+
+slab Nodes = Node
+
+fn wipe({r: NodesRef}) -> int:
+  r.o = none
+  return 1
+
+fn main() -> int:
+  let r = Nodes.new {o: "a" + "b"}
+  var n = 0
+  for r.o.ok:
+    n = n + r.o.value.len
+    let k = {r: r} wipe
+  Nodes.free {r: r}
+  return n
+"""
+  t.quietly: t.hostRuns "A328: a loop tests it each time round", 2
+  t.bugFixed "A328: a loop tests it each time round"
+  t.src """
+object Box:
+  o: str?
+  k: int
+  fn wipe():
+    self.o = none
+  fn bump():
+    self.k = self.k + 1
+  fn fine() -> int:
+    if self.o.ok:
+      self.bump
+      return self.o.value.len
+    return 0
+  fn len() -> int:
+    match self.o:
+      ok: return self.o.value.len + 10
+      none: return 50
+
+fn main() -> int:
+  var b = {o: "a" + "bc", k: 1} Box
+  let x = b.fine
+  let y = b.len
+  b.wipe
+  let z = b.len
+  return x + y + z
+"""
+  t.quietly: t.hostRuns "A328: a member that leaves the field alone does not end it", 66
+  t.bugFixed "A328: a member that leaves the field alone does not end it"
+  t.src """
+import scheduler
+
+actor Log [queue: 4]:
+  last: str? = none
+  n: int = 0
+  fn clear():
+    last = none
+  fn count():
+    n = n + 1
+  on add({k: str}):
+    last = k
+    if last.ok:
+      count
+      n = n + last.value.len
+  on bad({k: str}):
+    match last:
+      ok: n = n + last.value.len
+      none: n = 100
+
+fn done() -> bool:
+  return Log.n == 10
+
+fn main() -> int [io]:
+  Log send add {k: "abc"}
+  Log send bad {k: "abc"}
+  Log send bad {k: "abc"}
+  Log.waitUntil {pred: :done}
+  return Log.n
+"""
+  t.quietly: t.hostRuns "A328: an actor's own field, tested in its handler", 10
+  t.bugFixed "A328: an actor's own field, tested in its handler"
+  t.src """
+import scheduler
+
+actor Log [queue: 4]:
+  last: str? = none
+  n: int = 0
+  fn clear():
+    last = none
+  fn count():
+    n = n + 1
+  on add({k: str}):
+    last = k
+    if last.ok:
+      clear
+      n = n + last.value.len
+  on bad({k: str}):
+    match last:
+      ok: n = n + last.value.len
+      none: n = 100
+
+fn done() -> bool:
+  return Log.n > 5
+
+fn main() -> int [io]:
+  Log send add {k: "abc"}
+  Log send bad {k: "abc"}
+  Log send bad {k: "abc"}
+  Log.waitUntil {pred: :done}
+  return Log.n
+"""
+  t.quietly: t.badCheck "A328: ...and a member that empties it ends the test", "TK-SC05"
+  t.bugFixed "A328: ...and a member that empties it ends the test"
 
   t.finish()
