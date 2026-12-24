@@ -61,6 +61,12 @@ proc drone(t: var T) =
   for f in ["flight.tuck", "f405.tuck", "icm42688.tuck", "quad.tuck"]:
     t.addFile f, readFile(Dev / "drone" / f)
   t.okCheck "drone: the flight controller checks"
+  # A334: 0.2 s; every call walked its helpers again and it took 24 s.
+  let quick = t.needCmd(@["timeout", "10", tuckExe, "ch", t.curDir / "t.tuck",
+                          "--root:" & t.root])
+  if t.phase == pReport:
+    if t.resultOf(quick)[0] == 0: t.ok "drone: checked within 10 s"
+    else: t.no "drone: checked within 10 s", "exit " & $t.resultOf(quick)[0]
   t.eventsSay "drone: UART bytes stream, the gyro signals, one actor handles both",
     @["Byte{data: u8, at: int}  [stream, overflow: drop_newest]",
       "GyroReady  [signal]", "(onUsart2, on USART2)", "(onImuReady, on EXTI4)",

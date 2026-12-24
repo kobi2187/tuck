@@ -64,6 +64,9 @@ type
     p: Proto
     reported: HashSet[string]
     depth: int
+    followed: Table[int, seq[(St, St)]]
+      ## What each helper did from each state it was entered in. Walked again
+      ## at every call instead, a drone program's helpers took 24 s.
     modByPath: Table[string, Module]
     fs: FlowState[St]
 
@@ -137,7 +140,20 @@ proc report(f: var Flow, line: int, key, msg: string) =
   f.reported.incl k
   f.md[].atCode(dcSyProtocol, Site(file: currentFile, line: line), msg)
 
+proc followed(f: Flow, helper: int, x: St): int =
+  ## Where `helper` entered in `x` is in its list, -1 when it is not.
+  for i, (entered, _) in f.followed.getOrDefault(helper):
+    if entered == x: return i
+  -1
+
 proc followHelper(f: var Flow, callee: Decl, x: St): St =
+  ## The state after a call to `callee`: a function of the helper and `x`
+  ## alone, as `report` says a thing once. A helper that calls itself in the
+  ## state it is being followed in changes nothing, as at the depth limit.
+  let id = key(callee)
+  let known = f.followed(id, x)
+  if known >= 0: return f.followed[id][known][1]
+  f.followed.mgetOrPut(id, @[]).add (x, x)
   inc f.depth
   let saved = currentFile
   currentFile = f.md.modOf[key(callee)][0]
@@ -146,6 +162,7 @@ proc followHelper(f: var Flow, callee: Decl, x: St): St =
     if body != nil: result = f.walkBody(body, result)
   currentFile = saved
   dec f.depth
+  f.followed[id][f.followed(id, x)][1] = result
 
 proc callIn(f: var Flow, n: Expr, x: St): St =
   ## A call node: the protocol's operation, a helper to follow, or neither.
