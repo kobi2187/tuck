@@ -454,6 +454,7 @@ private bool tuckLendUntil(int fd, bool write, long timeoutMs)
         {
             // Nothing else can make progress: just wait on the fd itself.
             pfd.revents = 0;
+            aboutToSleep();
             immutable left = timeoutMs < 0 ? -1 : cast(int)(timeoutMs - spent);
             return poll(&pfd, 1, left) > 0;
         }
@@ -524,10 +525,18 @@ bool tuckAwaitReadOrTimeout(long fd, long timeoutMs)
     return readable;
 }
 
+/// A thread that sleeps holds no staged message: what it waits for may depend
+/// on one of them, sent by a task it ran since it last looked (A354).
+private void aboutToSleep()
+{
+    static if (tuckBatchMode) tuckFlushStaged();
+}
+
 /// Process one batch of events. Returns true if anything was resumed.
 private bool runOnce(int timeoutMs = 100)
 {
     initLoop();
+    if (timeoutMs != 0) aboutToSleep();
     epoll_event[64] events;
     int n = epoll_wait(gLoop.epfd, events.ptr, 64, timeoutMs);
     if (n <= 0) return false;

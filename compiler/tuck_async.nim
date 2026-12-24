@@ -179,6 +179,7 @@ proc tuckLendUntil(fd: int, events: cshort, timeoutMs: int): bool =
     if threadLoop().waiters.len == 0:
       # Nothing else can make progress: just wait on the fd itself.
       p.revents = 0
+      aboutToSleep()
       let left = if timeoutMs < 0: -1 else: timeoutMs - spent
       return tuckposix.poll(addr p, 1, cint(left)) > 0
     discard threadLoop().runOnce(1)
@@ -959,6 +960,8 @@ proc tuckFlushStaged*() {.gcsafe.} = ({.cast(gcsafe).}:
   for h in gFlushHooks:
     if h.flush(h.data): handedOver = true
   if handedOver: wakeAllParked())
+
+when TuckActorsBatch: beforeSleep = proc () {.nimcall, gcsafe.} = tuckFlushStaged()
 
 proc tuckFlushDueStaged*() {.gcsafe.} = ({.cast(gcsafe).}:
   ## Hand over every batch of THIS THREAD'S whose deadline has passed.

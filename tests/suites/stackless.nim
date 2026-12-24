@@ -125,7 +125,7 @@ proc flags(t: var T) =
 const ActorPrograms = ["examples/26-actor-run.tuck", "examples/27-actor-select.tuck",
                        "benches/savina/pingpong.tuck", "benches/savina/threadring.tuck",
                        "tests/stackless/sends.tuck", "tests/stackless/mixed_actors.tuck",
-                       "tests/stackless/many_actors.tuck"]
+                       "tests/stackless/many_actors.tuck", "tests/stackless/late_batch.tuck"]
   ## Under --actors:single, an actor whose handlers wait only on mailboxes
   ## runs as a FRAME under stackless (phase 5): no coroutine, no stack.
 

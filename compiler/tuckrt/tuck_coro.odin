@@ -381,6 +381,7 @@ tuckLendUntil :: proc(fd: int, write: bool, timeoutMs: int) -> bool {
 		if len(gLoop.waiters) == 0 {
 			// Nothing else can make progress: just wait on the fd itself.
 			pfd[0].revents = {}
+			aboutToSleep()
 			left := timeoutMs < 0 ? -1 : timeoutMs - spent
 			n, _ := linux.poll(pfd[:], i32(left))
 			return n > 0
@@ -456,9 +457,17 @@ tuckAwaitReadOrTimeout :: proc(fd: int, timeoutMs: int) -> bool {
 	return readable
 }
 
+// A thread that sleeps holds no staged message: what it waits for may depend on
+// one of them, sent by a task it ran since it last looked (A354).
+@(private)
+aboutToSleep :: proc() {
+	when TUCK_ACTORS_BATCH { tuckFlushStaged() }
+}
+
 // Process one batch of events. Returns true if anything was resumed.
 runOnce :: proc(timeoutMs: int = 100) -> bool {
 	initLoop()
+	if timeoutMs != 0 do aboutToSleep()
 	events: [64]linux.EPoll_Event
 	n, err := linux.epoll_wait(gLoop.epfd, &events[0], 64, i32(timeoutMs))
 	if err != nil || n <= 0 do return false
