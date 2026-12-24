@@ -385,3 +385,27 @@ proc buildDForBoard*(b: BoardConf, outDir, entry, elf: string, implDirs: seq[str
   let objs = objectsIn(objDir) & boardObjects(b, outDir, binds, bindPaths) &
              @[entryGlue(b, outDir / "board-objs")] & cObjs
   linkBoardElf(b, objs, elf, atBufferLinkArgs(bufs))
+
+proc buildCForBoard*(b: BoardConf, outDir, src, elf: string, sources: seq[string],
+                     binds: seq[Decl], bindPaths: seq[string], bufs: seq[Decl],
+                     z: MetalSizing, release, noInvariants: bool): bool =
+  ## The emitted C, the runtime's files a board uses and the program's own
+  ## (`sources`: its externs' `lib: "x.c"` files and its shims), by the board
+  ## objects' own compiler. `release` optimises for size.
+  requireBoardTools(b)
+  let objDir = outDir / "c-objs"
+  removeDir(objDir)
+  createDir(objDir)
+  let flags = " -c -mthumb -mcpu=" & b.cpu & " -mno-unaligned-access -g -Werror=overflow -ffunction-sections" &
+    " -fdata-sections -fno-strict-aliasing -fwrapv" & (if release: " -Os" else: " -O1") &
+    " -DTUCK_METAL -DTUCK_FRAME_HEAP=" & $z.frameHeap &
+    (if noInvariants: " -DTUCK_NO_INVARIANTS" else: "") & " " & getEnv("TUCK_C_EXTRA") &
+    " -I" & quoteShell(outDir) & " -I" & quoteShell(picolibcDir() / "include")
+  let files = @[src, outDir / "tuck_rt.c", outDir / "tuck_store.c", outDir / "tuck_metal.c"] & sources
+  var objs: seq[string]
+  for i, f in files:
+    objs.add objDir / ($i & "_" & f.extractFilename.changeFileExt("o"))
+    if execShellCmd("arm-none-eabi-gcc" & flags & " " & quoteShell(f) & " -o " & quoteShell(objs[^1])) != 0:
+      return false
+  let board = boardObjects(b, outDir, binds, bindPaths) & @[entryGlue(b, outDir / "board-objs")]
+  linkBoardElf(b, objs & board, elf, atBufferLinkArgs(bufs))

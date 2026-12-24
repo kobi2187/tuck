@@ -31,18 +31,62 @@ typedef struct { char *p; int64_t len, cap; } tk_str;
  * program read it through the same one. The emitter casts `p`. */
 typedef struct { void *p; int64_t len, cap; } tk_seq;
 
+/* Tuck's `int`: the machine's word. */
+#ifdef TUCK_METAL
+typedef int32_t tk_int;
+#else
+typedef int64_t tk_int;
+#endif
+
 enum { TK_OK = 0, TK_ERR = 1, TK_ABSENT = 2 };
+
+/* What can stop the program is written into its caller on a board, whatever
+ * the optimiser thinks: `tuck_fatal` puts its caller's address in the fault
+ * record, and that has to be the Tuck statement's. */
+#ifdef TUCK_METAL
+#define TK_INLINE static inline __attribute__((always_inline))
+#else
+#define TK_INLINE static inline
+#endif
 
 #define TK_LIT(s) ((tk_str){(char *)(s), (int64_t)sizeof(s) - 1, 0})
 #define TK_LIT_INIT(s) {(char *)(s), (int64_t)sizeof(s) - 1, 0}
 
 /* --- stopping ----------------------------------------------------------- */
+/* A message is said in pieces: stderr on a host, one PANIC line on a board. */
+void tk_say(const char *text);
+void tk_say_str(tk_str text);
+void tk_say_int(int64_t v);
+void tk_said(void);                      /* that was all of it; go on */
+TK_COLD void tk_stop_saying(void);       /* that was all of it; stop, status 1 */
+#ifdef TUCK_METAL
+/* The board's (boards/common/startup_cortex_m.c and the generated vectors). */
+void tuck_fatal(const char *msg) __attribute__((noreturn));
+void tuck_board_puts(const char *s);
+void tuck_board_exit(int rc) __attribute__((noreturn));
+unsigned tuck_irq_save(void);
+void tuck_irq_restore(unsigned saved);
+unsigned tuck_basepri_raise(unsigned level);
+void tuck_basepri_restore(unsigned saved);
+void tuck_dmb(void);
+void tuck_wfi(void);
+void tuck_bind_init(void);
+extern int tuck_bind_count;
+extern const int tuck_prio_bits;
+#define tk_out_of_bounds(index, len, op) tuck_fatal("index out of bounds")
+#define tk_overflow(type, op) tuck_fatal("arithmetic overflow on a [trapping] integer")
+#define tk_div_zero(type, op) tuck_fatal("division by zero")
+#define tk_invariant_failed(cond, type) tuck_fatal("Invariant violated on " type ": " cond)
+#define tk_depth_exceeded(name, limit) tuck_fatal("Recursion depth exceeded in " name)
+#define tk_unreachable() tuck_fatal("reached a place the checker proved unreachable")
+#else
 TK_COLD void tk_out_of_bounds(int64_t index, int64_t len, const char *op);
 TK_COLD void tk_overflow(const char *type, const char *op);
 TK_COLD void tk_div_zero(const char *type, const char *op);
 TK_COLD void tk_invariant_failed(const char *cond, const char *type);
 TK_COLD void tk_depth_exceeded(const char *name, int64_t limit);
 TK_COLD void tk_unreachable(void);
+#endif
 void tk_pending(tk_str name, bool route, bool stop);
 void tk_report_unhandled(uint32_t code, tk_str site);
 void tk_route_unhandled(uint32_t code, tk_str site);
@@ -64,13 +108,13 @@ void tk_leak_mark(void);
 int tk_leak_check(int rc);
 bool tk_same_bytes(const void *a, const void *b, size_t n);
 
-static inline int64_t tk_index(int64_t i, int64_t n, const char *op) {
+TK_INLINE int64_t tk_index(int64_t i, int64_t n, const char *op) {
   if (!TK_LIKELY((uint64_t)i < (uint64_t)n)) tk_out_of_bounds(i, n, op);
   return i;
 }
 
 /* `xs[i]` as an address, checked. */
-static inline void *tk_at(tk_seq s, int64_t i, size_t elem, const char *op) {
+TK_INLINE void *tk_at(tk_seq s, int64_t i, size_t elem, const char *op) {
   return (char *)s.p + (size_t)tk_index(i, s.len, op) * elem;
 }
 /* Room for one more, counted: where the pushed value goes. */
@@ -102,7 +146,7 @@ tk_seq tk_split_lines(tk_str s);
 tk_str tk_join(tk_seq parts, tk_str sep);
 tk_str tk_from_bytes(tk_seq bytes);
 bool tk_parse_float(tk_str s, double *out);
-static inline uint8_t tk_byte_at(tk_str s, int64_t i) {
+TK_INLINE uint8_t tk_byte_at(tk_str s, int64_t i) {
   return (uint8_t)s.p[tk_index(i, s.len, "byteAt")];
 }
 
@@ -110,16 +154,16 @@ static inline uint8_t tk_byte_at(tk_str s, int64_t i) {
 /* `+ - *` per width and policy (codegen_common.arithPlan): T traps, W wraps,
  * S saturates. The type's Tuck name is passed for the trap's message. */
 #define TK_NARROW(N, T, LO, HI)                                                \
-  static inline T tk_##N##_T(int64_t w, const char *t, const char *op) {       \
+  TK_INLINE T tk_##N##_T(int64_t w, const char *t, const char *op) {       \
     if (!TK_LIKELY(w >= (LO) && w <= (HI))) tk_overflow(t, op);                \
     return (T)w;                                                               \
   }                                                                            \
   static inline T tk_##N##_S(int64_t w) {                                      \
     return (T)(w < (LO) ? (LO) : w > (HI) ? (HI) : w);                         \
   }                                                                            \
-  static inline T tk_addT_##N(T a, T b, const char *t) { return tk_##N##_T((int64_t)a + b, t, "+"); } \
-  static inline T tk_subT_##N(T a, T b, const char *t) { return tk_##N##_T((int64_t)a - b, t, "-"); } \
-  static inline T tk_mulT_##N(T a, T b, const char *t) { return tk_##N##_T((int64_t)a * b, t, "*"); } \
+  TK_INLINE T tk_addT_##N(T a, T b, const char *t) { return tk_##N##_T((int64_t)a + b, t, "+"); } \
+  TK_INLINE T tk_subT_##N(T a, T b, const char *t) { return tk_##N##_T((int64_t)a - b, t, "-"); } \
+  TK_INLINE T tk_mulT_##N(T a, T b, const char *t) { return tk_##N##_T((int64_t)a * b, t, "*"); } \
   static inline T tk_addW_##N(T a, T b) { return (T)((uint64_t)a + (uint64_t)b); } \
   static inline T tk_subW_##N(T a, T b) { return (T)((uint64_t)a - (uint64_t)b); } \
   static inline T tk_mulW_##N(T a, T b) { return (T)((uint64_t)a * (uint64_t)b); } \
@@ -133,16 +177,16 @@ TK_NARROW(u8, uint8_t, 0, 255)
 TK_NARROW(u16, uint16_t, 0, 65535)
 
 /* A u32 product passes 63 bits, so it is taken unsigned. */
-static inline uint32_t tk_u32_T(uint64_t w, const char *t, const char *op) {
+TK_INLINE uint32_t tk_u32_T(uint64_t w, const char *t, const char *op) {
   if (!TK_LIKELY(w <= UINT32_MAX)) tk_overflow(t, op);
   return (uint32_t)w;
 }
 static inline uint32_t tk_u32_S(int64_t w) {
   return w < 0 ? 0 : w > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)w;
 }
-static inline uint32_t tk_addT_u32(uint32_t a, uint32_t b, const char *t) { return tk_u32_T((uint64_t)a + b, t, "+"); }
-static inline uint32_t tk_subT_u32(uint32_t a, uint32_t b, const char *t) { return tk_u32_T((uint64_t)a - b, t, "-"); }
-static inline uint32_t tk_mulT_u32(uint32_t a, uint32_t b, const char *t) { return tk_u32_T((uint64_t)a * b, t, "*"); }
+TK_INLINE uint32_t tk_addT_u32(uint32_t a, uint32_t b, const char *t) { return tk_u32_T((uint64_t)a + b, t, "+"); }
+TK_INLINE uint32_t tk_subT_u32(uint32_t a, uint32_t b, const char *t) { return tk_u32_T((uint64_t)a - b, t, "-"); }
+TK_INLINE uint32_t tk_mulT_u32(uint32_t a, uint32_t b, const char *t) { return tk_u32_T((uint64_t)a * b, t, "*"); }
 static inline uint32_t tk_addW_u32(uint32_t a, uint32_t b) { return a + b; }
 static inline uint32_t tk_subW_u32(uint32_t a, uint32_t b) { return a - b; }
 static inline uint32_t tk_mulW_u32(uint32_t a, uint32_t b) { return a * b; }
@@ -186,9 +230,9 @@ static inline bool tk_oadd_u64(uint64_t a, uint64_t b, uint64_t *r) { *r = a + b
 static inline bool tk_osub_u64(uint64_t a, uint64_t b, uint64_t *r) { *r = a - b; return a < b; }
 
 #define TK_WIDE(N, T, ADDEND, SUBEND, MULEND)                                  \
-  static inline T tk_addT_##N(T a, T b, const char *t) { T r; if (!TK_LIKELY(!tk_oadd_##N(a, b, &r))) tk_overflow(t, "+"); return r; } \
-  static inline T tk_subT_##N(T a, T b, const char *t) { T r; if (!TK_LIKELY(!tk_osub_##N(a, b, &r))) tk_overflow(t, "-"); return r; } \
-  static inline T tk_mulT_##N(T a, T b, const char *t) { T r; if (!TK_LIKELY(!tk_omul_##N(a, b, &r))) tk_overflow(t, "*"); return r; } \
+  TK_INLINE T tk_addT_##N(T a, T b, const char *t) { T r; if (!TK_LIKELY(!tk_oadd_##N(a, b, &r))) tk_overflow(t, "+"); return r; } \
+  TK_INLINE T tk_subT_##N(T a, T b, const char *t) { T r; if (!TK_LIKELY(!tk_osub_##N(a, b, &r))) tk_overflow(t, "-"); return r; } \
+  TK_INLINE T tk_mulT_##N(T a, T b, const char *t) { T r; if (!TK_LIKELY(!tk_omul_##N(a, b, &r))) tk_overflow(t, "*"); return r; } \
   static inline T tk_addW_##N(T a, T b) { return (T)((uint64_t)a + (uint64_t)b); } \
   static inline T tk_subW_##N(T a, T b) { return (T)((uint64_t)a - (uint64_t)b); } \
   static inline T tk_mulW_##N(T a, T b) { return (T)((uint64_t)a * (uint64_t)b); } \
@@ -202,18 +246,18 @@ TK_WIDE(u64, uint64_t, UINT64_MAX, 0, UINT64_MAX)
 /* `/i` and `%`: a zero divisor stops, the minimum over -1 overflows, and the
  * minimum mod -1 is 0 (the processor's divide faults on both). */
 #define TK_DIVS(N, T, MIN)                                                     \
-  static inline T tk_div_##N(T a, T b, const char *t) {                        \
+  TK_INLINE T tk_div_##N(T a, T b, const char *t) {                        \
     if (!TK_LIKELY(b != 0)) tk_div_zero(t, "/i");                              \
     if (b == -1 && a == (MIN)) tk_overflow(t, "/i");                           \
     return (T)(a / b);                                                         \
   }                                                                            \
-  static inline T tk_mod_##N(T a, T b, const char *t) {                        \
+  TK_INLINE T tk_mod_##N(T a, T b, const char *t) {                        \
     if (!TK_LIKELY(b != 0)) tk_div_zero(t, "%");                               \
     return b == -1 ? 0 : (T)(a % b);                                           \
   }
 #define TK_DIVU(N, T)                                                          \
-  static inline T tk_div_##N(T a, T b, const char *t) { if (!TK_LIKELY(b != 0)) tk_div_zero(t, "/i"); return (T)(a / b); } \
-  static inline T tk_mod_##N(T a, T b, const char *t) { if (!TK_LIKELY(b != 0)) tk_div_zero(t, "%"); return (T)(a % b); }
+  TK_INLINE T tk_div_##N(T a, T b, const char *t) { if (!TK_LIKELY(b != 0)) tk_div_zero(t, "/i"); return (T)(a / b); } \
+  TK_INLINE T tk_mod_##N(T a, T b, const char *t) { if (!TK_LIKELY(b != 0)) tk_div_zero(t, "%"); return (T)(a % b); }
 TK_DIVS(i8, int8_t, INT8_MIN)
 TK_DIVS(i16, int16_t, INT16_MIN)
 TK_DIVS(i32, int32_t, INT32_MIN)

@@ -1,10 +1,10 @@
-## `tuck sim --host` — the fastest embedded loop, on all three backends.
+## `tuck sim --host` — the fastest embedded loop, on every backend.
 ##
 ## A host run cannot prove anything about MMIO or interrupts; that is what the
 ## QEMU loop is for. It CAN prove the logic and the scheduler describe the same
-## program on Nim, Odin and D. This suite pins the developer-facing promise:
+## program on Nim, Odin, D and C. This suite pins the developer-facing promise:
 ## one command builds and runs a stage against the shared host shims, and the
-## observable stdout is byte-identical across all three backends. A backend
+## observable stdout is byte-identical across all of them. A backend
 ## compiler missing from PATH is SKIP, never FAIL.
 
 import std/[os, strutils, tables]
@@ -53,10 +53,11 @@ proc simBackend(t: var T, name, stage, be: string,
 
 proc sameOutput(t: var T, name: string, got: Table[string, string]) =
   if t.phase == pCollect: return
-  if got["nim"] == "" or got["odin"] == "" or got["d"] == "":
-    t.skip name
-    return
-  for be in @["odin", "d"]:
+  for text in got.values:
+    if text == "":
+      t.skip name
+      return
+  for be in got.keys:
     if got[be] != got["nim"]:
       t.no name, be & " differed from nim:\n" & got[be] & "--- nim ---\n" &
         got["nim"]
@@ -67,21 +68,21 @@ proc run*(t: var T) =
   let exe = t.root / "tuck"
   let stage9 = t.root / "tests" / "metal" / "task_await.tuck"
   let stage5 = t.root / "tests" / "metal" / "two_blinkers.tuck"
-  let backends = @["nim", "odin", "d"]
+  let backends = @["nim", "odin", "d", "c"]
 
   # --- stage 9: a task and the print shim ---------------------------------
   var got9: Table[string, string]
   for be in backends:
     got9[be] = t.simBackend("stage9 runs on " & be, stage9, be,
                             @["ENTER", "TASK_OK"])
-  t.sameOutput "stage9 output is byte-identical on all three backends", got9
+  t.sameOutput "stage9 output is byte-identical on every backend", got9
 
   # --- stage 5: two stackless tasks through the HAL shim ------------------
   var got5: Table[string, string]
   for be in backends:
     got5[be] = t.simBackend("stage5 runs on " & be, stage5, be,
                             @["LED 1 ON", "LED 0 ON", "LED 1 OFF"])
-  t.sameOutput "stage5 scheduler output is byte-identical on all three", got5
+  t.sameOutput "stage5 scheduler output is byte-identical on every backend", got5
 
   # A bogus backend name is rejected at the CLI, before any build starts.
   let bad = t.needCmd(@[exe, "sim", stage9, "--host", "--backend:zig"])

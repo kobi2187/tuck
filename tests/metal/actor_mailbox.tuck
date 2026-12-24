@@ -11,7 +11,7 @@ actor LedCtrl [queue: 8, on_full: wait]:
     else:
       led1 = lit
 
-extern [impl: nim "./host_sim/hal_shim", odin "./host_sim", d "./host_sim/hal_shim"]:
+extern [impl: nim "./host_sim/hal_shim", odin "./host_sim", d "./host_sim/hal_shim", c "./host_sim/hal_shim"]:
   fn applyState({l0: bool, l1: bool}) -> void [io]
   fn delayMs({ms: int}) -> void [io]
 

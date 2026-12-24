@@ -128,7 +128,7 @@ proc movedParamOf*(ctx: CCodegenCtx, f: FnEntry): string =
 proc asForeign(ctx: var CCodegenCtx, f: FnEntry): string =
   ## A fn a C header declares: a prototype of our own, and the linker's to find.
   result = f.d.cSymbol
-  if f.d.externLib.endsWith(".c"): ctx.prog.sources.incl ctx.prog.modDirs[f.home] / f.d.externLib
+  if f.d.externLib.endsWith(".c"): ctx.prog.sources.incl ctx.prog.modPaths[f.home].parentDir / f.d.externLib
   elif f.d.externLib != "": ctx.prog.libs.incl f.d.externLib
   if result in ctx.prog.done: return
   ctx.prog.done.incl result

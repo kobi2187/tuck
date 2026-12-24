@@ -227,7 +227,7 @@ proc eachHead(ctx: var CCodegenCtx, e: Expr): LoopHead =
              else: "((" & elem.c & " *)" & xs & ".p)[" & i & "]"
   result.open = "for (int64_t " & i & " = 0; " & i & " < " & count & "; " & i & "++) {"
   let names = loopNames(e)
-  if names.len == 2: result.binds.add (names[0], ctx.shapeOf(Type(kind: tkNamed, name: "i64")), i)
+  if names.len == 2: result.binds.add (names[0], ctx.shapeOf(Type(kind: tkNamed, name: "int")), i)
   result.binds.add (names[^1], elem, item)
 
 proc genLoop(ctx: var CCodegenCtx, e: Expr, h: LoopHead) =

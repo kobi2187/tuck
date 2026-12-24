@@ -158,8 +158,9 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #310 `010` did not build on D, which reads it as octal | A342 | `decimalText` drops the zeros |
 | `xs[i] == a + b` never freed the text on Odin and C: an element read counted as an effect, and nothing after one is lifted | A343 | `ownership_write.pure` accepts `readsElement` |
 | A message's text and containers leaked on Odin and C: a send hands its payload over (rule T), and no handler freed it | A344 | `Decl.ownsMessage`, asked by `ownership_elab.consumesWhy`; the Odin send no longer copies what the sender gave away, and frees what `on_full: drop` drops |
-| the result of a task nobody awaits was never freed on Odin | A345 | `tuckSlFinish` in `tuck_sl.odin` |
+| the result of a task nobody awaits was never freed on Odin | A345 | `tuckSlFinish` in `tuck_sl.odin`; stackful: `unawaitedCall` in `odin_calls.nim` |
 | A task's loop that pushes and waits wrote past its Seq on D: cut into stages it lost the `reserve` and kept the unchecked pushes | A346 | `stages.unfill` |
+| An actor's fn called `drain` or `handle`, or `sendX` beside `on X`, was defined twice in C | A347 | the `ˑˑ` names in `c_actors.nim` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

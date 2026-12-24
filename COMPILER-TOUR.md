@@ -434,8 +434,16 @@ ways from its twins:
   same interface report as the other backends' (`lib_target.nim`). gcc or clang
   builds it, since TinyCC cannot hide a symbol.
 
-It has no boards, kernel modules or Android targets yet, and no tasks or actors
-in a library. `cUnsupported` refuses what it has
+- **A board links another runtime under the same calls.** `--board:` compiles
+  `tuck_metal.c` in place of `tuck_task.c` and `tuck_sys.c`: frames from a fixed
+  block, a ring per mailbox, and every queue an interrupt can touch changed with
+  interrupts masked. All runtime files stop through `tk_say` and
+  `tk_stop_saying`, which a board turns into one PANIC line. Each statement
+  carries a `#line`, so a fault, gdb and addr2line name the Tuck line. `int`
+  and `usize` are 32 bits there, `tk_int` in a shim.
+
+It has no kernel modules or Android targets yet, and no tasks or actors in a
+library. `cUnsupported` refuses what it has
 no code for with the construct's name. Every `hostRuns` in the suite also runs
 on C where the program is one it can print.
 

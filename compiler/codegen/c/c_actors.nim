@@ -12,13 +12,14 @@ import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops, ./
 type Actor = object
   d: Decl
   home: ModuleId
-  name: string          ## what its C names start with
+  name: string          ## what its C names start with; the program's own fns
+                        ## follow it with one `ˑ`, what is made here with two
   handlers: seq[ActorMsgHandler]
 
-proc state(a: Actor): string = a.name & "ˑstate"
-proc slot(a: Actor): string = a.name & "ˑslot"
-proc box(a: Actor, urgent: bool): string = a.name & (if urgent: "ˑurgent" else: "ˑbox")
-proc message(a: Actor): string = a.name & "ˑmsg"
+proc state(a: Actor): string = a.name & "ˑˑstate"
+proc slot(a: Actor): string = a.name & "ˑˑslot"
+proc box(a: Actor, urgent: bool): string = a.name & (if urgent: "ˑˑurgent" else: "ˑˑbox")
+proc message(a: Actor): string = a.name & "ˑˑmsg"
 proc isUrgent(a: Actor, h: ActorMsgHandler): bool = urgentSend(a.d, h.name)
 
 proc actorOf(ctx: CCodegenCtx, d: Decl, home: ModuleId): Actor =
@@ -60,12 +61,16 @@ proc genBox(ctx: var CCodegenCtx, a: Actor, urgent: bool) =
   ## Two buffers of the declared size: senders fill one while the other empties.
   let box = a.box(urgent)
   let size = actorQueueSize(ctx.module, a.d)
+  if metalBuild:      # a ring, and the one message being handled (tuck_metal.c)
+    ctx.prog.globals.add "static " & a.message & " " & box & "ˑroom[" & size & "], " & box & "ˑone;\n" &
+      "static tk_box " & box & " = {{" & box & "ˑroom, &" & box & "ˑone}, {0, 0}, " & size & ", 0};\n"
+    return
   ctx.prog.globals.add "static " & a.message & " " & box & "ˑroom[2][" & size & "];\n" &
     "static tk_box " & box & " = {{" & box & "ˑroom[0], " & box & "ˑroom[1]}, {0, 0}, " & size & ", 0};\n"
 
 proc handlerEntry(a: Actor, h: ActorMsgHandler): FnEntry =
   let d = Decl(span: a.d.span, kind: dkFn, id: a.d.id, name: h.name, fnParams: h.params, fnBody: h.body)
-  FnEntry(d: d, home: a.home, name: a.d.name & "ˑon" & h.name, owner: a.state)
+  FnEntry(d: d, home: a.home, name: a.d.name & "ˑˑon" & h.name, owner: a.state)
 
 proc genHandle(ctx: var CCodegenCtx, a: Actor) =
   ## One message to its handler.
@@ -74,7 +79,7 @@ proc genHandle(ctx: var CCodegenCtx, a: Actor) =
     var args: seq[string]
     for p in h.params: args.add "m->u.m" & $i & "." & cName(p.name)
     arms.add "  case " & $i & ": " & ctx.handlerCall(a.handlerEntry(h), args) & "; break;\n"
-  ctx.prog.bodies.add "static void " & a.name & "ˑhandle(" & a.message & " *m) {\n" &
+  ctx.prog.bodies.add "static void " & a.name & "ˑˑhandle(" & a.message & " *m) {\n" &
     "  switch (m->kind) {\n" & arms & "  }\n  tk_handled(&" & a.slot & ");\n}\n\n"
 
 proc genDrain(ctx: var CCodegenCtx, a: Actor) =
@@ -82,19 +87,19 @@ proc genDrain(ctx: var CCodegenCtx, a: Actor) =
   ## for one before each ordinary one (spec 9.1).
   let head = "static bool " & a.name
   let each = "  for (int64_t i = 0; i < n; i++) "
-  let one = a.name & "ˑhandle((" & a.message & " *)batch + i);"
+  let one = a.name & "ˑˑhandle((" & a.message & " *)batch + i);"
   template taken(urgent: bool): string =
-    "  void *batch;\n  int64_t n = tk_box_take(&" & a.box(urgent) & ", &batch);\n"
+    "  void *batch;\n  int64_t n = tk_box_take(&" & a.box(urgent) & ", &batch, sizeof(" & a.message & "));\n"
   let urgent = actorHasUrgent(a.d)
-  let first = a.name & "ˑfirst()"
+  let first = a.name & "ˑˑfirst()"
   if urgent:
-    ctx.prog.bodies.add head & "ˑfirst(void) {\n" & taken(true) & each & one & "\n  return n > 0;\n}\n\n"
-  ctx.prog.bodies.add head & "ˑdrain(void) {\n" &
+    ctx.prog.bodies.add head & "ˑˑfirst(void) {\n" & taken(true) & each & one & "\n  return n > 0;\n}\n\n"
+  ctx.prog.bodies.add head & "ˑˑdrain(void) {\n" &
     (if urgent: "  bool did = " & first & ";\n" else: "") & taken(false) &
     each & (if urgent: "{\n    " & one & "\n    " & first & ";\n  }\n" else: one & "\n") &
     "  return n > 0" & (if urgent: " || did" else: "") & ";\n}\n\n"
 
-proc sendName(a: Actor, h: ActorMsgHandler): string = a.name & "ˑsend" & h.name
+proc sendName(a: Actor, h: ActorMsgHandler): string = a.name & "ˑˑsend" & h.name
 
 proc genSender(ctx: var CCodegenCtx, a: Actor, i: int, h: ActorMsgHandler) =
   ## The message is moved into the mailbox: the ownership rules made it the
@@ -186,6 +191,7 @@ proc asActorCall*(ctx: var CCodegenCtx, e: Expr): string =
     return ctx.handlerCall(f, args)
   let rt = actorMemberRt(e)
   if rt == "": return ""
+  if metalBuild and rt notin ["tuckAsk", "tuckWaitOn"]: cUnsupported("a ping on a board", e)
   let slot = "&" & ctx.actorNamed(e.args[0].refName).slot
   case rt
   of "tuckAsk": ctx.askText(e)
@@ -215,7 +221,7 @@ proc genActorsBoot*(ctx: var CCodegenCtx): string =
             let v = ctx.genAs(f.default, ctx.shapeOf(f.typ))
             ctx.line(a.state & "." & cName(f.name) & " = " & v & ";")
         if a.handlers.len > 0:
-          ctx.line("tk_actor_start(&" & a.slot & ", " & a.name & "ˑdrain, " &
+          ctx.line("tk_actor_start(&" & a.slot & ", " & a.name & "ˑˑdrain, " &
                    $(actorStarter(a.d) == "tuckStartActorFrame") & ");")
 
 proc actorsAtExit*(ctx: var CCodegenCtx): string =

@@ -482,8 +482,8 @@ options:
   --dlang       (compile/build) target D instead of Nim
   --c           (compile/build) target C99 instead of Nim: the fastest
                 build (TinyCC, else clang or gcc; --release: clang -O2).
-                Actors run on main's thread. Not yet: boards,
-                kernel and Android targets
+                Actors run on main's thread. Not yet: kernel
+                and Android targets
                 (--odin, --dlang and --c are mutually exclusive; Nim is
                 the default target when none is given)
   -o:DIR        (compile/build) output directory (default: next to source)
@@ -1956,6 +1956,7 @@ when isMainModule:
       # unless `--odin` or `--dlang` says otherwise.
       if "--odin" in opts: env = env & "TUCK_BACKEND=odin "
       elif "--dlang" in opts: env = env & "TUCK_BACKEND=d "
+      elif "--c" in opts: env = env & "TUCK_BACKEND=c "
     # `--backend:` picks one host compiler; absent means run all available
     # ones. Not to be confused with the global `--target:`, which selects
     # `when TARGET == ...` platform blocks, not a backend compiler.
@@ -1963,8 +1964,8 @@ when isMainModule:
     if hostMode:
       for o in opts:
         if o.startsWith("--backend:"): backend = o[10 .. ^1]
-      if backend notin ["all", "nim", "odin", "d"]:
-        die("tuck sim: unknown --backend:" & backend & " (nim, odin, d, all)")
+      if backend notin ["all", "nim", "odin", "d", "c"]:
+        die("tuck sim: unknown --backend:" & backend & " (nim, odin, d, c, all)")
     let backendArg = if hostMode: " " & quoteShell(backend) else: ""
     let (simOut, rc) = execCmdEx(env & script & " " & quoteShell(stage) & backendArg)
     stdout.write simOut
@@ -2417,8 +2418,8 @@ when isMainModule:
     of bkC:
       # The whole program is one C file: C has no modules, and a C compiler
       # drops nothing across files.
-      if metalBuild or kernelBuildTarget != ktNone or androidTargetOf(opts) != aaNone:
-        die("tuck: --c builds for this machine only, so far")
+      if kernelBuildTarget != ktNone or androidTargetOf(opts) != aaNone:
+        die("tuck: --c has no kernel or Android target yet")
       let cTree = prepare(prog, bkC, semLayer, outDir)
       if verifyStages:
         assertChainsLowered(cTree.modules)
@@ -2432,7 +2433,8 @@ when isMainModule:
       echo "wrote ", cPath
       vEnd(psEmitting, t0)
       for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c", "tuck_store.h", "tuck_store.c",
-                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c"]:
+                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c",
+                "tuck_metal.c"]:
         copyFile(getAppDir() / "compiler" / "tuckrt_c" / f, outDir / f)
       copyFile(getAppDir() / "compiler" / "vendor" / "minicoro" / "minicoro.h",
                outDir / "minicoro.h")
@@ -2988,6 +2990,15 @@ when isMainModule:
           else:
             echo "built ", dBin, "  ", reportBuild(dBin, dMs)
       of bkC:
+        if board.name != "":
+          let elf = outDir / binBase
+          let bT0 = epochTime()
+          if not buildCForBoard(board, outDir, outDir / (base & ".c"), elf, cProgram.ownFiles(outDir),
+                                binds, bindPaths, atBuffers, metalSize, wantRelease, noInvariants):
+            die("tuck: C compilation for --board:" & board.name & " failed")
+          echo "built ", elf, "  ", reportBuild(elf, (epochTime() - bT0) * 1000)
+          echo "OK (", elapsedMs(t0), ")"
+          quit(0)
         let cBin = if libBuild: outDir / libFileName(libReport["module"].getStr)
                    else: outDir / (binBase & "_c")
         let cT0 = epochTime()

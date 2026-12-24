@@ -42,7 +42,28 @@ fn main() -> int [io]:
   t.cScript "two targets at once are refused", absolutePath("./tuck") &
             " c t.tuck --c --dlang -o:o", 1, "mutually exclusive"
   t.cScript "a kernel module is refused", absolutePath("./tuck") &
-            " b t.tuck --c --target:linux-kmod -o:o", 1, "--c builds for this machine only"
+            " b t.tuck --c --target:linux-kmod -o:o", 1, "--c has no kernel or Android target yet"
+  let onBoard = absolutePath("./tuck") & " c t.tuck --c --board:lm3s6965evb -o:o --root:" & t.root
+  t.src """
+import time
+
+fn main() -> int [io]:
+  {ms: 5} time::sleepMs
+  return 0
+"""
+  t.cScript "what needs an operating system is refused on a board", onBoard, 1,
+            "C backend does not yet support the extern 'sleepMs' on a board"
+  t.src """
+fn main() -> int:
+  let big = {n: 2147483647} bump
+  return big
+
+fn bump({n: int}) -> int:
+  return n + 1
+"""
+  t.cScript "an int is the board's word, and each statement names its Tuck line",
+            onBoard & " && grep -q 'static int32_t tuckˑfnˑbump(int32_t n)' o/t.c" &
+            " && grep -q '^#line 6 .*t.tuck' o/t.c && echo LINES", 0, "LINES"
   t.src """
 public:
   start
@@ -55,7 +76,7 @@ fn start() [io]:
   {n: 3} work
 """
   t.cScript "tasks in a library are refused by name", absolutePath("./tuck") &
-            " b t.tuck --c --lib -o:o --root:" & t.root, 1,
+            " b t.tuck --c --lib --concurrency:stackless -o:o --root:" & t.root, 1,
             "C backend does not yet support tasks and actors in a library"
 
 proc languageTraps(t: var T) =

@@ -10,7 +10,7 @@
 import std/[os, strutils]
 import ../harness
 
-const MetalBackends = ["nim", "odin", "d"]
+const MetalBackends = ["nim", "odin", "d", "c"]
   ## Every QEMU stage runs on all three backends (bare-metal roadmap Phase 8):
   ## a feature lands on all three or with a pinned, tracked gap.
 
@@ -59,7 +59,7 @@ proc metal(t: var T, name, stage, slot: string, wantRc: int,
            wants: seq[string], extra: seq[string] = @[], board = "",
            input = "", backends: openArray[string] = MetalBackends) =
   ## Boot `tests/metal/<stage>.tuck` under QEMU via `tuck sim` on each of
-  ## `backends` (all three unless a stage says otherwise), asserting the exit
+  ## `backends` (all of them unless a stage says otherwise), asserting the exit
   ## status and every text in `wants`. `extra` is passed to `tuck sim`;
   ## `board` picks a board other than the default; `input` is typed on the
   ## board's serial port (printf `%b` escapes).

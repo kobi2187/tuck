@@ -8,7 +8,7 @@
 
 import scheduler
 
-extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim"]:
+extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim", c "./host_sim/print_shim"]:
   fn say({text: str}) -> void
 
 registry Serial:

@@ -78,7 +78,7 @@ proc newProgram(res: Resolution, mods: seq[LoadedModule], base: string): CProgra
   for i, lm in mods:
     result.modAt[lm.id] = i
     result.mods.add lm.m
-    result.modDirs[lm.id] = lm.path.parentDir
+    result.modPaths[lm.id] = lm.path
     result.modNames[lm.id] = if i == mods.high: base else: lm.name
   for lm in mods:
     for d in lm.m.decls:
@@ -128,15 +128,28 @@ proc starting(ctx: CCodegenCtx, handler: bool): string =
   if ctx.prog.usesTask: result.add "  tk_task_init();\n"
   result.add ctx.prog.inits
 
+proc mainCall(ctx: var CCodegenCtx, mainFn: Decl): string =
+  if mainFn == nil: ""
+  else: ctx.requestFn(ctx.lookupIn(ctx.prog.entry, mainFn.name), initTable[string, Type]()) & "()"
+
+proc genBoardMain(ctx: var CCodegenCtx, m: Module, mainFn: Decl, mains, boot: string,
+                  handler: bool): string =
+  ## What the board's startup calls (board_build.entryGlue); its value is the
+  ## run's exit status. The bound lines are enabled just before `fn main`.
+  let answers = mainFn != nil and mainFn.returnsValue
+  "int tuck_main(void) {\n" & ctx.starting(handler) & boot & mains & "  tuck_bind_init();\n" &
+    (if answers: "  int rc = (int)" else: "  ") & ctx.mainCall(mainFn) & ";\n" & ctx.settled(m) &
+    "  return " & (if answers: "rc" else: "0") & ";\n}\n"
+
 proc genMain(ctx: var CCodegenCtx, m: Module, mains, boot: string, handler: bool): string =
   ## C's `main`: the consts, the actors, the top-level statements, `fn main`,
   ## whose value is the exit status.
   let mainFn = mainDecl(m)
   if mainFn == nil and mains == "": return ""
+  if metalBuild: return ctx.genBoardMain(m, mainFn, mains, boot, handler)
   result = "int main(int argc, char **argv) {\n  tk_set_args(argc, argv);\n" &
     ctx.starting(handler) & "  tk_leak_mark();\n" & boot & mains
-  let call = if mainFn == nil: "" else: ctx.requestFn(ctx.lookupIn(ctx.prog.entry, mainFn.name),
-                                                      initTable[string, Type]()) & "()"
+  let call = ctx.mainCall(mainFn)
   let answers = mainFn != nil and mainFn.returnsValue
   if answers: result.add "  int rc = (int)" & call & ";\n"
   elif call != "": result.add "  " & call & ";\n"
@@ -178,7 +191,9 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   ctx.startLib()
   template m: untyped = p.mods[^1]
   let handler = ctx.errorPolicy(m)
-  for d in m.decls(dkResources): ctx.genCResourceTables(d)
+  for d in m.decls(dkResources):
+    if metalBuild: cUnsupported("`resources` on a board")
+    ctx.genCResourceTables(d)
   ctx.addActorMembers()
   let mains = ctx.genMains(m)
   ctx.enter(p.entry)
@@ -186,6 +201,7 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   ctx.startBody(Job(fn: FnEntry(home: p.entry)))
   let boot = ctx.genActorsBoot()
   let offered = ctx.genCLib(mangledOf)
+  let binds = ctx.genCBinds()
   ctx.work()
   let entry = if lib != nil: offered & ctx.genLibInit(ctx.starting(handler) & mains)
               else: ctx.genMain(m, mains, boot, handler)
@@ -196,4 +212,4 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   for lib in p.libs: result.libs.add lib
   for src in p.sources: result.sources.add src
   for src in p.shims: result.shims.add src
-  result.text = p.fileText(base, entry)
+  result.text = p.fileText(base, binds & entry)

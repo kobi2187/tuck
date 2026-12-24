@@ -10,7 +10,7 @@ import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops,
        ./c_calls, ./c_stmts, ./c_assign, ./c_control, ./c_match,
        ./c_store, ./c_registry, ./c_hardware, ./c_actors
 export c_ctx, c_types, c_helpers, c_instances, c_literals, c_ops, c_calls, c_stmts,
-       c_store, c_actors
+       c_store, c_actors, c_hardware
 
 proc genWrapOk(ctx: var CCodegenCtx, e: Expr): string =
   ## A plain value into a `T?` place (lowering_optional).
@@ -128,12 +128,11 @@ proc cStmtDispatch(ctx: var CCodegenCtx, s: Expr) =
   of exkArenaReset: ctx.genCArenaReset(s)
   of exkSend: ctx.genCSend(s)
   of exkSelect: ctx.genCSelect(s)
-  of exkBlock, exkCritical:
-    # `critical:` guards against interrupts and other threads that write what
-    # it touches; on a host one thread runs the whole program.
+  of exkBlock:
     ctx.line("{")
-    ctx.genCScope(if s.kind == exkBlock: s else: s.criticalBody)
+    ctx.genCScope(s)
     ctx.line("}")
+  of exkCritical: ctx.genCCritical(s)
   of exkLit, exkVar, exkField, exkQualified, exkStruct, exkList, exkFill,
      exkBracket, exkBracketAssign, exkCall, exkCombinator, exkBinary, exkUnary,
      exkCast, exkCopy, exkIfaceCall, exkIfaceIs, exkIfacePayload, exkWrapOk,
@@ -146,6 +145,9 @@ proc cStmtDispatch(ctx: var CCodegenCtx, s: Expr) =
 
 proc cStmtRouted(ctx: var CCodegenCtx, s: Expr) =
   ## One statement: a fallible result nobody answered goes to the handler.
+  let outer = ctx.tuckLine
+  if s != nil and s.span.line > 0: ctx.tuckLine = s.span.line
+  defer: ctx.tuckLine = outer
   if s != nil and ctx.res.shortcut(s) != "" and not ctx.routing:
     ctx.routing = true
     ctx.genCRouted(s)

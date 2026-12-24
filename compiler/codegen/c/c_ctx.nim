@@ -79,7 +79,7 @@ type
     externTypes*: HashSet[string]   ## the C types an `extern` block declares
     fns*: Table[(ModuleId, string), FnEntry]
     entry*: ModuleId
-    modDirs*: Table[ModuleId, string]    ## where each module's file is
+    modPaths*: Table[ModuleId, string]   ## each module's file
     lib*: JsonNode                  ## the `--lib` interface, nil for a program
     usesSys*, usesStore*, usesNet*, usesTask*: bool   ## which runtime files it needs
     frames*: Table[string, CFrame]  ## by C name
@@ -94,6 +94,7 @@ type
     realModules* {.cursor.}: ModuleMap
     buf*: string                    ## the lines written so far
     indent*: int
+    tuckLine*: int                  ## the statement being printed; 0: none
     tmpCounter*: int
     scopes*: seq[Scope]
     heldIndex*: Table[NodeId, string]  # a store's outer indices, already worked out
@@ -143,7 +144,11 @@ template once*(ctx: var CCodegenCtx, name: string, body: untyped) =
   if ctx.firstTime(name): body
 
 proc line*(ctx: var CCodegenCtx, text: string) =
-  ## One line at the current indent.
+  ## One line at the current indent. A board build says which Tuck line it
+  ## is from, for a fault, a failed check and gdb to name.
+  if debugLineTags and ctx.tuckLine > 0:
+    ctx.buf.add "#line " & $ctx.tuckLine & " \"" &
+      ctx.prog.modPaths.getOrDefault(ctx.at.id).replace("\\", "/") & "\"\n"
   ctx.buf.add repeat("  ", ctx.indent) & text & "\n"
 
 proc fresh*(ctx: var CCodegenCtx): string =

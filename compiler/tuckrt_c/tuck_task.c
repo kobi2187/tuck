@@ -76,6 +76,7 @@ void *tk_frame_new(void *at, size_t size, tk_stage stage) {
   f->embedded = at != 0;
   return f;
 }
+void tk_frame_free(tk_frame *f) { tk_free(f); }
 void tk_ready(tk_frame *f) {
   f->next = 0;
   if (last) last->next = f; else first = f;
@@ -420,7 +421,8 @@ void tk_actor_start(tk_actor *a, bool (*drain)(void), bool pure) {
   notify(a);
 }
 
-int64_t tk_box_take(tk_box *box, void **batch) {
+int64_t tk_box_take(tk_box *box, void **batch, size_t size) {
+  (void)size;
   int c = box->cur;
   int64_t n = box->fill[c];
   if (n) { box->cur = 1 - c; box->fill[c] = 0; }

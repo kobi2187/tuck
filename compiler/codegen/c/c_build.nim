@@ -31,13 +31,16 @@ proc runtimeFiles(p: CFile, dir: string): string =
     if used: result.add " " & quoteShell(dir / f)
   if p.usesTask: result.add " -pthread"
 
+proc ownFiles*(p: CFile, dir: string): seq[string] =
+  ## The C files the program brings: its externs' and its shims.
+  result = p.sources
+  for s in p.shims: result.add (if s.isAbsolute: s else: dir / s)
+
 proc foreignFiles(p: CFile, dir: string): string =
   ## The program's own C files and shims, then the libraries they and its
   ## externs name.
-  for s in p.sources: result.add " " & quoteShell(s)
   var libs = p.libs
-  for s in p.shims:
-    let path = if s.isAbsolute: s else: dir / s
+  for path in p.ownFiles(dir):
     result.add " " & quoteShell(path)
     for lib in shimLibs(path):
       if lib notin libs: libs.add lib

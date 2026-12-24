@@ -5,67 +5,78 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE 1
 #include "tuck_rt.h"
-#include <errno.h>
-#include <inttypes.h>
 #include <math.h>
-#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef TUCK_METAL                 /* a board has none of these: tuck_metal.c */
+#include <errno.h>
+#include <poll.h>
 #include <time.h>
+#endif
 
 /* --- stopping ----------------------------------------------------------- */
-static TK_COLD void stop(void) {
+void tk_say_int(int64_t v) {
+  char buf[24];
+  size_t i = sizeof buf - 1;
+  uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+  buf[i] = 0;
+  do { buf[--i] = (char)('0' + u % 10); u /= 10; } while (u);
+  if (v < 0) buf[--i] = '-';
+  tk_say(buf + i);
+}
+#ifndef TUCK_METAL
+/* What the program printed goes out before the reason it stopped. */
+void tk_say(const char *text) { fflush(stdout); fputs(text, stderr); }
+void tk_say_str(tk_str s) { fflush(stdout); if (s.len) fwrite(s.p, 1, (size_t)s.len, stderr); }
+void tk_said(void) { fputc('\n', stderr); }
+void tk_stop_saying(void) {
+  fputc('\n', stderr);
   fflush(stderr);
   exit(1);
 }
-/* What the program printed goes out before the reason it stopped. */
 void tk_out_of_bounds(int64_t index, int64_t len, const char *op) {
-  fflush(stdout);
-  fprintf(stderr, "%s: index %" PRId64 " out of bounds for seq of length %" PRId64 "\n", op, index, len);
-  stop();
+  tk_say(op); tk_say(": index "); tk_say_int(index);
+  tk_say(" out of bounds for seq of length "); tk_say_int(len);
+  tk_stop_saying();
 }
 void tk_overflow(const char *type, const char *op) {
-  fflush(stdout);
-  fprintf(stderr, "Arithmetic overflow on %s: %s\n", type, op);
-  stop();
+  tk_say("Arithmetic overflow on "); tk_say(type); tk_say(": "); tk_say(op);
+  tk_stop_saying();
 }
 void tk_div_zero(const char *type, const char *op) {
-  fflush(stdout);
-  fprintf(stderr, "Division by zero on %s: %s\n", type, op);
-  stop();
+  tk_say("Division by zero on "); tk_say(type); tk_say(": "); tk_say(op);
+  tk_stop_saying();
 }
 void tk_invariant_failed(const char *cond, const char *type) {
-  fflush(stdout);
-  fprintf(stderr, "Invariant violated on %s: %s\n", type, cond);
-  stop();
+  tk_say("Invariant violated on "); tk_say(type); tk_say(": "); tk_say(cond);
+  tk_stop_saying();
 }
 void tk_depth_exceeded(const char *name, int64_t limit) {
-  fflush(stdout);
-  fprintf(stderr, "Recursion depth exceeded in %s: limit %" PRId64 "\n", name, limit);
-  stop();
+  tk_say("Recursion depth exceeded in "); tk_say(name); tk_say(": limit "); tk_say_int(limit);
+  tk_stop_saying();
 }
 void tk_unreachable(void) {
-  fflush(stdout);
-  fputs("tuck: reached a place the checker proved unreachable\n", stderr);
-  stop();
+  tk_say("tuck: reached a place the checker proved unreachable");
+  tk_stop_saying();
 }
+#endif
 void (*tk_unhandled_hook)(uint32_t code, tk_str site);
 void tk_report_unhandled(uint32_t code, tk_str site) {
-  fflush(stdout);
-  fprintf(stderr, "TUCK UNHANDLED: error %" PRIu32 " at %.*s\n", code, (int)site.len, site.p);
+  tk_say("TUCK UNHANDLED: error "); tk_say_int(code); tk_say(" at "); tk_say_str(site);
+  tk_said();
 }
 void tk_route_unhandled(uint32_t code, tk_str site) {
   if (tk_unhandled_hook) tk_unhandled_hook(code, site);
   else tk_report_unhandled(code, site);
 }
 void tk_pending(tk_str name, bool route, bool stops) {
-  fflush(stdout);
-  fprintf(stderr, "TUCK PENDING: %.*s invoked (not implemented)\n", (int)name.len, name.p);
+  tk_say("TUCK PENDING: "); tk_say_str(name); tk_say(" invoked (not implemented)");
+  tk_said();
   if (route) tk_route_unhandled(0x29C502AAu /* NotImplemented */, name);
   if (stops) {
-    fprintf(stderr, "TUCK PENDING: stopped at %.*s\n", (int)name.len, name.p);
-    stop();
+    tk_say("TUCK PENDING: stopped at "); tk_say_str(name);
+    tk_stop_saying();
   }
 }
 
@@ -79,9 +90,12 @@ static int64_t blocks;
 #endif
 static void *need(void *p) {
   if (p) return p;
-  fflush(stdout);
-  fputs("tuck: out of memory\n", stderr);
-  stop();
+#ifdef TUCK_METAL
+  tk_say("tuck heap exhausted");
+#else
+  tk_say("tuck: out of memory");
+#endif
+  tk_stop_saying();
   return 0;
 }
 void *tk_alloc(size_t n) {
@@ -100,8 +114,8 @@ void tk_leak_mark(void) {      /* what the consts hold is not a leak */
 int tk_leak_check(int rc) {
 #ifdef TUCK_TRACK
   if (blocks != 0) {
-    fflush(stdout);
-    fprintf(stderr, "TUCK-ALLOC: %" PRId64 " blocks never freed\n", blocks);
+    tk_say("TUCK-ALLOC: "); tk_say_int(blocks); tk_say(" blocks never freed");
+    tk_said();
     return 90;
   }
 #endif
@@ -297,6 +311,7 @@ uint64_t tk_mix(uint64_t x) {
   return z ^ (z >> 31);
 }
 
+#ifndef TUCK_METAL
 /* --- the system --------------------------------------------------------- */
 void tk_print(tk_str s) { if (s.len) fwrite(s.p, 1, (size_t)s.len, stdout); fflush(stdout); }
 void tk_print_line(tk_str s) { if (s.len) fwrite(s.p, 1, (size_t)s.len, stdout); putchar('\n'); }
@@ -371,3 +386,4 @@ uint64_t tk_os_seed(void) {
   if (f) fclose(f);
   return v;
 }
+#endif

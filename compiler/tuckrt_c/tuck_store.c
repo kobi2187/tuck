@@ -2,18 +2,14 @@
  * the exit codes are the other backends'. */
 #define _POSIX_C_SOURCE 200809L
 #include "tuck_store.h"
-#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef TUCK_METAL
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
-static TK_COLD void stop(void) {
-  fputc('\n', stderr);
-  fflush(stderr);
-  exit(1);
-}
 static void *grown(void *p, size_t had, size_t want) {
   char *q = tk_alloc(want);
   if (had) memcpy(q, p, had);
@@ -23,10 +19,10 @@ static void *grown(void *p, size_t had, size_t want) {
 }
 
 /* --- slabs --------------------------------------------------------------- */
+static void say_slab(const tk_slab *s) { tk_say("TUCK SLAB ["); tk_say(s->name); tk_say("]: "); }
 void tk_slab_stale(const tk_slab *s, uint32_t slot) {
-  fflush(stdout);
-  fprintf(stderr, "TUCK SLAB [%s]: stale reference to cell %" PRIu32, s->name, slot);
-  stop();
+  say_slab(s); tk_say("stale reference to cell "); tk_say_int(slot);
+  tk_stop_saying();
 }
 static bool grow(tk_slab *s, size_t z, bool flat) {
   if (s->fixed) return false;
@@ -37,9 +33,8 @@ static bool grow(tk_slab *s, size_t z, bool flat) {
   } else {
     uint32_t shift = TK_CHUNK_SHIFT(z), n = s->cap >> shift;
     if (n >= TK_CHUNKS_MAX) {
-      fflush(stdout);
-      fprintf(stderr, "TUCK SLAB [%s]: full (%" PRIu32 " cells)", s->name, s->len);
-      stop();
+      say_slab(s); tk_say("full ("); tk_say_int(s->len); tk_say(" cells)");
+      tk_stop_saying();
     }
     if ((n & (n - 1)) == 0)      /* the list is full at each power of two */
       s->chunks = grown(s->chunks, n * sizeof(char *), (n ? n * 2 : 1) * sizeof(char *));
@@ -76,8 +71,8 @@ void tk_slab_free(tk_slab *s, tk_ref r, tk_cell *c) {
 void tk_slab_reset(tk_slab *s) { s->len = 0; s->free = 0; s->live = 0; }
 void tk_slab_report(const tk_slab *s) {
   if (s->live <= 0) return;
-  fflush(stdout);
-  fprintf(stderr, "TUCK SLAB [%s]: %" PRId64 " cell(s) never freed\n", s->name, s->live);
+  say_slab(s); tk_say_int(s->live); tk_say(" cell(s) never freed");
+  tk_said();
 }
 /* Its storage, handed back at exit so that a tracked build reports only what
  * the program leaked. */
@@ -106,15 +101,16 @@ bool tk_pool_acquire(tk_pool *p, tk_ref *r) {
 static void check(const char *who, tk_ref h, int64_t n, bool held, uint32_t gen, const char *what) {
   int32_t i = (int32_t)h.slot;
   if (i >= 0 && i < n && held && gen == h.gen) return;
-  fflush(stdout);
-  if (i < 0 || i >= n)
-    fprintf(stderr, "%s: %s of a handle that names no slot (%" PRId32 ")", who, what, i);
-  else if (!held)
-    fprintf(stderr, "%s: %s of slot %" PRId32 ", which nobody holds", who, what, i);
-  else
-    fprintf(stderr, "%s: %s of a stale handle for slot %" PRId32 ": tenancy %" PRIu32
-            ", slot is on %" PRIu32, who, what, i, h.gen, gen);
-  stop();
+  tk_say(who); tk_say(": "); tk_say(what);
+  if (i < 0 || i >= n) {
+    tk_say(" of a handle that names no slot ("); tk_say_int(i); tk_say(")");
+  } else if (!held) {
+    tk_say(" of slot "); tk_say_int(i); tk_say(", which nobody holds");
+  } else {
+    tk_say(" of a stale handle for slot "); tk_say_int(i); tk_say(": tenancy "); tk_say_int(h.gen);
+    tk_say(", slot is on "); tk_say_int(gen);
+  }
+  tk_stop_saying();
 }
 uint32_t tk_pool_cell(const tk_pool *p, tk_ref h, const char *what) {
   bool in = h.slot < (uint32_t)p->count;
@@ -127,6 +123,7 @@ uint32_t tk_pool_fill(tk_pool *p, tk_ref h, const char *what) {
   return h.slot;
 }
 
+#ifndef TUCK_METAL
 /* --- resources ------------------------------------------------------------ */
 void tk_res_flush(int64_t ref) { (void)fsync((int)ref); }
 void tk_res_shutdown(int64_t ref) { (void)shutdown((int)ref, SHUT_RDWR); }
@@ -144,9 +141,9 @@ bool tk_acquire(tk_resources *t, int64_t ref, const char *site, tk_ref *r) {
   if (i == t->len) {
     if (t->cap > 0) {
       if (!t->full_is_error) return false;
-      fflush(stdout);
-      fprintf(stderr, "TUCK RESOURCE [%s]: table is full and the kind declares `on_full: error`", t->kind);
-      stop();
+      tk_say("TUCK RESOURCE ["); tk_say(t->kind);
+      tk_say("]: table is full and the kind declares `on_full: error`");
+      tk_stop_saying();
     }
     if (t->len == t->room) room(t, t->room ? t->room * 2 : 8);
     t->len++;
@@ -197,11 +194,13 @@ void tk_resources_close(tk_resources *t) {
   for (k = 0; k < t->orders; k++) open += !t->held[t->order[k]].finished;
 #ifndef TUCK_RELEASE
   if (open) {
-    fflush(stdout);
-    fprintf(stderr, "OPEN RESOURCES [%s] (%" PRId32 "):\n", t->kind, open);
-    for (k = 0; k < t->orders; k++)
-      if (!t->held[t->order[k]].finished)
-        fprintf(stderr, "  slot %" PRId32 " acquired at %s\n", t->order[k], t->held[t->order[k]].site);
+    tk_say("OPEN RESOURCES ["); tk_say(t->kind); tk_say("] ("); tk_say_int(open); tk_say("):");
+    tk_said();
+    for (k = 0; k < t->orders; k++) {
+      if (t->held[t->order[k]].finished) continue;
+      tk_say("  slot "); tk_say_int(t->order[k]); tk_say(" acquired at "); tk_say(t->held[t->order[k]].site);
+      tk_said();
+    }
   }
 #endif
   for (k = t->orders; k-- > 0;)
@@ -210,6 +209,8 @@ void tk_resources_close(tk_resources *t) {
   if (t->room) { tk_free(t->held); tk_free(t->order); }
   t->held = 0; t->order = 0; t->room = 0;
 }
+
+#endif
 
 /* --- memo ---------------------------------------------------------------- */
 /* A row is {used, the key, the result}; rows are probed in turn. The table is

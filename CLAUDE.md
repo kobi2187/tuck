@@ -94,7 +94,7 @@ reason the modes exist.
 ./tuck droid myapp.tuck --run       # ...its libs, Kotlin, APK; install, start, logcat
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules instead of std/
 ./tuck b f.tuck --board:lm3s6965evb        # bare metal: a Cortex-M ELF for boards/NAME/
-./tuck b f.tuck --board:lm3s6965evb --odin # ...on Odin's freestanding target (or --dlang: LDC)
+./tuck b f.tuck --board:lm3s6965evb --odin # ...on Odin's freestanding target (or --dlang: LDC, or --c)
 ./tuck sim tests/metal/task_await.tuck     # bare metal: build freestanding, boot under QEMU
 ./tuck sim tests/metal/task_await.tuck --host   # ...or against host shims, on Nim, Odin and D
 ./tuck b f.tuck --target:linux-kmod        # a Linux kernel module (.ko), docs/kernel/
@@ -259,7 +259,7 @@ compiler/          parser -> rewrite -> typecheck -> semantics -> lowering -> co
   codegen_common   what the backends share: queries, never syntax
   tuckrt/          the Odin runtime
   tuckrt_d/        the D runtime (the Nim one is compiler/tuck_*.nim)
-  tuckrt_c/        the C runtime (tuck_sys.c: files and processes, tuck_store.c:
+  tuckrt_c/        the C runtime (tuck_metal.c: a board's; tuck_sys.c: files and processes, tuck_store.c:
                      slabs, pools, resources, tuck_task.c: tasks and
                      actors, tuck_net.c: sockets, each linked if used; tuck_shim.h: for shims)
 std/               the standard library, in Tuck

@@ -49,10 +49,9 @@ const cInts = {
   "u16": ("uint16_t", false), "u32": ("uint32_t", false),
   "u64": ("uint64_t", false)}.toTable
 
-const PrimAlias = {"int": "i64", "usize": "u64", "float": "f64",
+const PrimAlias = {"float": "f64",
                    "string": "str", "unit": "void", "Lease": "u32"}.toTable
-  ## Two Tuck names for one C type. `usize` is 64 bits on the hosts this
-  ## backend serves.
+  ## Two Tuck names for one C type.
 
 const RefType = "tk_ref"
   ## What every reference into declared storage is (tuck_store.h): a slab's, an
@@ -63,7 +62,10 @@ const PrimNames = toHashSet(["i8", "i16", "i32", "i64", "u8", "u16", "u32",
 
 proc primOf*(name: string): string =
   ## The builtin type `name` means, or "".
-  let n = PrimAlias.getOrDefault(name, name)
+  let n = case name                   # these two are as wide as the machine's word
+          of "int": (if metalBuild: "i32" else: "i64")
+          of "usize": (if metalBuild: "u32" else: "u64")
+          else: PrimAlias.getOrDefault(name, name)
   if n in PrimNames: n else: ""
 
 proc named(name: string): Type = Type(kind: tkNamed, name: name)
@@ -432,7 +434,7 @@ proc localType(ctx: CCodegenCtx, e: Expr): Type =
     result = ctx.locals.getOrDefault(e.name)
 
 proc fieldType(ctx: var CCodegenCtx, e: Expr): Type =
-  if isLenOnSized(ctx.res, e): named("i64")
+  if isLenOnSized(ctx.res, e): named("int")
   elif isResultStatusTest(e): named("bool")
   else: ctx.heldField(e)
 
@@ -450,7 +452,7 @@ proc ownType(ctx: var CCodegenCtx, e: Expr): Type =
   of exkBufferRef: ctx.bufferType(e)
   of exkField: ctx.fieldType(e)
   of exkVar: ctx.localType(e)
-  of exkOrdinal: named("i64")
+  of exkOrdinal: named("int")
   of exkIfaceIs: named("bool")
   of exkCall: ctx.constructed(e)
   else: nil

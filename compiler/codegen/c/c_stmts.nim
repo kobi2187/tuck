@@ -42,6 +42,10 @@ proc payDownTo*(ctx: var CCodegenCtx, depth: int) =
     let owed = ctx.scopes[i].owed
     ctx.payOwed(owed)
 
+proc payOwedHere*(ctx: var CCodegenCtx) =
+  ## What the innermost scope owes, at its own end.
+  ctx.payOwed(ctx.scopes[^1].owed)
+
 proc owesAnything*(ctx: CCodegenCtx): bool =
   for s in ctx.scopes:
     if s.owed.len > 0: return true
@@ -63,7 +67,7 @@ proc genCScope*(ctx: var CCodegenCtx, body: Expr, kind = scBlock): string {.disc
   ctx.scopes.add Scope(kind: kind)
   ctx.nested:
     ctx.genCBlock(body)
-    if not endsLeaving(body): ctx.payOwed(ctx.scopes[^1].owed)
+    if not endsLeaving(body): ctx.payOwedHere()
   result = ctx.scopes[^1].label
   discard ctx.scopes.pop
 

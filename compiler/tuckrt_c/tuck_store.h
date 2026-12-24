@@ -17,14 +17,19 @@ typedef struct { uint32_t slot, gen; } tk_ref;
 typedef struct { uint32_t gen; int32_t link; } tk_cell;
 enum { TK_CELL_LIVE = -1 };
 
-/* A chunked slab's cells never move: they come in chunks of up to 64 KB, the
- * number of cells in one a power of two. A flat one is a single block, the
- * program's own array when its count is fixed. */
+/* A chunked slab's cells never move: they come in chunks, the number of cells
+ * in one a power of two. A chunk is up to 64 KB, on a board 256 bytes. A flat
+ * slab is a single block, the program's own array when its count is fixed. */
+#ifdef TUCK_METAL
+#define TK_CHUNK_SHIFT(z) ((z) > 128 ? 0 : (z) > 64 ? 1 : (z) > 32 ? 2 : (z) > 16 ? 3 : 4)
+enum { TK_CHUNKS_MAX = 512 };
+#else
 #define TK_CHUNK_SHIFT(z) ((z) > 32768 ? 0 : (z) > 16384 ? 1 : (z) > 8192 ? 2 \
   : (z) > 4096 ? 3 : (z) > 2048 ? 4 : (z) > 1024 ? 5 : (z) > 512 ? 6          \
   : (z) > 256 ? 7 : (z) > 128 ? 8 : (z) > 64 ? 9 : (z) > 32 ? 10              \
   : (z) > 16 ? 11 : 12)
 enum { TK_CHUNKS_MAX = 65536 };
+#endif
 
 typedef struct {
   const char *name;

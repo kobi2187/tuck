@@ -14500,6 +14500,27 @@ fn main() -> int [io]:
 """
   t.quietly: t.odinTracked "A345: the result of a task nobody awaits is freed", 13
   t.bugFixed "A345: the result of a task nobody awaits is freed"
+  t.src """
+import time
+import str
+
+task word() -> str [io]:
+  {ms: 1} time::sleepMs
+  let n = 4
+  return "word" + n.toStr
+
+task num() -> int [io]:
+  {ms: 1} time::sleepMs
+  return 3
+
+fn main() -> int [io]:
+  {} word
+  {} num
+  let w = {} word
+  return w.len
+"""
+  t.quietly: t.odinTracked "A345: nor of one that takes no arguments", 5
+  t.bugFixed "A345: nor of one that takes no arguments"
 
   # A346: a loop that fills a Seq reserves its room once and pushes without
   # asking. Cut into stages, a task's loop lost the `reserve` and kept the
@@ -14525,5 +14546,33 @@ fn main() -> int [io]:
 """
   t.quietly: t.hostRuns "A346: a task's loop that pushes and waits asks for room", 10
   t.bugFixed "A346: a task's loop that pushes and waits asks for room"
+
+  # A347: C's own fns for an actor's mailbox were named as the actor's fns
+  # are, so a `fn drain` or a `fn sendadd` beside `on add` was defined twice.
+  t.src """
+actor Tally:
+  total: int = 0
+
+  fn drain() -> int:
+    return 5
+
+  fn sendadd() -> int:
+    return 1
+
+  on add({n: int}):
+    let d = {} drain
+    let s = {} sendadd
+    total = total + n + d + s
+
+fn done() -> bool:
+  return Tally.total > 0
+
+fn main() -> int:
+  Tally send add {n: 4}
+  Tally.waitUntil {pred: :done}
+  return Tally.total
+"""
+  t.quietly: t.hostRuns "A347: an actor's fn may be called `drain`", 10
+  t.bugFixed "A347: an actor's fn may be called `drain`"
 
   t.finish()

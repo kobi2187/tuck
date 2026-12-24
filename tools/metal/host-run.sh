@@ -4,11 +4,11 @@
 # time it takes a backend compiler to run. The freestanding/QEMU loop is
 # qemu-run.sh; this is the 80% case before you flash anything.
 #
-# By default all three available backends run (Nim, Odin, D) and their output
+# By default every available backend runs (Nim, Odin, D, C) and their output
 # is left on stdout so it can be compared byte-for-byte. A backend whose
 # compiler is not installed is reported as SKIP, not as a failure.
 #
-# Usage: ./host-run.sh [stage] [nim|odin|d|all]
+# Usage: ./host-run.sh [stage] [nim|odin|d|c|all]
 set -u
 STAGE="${1:-task_await}"
 BACKEND="${2:-all}"
@@ -31,6 +31,7 @@ OUT_ROOT="${TMPDIR:-/tmp}/tuck-metal/host_${BASE}"
 have() {
   case "$1" in
     nim)  return 0 ;;
+    c)    command -v tcc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1 ;;
     odin) command -v odin >/dev/null 2>&1 ;;
     d)    command -v dmd >/dev/null 2>&1 || command -v ldc2 >/dev/null 2>&1 ;;
     *)    return 1 ;;
@@ -45,6 +46,7 @@ run_one() {
     nim)  flag="";        bin="${BASE}" ;;
     odin) flag="--odin";  bin="${BASE}_odin" ;;
     d)    flag="--dlang"; bin="${BASE}_d" ;;
+    c)    flag="--c";     bin="${BASE}_c" ;;
     *) echo "!!! unknown backend: $be"; return 2 ;;
   esac
   local out="$OUT_ROOT/$be"
@@ -75,7 +77,7 @@ fi
 
 fail=0
 ran=0
-for be in nim odin d; do
+for be in nim odin d c; do
   if ! have "$be"; then
     echo "SKIP $be: compiler not found"
     continue
@@ -87,5 +89,5 @@ if [ "$ran" -eq 0 ]; then
   echo "!!! no backend compiler available"
   exit 1
 fi
-echo "=== three-target summary: $([ "$fail" -eq 0 ] && echo PASS || echo FAIL) ==="
+echo "=== summary: $([ "$fail" -eq 0 ] && echo PASS || echo FAIL) ==="
 exit "$fail"

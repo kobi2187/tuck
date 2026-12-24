@@ -6,7 +6,11 @@
  * (compiler/stages.nim cuts them). A statement that waits inside the runtime
  * runs on a pooled helper stack (minicoro), and only that stack is parked.
  * Every actor runs on the same thread, as `--actors:single` does elsewhere, so
- * no field of one is ever read half written. */
+ * no field of one is ever read half written.
+ *
+ * TWO IMPLEMENTATIONS. tuck_task.c is a host's. tuck_metal.c is a board's: no
+ * helper stack, frames from a fixed block, and every queue an interrupt can
+ * touch changed with interrupts masked. */
 #ifndef TUCK_TASK_H
 #define TUCK_TASK_H
 #include "tuck_rt.h"
@@ -24,13 +28,14 @@ typedef struct { bool done; tk_frame *waiter; } tk_slot;    /* a task somebody a
 
 /* A zeroed frame: at `at`, storage the caller has, or on the heap. */
 void *tk_frame_new(void *at, size_t size, tk_stage first);
+void tk_frame_free(tk_frame *f);
 void tk_ready(tk_frame *f);
 void tk_complete(tk_slot *s);
 void tk_await_main(tk_slot *s);    /* from a fn that is no frame */
 /* `f` is over: free it, and go on in whoever called it. */
 static inline tk_hop tk_return_from(tk_frame *f) {
   tk_hop h = f->caller ? (tk_hop){f->caller->stage, f->caller} : (tk_hop){0, 0};
-  if (!f->embedded) tk_free(f);
+  if (!f->embedded) tk_frame_free(f);
   return h;
 }
 static inline tk_hop tk_yield_to(tk_frame *f, tk_stage next) {
@@ -58,8 +63,8 @@ void tk_task_init(void);
 
 /* --- actors ----------------------------------------------------------------- */
 typedef struct {
-  void *buf[2];                    /* senders fill one, the actor empties the other */
-  int64_t fill[2], cap;
+  void *buf[2];                    /* senders fill one, the actor empties the other; */
+  int64_t fill[2], cap;            /* on a board a ring, and the message it handles */
   int cur;
 } tk_box;
 typedef struct tk_actor {
@@ -75,10 +80,17 @@ enum { TK_WAIT, TK_ASSERT, TK_DROP };   /* a full mailbox: `on_full` */
 
 void tk_actor_start(tk_actor *a, bool (*drain)(void), bool pure);
 bool tk_send(tk_actor *a, tk_box *box, const void *msg, size_t size, int on_full, const char *label);
-int64_t tk_box_take(tk_box *box, void **batch);
+int64_t tk_box_take(tk_box *box, void **batch, size_t size);
 void tk_handled(tk_actor *a);      /* after each message: pings, and who waits */
 void tk_wait_until(bool (*pred)(void));
 int64_t tk_ping_ns(tk_actor *a, int64_t within_ms);
 void tk_drain_actors(void);
+
+#ifdef TUCK_METAL
+/* A registry's queued events: `drain` runs their handlers once the interrupt
+ * that raised them is over. */
+typedef struct { tk_frame frame; bool (*drain)(void); bool queued; } tk_delivery;
+void tk_post(tk_delivery *d, bool (*drain)(void));
+#endif
 
 #endif
