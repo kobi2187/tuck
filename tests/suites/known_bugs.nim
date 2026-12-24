@@ -14363,14 +14363,14 @@ fn main() -> int:
       _: i = i + 1
   return (turns - 2500) + i
 """
-  t.quietly: t.hostRuns "A341: a break in a match arm leaves the loop", 46
+  t.quietly: t.hostRuns "A341: a break in a match arm leaves the loop", 44
   t.bugFixed "A341: a break in a match arm leaves the loop"
 
   # A342 (#310): D reads a leading zero as octal, and no longer accepts one.
   t.src """
 fn main() -> int:
   let a: u8 = 007
-  return 010 + 00 + (a ~int)
+  return 010 + 00 + (a ^int)
 """
   t.quietly: t.hostRuns "A342: a number with a leading zero", 17
   t.bugFixed "A342: a number with a leading zero"
