@@ -1,0 +1,37 @@
+# Resource tables in a kernel module: one with a cap and one that grows, which
+# goes back to the kernel at unload (C).
+
+import console
+
+resources:
+  pin   [cap: 2, policy: strict]
+  timer [policy: lazy]
+
+fn openPin({n: int}) -> ?PinHandle [resource: pin]:
+  return acquire n, pin
+
+fn openTimer({n: int}) -> ?TimerHandle [resource: timer]:
+  return acquire n, timer
+
+fn usePin({n: int}) -> bool [resource: pin]:
+  let p = {n: n} openPin
+  if not p.ok:
+    return false
+  finish p.value, pin
+  return true
+
+fn useTimer({n: int}) -> bool [resource: timer]:
+  let t = {n: n} openTimer
+  if not t.ok:
+    return false
+  finish t.value, timer
+  return true
+
+fn main() -> int [io, resource: pin, resource: timer]:
+  for i in 1 .. 50:
+    if not {n: i} usePin:
+      return 1
+    if not {n: i} useTimer:
+      return 2
+  {text: "KRESOURCES_OK"} console::printLine
+  return 0

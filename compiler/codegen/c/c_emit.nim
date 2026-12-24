@@ -141,7 +141,8 @@ proc kernelExit(ctx: var CCodegenCtx, m: Module): string =
   let f = m.findFn(mangleName("unload", nkFn))
   "void NimMain(void) {}\nvoid tuck_kmod_exit(void) {" &
     (if f == nil: "" else: " " & ctx.requestFn(ctx.lookupIn(ctx.prog.entry, f.name),
-                                             initTable[string, Type]()) & "(); ") & "}\n"
+                                             initTable[string, Type]()) & "(); ") &
+    grownTablesAtUnload(m) & "}\n"
 
 proc genBoardMain(ctx: var CCodegenCtx, m: Module, mainFn: Decl, mains, boot: string,
                   handler: bool): string =
@@ -205,7 +206,6 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   template m: untyped = p.mods[^1]
   let handler = ctx.errorPolicy(m)
   for d in m.decls(dkResources):
-    if bareBuild(): cUnsupported("`resources` " & bareName())
     ctx.genCResourceTables(d)
   ctx.addActorMembers()
   let mains = ctx.genMains(m)

@@ -142,6 +142,15 @@ fn main() -> int [io]:
   t.cScript "what needs an operating system is refused on a board", onBoard, 1,
             "C backend does not yet support the extern 'sleepMs' on a board"
   t.src """
+resources:
+  file [cap: 2, on_finish: flush]
+
+fn main() -> int:
+  return 0
+"""
+  t.cScript "...and so is a resource the system would flush", onBoard, 1,
+            "does not yet support `on_finish: flush`, a call of the operating system's, on a board"
+  t.src """
 fn main() -> int:
   let big = {n: 2147483647} bump
   return big

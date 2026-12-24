@@ -98,10 +98,12 @@ bool tk_pool_acquire(tk_pool *p, tk_ref *r) {
   return false;
 }
 /* A handle's way of being wrong, for a pool and a resource table alike. */
-static void check(const char *who, tk_ref h, int64_t n, bool held, uint32_t gen, const char *what) {
+static void check(const char *who, const char *kind, tk_ref h, int64_t n, bool held, uint32_t gen, const char *what) {
   int32_t i = (int32_t)h.slot;
   if (i >= 0 && i < n && held && gen == h.gen) return;
-  tk_say(who); tk_say(": "); tk_say(what);
+  tk_say(who);
+  if (kind) { tk_say(" ["); tk_say(kind); tk_say("]"); }
+  tk_say(": "); tk_say(what);
   if (i < 0 || i >= n) {
     tk_say(" of a handle that names no slot ("); tk_say_int(i); tk_say(")");
   } else if (!held) {
@@ -114,7 +116,7 @@ static void check(const char *who, tk_ref h, int64_t n, bool held, uint32_t gen,
 }
 uint32_t tk_pool_cell(const tk_pool *p, tk_ref h, const char *what) {
   bool in = h.slot < (uint32_t)p->count;
-  check("TUCK POOL", h, p->count, in && p->state[h.slot] != TK_CELL_FREE,
+  check("TUCK POOL", 0, h, p->count, in && p->state[h.slot] != TK_CELL_FREE,
         in ? p->gen[h.slot] : 0, what);
   return h.slot;
 }
@@ -123,10 +125,11 @@ uint32_t tk_pool_fill(tk_pool *p, tk_ref h, const char *what) {
   return h.slot;
 }
 
-#ifndef TUCK_METAL
 /* --- resources ------------------------------------------------------------ */
+#ifndef TUCK_METAL
 void tk_res_flush(int64_t ref) { (void)fsync((int)ref); }
 void tk_res_shutdown(int64_t ref) { (void)shutdown((int)ref, SHUT_RDWR); }
+#endif
 
 static void room(tk_resources *t, int32_t want) {
   if (t->room >= want) return;
@@ -142,7 +145,8 @@ bool tk_acquire(tk_resources *t, int64_t ref, const char *site, tk_ref *r) {
     if (t->cap > 0) {
       if (!t->full_is_error) return false;
       tk_say("TUCK RESOURCE ["); tk_say(t->kind);
-      tk_say("]: table is full and the kind declares `on_full: error`");
+      tk_say("]: table is full (cap "); tk_say_int(t->cap);
+      tk_say(") and the kind declares `on_full: error`");
       tk_stop_saying();
     }
     if (t->len == t->room) room(t, t->room ? t->room * 2 : 8);
@@ -174,11 +178,9 @@ static void sweep(tk_resources *t) {
 /* The mark: `on_finish` runs and the handle dies here, whatever the policy
  * says about when the entry is reclaimed. */
 void tk_finish(tk_resources *t, tk_ref h) {
-  char who[96];
   bool in = h.slot < (uint32_t)t->len;
   tk_held *e;
-  snprintf(who, sizeof who, "TUCK RESOURCE [%s]", t->kind);
-  check(who, h, t->len, in && t->held[h.slot].live, in ? t->held[h.slot].gen : 0, "finish");
+  check("TUCK RESOURCE", t->kind, h, t->len, in && t->held[h.slot].live, in ? t->held[h.slot].gen : 0, "finish");
   e = &t->held[h.slot];
   if (t->on_finish) t->on_finish(e->ref);
   e->finished = true;
@@ -188,11 +190,13 @@ void tk_finish(tk_resources *t, tk_ref h) {
   else if (t->policy == TK_LAZY && t->cap > 0 && (int64_t)t->finished * 4 >= (int64_t)t->cap * 3)
     sweep(t);
 }
-/* At exit: say what is still open, then close it, last acquired first. */
+/* At exit: say what is still open, then close it, last acquired first. A board
+ * has no exit; a kernel module only gives back a table that grew. */
 void tk_resources_close(tk_resources *t) {
-  int32_t k, open = 0;
+  int32_t k;
+#if !defined TUCK_RELEASE && !defined TUCK_METAL
+  int32_t open = 0;
   for (k = 0; k < t->orders; k++) open += !t->held[t->order[k]].finished;
-#ifndef TUCK_RELEASE
   if (open) {
     tk_say("OPEN RESOURCES ["); tk_say(t->kind); tk_say("] ("); tk_say_int(open); tk_say("):");
     tk_said();
@@ -209,8 +213,6 @@ void tk_resources_close(tk_resources *t) {
   if (t->room) { tk_free(t->held); tk_free(t->order); }
   t->held = 0; t->order = 0; t->room = 0;
 }
-
-#endif
 
 /* --- memo ---------------------------------------------------------------- */
 /* A row is {used, the key, the result}; rows are probed in turn. The table is

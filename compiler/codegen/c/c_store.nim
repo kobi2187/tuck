@@ -214,10 +214,20 @@ proc genCResourceTables*(ctx: var CCodegenCtx, d: Decl) =
   ## Every kind's table (spec 7.4).
   for k in d.resKinds:
     ctx.prog.usesStore = true
-    ctx.prog.globals.add "static tk_resources " & resourceTableName(k.name) & " = {.kind = " &
+    let table = resourceTableName(k.name)
+    if bareBuild() and k.onFinish != rfNone:
+      cUnsupported("`on_finish: " & (if k.onFinish == rfFlush: "flush" else: "shutdown") &
+                   "`, a call of the operating system's, " & bareName())
+    # Without an OS a cap is memory the image sets aside, not a first allocation.
+    var room = ""
+    if bareBuild() and k.cap > 0:
+      ctx.prog.globals.add "static tk_held " & table & "ˑheld[" & $k.cap & "];\n" &
+        "static int32_t " & table & "ˑorder[" & $k.cap & "];\n"
+      room = ", .held = " & table & "ˑheld, .order = " & table & "ˑorder, .room = " & $k.cap
+    ctx.prog.globals.add "static tk_resources " & table & " = {.kind = " &
       cString(k.name) & ", .cap = " & $k.cap & ", .policy = " & policyTag(k.policy) &
       ", .full_is_error = " & $(k.onFull == rofError) & ", .batch = " & $k.sweepBatch &
-      ", .on_finish = " & onFinish(k.onFinish) & "};\n"
+      ", .on_finish = " & onFinish(k.onFinish) & room & "};\n"
 
 proc genCFinish*(ctx: var CCodegenCtx, e: Expr): string =
   "tk_finish(&" & resourceTableName(e.finishKind) & ", " & ctx.genCExpr(e.finishHandle) & ")"
@@ -230,6 +240,13 @@ proc genCAcquire*(ctx: var CCodegenCtx, e: Expr): string =
     "tk_acquire(&" & resourceTableName(e.acquireKind) & ", " & handle & ", " &
     cString(acquireSite(e, ctx.moduleName)) & ", &" & r & ")")
   "(" & ctx.shapeFor(e).c & "){.status = " & ok & " ? TK_OK : TK_ABSENT, .value = " & r & "}"
+
+proc grownTablesAtUnload*(m: Module): string =
+  ## A kernel module gives back the tables that grew: one with a cap is static.
+  for d in m.decls:
+    if d != nil and d.kind == dkResources:
+      for k in d.resKinds:
+        if k.cap == 0: result.add "tk_resources_close(&" & resourceTableName(k.name) & "); "
 
 proc storesAtExit*(ctx: var CCodegenCtx, m: Module): string =
   ## What the end of the program does to them: close the resources, the last

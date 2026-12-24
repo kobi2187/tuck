@@ -31,7 +31,9 @@ proc metalOne(t: var T, name, stage, slot: string, wantRc: int,
   case backend
   of "odin": argv.add "--odin"
   of "d": argv.add "--dlang"
-  else: discard
+  of "c": argv.add "--c"
+  of "nim": discard
+  else: raiseAssert "no such backend: " & backend
   let idx = t.needCmd(argv, vRun)
   let compilerReady = case backend
                       of "odin": findExe("odin") != ""
@@ -199,6 +201,9 @@ fn main() -> int:
           "pool_stale", "pool-stale", 1,
           @["PANIC: TUCK POOL: read of slot 0, which nobody holds"],
           board = "lm3s6965evb")
+  # Odin's and D's board runtimes have no resource tables.
+  t.metal("resource tables, with a cap and without, on a board", "resource_table",
+          "resources", 7, @["qemu exit: 7"], board = "lm3s6965evb", backends = ["nim", "c"])
   # Renode (tools/metal/renode-run.sh): the Blue Pill's STM32F103, its
   # console on USART1 and its exit a `TUCK_EXIT` line. The same programs as
   # under QEMU, on the chip the device programs were written for.

@@ -143,6 +143,9 @@ proc run*(t: var T) =
     t.loads("tasks and a bounded actor run in the thread that loads the module" & on,
           Kdir / "async" / "kasync.tuck", "async" & b, "",
           @["insmod rc: 0", "KLOG: KASYNC_OK", "rmmod rc: 0"], b)
+    t.loads("resource tables work in the kernel, and unload cleanly" & on,
+          Kdir / "resources" / "kresources.tuck", "resources" & b, "",
+          @["insmod rc: 0", "KLOG: KRESOURCES_OK", "rmmod rc: 0"], b)
 
   # --- Windows: built with mingw-w64, inspected ------------------------------
   for (b, on) in [("", ""), ("--c", " (C)")]:
