@@ -51,6 +51,9 @@ size_t fwrite(const void *p, size_t size, size_t n, void *stream) {
   return n;
 }
 int fflush(void *stream) { return 0; }
+// Compiled against mingw's <stdio.h>, `stderr` is a call through this import.
+static void *tuck_iob(unsigned index) { (void)index; return stderr; }
+void *(*__imp___acrt_iob_func)(unsigned) = tuck_iob;
 
 // --- failure: a kernel has no exit, so a failed check is a bug check ----------
 #define TUCK_BUGCHECK 0x54554B43   // 'TUCK'
