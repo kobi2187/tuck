@@ -163,3 +163,4 @@ proc expandGenericActors*(m: var Module) =
       for e in sub.ownExprs(): collectAndRewrite(e, generic, found)
   if found.len == 0 and exported.len == 0: return
   m.decls = keptDecls(m, generic, exported) & expansions(generic, found)
+  declsChanged()

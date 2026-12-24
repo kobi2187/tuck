@@ -103,11 +103,8 @@ proc isFinishedModule*(m: Module): bool =
   ## PARTIAL and follows the entry module's policy.
   ownErrorPolicy(m) == "strict"
 
-proc findDecl*(m: Module, kind: DeclKind, name: string): Decl =
-  ## The named top-level declaration, or nil.
-  for d in m.decls(kind):
-    if d.name == name: return d
-  nil
+proc findDecl*(m: Module, kind: DeclKind, name: string): Decl
+  ## The named top-level declaration, or nil. Its body is beside `findFn`.
 
 iterator externBlocks*(m: Module): Decl =
   ## `extern:` / `extern [c, ...]:` blocks, whose members are the signatures.
@@ -268,6 +265,65 @@ iterator allFnsAndTasks*(m: Module): Decl =
       for mem in d.members():
         if mem.kind == dkFn: yield mem
 
+# FINDING A DECLARATION BY NAME. Every pass asks, for nearly every node, so a
+# walk over the module's declarations made each pass cost its size squared.
+# The answer comes from an index, made at the first question and made again
+# when the list is seen to differ or something was renamed (`declsChanged`).
+
+type NameIndex = ref object
+  first, last: Decl              ## the list indexed: its ends and its length
+  count: int
+  byKind: Table[(DeclKind, string), Decl]
+  fns: Table[string, Decl]       ## what `findFn` answers
+
+const FewDecls = 12
+  ## Up to here the walk is quicker than keeping an index.
+
+var
+  indexes: Table[pointer, NameIndex]   ## by the list's first declaration
+  indexedAt = -1                       ## the `declsVersion` they hold for
+
+proc scanDecl(m: Module, kind: DeclKind, name: string): Decl =
+  for d in m.decls(kind):
+    if d.name == name: return d
+  nil
+
+iterator callable(m: Module): Decl =
+  ## The fns a call by name can reach: see `findFn`.
+  for d in m.decls:
+    if d == nil: continue
+    if d.kind == dkTask or d.kind == dkFn and not d.isPending: yield d
+    if d.kind in {dkMixin, dkExtern, dkPending, dkType}:
+      for mem in d.members():
+        if mem.kind == dkFn and not mem.isPending: yield mem
+
+proc scanFn(m: Module, name: string): Decl =
+  for d in m.callable:
+    if d.name == name: return d
+  nil
+
+proc newIndex(m: Module): NameIndex =
+  result = NameIndex(first: m.decls[0], last: m.decls[^1], count: m.decls.len)
+  for d in m.decls:
+    if d != nil: discard result.byKind.hasKeyOrPut((d.kind, d.name), d)
+  for d in m.callable: discard result.fns.hasKeyOrPut(d.name, d)
+
+proc indexOf(m: Module): NameIndex =
+  if indexedAt != declsVersion:
+    indexes.clear
+    indexedAt = declsVersion
+  let key = cast[pointer](m.decls[0])
+  result = indexes.getOrDefault(key)
+  if result == nil or result.count != m.decls.len or result.last != m.decls[^1]:
+    result = m.newIndex
+    indexes[key] = result
+
+proc findDecl*(m: Module, kind: DeclKind, name: string): Decl =
+  if m.decls.len <= FewDecls: return m.scanDecl(kind, name)
+  result = m.indexOf.byKind.getOrDefault((kind, name))
+  when defined(checkIndex):
+    doAssert result == m.scanDecl(kind, name), "findDecl: a stale index at '" & name & "'"
+
 proc findFn*(m: Module, name: string): Decl =
   ## The fn declaration named `name`, wherever it sits: top level, or a member
   ## of a mixin/extern block or a manager type. Pending stubs do not count,
@@ -279,17 +335,10 @@ proc findFn*(m: Module, name: string): Decl =
   ## block, whose members the loop below covers, could make one before.)
   ## One lookup behind every "what are this fn's params" question; callers that
   ## only need a bool or the param list read it off the returned Decl.
-  for d in m.decls:
-    if d == nil: continue
-    if d.kind in {dkFn, dkTask} and d.name == name:
-      # `isPending` lives only on the dkFn branch of the variant.
-      if d.kind == dkTask or not d.isPending: return d
-    if d.kind in {dkMixin, dkExtern, dkPending, dkType}:
-      for mem in d.members():
-        if mem.kind == dkFn and not mem.isPending and mem.name == name:
-          return mem
-  nil
-
+  if m.decls.len <= FewDecls: return m.scanFn(name)
+  result = m.indexOf.fns.getOrDefault(name)
+  when defined(checkIndex):
+    doAssert result == m.scanFn(name), "findFn: a stale index at '" & name & "'"
 
 proc isImportedCopy*(d: Decl): bool =
   ## Is `d` an importer's copy of another module's type or object
@@ -535,6 +584,10 @@ proc isValueIf*(e: Expr): bool =
   e.elseBranch != nil and e.elseBranch.kind != exkBlock and
   not isStatementBranch(e.thenBranch) and not isStatementBranch(e.elseBranch)
 
+proc isElif*(e: Expr): bool =
+  ## Is `e`, an `if`'s else branch, a statement `if` of its own (an `elif`)?
+  e != nil and e.kind == exkIf and not isValueIf(e)
+
 proc isSingleFieldPayload*(e: Expr): bool =
   ## A payload carrying exactly one field: `{n}`, `{value: 5}`, `{host: h}`.
   e != nil and e.kind == exkStruct and e.fields.len == 1
@@ -627,6 +680,7 @@ proc armReturns(b: Expr): bool =
     for arm in b.arms:
       if not armReturns(arm.body): return false
     true
+  of exkIf: armReturns(b.thenBranch) and armReturns(b.elseBranch)
   else: false
 
 proc matchArmsReturn*(m: Expr): bool =
@@ -634,9 +688,22 @@ proc matchArmsReturn*(m: Expr): bool =
   ## ending in `return`, a bare `return`, or a nested `match` that returns in
   ## every arm. Such a match is already the function's result and must not be
   ## wrapped in another return.
+  ## An `if` is judged as a `match` is: its branches are the arms, and an
+  ## `elif` chain is one list of them.
+  if m.kind == exkIf:
+    let rest = m.elseBranch
+    if rest == nil: return true    # a path that gives no value
+    return armReturns(m.thenBranch) or
+      (if rest.kind == exkIf: matchArmsReturn(rest) else: armReturns(rest))
   for arm in m.arms:
     if armReturns(arm.body): return true
   false
+
+proc hasBlockBranch*(i: Expr): bool =
+  ## Is any branch of this `if` / `elif` chain an indented block?
+  for b in [i.thenBranch, i.elseBranch]:
+    if b == nil: continue
+    if b.kind == exkBlock or (b.kind == exkIf and hasBlockBranch(b)): return true
 
 proc implicitTailValue*(body: Expr): Expr =
   ## The expression a fn body's value falls off the end as — its last
@@ -663,7 +730,13 @@ proc implicitTailValue*(body: Expr): Expr =
     # case expression whose branches never produce a value. (A decision
     # table — subject == nil — keeps its per-row returns.)
     if lastS.subject != nil and not matchArmsReturn(lastS): lastS else: nil
-  of exkReturn, exkRaise, exkIf, exkFor, exkWhile, exkBreak, exkContinue,
+  of exkIf:
+    # `if c: a else: b` in tail position is the fn's result, as a `match` is.
+    # One written in blocks is the statement form and has no value (R2/R3).
+    if lastS.isMatch or not hasBlockBranch(lastS):
+      if matchArmsReturn(lastS): nil else: lastS
+    else: nil
+  of exkReturn, exkRaise, exkFor, exkWhile, exkBreak, exkContinue,
      exkAssign, exkAppend, exkDrop, exkReset, exkBlock, exkSelect, exkSend, exkDiscard,
      exkTripleDot, exkEnter, exkHandover, exkRestart:
     nil
@@ -671,9 +744,29 @@ proc implicitTailValue*(body: Expr): Expr =
      exkChain, exkBinary, exkUnary, exkCast, exkBracket, exkBracketAssign, exkImport,
      exkCombinator, exkActorRef, exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef, exkSlabRef, exkArenaRef,
      exkMixinRef, exkCritical, exkDefer, exkFinish, exkAcquire, exkOrdinal, exkValidate,
-     exkIfaceCall, exkIfaceIs, exkLatestIs, exkStateIs, exkShareRef, exkIfacePayload, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset, exkWrapOk,
+     exkIfaceCall, exkIfaceIs, exkLatestIs, exkStateIs, exkIs, exkShareRef, exkIfacePayload, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset, exkWrapOk,
      exkAbsent, exkCopy:
     lastS
+
+proc raisesInArm(v: Expr): bool =
+  ## Is an arm of the value `if` or `match` an `err X`, at any depth of arms?
+  case v.kind
+  of exkRaise: true
+  of exkIf: raisesInArm(v.thenBranch) or v.elseBranch != nil and raisesInArm(v.elseBranch)
+  of exkMatch: v.arms.anyIt(it.body != nil and raisesInArm(it.body))
+  else: false
+
+proc returning(v: Expr): Expr =
+  ## `return v`; where an arm of `v` is an `err X`, which is no value to give
+  ## back but a way out, the `return` goes into the arms that have one.
+  if v.kind == exkRaise: return v
+  if not raisesInArm(v): return Expr(span: v.span, kind: exkReturn, returnVal: v)
+  if v.kind == exkIf:
+    v.thenBranch = returning(v.thenBranch)
+    v.elseBranch = returning(v.elseBranch)
+  else:
+    for arm in v.arms.mitems: arm.body = returning(arm.body)
+  v
 
 proc injectTailReturn*(body: Expr) =
   ## Turn a value-returning fn body's trailing value (implicitTailValue) into
@@ -681,7 +774,7 @@ proc injectTailReturn*(body: Expr) =
   ## alone. Lowering's job (lowering.lowerTailReturns), for every backend.
   let v = implicitTailValue(body)
   if v != nil:
-    body.stmts[^1] = Expr(span: v.span, kind: exkReturn, returnVal: v)
+    body.stmts[^1] = returning(v)
 
 
 # --- sketch-mode type queries --------------------------------------------
@@ -795,10 +888,24 @@ proc isRecordConstruction*(m: Module, e: Expr): bool =
     e.callee != nil and e.callee.kind == exkVar and
     isRecordType(m, e.callee.name)
 
+type StatusCase* = enum
+  ## What a `T?`, `T!` or `T?!` can be: the arms of a match on one.
+  scOk = "ok", scNone = "none", scErr = "err"
+
+proc fieldOf*(c: StatusCase): string =
+  ## The field that asks "is it this case?". `ok` is Tuck's own; the other two
+  ## no program can spell (`wrapper_match` builds them).
+  if c == scOk: "ok" else: $c & "?"
+
+proc statusAsked*(e: Expr): StatusCase =
+  ## Which case the status test `e` asks about.
+  for c in StatusCase:
+    if e.fieldName == fieldOf(c): return c
+
 proc isResultStatusTest*(e: Expr): bool =
   ## `r.ok` on a !T/?T value is a STATUS test, not a field read.
   if e == nil or e.kind != exkField: return false
-  if e.fieldName != "ok" or e.receiver == nil: return false
+  if e.fieldName notin ["ok", "none?", "err?"] or e.receiver == nil: return false
   let rt = semLayer.typeFor(e.receiver)
   rt != nil and rt.kind == tkApp and rt.base != nil and
     rt.base.kind == tkNamed and rt.base.name in ["!", "?", "!?"]
@@ -813,9 +920,7 @@ proc memberOwner*(m: Module, recvT: Type): string =
   ## The object type a member call dispatches on, or "" when the receiver is
   ## not an object (a record's `.fn` is a free fn and keeps its bare name).
   if recvT == nil or recvT.kind != tkNamed: return ""
-  for d in m.decls:
-    if d != nil and d.kind == dkObject and d.name == recvT.name: return d.name
-  ""
+  if m.findDecl(dkObject, recvT.name) != nil: recvT.name else: ""
 
 proc memberDeclOf*(m: Module, owner, calleeName: string): Decl =
   ## The member fn of object `owner` a call named `calleeName` reaches, or nil
@@ -851,6 +956,15 @@ proc writesSelf*(res: Resolution, mem: Decl): bool =
   ## Only such a member takes `self` by reference in a backend; one that
   ## reads takes it by value, so it may be called on a parameter or a `let`.
   mem != nil and mem.id.isSet and mem.id in res.selfWriters
+
+proc receiverOf*(res: Resolution, e: Expr): Expr =
+  ## The object a member call is made on: its first argument, or the `self` of a
+  ## payload literal (`{self: c} bump`).
+  if e.args.len == 0: return nil
+  result = e.args[0]
+  if result != nil and result.kind == exkStruct:
+    for f in result.fields:
+      if f.name == "self": return f.value
 
 proc memberRecvType*(res: Resolution, e: Expr): Type =
   ## A member call's receiver type: args[0]'s (the checker's rewrite), or the
@@ -1570,6 +1684,7 @@ proc markUnimplemented*(d: Decl) =
   if d.kind != dkFn or d.takesSelf(): return
   d.isPending = true
   d.fnBody = nil
+  declsChanged()
 
 # --- a GENERIC fnsig ---------------------------------------------------------
 #
@@ -1807,10 +1922,9 @@ proc placeAssign*(e: Expr): bool =
   if e == nil or e.kind != exkAssign or e.isDecl or e.target == nil: return false
   var t = e.target
   while t != nil and t.kind == exkField and t.dotArg == nil: t = t.receiver
-  # Not through a member's `self`: it is passed by reference and another
-  # argument may be the same object (`k.grow {other: k}`), which the copy this
-  # replaces kept apart.
-  t != nil and t.kind == exkVar and (t == e.target or t.name != "self")
+  # Through a member's `self` too: an argument read from the same object is a
+  # copy at the call (ownership_write.separateFromSelf).
+  t != nil and t.kind == exkVar
 
 proc isRtPushCall(call: Expr): bool =
   ## A runtime `push`, its payload a struct literal or already exploded into

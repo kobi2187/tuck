@@ -38,6 +38,9 @@
 # so the coverage number is honest — an unhelpful validator is one that
 # quietly accepts everything.
 
+# One grammar is one enormous C function: optimising it takes minutes, and it
+# only runs for `tuck validate`.
+{.localPassC: "-O0".}
 import npeg, strutils, tables
 import ../lexer
 

@@ -66,7 +66,8 @@ proc nimFnParams*(res: Resolution, m: Module, d: Decl): seq[string] =
   ## plain; the body adopts it (`adoptedParams`) and the rules' drop at the
   ## end of the scope frees it, as in Odin and D.
   for p in d.fnParams:
-    result.add(p.name & ": " & genType(p.typ))
+    let byRef = if p.name in d.refParams: "var " else: ""
+    result.add(p.name & ": " & byRef & genType(p.typ))
 
 proc adoptedParams(d: Decl, ind: string): string =
   ## `var x = tuckBits(x)` for each parameter the body owns: a variable of

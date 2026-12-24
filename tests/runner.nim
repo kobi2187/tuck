@@ -50,7 +50,7 @@
 ##   tests/run --jobs:N         pool bound; nproc by default, Odin builds
 ##                              further capped by memory (issue #31)
 
-import std/[os, osproc, strutils, strformat, times, monotimes, streams, sequtils,
+import std/[algorithm, os, osproc, strutils, strformat, times, monotimes, streams, sequtils,
             tables, strtabs]
 import harness
 import suites/all
@@ -165,12 +165,13 @@ proc runPool(items: var seq[WorkItem], argvOf: proc (i: int): seq[string],
       items[items[i].dep].rc != 0
 
   proc finish(items: var seq[WorkItem], idx, rc: int, output: string,
-              pending: var int) =
+              pending: var int, ms = 0) =
     ## Records item `idx`'s exit code and output, marks it done, and counts it
     ## off the pending total.
     items[idx].rc = rc
     items[idx].output = output
     items[idx].done = true
+    items[idx].ms = ms
     pending.dec
 
   var next = 0      # scan start: items are launched roughly in order
@@ -222,12 +223,13 @@ proc runPool(items: var seq[WorkItem], argvOf: proc (i: int): seq[string],
         k.inc
         continue
       let output = try: readFile(outFile(r.slot)) except IOError: ""
+      let ms = int((getMonoTime() - r.t0).inMilliseconds)
       if profile != nil:
-        profile.writeLine $(getMonoTime() - r.t0).inMilliseconds & "\t" &
+        profile.writeLine $ms & "\t" &
                           $rc & "\t" & argvOf(r.idx).join(" ")
         profile.flushFile()
       r.p.close()
-      finish(items, r.idx, rc, output, pending)
+      finish(items, r.idx, rc, output, pending, ms)
       running.delete(k)
       reapedAny = true
     if not reapedAny: sleep(2)
@@ -239,6 +241,33 @@ var totalSkipped* = 0
   ## Assertions the mode excluded, summed across suites — reported at the end
   ## so a `--check` green is never mistaken for a full green.
 
+var timesPath = ""
+  ## `--times:FILE`: every assertion's cost, slowest first, as `ms TAB suite TAB name`.
+
+proc reportTimes(ts: seq[T]) =
+  ## The assertions and the suites that cost the most (harness.settle). Costs
+  ## add up to more than the clock shows: the pool runs several at once.
+  var all: seq[tuple[ms: int, suite, name: string]]
+  var bySuite: seq[tuple[ms, count: int, suite: string]]
+  for t in ts:
+    var sum = 0
+    for (name, ms) in t.times:
+      all.add (ms, t.name, name)
+      sum += ms
+    bySuite.add (sum, t.times.len, t.name)
+  all.sort(Descending)
+  bySuite.sort(Descending)
+  let total = max(1, foldl(bySuite, a + b.ms, 0))
+  if timesPath != "":
+    writeFile(timesPath, all.mapIt(&"{it.ms}\t{it.suite}\t{it.name}\n").join)
+  if total < 1000: return
+  echo "\n--- the 10 slowest tests ---"
+  for (ms, suite, name) in all[0 ..< min(10, all.len)].filterIt(it.ms >= 100):
+    echo &"  {ms.float / 1000:>6.1f}s  {suite}: {name}"
+  echo "--- slowest suites (share of all test time) ---"
+  for (ms, count, suite) in bySuite[0 ..< min(12, bySuite.len)]:
+    echo &"  {ms.float / 1000:>6.1f}s  {ms * 100 div total:>3}%  {suite} ({count} tests)"
+
 proc runSuites(names: seq[string], jobs: int, bless: bool, root: string): int =
   ## Collect pass over every suite, one pool, then the report pass.
   var ts: seq[T]
@@ -249,7 +278,7 @@ proc runSuites(names: seq[string], jobs: int, bless: bool, root: string): int =
   let tc = getMonoTime()
   for n in names:
     var t = T(name: n, phase: pCollect, dir: scratch / n, bless: bless,
-              root: root)
+              root: root, began: getMonoTime())
     createDir(t.dir)
     let t1 = getMonoTime()
     suiteBody(n)(t)
@@ -304,6 +333,7 @@ proc runSuites(names: seq[string], jobs: int, bless: bool, root: string): int =
     if profile != nil and ms > 500: echo &"  report {ts[si].name}: {ms} ms"
     if ts[si].failed > 0: failures.inc
     totalSkipped += ts[si].skipped
+  reportTimes(ts)
   failures
 
 proc secs(t0: MonoTime): string =
@@ -313,15 +343,15 @@ proc secs(t0: MonoTime): string =
 proc tuckIsStale(): bool =
   ## Is ./tuck older than any source it is built from?
   ##
-  ## Exact rather than approximate: the binary comes from tuck.nim, lexer.nim
-  ## and compiler/*.nim, and nothing else reaches it. A missing binary is
-  ## stale by definition.
+  ## Its sources are tuck.nim, lexer.nim, config.nims and every .nim under
+  ## compiler/, the backends' folders included (#294). A missing binary is stale
+  ## by definition.
   if not fileExists("tuck"): return true
   let built = getLastModificationTime("tuck")
-  for f in ["tuck.nim", "lexer.nim"]:
+  for f in ["tuck.nim", "lexer.nim", "config.nims"]:
     if fileExists(f) and getLastModificationTime(f) > built: return true
-  for f in walkFiles("compiler/*.nim"):
-    if getLastModificationTime(f) > built: return true
+  for f in walkDirRec("compiler"):
+    if f.endsWith(".nim") and getLastModificationTime(f) > built: return true
   false
 
 when isMainModule:
@@ -369,6 +399,7 @@ when isMainModule:
       modeName = "full"       # TUCK_REQUIRE_ODIN in the suite that owns them.
     elif a == "--bless": bless = true
     elif a == "--quiet": quietPasses = true
+    elif a.startsWith("--times:"): timesPath = a[8 .. ^1]
     elif a.startsWith("--jobs:"): jobs = parseInt(a[7 .. ^1])
     elif a.startsWith("--"): quit "unknown flag: " & a
     else: want.add a
@@ -391,9 +422,8 @@ when isMainModule:
   # `--check` pass (~4.5s) spent proving the compiler is already built. An
   # mtime test answers the same question in microseconds.
   #
-  # The dependency set is exact — tuck.nim, lexer.nim and compiler/*.nim are
-  # what the binary is built from — so a skip is a fact, not an optimism. Any
-  # doubt, delete ./tuck and it rebuilds.
+  # `tuckIsStale` looks at every source the binary is built from. Any doubt,
+  # delete ./tuck and it rebuilds.
   let mustBuild = tuckIsStale()
   echo(if mustBuild: "== stage 1: nim builds tuck =="
        else: "== stage 1: tuck is current, not rebuilt ==")

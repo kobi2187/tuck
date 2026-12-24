@@ -43,7 +43,9 @@ import algorithm, sequtils
 import os, strutils, times, tables, std/json, osproc, std/sets
 import jsony
 import lexer
+import compiler/deep_stack   # first of the work: raises the stack limit
 import compiler/crash_decode
+import compiler/c_lines   # --debug-lines: the Tuck line of every C statement
 import compiler/board_build   # --board: board objects, picolibc, linking (all backends)
 import compiler/ast
 import compiler/parser
@@ -51,6 +53,9 @@ import compiler/describe
 import compiler/validate   # the spec-side grammar, for `tuck validate`
 import compiler/resolution   # the semantic layer, handed to each emit stage
 import compiler/semantics
+import compiler/actor_writes  # an actor's field written from outside it
+import compiler/arm_subject   # a match arm's subject, replaced while the arm reads it
+import compiler/cell_changes  # what may change in a slab while a value is lent from it
 import compiler/slab_owner  # who may touch a slab (TK-AC08/09), after typecheck
 import compiler/actor_watch  # the other actors a waitUntil predicate reads (#221)
 import compiler/ssa_liveness
@@ -62,6 +67,7 @@ import compiler/codegen_common  # nimEntryStem: the ENTRY module's file stem
 import compiler/shape_pool
                                  # needs the same shadowing check an import
                                  # already gets — see the outName fix below
+import compiler/codegen/nim/nim_os    # osDefine: leaves the unused OS half of the runtime out
 import compiler/codegen/nim/nim_emit  # emitNim: genDecl/genExpr sit below this in
                               # the import order, so tuck.nim reaches the
                               # Nim backend's entry point from here, not
@@ -761,6 +767,21 @@ proc pickFastCC(): string =
   if findExe("clang") != "" and getEnv("TUCK_CC") != "gcc": " --cc:clang --threads:on "
   else: " --threads:on "
 
+proc dmdFastLinker(): string =
+  ## LLD where it is installed: with the system's linker, a quarter of a default
+  ## D build is linking. (Nim and Odin gain 2% from it, so they keep theirs.)
+  if hostOS == "linux" and findExe("ld.lld") != "": " -Xcc=-fuse-ld=lld" else: ""
+
+proc dCompiler(fastCode: bool): string =
+  ## The D compiler. For fast code ldmd2 (LDC, LLVM's optimiser), and for a fast
+  ## build dmd, which takes half the time; the other when it is not there.
+  ## TUCK_DC names one. ldmd2 takes dmd's command line, so the flags are one set.
+  let wanted = getEnv("TUCK_DC")
+  if wanted != "": return findExe(wanted)
+  let order = if fastCode: ["ldmd2", "dmd"] else: ["dmd", "ldmd2"]
+  for name in order:
+    if result == "": result = findExe(name)
+
 proc reportBuild(binPath: string, buildMs: float): string =
   ## Every backend reports the same two numbers after a successful build, so
   ## `--nim` vs `--odin` is a fair comparison rather than a vibe.
@@ -803,8 +824,8 @@ proc loadOrDie(path: string, needBodies: bool):
     else: result = loadProgramIndexed(path)
     # `state_owner` follows a state into the fns of every module, so `check`
     # reads the bodies the index left out, or it would accept what `build`
-    # refuses.
-    if result[1].len > 0 and result[0].anyIt(it.m.hasStates):
+    # refuses. So does `arm_subject`, into what an arm calls.
+    if result[1].len > 0 and result[0].anyIt(it.m.hasStates or it.m.matchesPlace):
       result = (loadProgram(path), sigOnly)
   except ModuleError as err:
     die(path & ": " & err.msg)
@@ -992,6 +1013,16 @@ proc checkOrDie(path: string, loaded: var seq[LoadedModule],
     # because it reads the checker's stamps (slab ops, slab derefs, callee
     # decls), which typecheckProgram resets on entry.
     checkSlabOwnership(loaded)
+    # Which cells each fn may change (#281), for the ownership rules.
+    noteCellChanges(loaded)
+    # No arm reads its variant's fields once its subject may be another's
+    # (#284): asks the facts just noted, and who writes `self`.
+    # Only an actor writes its own fields (#283): asks who writes `self` too.
+    for lm in loaded:
+      try:
+        checkActorWrites(semLayer, lm.m)
+        checkArmSubjects(semLayer, lm.m)
+      except SemanticError as err: dieSemanticError(lm.path, err)
     # Which other actors each `waitUntil` predicate reads (#221): the same
     # stamps, the same whole program.
     markWatchedActors(loaded)
@@ -1447,6 +1478,8 @@ proc runPropertyTests(path: string, opts: seq[string], verifyStages: bool) =
   if bad > 0: quit(1)
 
 when isMainModule:
+  standInForCompiler()   # `nim c` runs tuck as its C compiler (c_lines)
+  deepenStack()
   # `help`/`-h`/`--help` take an optional COMMAND, never a file — answered
   # before the paramCount check below, which would otherwise treat a bare
   # `tuck help` (no command) as a missing-argument error instead of a request.
@@ -2480,7 +2513,7 @@ when isMainModule:
           for a in actorNames: boot.add("  registerActor" & a & "()\n")
         if usesRuntime and not freestandingMode:
           let asyncImp = relativePath(getAppDir() / "compiler" / "tuck_async", outDir).replace('\\', '/')
-          writeFile(mainNim, "import " & asyncImp & "\n" & readFile(mainNim))
+          writeFile(mainNim, "import \"" & asyncImp & "\"\n" & readFile(mainNim))
           asyncInit = "  tuckAsyncInit()\n"
           # `registerActor<Name>` lives in the actor's module, so the entry
           # names that module even when only another module imports it (A18).
@@ -2713,14 +2746,24 @@ when isMainModule:
                   copyFile(src, dst)
               let cSrc = binNim.parentDir() / mem.externLib
               if cSrc notin kernelCSources: kernelCSources.add cSrc
-        let nimCmd = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & nimFlags & asyncFlags &
+        # The modules this program is made of, as emitted; one with a body of its
+        # own in Nim (`impl: nim`) may use the runtime in ways not seen here.
+        var emittedNim = @[binNim]
+        for lm in prog:
+          if lm.m.id != m.id: emittedNim.add outDir / (nameOf(lm.id) & ".nim")
+          for d in lm.m.decls:
+            if d != nil and d.kind == dkExtern and
+               d.mixinMembers.anyIt(it.kind == dkFn and it.externImpl.len > 0):
+              emittedNim.add ""
+        let nimOpts = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & nimFlags & asyncFlags & osDefine(emittedNim) &
                      systemSlotFlags &
                      nimDefinesFor(actorPolicy) & invFlag &
                      speedFlags &
                      (if android != aaNone: androidNimFlags(android, binBase) else: "") &
                      " --nimcache:" & quoteShell(nimCache) &
-                     " -o:" & quoteShell(binPath) & " " &
-                     quoteShell(binNim)
+                     " -o:" & quoteShell(binPath)
+        let nimCmd = (if "--debug-lines" in opts: withTuckLines(nimOpts) else: nimOpts) &
+                     " " & quoteShell(binNim)
         let nimT0 = epochTime()
         let rc = execShellCmd(nimCmd)
         let buildMs = (epochTime() - nimT0) * 1000
@@ -2790,13 +2833,9 @@ when isMainModule:
           else:
             echo "built ", odinBin, "  ", reportBuild(odinBin, odMs)
       of bkDlang:
-        # ldmd2 (LDC, an LLVM backend) when installed, else dmd; TUCK_DC names
-        # one. Same flags: ldmd2 is dmd's command line over LLVM's optimiser.
-        let dcWanted = getEnv("TUCK_DC")
+        # A library stays with LDC, whose link line below keeps it self-contained.
         let dmdExe = if android != aaNone: findExe("ldmd2")   # LDC: the only Android D
-                     elif dcWanted != "": findExe(dcWanted)
-                     elif findExe("ldmd2") != "": findExe("ldmd2")
-                     else: findExe("dmd")
+                     else: dCompiler(fastCode = wantRelease or libBuild)
         if board.name != "":
           var implDirs: seq[string]
           for lm in prog:
@@ -2825,7 +2864,9 @@ when isMainModule:
           # -inline: dmd inlines nothing across modules without it, and every
           # `xs[i]` is a call into tuck_rt.d (benches/game, SCORES.md).
           let dOpt = (if wantRelease: " -O -release -inline" else: "") &
-                     (if "--native" in opts and wantRelease: " -mcpu=native" else: "")
+                     (if "--native" in opts and wantRelease: " -mcpu=native" else: "") &
+                     (if wantRelease or libBuild or not extractFilename(dmdExe).startsWith("dmd"): ""
+                      else: dmdFastLinker())
           # Objects built from vendored C sources ride on the command line:
           # dmd's pragma(lib) is for SYSTEM libraries and would turn a path
           # into a -l<path> the linker cannot resolve.

@@ -284,7 +284,7 @@ tuckˑobjectˑServerˑadmit :: proc (self: ^tuckˑobjectˑServer, i: int, key: i
   #partial switch tuckˑm0 in tuckˑvˑs.value.conn
   {
   case tuckˑtypeˑConn_Authed:
-      self^.active = tuckˑmodˑseq.push(self^.active, tuckˑvˑs.value)
+      append(&self^.active, tuckˑvˑs.value)
       return true
   case:
       _ = tuckˑvˑs

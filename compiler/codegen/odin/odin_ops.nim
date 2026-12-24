@@ -3,7 +3,7 @@
 # Operators: binary and unary, Seq equality, saturating arithmetic, casts.
 
 import std/[strutils]
-import ../../[ast, resolution, ast_query, codegen_common]
+import ../../[bounds_guard, ast, resolution, ast_query, codegen_common]
 import ./odin_ctx
 
 proc odinBinOp(op: BinOp): string =
@@ -82,7 +82,8 @@ proc genBinary*(ctx: var OdinCodegenCtx, e: Expr): string =
            ctx.odinType(Type(kind: tkNamed, name: satBase)) & ", " &
            ctx.genSatWide(e) & "))"
   if e.binOp in {boAdd, boSub, boMul}:
-    let plan = ctx.res.arithPlan(ctx.module, ctx.realModules, e)
+    let plan = ctx.res.arithPlan(ctx.module, ctx.realModules, e,
+                                 e.provedSum(ctx.fastLoops))
     if plan.active:
       return "rt.tuckArith(" & ctx.genOdinExpr(e.left) & ", " &
              ctx.genOdinExpr(e.right) & ", ." & ovOpName(e.binOp) & ", ." &

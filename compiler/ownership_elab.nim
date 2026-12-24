@@ -175,13 +175,14 @@ type
   State = Table[string, Fate]
   DropWalk = object
     res: Resolution
-    m: Module
+    m {.cursor.}: Module               ## lent by the caller, one walk per body
     memo: ConsumeMemo
     slots: Table[string, seq[string]]  ## owned place -> its slots
     scopes: seq[seq[string]]           ## the owned places each open block declared
     loops: seq[int]                    ## scopes.len where each open loop's body began
     st: State                          ## the current path's fates
     dead: bool                         ## the current path has left its block
+    writesSelf: bool                   ## a member that changes its object
     plan: DropPlan
 
 # --- RULE G: what owning, dropping and copying a value of a type means -----
@@ -415,15 +416,32 @@ proc declare(w: var DropWalk, place: string, t: Type) =
 
 proc walkExpr(w: var DropWalk, e: Expr, use: Use)
 
-proc overwriteField(w: var DropWalk, n: Expr, path: string) =
-  ## `b.items = v`: one owned slot of an owned record loses its old value.
-  let root = rootOf(path)
-  if root notin w.slots or path.len <= root.len: return
-  let s = path[root.len + 1 .. ^1].split('.')
-  if s.len != 1 or s[0] notin w.slots[root]: return
-  let k = slotKey(root, s[0])
+proc slotHolding(w: DropWalk, target: Expr, root: string): string =
+  ## The owned slot a store into part of `root` writes to or inside: `b.items`
+  ## and `b.items[2].name` are both in slot `items`; a variant's field is in
+  ## its sum's one slot, "". The key, or "" when it is in none.
+  var t = target
+  while t.kind == exkBracket or t.receiver.kind != exkVar:
+    t = if t.kind == exkBracket: t.brReceiver else: t.receiver
+    if t.kind == exkVar: break
+  let field = if t.kind == exkField: t.fieldName else: ""
+  for s in [field, ""]:
+    if s in w.slots[root]: return slotKey(root, s)
+
+proc overwritePart(w: var DropWalk, n: Expr) =
+  ## `b.items = v`, `b.inner.name = v`, `xs[i].name = v`: part of a place
+  ## loses its old value (#267). A part is owned as long as the slot it is in:
+  ## one moved out of it was emptied there (rule M), and an element never
+  ## moves out of its container (rule U).
+  let root = rootName(n.target)
+  if root == "self" and w.writesSelf:
+    w.plan.overwrite[n.id] = fOwned     # its owner's; the body only copies it
+    return
+  if root notin w.slots: return
+  let k = w.slotHolding(n.target, root)
+  if k == "": return
   w.plan.overwrite[n.id] = w.st.getOrDefault(k, fOwned)
-  w.st[k] = fOwned
+  if pathOf(n.target) == k.replace('\t', '.'): w.st[k] = fOwned
 
 proc walkAssign(w: var DropWalk, n: Expr) =
   ## The value is evaluated (and may move things), then the place is
@@ -435,7 +453,7 @@ proc walkAssign(w: var DropWalk, n: Expr) =
   let t = n.target
   if t == nil or w.res.isOwnerField(t): return
   if t.kind == exkField:
-    w.overwriteField(n, pathOf(t))
+    w.overwritePart(n)
     return
   if t.kind != exkVar: return
   if t.name in w.slots:
@@ -603,15 +621,25 @@ proc uniquify(u: var Uniquify, e: Expr) =
   else:
     for c in e.children: u.uniquify(c)
 
-proc dropPlan*(res: Resolution, m: Module, d: Decl): DropPlan =
+proc uniqueNames*(res: Resolution, m: Module) =
+  ## One name, one local, in every fn and task. Run before the first pass that
+  ## keeps an expression beside the tree (a loop's guard), which a renaming of
+  ## the tree would not reach.
+  for d in m.allFnsAndTasks:
+    if d == nil or d.fnBody == nil: continue
+    var u = Uniquify(res: res)
+    u.visible.add initHashSet[string]()
+    for p in d.fnParams: u.visible[0].incl p.name
+    u.uniquify(d.fnBody)
+
+proc dropPlan*(res: Resolution, m: Module, d: Decl,
+               memo: var ConsumeMemo): DropPlan =
   ## Rules D and M for one fn: its owned locals, and its consuming
-  ## parameters (P), each with its fate where its scope ends.
+  ## parameters (P), each with its fate where its scope ends. `memo` is the
+  ## module's: with one of its own, each fn asked its whole call chain again.
   if d.fnBody == nil: return
-  var u = Uniquify(res: res)
-  u.visible.add initHashSet[string]()
-  for p in d.fnParams: u.visible[0].incl p.name
-  u.uniquify(d.fnBody)
-  var w = DropWalk(res: res, m: m)
+  var w = DropWalk(res: res, m: m, writesSelf: res.writesSelf(d),
+                   memo: move memo)
   w.scopes.add @[]
   for p in d.fnParams:
     if res.owning(m, p.typ) and res.consumes(m, d, p.name, w.memo):
@@ -619,7 +647,8 @@ proc dropPlan*(res: Resolution, m: Module, d: Decl): DropPlan =
   w.walkExpr(d.fnBody, uSink)
   if not w.dead:
     for place in w.scopes[0]: w.endScopeOf(place)
-  w.plan
+  memo = move w.memo
+  move w.plan
 
 # --- RULE S: which sinks copy ------------------------------------------------
 #
@@ -637,7 +666,7 @@ proc dropPlan*(res: Resolution, m: Module, d: Decl): DropPlan =
 type Places* = object
   ## A body's places: every parameter and local, and the ones it owns.
   all, owned: HashSet[string]
-  m: Module
+  m {.cursor.}: Module          ## lent by the caller, as the pass's own is
 
 proc patternNames(p: Pattern, names: var seq[string]) =
   ## The names a pattern binds (a bare name may also be a variant to test:
@@ -693,8 +722,8 @@ proc heldByAnother(v: Expr): bool =
   ## A place some other value keeps, read as it is: an element (rule U), a
   ## slab's cell, a slab `get`, or another actor's field (`Grow.name`). That
   ## last one was taken as a temporary and MOVED the actor's string into the
-  ## local, so both freed it (audit C1, an Odin segfault). Whether such a read
-  ## may cross threads at all is a separate question (C2), waiting on a ruling.
+  ## local, so both freed it (audit C1, an Odin segfault). Read from outside,
+  ## it is a copy the actor makes (`actor_reads`, #282).
   v.kind in {exkBracket, exkSlabCell} or
     (v.kind == exkSlabOp and v.slabOp == soGet) or
     (v.kind == exkField and v.receiver != nil and v.receiver.kind == exkActorRef)

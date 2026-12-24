@@ -71,6 +71,9 @@ type
     predicates: Table[string, seq[Decl]]  ## actor -> the fns handed to its
                                      ## `waitUntil`, which run on its thread
 
+proc fnValuesOf*(s: Scan): seq[Decl] = s.fnValues
+  ## What a call through a fn value may run.
+
 proc key(d: Decl): int = cast[int](d)
 
 proc ownerOf(d: Decl): string =
@@ -242,7 +245,7 @@ proc programScan*(mods: seq[LoadedModule]): Scan =
   result.index()
   result.indexIndirect()
 
-proc membersNamed(s: Scan, name: string): seq[Decl] =
+proc membersNamed*(s: Scan, name: string): seq[Decl] =
   ## Every object member with a body called `name`: what an interface
   ## dispatch of `name` may run.
   for lm in s.mods:
@@ -255,11 +258,16 @@ proc membersNamed(s: Scan, name: string): seq[Decl] =
 proc indirectEdges(s: Scan, home: int, n: Expr): seq[Decl] =
   ## What a call with no single callee may run. A call through a slot: any fn
   ## the program names as a value. An interface dispatch: every member of its
-  ## name. Neither had an edge, so a slab reached through a callback or a
-  ## dispatch was invisible to this pass (audit C3).
+  ## name. A raise: the event's handlers, there and then; a board only queues
+  ## an event with a delivery kind, but a hosted build delivers it at once. None
+  ## had an edge, so a slab reached through a callback, a dispatch (audit C3) or
+  ## an event was invisible to this pass.
   let c = if n.kind == exkCall: n else: semLayer.call(n)
   if c == nil or c.kind != exkCall: return
-  if semLayer.isSlotCall(c) and raisedEvent(c) == "": return s.fnValues
+  let raised = raisedEvent(c)
+  if raised != "":
+    return semLayer.handlerDecls.getOrDefault(raised)
+  if semLayer.isSlotCall(c): return s.fnValues
   if ifaceMemberDecl(semLayer, s.mods[home].m, c) != nil and
      c.callee != nil and c.callee.kind == exkVar:
     return s.membersNamed(c.callee.name)
@@ -280,6 +288,10 @@ proc factsOf(s: var Scan, d: Decl): Facts =
         if other != d: f.edges.add Edge(callee: other, site: n)
   s.facts[key(d)] = f
   f
+
+proc edgesFrom*(s: var Scan, d: Decl): seq[Decl] =
+  ## Every declaration `d`'s own bodies call, or may call.
+  for e in s.factsOf(d).edges: result.add e.callee
 
 proc reachedFrom*(s: var Scan, entry: Decl): seq[Decl] =
   ## `entry` and every declaration a run of it may call, breadth-first.

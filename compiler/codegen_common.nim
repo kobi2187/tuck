@@ -497,7 +497,8 @@ proc errNameFor*(module: Module, moduleName, enumName, variant: string): string 
 const ActorMembers* = {
   "waitUntil": "tuckWaitOn",
   "pingUs": "tuckPingUs",
-  "alive": "tuckAlive"}.toTable
+  "alive": "tuckAlive",
+  AskField: "tuckAsk"}.toTable
 
 proc actorMemberRt*(e: Expr): string =
   ## `Actor.waitUntil {pred: :p}`, `Actor.pingUs {withinMs: n}`, as the
@@ -505,7 +506,7 @@ proc actorMemberRt*(e: Expr): string =
   ## takes the actor's slot, or "" when `e` is not such a call. Every backend
   ## prints it as `rt(<Actor>Slot, arg)`.
   if e == nil or e.kind != exkCall or e.callee == nil or
-     e.callee.kind != exkVar or e.args.len != 2 or e.args[0] == nil or
+     e.callee.kind != exkVar or e.args.len < 2 or e.args[0] == nil or
      e.args[0].kind != exkActorRef: return ""
   ActorMembers.getOrDefault(e.callee.name)
 
@@ -556,6 +557,14 @@ proc hasBracketBase*(e: Expr): bool =
   of exkBracket: true
   of exkField: hasBracketBase(e.receiver)
   else: false
+
+proc storesInNested*(res: Resolution, e: Expr): bool =
+  ## Is `e` a store `xs[i].ys[j] = v`, whose container is itself reached through
+  ## an index? The runtime's setter changes the container, so it is handed the
+  ## place, not the copy that reading `xs[i]` makes.
+  e.kind == exkBracketAssign and hasBracketBase(e.brTarget.brReceiver) and
+    res.hasCall(e) and res.call(e).callee.kind == exkVar and
+    res.call(e).callee.name in ["tuckSetAt", "tuckArraySetAt"]
 
 proc paramFields*(d: Decl): seq[FieldDef] =
   ## A fn's parameters as the field list `input` rebuilds them from.
@@ -996,10 +1005,18 @@ proc isMinimumLiteral*(e: Expr, t: Type): bool =
     t != nil and t.kind == tkNamed and
     SignedMinMagnitude.getOrDefault(t.name, "") == e.operand.litValue
 
-proc arithPlan*(r: Resolution, m: Module, real: ModuleMap, e: Expr): OverflowPlan =
-  ## The overflow plan of the operator `e`; inactive for one a pass built and
-  ## knows to fit.
-  if not r.overflowNeedsNoCheck(e): result = overflowPlan(m, real, r.typeFor(e))
+proc arithPlan*(r: Resolution, m: Module, real: ModuleMap, e: Expr,
+                proved = false): OverflowPlan =
+  ## The overflow plan of the operator `e`: its type's, unless a pass said
+  ## otherwise. `proved`: it is an index sum of a loop whose guard holds
+  ## (bounds_guard.provedSum), which wraps: the exact result is in range, so
+  ## that is the answer, and no jump stands in the loop.
+  let how = r.arithMark(e)
+  if how == aaFits: return
+  result = overflowPlan(m, real, r.typeFor(e))
+  if not result.active: return
+  if how == aaSaturates: result.policy = "Sat"
+  elif proved: result.policy = "Wrap"
 
 proc checkedNegation*(r: Resolution, m: Module, real: ModuleMap, e: Expr): Expr =
   ## `-n` on an integer, as the `0 - n` whose overflow policy it shares: the

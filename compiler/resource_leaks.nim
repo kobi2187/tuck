@@ -250,7 +250,7 @@ proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
   of exkStruct, exkList, exkSend: result = w.storeFlow(e, s)
   of exkField:
     let h = named(e.receiver, s)
-    if h != "" and e.fieldName == "ok": return s          # a test, not a use
+    if h != "" and e.fieldName in ["ok", "none?", "err?"]: return s          # a test, not a use
     if named(e, s) != "":
       w.use(named(e, s), s, e, "read")
       return s

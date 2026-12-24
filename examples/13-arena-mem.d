@@ -45,7 +45,7 @@ long tuckˑfnˑmain() {
     long tuckˑvˑi = 0L;
     while ((tuckˑvˑi < 5L)) {
         tuckˑvˑhandled = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑhandled, tuckˑfnˑhandle(10L), "int");
-        tuckˑvˑi = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑi, 1L, "int");
+        tuckˑvˑi = (tuckˑvˑi + 1L);
     }
     tuckˑarenaˑScratchSpace_reset();
     return tuckˑvˑhandled;

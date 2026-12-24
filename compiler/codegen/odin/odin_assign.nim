@@ -33,7 +33,7 @@ proc genOdinAssignTarget*(ctx: var OdinCodegenCtx, e: Expr): string =
   if not hasBracketBase(e) and not ctx.throughPayload(e): return ctx.genOdinExpr(e)
   case e.kind
   of exkBracket:
-    ctx.genOdinExpr(e.brReceiver) & "[" &
+    ctx.genOdinAssignTarget(e.brReceiver) & "[" &
       ctx.genOdinExpr(e.brArgs[0]) & "]"
   of exkField:
     let f = sumFieldRead(ctx.res, ctx.module, e)
@@ -46,6 +46,15 @@ proc genOdinAssignTarget*(ctx: var OdinCodegenCtx, e: Expr): string =
     elif f.owner != "": "(&" & base & ".(" & pre & f.sum & "_" & f.owner & "))." & e.fieldName
     else: base & "." & e.fieldName
   else: ctx.genOdinExpr(e)
+
+proc genIndexedStore*(ctx: var OdinCodegenCtx, e: Expr): string =
+  ## `xs[i] = v`, the setter the checker chose. A container reached through
+  ## another index (`ps[i].ys[j] = v`) is printed as a place (#295).
+  if not storesInNested(ctx.res, e): return ctx.genCallResolved(e)
+  let call = ctx.res.call(e)
+  let args = payloadArgs(ctx.res, ctx.module, call)
+  genRtCall(call.callee.name, @[ctx.genOdinAssignTarget(args[0]),
+                                ctx.genOdinExpr(args[1]), ctx.genOdinExpr(args[2])])
 
 proc withAssignValidate(ctx: var OdinCodegenCtx, e: Expr,
                         stmt: string): string =
@@ -74,13 +83,24 @@ proc genOdinVarDecl(ctx: var OdinCodegenCtx, e: Expr, valStr: string): string =
   # Odin runs it on every path out of the block. See EV-20.
   decl
 
-proc dropThenStore(ctx: var OdinCodegenCtx, e: Expr, tgt, valStr: string): string =
-  ## `tgt = valStr`, dropping the old value first when the assignment says
+proc throughElement(e: Expr): bool =
+  ## Does the place `e` go through an index?
+  var at = e
+  while at != nil and at.kind == exkField: at = at.receiver
+  at != nil and at.kind == exkBracket
+
+proc dropThenStore(ctx: var OdinCodegenCtx, e: Expr, place, valStr: string): string =
+  ## `place = valStr`, dropping the old value first when the assignment says
   ## so (`dropsOld`): the new value is built, the old one freed, then stored.
-  if not e.dropsOld: return tgt & " = " & valStr
+  if not e.dropsOld: return place & " = " & valStr
   let next = ctx.freshName("tuckNext")
   let ind = "  ".repeat(ctx.indent)
   result = next & " := " & valStr & "\n" & ind
+  var tgt = place
+  if e.target.throughElement:     # `xs[f()].name`: found once, used twice
+    let at = ctx.freshName("tuckAt")
+    result.add at & " := &" & place & "\n" & ind
+    tgt = at & "^"
   if e.dropsOldDeep:
     return result & ctx.odinDrop(ctx.res.typeFor(e.target), tgt, true) & "\n" &
            ind & tgt & " = " & next

@@ -87,6 +87,7 @@ proc renameDecl(d: Decl) =
   ## Renames a decl to its mangled form, keeping what the user wrote.
   rememberSource(d.sourceName, d.name)
   d.name = mangleName(d.name, declKind(d))
+  declsChanged()
 
 proc renameType(t: Type, kind: NameKind) =
   ## Renames a named type reference, keeping what the user wrote.
@@ -347,7 +348,7 @@ proc mangleExpr(res: Resolution, e: Expr, names: MangleNames, locals: var HashSe
   of exkField, exkStruct, exkList, exkFill, exkBracket, exkBracketAssign, exkCall,
      exkCombinator, exkChain, exkBinary, exkUnary, exkCast, exkBlock, exkIf, exkWhile,
      exkReturn, exkRaise, exkDiscard, exkCritical, exkDefer, exkFinish, exkAcquire,
-     exkOrdinal, exkValidate, exkIfaceCall, exkIfaceIs, exkLatestIs, exkIfacePayload,
+     exkOrdinal, exkValidate, exkIfaceCall, exkIfaceIs, exkLatestIs, exkIs, exkIfacePayload,
      exkWrapOk, exkAbsent, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset,
      exkAppend, exkCopy, exkDrop, exkReset:
     for c in e.children: mangleExpr(res, c, names, locals, fields)
@@ -558,6 +559,7 @@ proc numberEventHandlers(m: Module) =
     seen.inc(key)
     if seen[key] > 1:
       d.name = mangleName(key, declKind(d)) & "_" & $seen[key]
+      declsChanged()
 
 proc mangleModuleWith(res: Resolution, m: Module, names: MangleNames) =
   ## Rename every manglable declaration in this module and every reference to

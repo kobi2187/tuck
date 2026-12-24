@@ -810,7 +810,6 @@ private struct Waiter
 {
     bool function() pred;
     int doneFd;          /// one byte written when the predicate holds
-    bool satisfied;
 }
 
 /// `--actors:single` (`-version=TuckActorsSingle`; tuck_async.nim's
@@ -836,7 +835,8 @@ private struct ActorSlot
                           /// per-actor rather than a global anything.
     bool retiring;        /// set once, at exit: leave the loop, do not park
     Thread thread;        /// kept so the exit drain can join it
-    Waiter*[] waiters;
+    Waiter*[] waiters;    /// predicates handed over; guarded by `lock`
+    Waiter*[] testing;    /// those taken up; the actor's thread only
     // A predicate may read SEVERAL actors (#221). It runs on the one it was
     // handed to, so the others tell that one when they change.
     string name;          /// when some predicate reads this actor
@@ -852,6 +852,17 @@ private struct ActorSlot
     shared long ackId;    /// `answered`, published for the clients
     shared long ackAt;    /// the ACTOR'S clock (ns) at that answer; read only
                           /// to answer, never on the message path
+    shared(ActorAsk*) asks; /// the reads waiting for an answer (tuckAsk),
+                          /// newest first. Clients push, the actor takes all.
+}
+
+/// One read of an actor's field from outside it, on the reader's stack until
+/// `done`.
+struct ActorAsk
+{
+    shared(ActorAsk)* next;
+    void function(void* ask) run;   /// make the copy
+    shared bool done;               /// the last thing the actor writes here
 }
 
 /// Free the block a slice owns. A small array keeps its length byte at the
@@ -888,26 +899,36 @@ private void checkWaiters(ActorSlot* slot)
     // Evaluate every registered predicate and wake whoever is satisfied.
     // ALWAYS on the actor's own thread, where the state is settled.
     // The length check first is the "free when unused" property.
-    if (slot.waiters.length == 0) return;
+    if (slot.waiters.length > 0)
+    {
+        slot.lock.lock();
+        foreach (w; slot.waiters) tuckPushPtr(slot.testing, w);
+        tuckFreeBlock(cast(void*) slot.waiters.ptr);
+        slot.waiters = null;
+        slot.lock.unlock();
+    }
+    if (slot.testing.length == 0) return;
     // Compacted IN PLACE, and `woken` allocated only when somebody wakes:
     // this runs after every message, and with no collector a fresh array
     // per call is a leak per message.
+    //
+    // The predicates run with no lock held: one may read another actor's
+    // text and wait for it (tuckAsk), and that actor may be taking this lock
+    // to say that it changed (wakeWatchers).
     Waiter*[] woken;
     size_t kept = 0;
-    slot.lock.lock();
-    foreach (w; slot.waiters)
+    foreach (w; slot.testing)
     {
-        if (w.satisfied) continue;
-        if (w.pred()) { w.satisfied = true; woken ~= w; }
-        else slot.waiters[kept++] = w;
+        if (w.pred()) woken ~= w;
+        else slot.testing[kept++] = w;
     }
+    if (woken.length == 0) return;
     if (kept == 0)
     {
-        tuckFreeBlock(cast(void*) slot.waiters.ptr);   // nobody left waiting
-        slot.waiters = null;
+        tuckFreeBlock(cast(void*) slot.testing.ptr);   // nobody left waiting
+        slot.testing = null;
     }
-    else slot.waiters = slot.waiters[0 .. kept];
-    slot.lock.unlock();
+    else slot.testing = slot.testing[0 .. kept];
     // Outside the lock: the waiter wakes at once and must not contend for a
     // lock it is about to stop caring about.
     foreach (w; woken)
@@ -1004,6 +1025,31 @@ private void answerProbe(ActorSlot* slot)
     atomicStore!(MemoryOrder.rel)(slot.ackId, p);
 }
 
+/// Make the copies other threads wait for (tuckAsk), on the actor's own thread,
+/// where no handler can be half-way through a change. Nobody asking costs one
+/// load.
+private void answerAsks(ActorSlot* slot)
+{
+    import core.atomic : MemoryOrder, atomicExchange;
+    if (atomicLoad!(MemoryOrder.raw)(slot.asks) is null) return;
+    auto ask = cast(ActorAsk*) atomicExchange(&slot.asks, cast(shared(ActorAsk)*) null);
+    while (ask !is null)
+    {
+        auto next = cast(ActorAsk*) ask.next;   // the reader may be gone once `done` is set
+        ask.run(ask);
+        atomicStore!(MemoryOrder.rel)(ask.done, true);
+        ask = next;
+    }
+}
+
+/// An actor that waits for another one still answers reads of its own fields,
+/// so two actors that read each other both finish.
+private void answerWhileWaiting()
+{
+    static if (!tuckSingle)
+        if (gMySlot !is null) answerAsks(gMySlot);
+}
+
 /// Emitted in the drain loop after each handled message, so a predicate sees
 /// the EXACT moment it becomes true rather than once per batch. A pending ping
 /// is answered at the same boundary.
@@ -1012,6 +1058,7 @@ void tuckCheckWaiters()
     if (gMySlot !is null)
     {
         answerProbe(gMySlot);
+        answerAsks(gMySlot);
         checkWaiters(gMySlot);
         wakeWatchers(gMySlot);
     }
@@ -1026,6 +1073,7 @@ private void actorMain(ActorSlot* slot)
     {
         if (slot.drain()) continue;
         answerProbe(slot);   // a ping that found the actor idle or spinning
+        answerAsks(slot);
         checkWaiters(slot);
         if (slot.watchNew) wakeWatchers(slot);
         // Spin for as long as spinning has been paying. A producer that is
@@ -1285,6 +1333,7 @@ private void waitOnThread(void* handle, bool function() pred, scope string[] rea
         fcntl(fds[0], F_SETFL, O_NONBLOCK);
         while (read(fds[0], &b, 1) != 1)
         {
+            answerWhileWaiting();
             if (readyCount > 0) stepOne();
             else runOnce(1);
         }
@@ -1423,6 +1472,7 @@ void tuckAwaitRoom(void* handle, string actor)
                         "or a larger `queue`");
     static if (tuckBatchMode) tuckFlushStaged();
     tuckNotifySend(handle);
+    answerWhileWaiting();
     if (inCoroutine()) tuckYield();          // re-queues the caller first
     else if (readyCount > 0) stepOne();
     else static if (tuckSingle) runOnce(1);
@@ -1456,16 +1506,81 @@ long tuckPingNs(void* handle, long withinMs)
     while (atomicLoad!(MemoryOrder.acq)(slot.ackId) < id)
     {
         if (nowNs() >= deadline) return -1;
-        if (inCoroutine()) tuckYield();
-        else if (readyCount > 0) stepOne();
-        else static if (tuckSingle) runOnce(1);
-        else Thread.yield();
+        answerStep();
     }
     // Judged by the actor's stamp: a reply stamped after the deadline is no
     // answer, however soon this loop got to look at it.
     immutable at = atomicLoad!(MemoryOrder.raw)(slot.ackAt);
     if (at > deadline) return -1;
     return at > t0 ? at - t0 : 0;
+}
+
+/// One step of a client waiting on the actor: let something else run.
+private void answerStep()
+{
+    answerWhileWaiting();
+    if (inCoroutine()) tuckYield();
+    else if (readyCount > 0) stepOne();
+    else static if (tuckSingle) runOnce(1);
+    else Thread.yield();
+}
+
+private enum askSpins = 500;   /// looks at an answer before a reader starts to sleep
+
+/// Hand `ask` to the actor and wait until it has run it. What this thread
+/// staged goes first: the reader may be waiting for its own sends to show.
+void tuckAskSlot(void* handle, ActorAsk* ask)
+{
+    import core.atomic : MemoryOrder, cas;
+    import core.time : dur;
+    static if (tuckBatchMode) tuckFlushStaged();
+    auto slot = cast(ActorSlot*) handle;
+    auto node = cast(shared(ActorAsk)*) ask;
+    do ask.next = atomicLoad(slot.asks);
+    while (!cas(&slot.asks, ask.next, node));
+    wakeActor(slot);
+    for (int steps = 0; !atomicLoad!(MemoryOrder.acq)(ask.done); steps++)
+    {
+        answerStep();
+        // The actor is inside a long handler: stop burning a core on it.
+        if (steps > askSpins && !inCoroutine() && readyCount == 0)
+            Thread.sleep(dur!"usecs"(50));
+    }
+}
+
+/// Is the reader already where the actor's fields may be read: on its thread,
+/// in a program with one thread, or before the actor was started?
+bool tuckAnswersItself(void* handle)
+{
+    static if (tuckSingle) return true;
+    else return handle is null || gMySlot is cast(ActorSlot*) handle;
+}
+
+/// A read of a text, list or record of another actor (`Log.name`): `read`
+/// copies it, on the ACTOR'S thread, between two messages, so it never sees one
+/// the handler is replacing (issue #282). Like a ping it passes the mailbox,
+/// and it waits as one does: a task lets other tasks run. `at` is the index of
+/// `Log.items[i]`, worked out by the reader.
+T tuckAsk(T, A...)(void* handle, T function(A) read, A at)
+{
+    if (tuckAnswersItself(handle)) return read(at);
+    static struct Ask
+    {
+        ActorAsk base;    // first: the actor hands back its address
+        T function(A) read;
+        A at;
+        T value;
+    }
+    Ask ask;
+    ask.read = read;
+    ask.at = at;
+    ask.base.run = function(void* p)
+    {
+        auto a = cast(Ask*) p;
+        a.value = a.read(a.at);
+    };
+    tuckAskSlot(handle, &ask.base);
+    return ask.value;
 }
 
 /// `Actor.alive` — did the actor answer a probe within `withinMs`.

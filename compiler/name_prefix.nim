@@ -72,6 +72,9 @@ static:
       doAssert c in {'a'..'z'},
         "name_prefix: the kind word '" & $k & "' must be lowercase ASCII"
 
+const AskField* = "ask" & KindSeparator & "field"
+  ## The callee of a read an actor answers (actor_reads): no Tuck name.
+
 proc isMangledName*(name: string): bool =
   ## Already in its output spelling — the pass must be idempotent, since
   ## each backend lowers its own deep copy and re-runs it.

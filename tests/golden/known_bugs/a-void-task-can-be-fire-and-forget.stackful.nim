@@ -22,7 +22,7 @@ proc handleMsg*(self: tuckˑactorˑSink, msg: tuckˑactorˑSinkMsg) =
   of msgPing:
     let n = msg.n
     if true:
-      self.hits = (self.hits + n)
+      self.hits = tuckArith(self.hits, n, ovAdd, ovTrap, "int")
 
 proc draintuckˑactorˑSink(): bool {.gcsafe.} =
   {.cast(gcsafe).}:

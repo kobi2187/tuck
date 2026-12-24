@@ -176,7 +176,7 @@ proc tuckˑobjectˑServerˑadmit*(self: var tuckˑobjectˑServer, i: int, key: i
   (case tuckˑvˑs.value.conn.kind
   of Authed:
     if true:
-      tuckStore(self.active, tuck_rt.push(self.active, tuckˑvˑs.value))
+      tuckPush(self.active, tuckˑvˑs.value)
       return true
   else:
     if true:

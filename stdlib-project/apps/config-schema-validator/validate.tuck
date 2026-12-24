@@ -10,7 +10,7 @@ type Config:
   name: str
   environment: str
   maxConnections: int
-  debug: bool
+  verbose: bool
 
 # Violation started life as a sum type (MissingField/OutOfRange/InvalidEnum,
 # each with its own payload) so a `describe` fn could `match` on it. Two real
@@ -85,7 +85,7 @@ fn countViolations({rules: Seq[Rule]}) -> int [io]:
   return violations
 
 fn sampleConfig() -> Config:
-  return {name: "", environment: "prod-ish", maxConnections: 500, debug: true} Config
+  return {name: "", environment: "prod-ish", maxConnections: 500, verbose: true} Config
 
 fn ruleSet({config: Config}) -> Seq[Rule]:
   var nameRule = {value: config.name} NameRequiredRule
@@ -101,4 +101,5 @@ fn report({violations: int}) -> void [io]:
 
 fn main() -> void [io]:
   let rules = {config: sampleConfig} ruleSet
-  {violations: {rules: rules} countViolations} report
+  let violations = {rules: rules} countViolations
+  {violations: violations} report

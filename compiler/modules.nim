@@ -394,6 +394,7 @@ proc resolveWhenBlocks*(m: var Module, target: string) =
   var resolved: seq[Decl]
   for d in m.decls: resolved.add(whenDeclsFor(d, target))
   m.decls = resolved
+  declsChanged()
 
 proc selectStdlib*(spec: string) =
   ## `--stdlib:NAME`. A directory path names itself; a bare name is looked up

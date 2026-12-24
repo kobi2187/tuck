@@ -24,4 +24,6 @@ proc genSlabOp*(ctx: var CodegenCtx, e: Expr): string =
     # An arena's budget pays for the cell first (tuckArenaNew).
     return "tuckArenaNew(" & e.slabRef.refName & ", " & arena.name & ", " &
            $slab.slabCost & ", " & value & ")"
+  if e.slabOp == soSet:     # the old value is the cell's: dropped, then replaced
+    return "tuckReplace(" & slabCellValue(e.slabRef.refName, arg) & ", " & value & ")"
   slabOpCall(e.slabOp, e.slabRef.refName, arg, value)

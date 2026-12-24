@@ -150,6 +150,22 @@ fn main() -> int [io]:
       if rc == 233: t.ok title
       else: t.no title, "exit " & $rc & "\n" & outp
 
+  # Every app still checks, against the project's modules or `std/` (#266).
+  var apps: seq[(string, int)]
+  for dir in walkDirs(t.root / "stdlib-project" / "apps" / "*"):
+    for f in walkFiles(dir / "*.tuck"):
+      if "\nfn main" notin "\n" & readFile(f): continue
+      # `std/` only when the project's own modules refuse it
+      apps.add (f.relativePath(t.root),
+                t.needCmd(@["sh", "-c", "\"$1\" ch \"$2\" \"$3\" \"--root:$4\" || \"$1\" ch \"$2\"",
+                            "sh", tuckAbs(t), f, stdlibArg(t), t.root]))
+  if t.phase != pCollect:
+    var broken: seq[string]
+    for (name, checked) in apps:
+      if t.resultOf(checked)[0] != 0: broken.add name
+    if apps.len > 0 and broken.len == 0: t.ok "every app checks"
+    else: t.no "every app checks", broken.join("\n")
+
   # An IMPORTED module whose externs live in per-backend shims (sys.mmap): the
   # shims are found beside the module, not beside the program (A82).
   t.addFile "mapuse.tuck", """

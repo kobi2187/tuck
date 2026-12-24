@@ -1,0 +1,9 @@
+# A Seq that outgrows the board's heap stops with a PANIC. The Nim runtime did
+# not look at what malloc gave it, wrote through nil and ran on.
+import seq
+
+fn main() -> int:
+  var xs: Seq[int] = []
+  for i in 0..<1000000:
+    xs = {items: xs, value: i} push
+  return 0

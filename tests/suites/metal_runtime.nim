@@ -24,6 +24,9 @@ proc metalOne(t: var T, name, stage, slot: string, wantRc: int,
                "TUCK_SKIP_TUCK_BUILD=1"]
   if board != "": argv.add "TUCK_BOARD=" & board
   if input != "": argv.add "TUCK_SIM_INPUT=" & input
+  # A program expected to be still running shows it in 3 s as well as in 10:
+  # the ones that end do so in well under one.
+  if wantRc == 124: argv.add "TUCK_SIM_SECONDS=3"
   argv.add @[exe, "sim", src, "--tick:4"] & extra
   case backend
   of "odin": argv.add "--odin"
@@ -121,6 +124,8 @@ fn main() -> int:
   t.metal "an exhausted frame heap panics instead of losing tasks",
           "panic_frame_heap", "heap", 1,
           @["PANIC: tuck frame heap exhausted"]
+  t.metal "a Seq that outgrows the heap panics instead of writing through nil",
+          "panic_heap", "seqheap", 1, @["PANIC: tuck heap exhausted"]
   t.metal "main's return value is the QEMU exit status",
           "exit_code", "exit", 3, @["qemu exit: 3"]
 

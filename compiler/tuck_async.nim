@@ -30,9 +30,9 @@
 ## (Nim's stack-walker corrupts the switched coroutine stack otherwise.)
 ## No --path is needed anymore: the engine is vendored in ./tuck_coro.
 
-import std/nativesockets
+from std/posix import SocketHandle
 import std/locks
-import std/monotimes
+import ./tuck_clock
 import ./tuck_coro
 import ./tuck_sl   # stackless frames (#216): their parking statements run here
 import std/tables
@@ -161,12 +161,12 @@ proc tuckLendUntil(fd: int, events: cshort, timeoutMs: int): bool =
   ## Run the scheduler until `fd` has `events` (true) or `timeoutMs` passes
   ## (false; a negative timeout never passes).
   if gLoop == nil: gLoop = newEventLoop()
-  let start = getMonoTime()
+  let start = tuckMonoNs()
   var p = tuckposix.TPollfd(fd: cint(fd), events: events)
   while true:
     p.revents = 0
     if tuckposix.poll(addr p, 1, 0) > 0: return true
-    let spent = int((getMonoTime().ticks - start.ticks) div 1_000_000)
+    let spent = int((tuckMonoNs() - start) div 1_000_000)
     if timeoutMs >= 0 and spent >= timeoutMs: return false
     # A stackless frame cannot lend the thread: the frames that would make
     # this fd ready are queued behind it. Parking a frame on an fd is #216
@@ -732,10 +732,6 @@ const TuckActorsSingle* = defined(tuckActorsSingle)
 const TuckTestParkDelayMs* {.intdefine.} = 0
   ## See the test hook in actorMain. Never set in a real build.
 
-when TuckTestParkDelayMs > 0:
-  import std/os except sleep
-  from std/os import sleep
-
 const TuckActorsBatch* = defined(tuckActorsBatch)
   ## `--actors:batch`. Thread-per-actor as usual, but a `send` writes into a
   ## batch owned by the SENDING thread and the whole batch is handed over at
@@ -838,7 +834,6 @@ type
     ## same construct for the same reason.
     pred: proc(): bool {.gcsafe.}
     doneFd: cint        ## one byte written when the predicate holds
-    satisfied: bool     ## guarded by the owning slot's lock
 
   ActorSlot = object
     ## One actor's scheduling state: its drain proc, the lock/condition it
@@ -857,7 +852,8 @@ type
                         ## a send, so it must not be a global anything —
                         ## per-actor, so senders to different actors never
                         ## share the line.
-    waiters: seq[ptr Waiter]   ## the registered predicates; guarded by `lock`
+    waiters: seq[ptr Waiter]   ## predicates handed over; guarded by `lock`
+    testing: seq[ptr Waiter]   ## those taken up; the actor's thread only
     # A predicate may read SEVERAL actors (#221). It runs on the one it was
     # handed to, so the others tell that one when they change.
     name: string        ## the actor's name, when some predicate reads it
@@ -881,6 +877,15 @@ type
     ackId: int          ## ATOMIC: `answered`, published for the clients
     ackAt: int64        ## ATOMIC: the ACTOR'S clock (ns) at that answer. Read
                         ## here and nowhere on the message path.
+    asks: ptr ActorAsk  ## ATOMIC: the reads waiting for an answer (tuckAsk),
+                        ## newest first. Clients push, the actor takes all.
+
+  ActorAsk = object
+    ## One read of an actor's field from outside it, on the reader's stack
+    ## until `done`.
+    next: ptr ActorAsk
+    run: proc(ask: pointer) {.nimcall, gcsafe.}   ## make the copy
+    done: bool          ## ATOMIC: the last thing the actor writes here
 
 var gMySlot {.threadvar.}: ptr ActorSlot
   ## The slot this thread serves, so the emitted drain can reach its waiters
@@ -974,19 +979,26 @@ proc checkWaiters(slot: ptr ActorSlot) =
   ##
   ## The length check first is the "free when unused" property: an actor that
   ## nobody waits on pays one comparison per message, not a predicate call.
-  if slot.waiters.len == 0: return
+  ##
+  ## The predicates run with no lock held: one may read another actor's
+  ## text and wait for it (tuckAsk), and that actor may be taking this lock to
+  ## say that it changed (wakeWatchers).
+  if slot.waiters.len > 0:
+    acquire(slot.lock)
+    for w in slot.waiters: tuckPush(slot.testing, w)
+    slot.waiters.setLen 0
+    release(slot.lock)
+  if slot.testing.len == 0: return
   var woken: seq[ptr Waiter]
-  acquire(slot.lock)
-  var kept: seq[ptr Waiter]
-  for w in slot.waiters:
-    if w.satisfied: continue
-    if w.pred():
-      w.satisfied = true
-      tuckPush(woken, w)
+  var kept = 0
+  for i in 0 ..< slot.testing.len:
+    let w = slot.testing[i]
+    if w.pred(): tuckPush(woken, w)
     else:
-      tuckPush(kept, w)
-  tuckReplace(slot.waiters, kept)   # the old list's block is freed
-  release(slot.lock)
+      slot.testing[kept] = w
+      inc kept
+  if woken.len == 0: return
+  slot.testing.setLen kept
   # Written OUTSIDE the lock: the waiter wakes immediately and must not
   # contend with the actor for a lock it is about to stop caring about.
   for w in woken:
@@ -1042,7 +1054,7 @@ proc unwatchOthers(home: ptr ActorSlot, names: openArray[string]) =
     if i >= 0: s.watchers.del(i)
   release(gSlotsLock)
 
-proc nowNs(): int64 {.inline.} = getMonoTime().ticks
+proc nowNs(): int64 {.inline.} = tuckMonoNs()
 
 proc answerProbe(slot: ptr ActorSlot) {.inline.} =
   ## Reply to a pending ping, on the actor's own thread, at a message
@@ -1053,6 +1065,24 @@ proc answerProbe(slot: ptr ActorSlot) {.inline.} =
   slot.answered = p
   atomicStoreN(addr slot.ackAt, nowNs(), ATOMIC_RELAXED)
   atomicStoreN(addr slot.ackId, p, ATOMIC_RELEASE)
+
+proc answerAsks(slot: ptr ActorSlot) {.inline.} =
+  ## Make the copies other threads wait for (tuckAsk), on the actor's own
+  ## thread, where no handler can be half-way through a change. Nobody asking
+  ## costs one relaxed load.
+  if atomicLoadN(addr slot.asks, ATOMIC_RELAXED) == nil: return
+  var ask = atomicExchangeN(addr slot.asks, nil, ATOMIC_ACQUIRE)
+  while ask != nil:
+    let next = ask.next           # the reader may be gone once `done` is set
+    ask.run(ask)
+    atomicStoreN(addr ask.done, true, ATOMIC_RELEASE)
+    ask = next
+
+proc answerWhileWaiting() {.inline.} =
+  ## An actor that waits for another one still answers reads of its own fields,
+  ## so two actors that read each other both finish.
+  when not TuckActorsSingle:
+    if gMySlot != nil: answerAsks(gMySlot)
 
 proc tuckCheckWaiters*() =
   ## Emitted in the drain loop after each handled message, so a predicate sees
@@ -1066,6 +1096,7 @@ proc tuckCheckWaiters*() =
   when not TuckActorsSingle:
     if gMySlot != nil:
       answerProbe(gMySlot)
+      answerAsks(gMySlot)
       checkWaiters(gMySlot)
       wakeWatchers(gMySlot)
 
@@ -1085,6 +1116,7 @@ proc actorMain(slot: ptr ActorSlot) {.thread.} =
   while true:
     if slot.drain(): continue
     answerProbe(slot)         # a ping that found the actor idle or spinning
+    answerAsks(slot)
     checkWaiters(slot)        # also after a pass that did nothing: a predicate
                               # registered while idle must be answered
     if slot.watchNew: wakeWatchers(slot)
@@ -1115,7 +1147,7 @@ proc actorMain(slot: ptr ActorSlot) {.thread.} =
     # a few instructions wide in a real build. A race you cannot make fail
     # on demand is a fix nobody can review.
     when TuckTestParkDelayMs > 0:
-      sleep(TuckTestParkDelayMs)
+      discard tuckposix.usleep(Useconds(TuckTestParkDelayMs * 1000))
     # About to stop making progress, so hand over anything this actor staged
     # for OTHER actors first. Without this a handler that sends and then goes
     # quiet holds its messages until the program next happens to run it, and
@@ -1316,6 +1348,7 @@ proc tuckAwaitRoom*(handle: pointer, actor: string) =
   when TuckActorsSingle:
     if inCoroutine(): tuckYield() else: discard pumpOnce()
   else:
+    answerWhileWaiting()
     if inCoroutine(): tuckYield()
     elif hasPending(): discard runNext()
     else: discard posix.sched_yield()
@@ -1388,6 +1421,7 @@ proc tuckWaitOn*(handle: pointer, pred: proc(): bool,
   else:
     discard fcntl(fds[0], F_SETFL, O_NONBLOCK)
     while read(fds[0], addr b, 1) != 1:
+      answerWhileWaiting()
       discard pumpOnce()   # runs a task, or polls the reactor for 1ms
   discard close(fds[0])
   deallocShared(w)
@@ -1396,6 +1430,7 @@ proc tuckWaitOn*(handle: pointer, pred: proc(): bool,
 proc pingStep() =
   ## One step of a client waiting on a probe: let something else run, the way
   ## a send waiting for room does (tuckAwaitRoom).
+  answerWhileWaiting()
   if inCoroutine(): tuckYield()
   else:
     when TuckActorsSingle: discard pumpOnce()
@@ -1435,6 +1470,69 @@ proc tuckPingNs*(handle: pointer, withinMs: int): int64 =
   let at = atomicLoadN(addr slot.ackAt, ATOMIC_RELAXED)
   if at > deadline: return -1
   max(0'i64, at - t0)
+
+const
+  AskSpins = 500    ## looks at an answer before a reader starts to sleep
+  AskNapUs = 50     ## ...between two looks, in microseconds
+
+proc askSlot(slot: ptr ActorSlot, ask: ptr ActorAsk) =
+  ## Hand `ask` to the actor and wait until it has run it. What this thread
+  ## staged goes first: the reader may be waiting for its own sends to show.
+  when TuckActorsBatch: tuckFlushStaged()
+  var head = atomicLoadN(addr slot.asks, ATOMIC_RELAXED)
+  while true:
+    ask.next = head
+    if atomicCompareExchangeN(addr slot.asks, addr head, ask, true,
+                              ATOMIC_RELEASE, ATOMIC_RELAXED): break
+  wakeSlot(slot)
+  var steps = 0
+  while not atomicLoadN(addr ask.done, ATOMIC_ACQUIRE):
+    pingStep()
+    # The actor is inside a long handler: stop burning a core on it.
+    inc steps
+    if steps > AskSpins and not inCoroutine() and not hasPending():
+      discard usleep(AskNapUs)
+
+proc answersItself(handle: pointer): bool {.inline.} =
+  ## Is the reader already where the actor's fields may be read: on its thread,
+  ## in a program with one thread, or before the actor was started?
+  when TuckActorsSingle: true
+  else: handle == nil or gMySlot == cast[ptr ActorSlot](handle)
+
+proc tuckAsk*[T](handle: pointer, read: proc(): T {.nimcall.}): T =
+  ## A read of a text, list or record of another actor (`Log.name`): `read`
+  ## copies it, on the ACTOR'S thread, between two messages, so it never sees
+  ## one the handler is replacing (issue #282). Like a ping it passes the
+  ## mailbox, and it waits as one does: a task lets other tasks run.
+  if answersItself(handle): return read()
+  type Ask = object
+    base: ActorAsk
+    read: proc(): T {.nimcall, gcsafe.}
+    value: T
+  var ask: Ask
+  ask.read = cast[proc(): T {.nimcall, gcsafe.}](read)
+  ask.base.run = proc(p: pointer) {.nimcall, gcsafe.} =
+    let a = cast[ptr Ask](p)
+    a.value = a.read()
+  askSlot(cast[ptr ActorSlot](handle), addr ask.base)
+  move(ask.value)
+
+proc tuckAsk*[T, A](handle: pointer, read: proc(at: A): T {.nimcall.}, at: A): T =
+  ## The same for a read with an index (`Log.items[i]`), worked out by the reader.
+  if answersItself(handle): return read(at)
+  type Ask = object
+    base: ActorAsk
+    read: proc(at: A): T {.nimcall, gcsafe.}
+    at: A
+    value: T
+  var ask: Ask
+  ask.read = cast[proc(at: A): T {.nimcall, gcsafe.}](read)
+  ask.at = at
+  ask.base.run = proc(p: pointer) {.nimcall, gcsafe.} =
+    let a = cast[ptr Ask](p)
+    a.value = a.read(a.at)
+  askSlot(cast[ptr ActorSlot](handle), addr ask.base)
+  move(ask.value)
 
 proc tuckAlive*(handle: pointer, withinMs: int): bool =
   ## `Actor.alive` — did the actor answer a probe within `withinMs`.

@@ -68,7 +68,8 @@ proc nimCheck(cs: var seq[Check]) =
   let ver = if nim != "": run(quoteShell(nim) & " --version")[0].firstLine else: ""
   cs.add("everything", "Nim (the backend)", nim != "",
          (if nim != "": ver & " at " & nim else: "no `nim` on PATH"), vMissing,
-         "install Nim 2.2.4 (https://nim-lang.org/install.html) and put its bin/ on PATH")
+         "clone https://github.com/nim-lang/Nim, check out 198eb026, run `sh build_all.sh`, " &
+         "and put its bin/ on PATH")
 
 proc cCompiler*(): string =
   ## The C compiler a host build uses: TUCK_CC, else clang, else gcc, else cc.

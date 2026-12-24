@@ -5,6 +5,8 @@
 
 import std/[strutils, sets, tables]
 import ../../[bounds_guard, ast, resolution, ast_query, codegen_common]
+from ../../ownership_rules import isPlaceRead
+from ../../ownership_elab import owning
 import ./nim_type, ./nim_ctx
 import ./nim_stmts
 
@@ -128,17 +130,12 @@ proc loopVarNames(iter: Pattern): string =
     names.add(if el.kind == pkVar: el.name else: "_")
   names.join(", ")
 
-proc guardCond(ctx: var CodegenCtx, e: Expr, guards: seq[Guard]): string =
+proc guardCond(ctx: var CodegenCtx, guards: seq[Guard]): string =
   ## The loop's range is in bounds for every access its guards cover.
-  let r = e.iterable
-  let lo = ctx.genExpr(r.left)
-  let hi = "(" & ctx.genExpr(r.right) & (if r.binOp == boRangeIncl: " + 1)" else: ")")
   var parts: seq[string]
   for g in guards:
-    let inv = if g.inv == nil: "0" else: ctx.genExpr(g.inv)
-    parts.add "(" & lo & " + " & inv & " + " & $g.lo & " >= 0) and (" &
-              hi & " + " & inv & " + " & $g.hi & " <= len(" &
-              ctx.genExpr(g.recv) & "))"
+    parts.add "(" & ctx.genExpr(g.low) & " >= 0) and (" & ctx.genExpr(g.high) &
+              " <= len(" & ctx.genExpr(g.recv) & "))"
   parts.join(" and ")
 
 proc genFor*(ctx: var CodegenCtx, e: Expr, ind: string): string =
@@ -157,7 +154,7 @@ proc genFor*(ctx: var CodegenCtx, e: Expr, ind: string): string =
     return reserve & ind & "for " & iterStr & " in " & iterable & ":\n" & ctx.genIndented(e.body)
   # Its accesses are proved in range before the loop: an unchecked copy under
   # the guard, the original (checked) otherwise (bounds_guard).
-  let cond = ctx.guardCond(e, guards)
+  let cond = ctx.guardCond(guards)
   let head = ind & "  for " & iterStr & " in " & iterable & ":\n"
   inc ctx.indent
   ctx.fastLoops.incl e.id
@@ -225,23 +222,44 @@ proc genUnindented(ctx: var CodegenCtx, e: Expr): string =
   result = ctx.genExpr(e)
   ctx.indent = saved
 
+proc genChosen(ctx: var CodegenCtx, e: Expr): string =
+  ## A branch's value. Nim copies a literal or a place into the temporary that
+  ## holds the choice, and nothing frees that copy: its own bits go in instead.
+  ## Where the choice is to own its value, the rules wrote the copy or the move.
+  result = ctx.genUnindented(e)
+  if ctx.res.owning(ctx.module, ctx.res.typeFor(e)) and
+     (e.kind == exkLit or ctx.res.isPlaceRead(e) and not e.movedOut):
+    result = "tuckBits(" & result & ")"
+
 proc genValueIf(ctx: var CodegenCtx, e: Expr, condStr: string): string =
   ## R2: an if whose branches are single expressions (not blocks) IS a value.
   ## Nim spells that `if c: a else: b` on one line; the indented statement form
   ## would emit a nested block where an expression is expected.
-  "(if " & condStr & ": " & ctx.genUnindented(e.thenBranch) & " else: " &
-    ctx.genUnindented(e.elseBranch) & ")"
+  "(if " & condStr & ": " & ctx.genChosen(e.thenBranch) & " else: " &
+    ctx.genChosen(e.elseBranch) & ")"
+
+proc standsApart(ctx: CodegenCtx, e: Expr): bool =
+  ## Must this `if` stay a statement of its own? A task's pause goes ahead of
+  ## the condition it runs for, and so does a line's marker.
+  if ctx.lineInfo: return true
+  if ctx.inTask:
+    for n in e.cond.nodes:
+      if ctx.res.isAsync(n): return true
 
 proc genIf*(ctx: var CodegenCtx, e: Expr, ind: string): string =
   ## An `if`: an if-expression in value position, otherwise a statement with
   ## indented branches.
   let condStr = ctx.genExpr(e.cond)
   if isValueIf(e): return ctx.genValueIf(e, condStr)
-  let thenStr = ctx.genIndented(e.thenBranch)
-  let elseStr = if e.elseBranch != nil:
-                  "\n" & ind & "else:\n" & ctx.genIndented(e.elseBranch)
-                else: ""
-  ind & "if " & condStr & ":\n" & thenStr & elseStr
+  result = ind & "if " & condStr & ":\n" & ctx.genIndented(e.thenBranch)
+  # An `elif` chain stays one, at one depth: nested, the text of a long chain
+  # grows with the square of its length.
+  var rest = e.elseBranch
+  while rest.isElif and not ctx.standsApart(rest):
+    result.add "\n" & ind & "elif " & ctx.genExpr(rest.cond) & ":\n"
+    result.add ctx.genIndented(rest.thenBranch)
+    rest = rest.elseBranch
+  if rest != nil: result.add "\n" & ind & "else:\n" & ctx.genIndented(rest)
 
 proc genRaiseValue(ctx: var CodegenCtx, e: Expr): string =
   ## The error result `err X` returns.

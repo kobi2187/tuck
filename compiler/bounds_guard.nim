@@ -20,6 +20,12 @@
 # program on both paths (a violation still fails at the access that breaks,
 # after the earlier iterations' effects), so nothing is lost but the checks.
 #
+# THE GUARD NEVER STOPS THE PROGRAM (#272). It runs before the loop, for an
+# access the loop may not reach, so its arithmetic saturates: a sum that does
+# not fit answers "not proved", and the checked copy traps where it should. A
+# saturated part can cancel out to a wrong yes; the unchecked copy still checks
+# that part (`provedSum`), so it stops there before anything is read.
+#
 # WHAT QUALIFIES, all of it read off the tree:
 #   - a `for` over `lo ..< hi` / `lo .. hi` whose bounds are names, numbers
 #     and their arithmetic (`n`, `xs.len`, `n - 1`), with a plain loop name;
@@ -35,7 +41,7 @@
 # and the emitters print it: `loopGuards(loop)` for the guard and the pair of
 # loops, `vouchingLoop(access)` for an access that may skip its check while
 # that loop's unchecked copy is the one being printed.
-import tables, sets, strutils
+import tables, sets, strutils, options
 import ast, ast_ops, ast_query
 import resolution
 import ownership_rules, ownership_elab
@@ -43,12 +49,13 @@ import parser_stringify
 from ssa_ir import rootOf
 
 type Guard* = object
-  recv*: Expr      ## the Seq (a bare local name)
-  inv*: Expr       ## the loop-invariant part of the index, or nil
-  lo*, hi*: int    ## the least and greatest constant added to the loop name
+  ## `low >= 0` and `high <= len(recv)`: every index is in range.
+  recv*: Expr         ## the Seq (a bare local name)
+  low*, high*: Expr   ## the least index, and one past the greatest
 
 var guardsByLoop: Table[NodeId, seq[Guard]]
 var loopOfAccess: Table[NodeId, NodeId]
+var loopOfSum: Table[NodeId, NodeId]
 
 proc loopGuards*(loop: Expr): seq[Guard] =
   ## The guards that let `loop` print an unchecked copy; empty: it does not.
@@ -57,6 +64,12 @@ proc loopGuards*(loop: Expr): seq[Guard] =
 proc vouchingLoop*(access: Expr): NodeId =
   ## The loop whose guard covers this access, or 0.
   loopOfAccess.getOrDefault(access.id, NodeId(0))
+
+proc provedSum*(e: Expr, fast: HashSet[NodeId]): bool =
+  ## Is `e` a sum the guard proved to fit (`sumsOver`), in the copy of the
+  ## loop whose guard holds? Its invariant part is not: `i * n` in
+  ## `xs[i * n + j]` keeps its own check, and stops as it always did.
+  e.id.isSet and loopOfSum.getOrDefault(e.id, NodeId(0)) in fast
 
 # --- what an index and a bound may be ------------------------------------------
 
@@ -184,6 +197,7 @@ type Candidate = object
   inv: Expr
   lo, hi: int
   accesses: seq[NodeId]
+  sums: seq[NodeId]
 
 proc qualifies(res: Resolution, m: Module, bracket: Expr): bool =
   ## A single-index read or write of a Seq local whose elements own nothing.
@@ -193,7 +207,8 @@ proc qualifies(res: Resolution, m: Module, bracket: Expr): bool =
   let elem = seqElem(res.typeFor(r))
   elem != nil and not res.owning(m, elem)
 
-proc consider(cands: var seq[Candidate], recv, inv: Expr, c: int, ids: seq[NodeId]) =
+proc consider(cands: var seq[Candidate], recv, inv: Expr, c: int,
+              ids, sums: seq[NodeId]) =
   let key = if inv == nil: "" else: inv.toString
   for k in cands.mitems:
     let same = k.recv.name == recv.name and
@@ -202,8 +217,10 @@ proc consider(cands: var seq[Candidate], recv, inv: Expr, c: int, ids: seq[NodeI
       k.lo = min(k.lo, c)
       k.hi = max(k.hi, c)
       k.accesses.add ids
+      k.sums.add sums
       return
-  cands.add Candidate(recv: recv, inv: inv, lo: c, hi: c, accesses: ids)
+  cands.add Candidate(recv: recv, inv: inv, lo: c, hi: c, accesses: ids,
+                       sums: sums)
 
 proc rangeLoopVar(loop: Expr): string =
   ## The name of a `for` over a plain range, or "".
@@ -212,6 +229,17 @@ proc rangeLoopVar(loop: Expr): string =
      it.binOp notin {boRangeExcl, boRangeIncl}: return ""
   if loop.iter == nil or loop.iter.kind != pkVar: return ""
   loop.iter.name
+
+proc sumsOver(index: Expr): seq[NodeId] =
+  ## The operators of `index` whose exact result the guard proves to fit: the
+  ## outermost, which is the index, and what is a literal's step from it. In
+  ## `(j + a) - b` the inner sum may still overflow, and stops there.
+  var at = index
+  while at.kind == exkBinary:
+    result.add at.id
+    if at.right.kind == exkLit: at = at.left
+    elif at.left.kind == exkLit: at = at.right
+    else: break
 
 proc collect(res: Resolution, m: Module, loop: Expr, v: string,
              assigned: HashSet[string]): seq[Candidate] =
@@ -226,20 +254,64 @@ proc collect(res: Resolution, m: Module, loop: Expr, v: string,
     if not a.ok: continue
     var ids = @[n.id]
     if n.id in assignOf: ids.add assignOf[n.id]
-    result.consider(n.brReceiver, a.inv, a.c, ids)
+    result.consider(n.brReceiver, a.inv, a.c, ids, sumsOver(n.brArgs[0]))
+
+proc plus(res: Resolution, a, b: Expr): Expr =
+  ## `a + b`, for a guard.
+  result = res.typed(Expr(span: a.span, kind: exkBinary, binOp: boAdd, left: a,
+                          right: b), res.typeFor(a))
+  res.markArith(result, aaSaturates)
+
+proc forGuard(res: Resolution, e: Expr): Expr =
+  ## A copy of `e` for a guard, where nothing traps.
+  result = res.freshCopy(e)
+  for n in result.nodes:
+    if n.kind == exkBinary: res.markArith(n, aaSaturates)
+
+proc smallNumber(e: Expr): Option[int] =
+  ## The value of a literal small enough to add an index's constant to.
+  if e.kind != exkLit or e.litKind != lkInt or e.litValue.len > 9: return
+  try: result = some(parseInt(e.litValue.replace("_", "")))
+  except ValueError: discard
+
+proc bound(res: Resolution, at, inv: Expr, c: int): Expr =
+  ## The bound `at` of the loop's range, plus what the index adds to it.
+  let t = res.typeFor(at)
+  proc number(v: int): Expr =
+    res.typed(Expr(span: at.span, kind: exkLit, litKind: lkInt, litValue: $v), t)
+  let known = at.smallNumber
+  result = if known.isSome: number(known.get + c) else: res.forGuard(at)
+  if inv != nil: result = res.plus(result, res.forGuard(inv))
+  if c != 0 and known.isNone:
+    result = res.typed(Expr(span: at.span, kind: exkBinary, left: result,
+      binOp: (if c < 0: boSub else: boAdd), right: number(abs(c))), t)
+    res.markArith(result, aaSaturates)
+
+proc guardOf(res: Resolution, range: Expr, c: Candidate): Guard =
+  let past = if range.binOp == boRangeIncl: 1 else: 0
+  Guard(recv: c.recv, low: res.bound(range.left, c.inv, c.lo),
+        high: res.bound(range.right, c.inv, c.hi + past))
+
+proc isInt64(res: Resolution, e: Expr): bool =
+  ## Could `e` hold any length? A guard over a narrower type would saturate
+  ## below the list's length and answer yes.
+  let t = res.typeFor(e)
+  t != nil and t.kind == tkNamed and t.name in ["int", "i64"]
 
 proc guardLoop(res: Resolution, m: Module, memo: var ConsumeMemo, loop: Expr) =
   let v = rangeLoopVar(loop)
   if v == "": return
   let it = loop.iterable
   if not res.simpleBound(it.left) or not res.simpleBound(it.right): return
+  if not res.isInt64(it.left) or not res.isInt64(it.right): return
   let assigned = unavailableBefore(loop.body)
   if v in assigned: return          # a nested name shadows the loop's
   var guards: seq[Guard]
   for c in res.collect(m, loop, v, assigned):
     if not res.keepsLength(m, memo, loop.body, c.recv.name): continue
-    guards.add Guard(recv: c.recv, inv: c.inv, lo: c.lo, hi: c.hi)
+    guards.add res.guardOf(it, c)
     for id in c.accesses: loopOfAccess[id] = loop.id
+    for id in c.sums: loopOfSum[id] = loop.id
   if guards.len > 0: guardsByLoop[loop.id] = guards
 
 proc markBoundsGuards*(res: Resolution, m: Module) =

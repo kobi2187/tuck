@@ -65,8 +65,8 @@ lines). Use the outline (`nimoutline file.nim`, if installed) or
 
 ## 3. Set up, build, test
 
-Toolchains live in `~/toolchains` in these sessions (CI pins Nim 2.2.4, Odin
-`b2354a04` on LLVM 18, dmd 2.112.0). If a command says `nim: not found`:
+Toolchains live in `~/toolchains` in these sessions (CI pins Nim `198eb026`, built from
+GitHub, Odin `b2354a04` on LLVM 18, dmd 2.112.0). If a command says `nim: not found`:
 
 ```sh
 export PATH=/root/toolchains/nim/bin:/root/toolchains/odin:/root/toolchains/ldc2/bin:/root/toolchains/dmd2/linux/bin64:$PATH
@@ -238,7 +238,7 @@ Stackful coroutines on a cooperative scheduler plus an epoll/kqueue reactor.
    category in `compiler/diagnostics.nim` (latest TY code: TK-TY49) with a
    `tuck explain` text. Never reuse a retired number.
 9. Run the affected suites, then `./tests/run`. CI (`.github/workflows/tests.yml`)
-   builds Nim 2.2.4, Odin, D and runs the same suite on every PR.
+   builds Nim, Odin, D and runs the same suite on every PR.
 
 ## 7. Where things stand (update this section when it changes)
 

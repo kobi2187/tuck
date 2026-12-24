@@ -379,6 +379,7 @@ iterator childSlots*(e: Expr): var Expr =
       for arm in e.dispatchArms.mitems: yield arm.call
     of exkIfaceIs, exkIfacePayload: yield e.tagSubject
     of exkLatestIs: yield e.latestReg
+    of exkIs: yield e.isOf
     of exkWrapOk, exkAbsent: yield e.optValue
     of exkPoolOp:
       yield e.poolRef
@@ -624,6 +625,18 @@ proc pathOf*(e: Expr): string =
     let base = pathOf(e.receiver)
     if base.len == 0: "" else: base & "." & e.fieldName
   else: ""
+
+proc rootName*(e: Expr): string =
+  ## The local a chain of fields and index reads starts at, or "" when it
+  ## starts anywhere else (a call's result, a literal, a slab cell).
+  var x = e
+  while x != nil:
+    case x.kind
+    of exkVar: return x.name
+    of exkField: x = x.receiver
+    of exkBracket: x = x.brReceiver
+    else: return ""
+  ""
 
 proc assignIds*(e: Expr, next: var uint32) =
   ## Give every node in this tree an id. Idempotent: a node that already has

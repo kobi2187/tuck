@@ -104,14 +104,14 @@ proc tuckˑfnˑlapFrom*(at: SlabRef, start: SlabRef): int =
   if not tuckˑvˑnext.ok:
     if true:
       return tuckSlabCell(tuckˑslabˑStops, at).value.minutes
-  return tuckArith(tuckSlabCell(tuckˑslabˑStops, at).value.minutes, tuckˑfnˑlapFrom(tuckˑvˑnext.value, start), ovAdd, ovTrap, "int")
+  return (let tuckLeft1 = tuckSlabCell(tuckˑslabˑStops, at).value.minutes; tuckArith(tuckLeft1, tuckˑfnˑlapFrom(tuckˑvˑnext.value, start), ovAdd, ovTrap, "int"))
 
 proc tuckˑfnˑlapMinutes*(start: SlabRef): int =
   var tuckˑvˑnext = tuckSlabCell(tuckˑslabˑStops, start).value.next
   if not tuckˑvˑnext.ok:
     if true:
       return tuckSlabCell(tuckˑslabˑStops, start).value.minutes
-  return tuckArith(tuckSlabCell(tuckˑslabˑStops, start).value.minutes, tuckˑfnˑlapFrom(tuckˑvˑnext.value, start), ovAdd, ovTrap, "int")
+  return (let tuckLeft2 = tuckSlabCell(tuckˑslabˑStops, start).value.minutes; tuckArith(tuckLeft2, tuckˑfnˑlapFrom(tuckˑvˑnext.value, start), ovAdd, ovTrap, "int"))
 
 proc tuckˑfnˑmain*(): int =
   var tuckˑvˑlist = tuckˑfnˑemptyList()

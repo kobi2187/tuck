@@ -4364,8 +4364,10 @@ fn g({b: Box}) -> int:
 fn main() -> int:
   return 0
 """
-  t.badCheck "...and an object's field does not narrow", "unhandled"
-  t.bugFixed "...and an object's field does not narrow"
+  # Until #290 it did not narrow at all, as a member may rewrite it. Now the
+  # calls after the guard are asked whether one does (A328).
+  t.okCheck "...and an object's field narrows too"
+  t.bugFixed "...and an object's field narrows too"
 
   # A79. `r = f(r.b)` moved `r.b` into the call and then reset it AFTER the
   # new `r` was stored, wiping the new value's `b` (issue #167). Found writing
@@ -5528,8 +5530,8 @@ fn main() -> int:
     | _ -> return 1
   return 0
 """
-  t.quietly: t.badCheck "A180: a match cannot take a result or optional as its subject", "cannot take a result or optional"
-  t.bugFixed "A180: a match cannot take a result or optional as its subject"
+  t.quietly: t.badCheck "A180: a match on an optional that names no case tests nothing", "TK-TY53"
+  t.bugFixed "A180: a match on an optional that names no case tests nothing"
 
   # A181 (audit T8a): `Door.Locked` was refused for a sealed type, but the bare
   # spelling `Locked` reached the same value unchecked.
@@ -6987,7 +6989,7 @@ fn main() -> int:
   Cell.waitUntil {pred: :done}
   return Cell.total
 """
-  t.quietly: t.badCheck "A164: a call of the actor's own member ends field guards", "unhandled"
+  t.quietly: t.badCheck "A164: a call of the actor's own member ends field guards", "TK-SC05"
   t.bugFixed "A164: a call of the actor's own member ends field guards"
 
   # A165 (class C, T10): TK-TY16 holes laundered through a second call, a
@@ -7855,7 +7857,7 @@ fn main() -> int:
   # A173 (class E, C1): `let a = Grow.name` read another actor's `str` field
   # as a temporary and MOVED it into the local, so the local and the actor
   # both freed it (an Odin segfault). The actor keeps its field; the local
-  # gets a copy. (Whether such a read may cross threads is C2, open.)
+  # gets a copy. (How such a read crosses threads is A322.)
   t.src """
 actor Grow [queue: 8]:
   name: str = "hello"
@@ -9167,8 +9169,9 @@ fn main() -> int [fulfils: board]:
     return 1
   return 0
 """
-  t.quietly: t.badCheck "A206: `is` on a value that is not a part is refused", "TK-SY26.*use `match`"
-  t.bugFixed "A206: `is` on a value that is not a part is refused"
+  # It was refused; `is` now works on any sum (owner, 2026-12-24).
+  t.quietly: t.hostRuns "A206: `is` on a variable asks for its variant, not a protocol state", 0
+  t.bugFixed "A206: `is` on a variable asks for its variant, not a protocol state"
 
   # A207: a C enum declared in an imported module's `extern [c]` block has no
   # name in the importer. Its record and opaque siblings work unqualified
@@ -9267,8 +9270,8 @@ fn main() -> int:
 """
   t.hostRuns "A229: ...in an object's member, a branch and a loop", 33
 
-  # A231: a member that replaces a record in its object's own field never frees
-  # the old one on Odin: `self^.c = R{..}`, with no drop before it. A `var`'s
+  # A231: a member that replaced a record in its object's own field and never freed
+  # the old one, on Odin: `self^.c = R{..}`, with no drop before it. A `var`'s
   # field is dropped (A229 above); so is the object at its scope's end. Older
   # than A229, whose test found it (2026-12-23).
   t.src TwoStrs & """
@@ -9285,7 +9288,7 @@ fn main() -> int:
   return k.c.s.len
 """
   t.quietly: t.odinTracked "A231: the record a member replaces in its object is freed", 2
-  t.bugOpen "A231: the record a member replaces in its object is freed"
+  t.bugFixed "A231: the record a member replaces in its object is freed"
   t.src """
 type P:
   | Open({link: int})
@@ -11577,5 +11580,2746 @@ fn main() -> int:
   t.quietly: t.hostRuns "A300: negating the minimum of a narrow integer traps", 1,
     "Arithmetic overflow on i8: -"
   t.bugFixed "A300: negating the minimum of a narrow integer traps"
+
+  # A301 (#272): the check that a loop's indexes are in range runs before the
+  # loop, for an access the loop may never reach, and must not stop there.
+  t.src """
+fn total({xs: Seq[int], k: int, n: int}) -> int:
+  var s = 0
+  for j in 0 ..< 3:
+    if k < 10:
+      s = s + xs[k * n + j]
+  return s
+
+fn main() -> int:
+  let xs = [1, 2, 3]
+  return ({xs: xs, k: 4611686018427387904, n: 4} total) + ({xs: xs, k: 0, n: 4} total)
+"""
+  t.quietly: t.hostRuns "A301: a loop's bounds check does not stop the program", 6
+  t.bugFixed "A301: a loop's bounds check does not stop the program"
+
+  # A302 (#273): the left operand is read before the call on its right, for
+  # checked arithmetic too. `w` was wrong before `int` was checked.
+  t.src """
+import time
+
+
+actor Counter [queue: 8]:
+  n: int = 0
+  w: u8 = 1
+  on bump():
+    n = n + 1
+    w = w + 1
+
+fn nap({ms: u32}) -> int [io]:
+  {ms: ms} time::sleepMs
+  return 1
+
+fn napW({ms: u32}) -> u8 [io]:
+  {ms: ms} time::sleepMs
+  return 1
+
+task bumper({k: int}) -> {r: int} [io]:
+  let w = {ms: 5} nap
+  Counter send bump {}
+  return {r: 0}
+
+task run({k: int}) -> {r: int} [io]:
+  {k: 1} bumper
+  let a = Counter.n + {ms: 30} nap
+  {k: 1} bumper
+  let b = Counter.w * {ms: 30} napW
+  return {r: a + (b ^int) * 10}
+
+fn main() -> int [io]:
+  let r = {k: 1} run
+  return r.r
+"""
+  t.quietly: t.hostRuns "A302: checked `+` reads its left operand first", 21
+  t.bugFixed "A302: checked `+` reads its left operand first"
+
+  # A303 (#267): the rest of A231's class. A store into PART of a place
+  # frees what was there: a field of a field, in a member...
+  t.src """
+import str
+import seq
+
+type R = {s: str, t: str}
+type D2 = {r: R, n: int}
+
+object Keep:
+  c: R
+  xs: Seq[int]
+  name: str
+  d: D2
+
+
+  fn turn({self: Self}) -> void:
+    self.d.r = {s: "q" + "r", t: self.d.r.s} R
+    self.d.r.s = "u" + "v"
+
+fn mk({n: int}) -> Keep:
+  let c = {s: "ab" + n.toStr, t: "lit"} R
+  let d = {r: c, n: 1} D2
+  return {c: c, xs: [1], name: "lit", d: d} Keep
+
+fn main() -> int:
+  var k = {n: 3} mk
+  k.turn
+  k.turn
+  return k.d.r.s.len
+"""
+  t.quietly: t.odinTracked "A303: a replaced field of a field is freed", 2
+  t.bugFixed "A303: a replaced field of a field is freed"
+  t.quietly: t.hostRuns "A303: a replaced field of a field is freed, the same everywhere", 2
+  t.bugFixed "A303: a replaced field of a field is freed, the same everywhere"
+
+  # ...a list a member grows...
+  t.src """
+import str
+import seq
+
+type R = {s: str, t: str}
+type D2 = {r: R, n: int}
+
+object Keep:
+  c: R
+  xs: Seq[int]
+  name: str
+  d: D2
+
+
+  fn turn({self: Self, v: int}) -> void:
+    self.xs = {items: self.xs, value: v} push
+
+fn mk({n: int}) -> Keep:
+  let c = {s: "ab" + n.toStr, t: "lit"} R
+  let d = {r: c, n: 1} D2
+  return {c: c, xs: [1], name: "lit", d: d} Keep
+
+fn main() -> int:
+  var k = {n: 3} mk
+  for i in 0 ..< 50:
+    k.turn {v: i}
+  return k.xs.len
+"""
+  t.quietly: t.odinTracked "A303: a list a member grows is freed as it moves", 51
+  t.bugFixed "A303: a list a member grows is freed as it moves"
+  t.quietly: t.hostRuns "A303: a list a member grows is freed as it moves, the same everywhere", 51
+  t.bugFixed "A303: a list a member grows is freed as it moves, the same everywhere"
+
+  # ...a field of a variant...
+  t.src """
+import str
+import seq
+
+type R = {s: str, t: str}
+type D2 = {r: R, xs: Seq[int]}
+type Sh:
+  | Box({w: str, xs: Seq[int]})
+  | Dot
+
+fn main() -> int:
+  var s = {w: "a" + "b", xs: [1, 2]} Sh.Box
+  s.w = "q" + "r"
+  s.w = s.w + "t"
+  s.xs = [3]
+  match s:
+    Box: return s.w.len * 10 + s.xs.len
+    Dot: return 0
+"""
+  t.quietly: t.odinTracked "A303: a replaced field of a variant is freed", 31
+  t.bugFixed "A303: a replaced field of a variant is freed"
+  t.quietly: t.hostRuns "A303: a replaced field of a variant is freed, the same everywhere", 31
+  t.bugFixed "A303: a replaced field of a variant is freed, the same everywhere"
+
+  # ...and a field of a list's element.
+  t.src """
+import str
+import seq
+
+type R = {s: str, t: str}
+type D2 = {r: R, xs: Seq[int]}
+type Sh:
+  | Box({w: str, xs: Seq[int]})
+  | Dot
+
+fn main() -> int:
+  let c = {s: "ab" + "c", t: "lit"} R
+  var rs = [c, c]
+  rs[0] = {s: "zz" + "c", t: "lit"} R
+  rs[1].s = "a" + "b"
+  let q = rs[1].s
+  rs[1].s = q + "k"
+  return rs[0].s.len * 10 + rs[1].s.len
+"""
+  t.quietly: t.odinTracked "A303: a replaced field of an element is freed", 33
+  t.bugFixed "A303: a replaced field of an element is freed"
+  t.quietly: t.hostRuns "A303: a replaced field of an element is freed, the same everywhere", 33
+  t.bugFixed "A303: a replaced field of an element is freed, the same everywhere"
+
+  # A304: an argument read from the object a member changes is the object as
+  # it was before the call, so the member may free what it replaces.
+  t.src """
+import str
+import seq
+
+type R = {s: str, t: str}
+type D2 = {rs: Seq[R], n: int, r: R}
+type Sh:
+  | Box({w: str, xs: Seq[int]})
+  | Dot
+type W = {sh: Sh, k: int}
+
+fn mk({n: int}) -> D2:
+  let c = {s: "ab" + n.toStr, t: "lit"} R
+  return {rs: [c, c], n: n, r: c} D2
+
+object Keep:
+  c: R
+  n: int
+
+  fn grow({self: Self, other: Keep, r: R}) -> int:
+    self.c = {s: other.c.s + "x", t: r.s} R
+    self.n = self.n + 1
+    return other.c.s.len * 10 + r.s.len
+
+  fn turn({self: Self}) -> void:
+    self.c = {s: "p" + "q", t: "m" + "m"} R
+
+  fn take({self: Self}) -> R:
+    self.n = 4
+    return self.c
+
+  fn both({self: Self}) -> int:
+    let v = self.c
+    self.turn
+    return v.s.len * 10 + self.c.s.len
+
+fn main() -> int:
+  let c = {s: "abc" + "d", t: "l" + "m"} R
+  var k = {c: c, n: 1} Keep
+  let a = k.grow {other: k, r: k.c}
+  let b = k.both
+  let t = k.take
+  k.turn
+  return a + b + t.s.len + k.c.s.len
+"""
+  t.quietly: t.odinTracked "A304: an argument read from the changed object keeps its value", 100
+  t.bugFixed "A304: an argument read from the changed object keeps its value"
+  t.quietly: t.hostRuns "A304: an argument read from the changed object keeps its value, the same everywhere", 100
+  t.bugFixed "A304: an argument read from the changed object keeps its value, the same everywhere"
+
+  # A305: Odin read a match's payload through the copy the match took, after a
+  # member call in the arm had replaced it.
+  t.src """
+import str
+import seq
+
+type R = {s: str, t: str}
+type D2 = {rs: Seq[R], n: int, r: R}
+type Sh:
+  | Box({w: str, xs: Seq[int]})
+  | Dot
+type W = {sh: Sh, k: int}
+
+fn mk({n: int}) -> D2:
+  let c = {s: "ab" + n.toStr, t: "lit"} R
+  return {rs: [c, c], n: n, r: c} D2
+
+object Keep:
+  sh: Sh
+  rs: Seq[R]
+
+  fn turn({self: Self}) -> void:
+    self.sh = {w: "z" + "z", xs: [2, 3]} Sh.Box
+    self.rs = []
+
+fn main() -> int:
+  let b0 = {w: "ab" + "c", xs: [1]} Sh.Box
+  let c = {s: "abc" + "d", t: "l" + "m"} R
+  var k = {sh: b0, rs: [c, c]} Keep
+  var t = 0
+  match k.sh:
+    Box:
+      let w = k.sh.w
+      k.turn
+      t = w.len * 10 + k.sh.w.len
+    Dot: t = 1
+  k.rs = [c, c, c]
+  for r in k.rs:
+    k.turn
+    t = t + r.s.len
+  return t
+"""
+  t.quietly: t.odinTracked "A305: a match arm sees what a member call changed", 44
+  t.bugFixed "A305: a match arm sees what a member call changed"
+  t.quietly: t.hostRuns "A305: a match arm sees what a member call changed, the same everywhere", 44
+  t.bugFixed "A305: a match arm sees what a member call changed, the same everywhere"
+
+  # ...in a member, through `self`, and after the whole subject is replaced.
+  t.src """
+import str
+import seq
+
+type Sh:
+  | Box({w: str, xs: Seq[int]})
+  | Dot
+type H = {sh: Sh, n: int}
+
+object Keep:
+  sh: Sh
+
+  fn flip({self: Self}) -> void:
+    self.sh = {w: "zz" + "z", xs: [2, 3]} Sh.Box
+
+  fn go({self: Self}) -> int:
+    match self.sh:
+      Box:
+        self.flip
+        return self.sh.w.len * 10 + self.sh.xs.len
+      Dot: return 0
+
+fn look({k: Keep}) -> int:
+  match k.sh:
+    Box:
+      var j = k
+      j.flip
+      return k.sh.w.len + j.sh.w.len
+    Dot: return 0
+
+fn main() -> int:
+  let b0 = {w: "a" + "c", xs: [1]} Sh.Box
+  var k = {sh: b0} Keep
+  let a = {k: k} look
+  let b = k.go
+  var h = {sh: b0, n: 1} H
+  match h.sh:
+    Box:
+      h = {sh: k.sh, n: 2} H
+      match h.sh:              # any variant now: asked again (A313)
+        Box: return a * 10 + b + h.sh.w.len
+        Dot: return 1
+    Dot: return 0
+"""
+  t.quietly: t.odinTracked "A305: a match arm in a member sees it too", 85
+  t.bugFixed "A305: a match arm in a member sees it too"
+  t.quietly: t.hostRuns "A305: a match arm in a member sees it too, the same everywhere", 85
+  t.bugFixed "A305: a match arm in a member sees it too, the same everywhere"
+
+  # A306 (#257): a store into a variant's field, through a holder too.
+  t.src """
+type Shape:
+  | Box({w: int, h: int})
+  | Dot
+
+type Holder:
+  s: Shape
+
+fn main() -> int:
+  var s = {w: 2, h: 3} Shape.Box
+  s.w = 5
+  s.h += 1
+  var k = {s: s} Holder
+  k.s.w = 6
+  match k.s:
+    Box:
+      return k.s.w * s.h
+    Dot:
+      return 0
+"""
+  t.quietly: t.hostRuns "A306: a variant's field can be assigned", 24
+  t.bugFixed "A306: a variant's field can be assigned"
+
+  # A307: Nim lost the text `echo` makes of a number, and the copy its
+  # constructor makes of a value put in an interface. Checked by the emission:
+  # no backend but Odin has an allocation tracker.
+  t.src """
+import seq
+import str
+
+type R = {s: str, t: str}
+
+interface Grows:
+  fn grow({self: Self, r: R}) -> int
+  fn size({self: Self}) -> int
+
+object Keep:
+  satisfies Grows
+  c: R
+  xs: Seq[int]
+
+  fn grow({self: Self, r: R}) -> int:
+    self.c = {s: "new" + r.t, t: r.s} R
+    self.xs = {items: self.xs, value: r.s.len} push
+    self.c.s = self.c.s + "!" + r.s
+    return r.s.len
+
+  fn size({self: Self}) -> int:
+    return self.c.s.len + self.xs.len
+
+object Outer:
+  k: Keep
+  ks: Seq[Keep]
+
+  fn step({self: Self}) -> int:
+    let a = self.k.grow {r: self.k.c}
+    self.ks[0].c.s = "e" + self.ks[1].c.s
+    self.ks = {items: self.ks, value: self.k} push
+    let b = self.ks[0].size
+    return a + b
+
+fn main() -> int:
+  let c = {s: "abc" + "d", t: "l" + "m"} R
+  let k = {c: c, xs: []} Keep
+  let k2 = {c: c, xs: [1, 2]} Keep
+  var gs: Seq[Grows] = [k, k2]
+  var g: Grows = k
+  let a = g.size
+  let b = 1
+  let d = 2
+  return a + b + d + g.size * 10 + gs[1].size
+"""
+  t.quietly: t.odinTracked "A307: a value printed and a value put in an interface", 53
+  t.bugFixed "A307: a value printed and a value put in an interface"
+  t.quietly: t.hostRuns "A307: a value printed and a value put in an interface, the same everywhere", 53
+  t.bugFixed "A307: a value printed and a value put in an interface, the same everywhere"
+  t.quietly: t.emits "A307: Nim puts the value's own bits in the interface", "Val: tuckBits\\("
+  t.bugFixed "A307: Nim puts the value's own bits in the interface"
+  t.src "fn main() -> void [io]:\n  let n = 5\n  n echo\n"
+  t.quietly: t.emits "A307: Nim frees the text it echoes", "tuckEcho\\("
+  t.bugFixed "A307: Nim frees the text it echoes"
+
+  # A308 (#274): a left operand is the value from before the call on its right.
+  # A text or a list is a pointer, and the call may free what it points at: a
+  # member that replaces the field...
+  t.src """
+import str
+import seq
+
+type R = {s: str, n: int}
+
+object Keep:
+  c: R
+  xs: Seq[str]
+
+  fn turn({self: Self}) -> str:
+    self.c = {s: "xyz" + "w", n: 5} R
+    self.xs = ["qqq" + "q"]
+    return "a" + "b"
+
+  fn both({self: Self}) -> int:
+    let t = self.c.s + self.turn
+    return t.len
+
+fn mk() -> Keep:
+  let c = {s: "m" + "n", n: 1} R
+  return {c: c, xs: ["p" + "p"]} Keep
+
+fn join({a: str, n: int, b: str}) -> int:
+  return a.len * 100 + n * 10 + b.len
+
+fn main() -> int:
+  var k = {} mk
+  let a = k.c.s + k.turn
+  var j = {} mk
+  let b = j.xs[0] + j.turn
+  var h = {} mk
+  let c = h.c.n + h.turn.len
+  var f = {} mk
+  let e = f.both
+  if a.len != 4: return 1
+  if b.len != 4: return 2
+  if c != 3: return 3
+  if e != 4: return 5
+  return 0
+"""
+  t.quietly: t.odinTracked "A308: a read before a member call that replaces it, nothing freed twice", 0
+  t.bugFixed "A308: a read before a member call that replaces it, nothing freed twice"
+  t.quietly: t.hostRuns "A308: a read before a member call that replaces it", 0
+  t.bugFixed "A308: a read before a member call that replaces it"
+
+  # ...a fn that changes a slab's cell...
+  t.src """
+import str
+
+type Node:
+  name: str
+  n: int
+
+slab Nodes = Node
+
+fn poke({r: NodesRef}) -> str:
+  r.name = "long" + "er"
+  r.n = 7
+  return "a" + "b"
+
+fn main() -> int:
+  let r = Nodes.new {name: "x" + "y", n: 1}
+  let a = r.name + {r: r} poke
+  let q = Nodes.new {name: "x" + "y", n: 1}
+  let b = q.n + ({r: q} poke).len
+  Nodes.reset
+  return a.len * 10 + b
+"""
+  t.quietly: t.hostRuns "A308: a read before a call that changes a slab", 43
+  t.bugFixed "A308: a read before a call that changes a slab"
+
+  # ...a wait in which an actor takes a message (`bumper` sends it well after
+  # the read, which may itself let other tasks run, #282)...
+  t.src """
+import time
+
+actor Counter [queue: 8]:
+  t: str = "a"
+  n: int = 1
+  on bump():
+    t = t + "b"
+    n = n + 1
+
+fn nap({ms: u32}) -> str [io]:
+  {ms: ms} time::sleepMs
+  return "c" + "d"
+
+task bumper({k: int}) -> {r: int} [io]:
+  {ms: 100} time::sleepMs
+  Counter send bump {}
+  return {r: 0}
+
+task paths({k: int}) -> {r: int} [io]:
+  {k: 1} bumper
+  let c = Counter.t + {ms: 400} nap
+  {k: 1} bumper
+  let d = Counter.n + ({ms: 400} nap).len
+  return {r: c.len * 10 + d}
+
+fn main() -> int [io]:
+  let r = {k: 1} paths
+  return r.r
+"""
+  t.quietly: t.hostRuns "A308: a read before a wait", 34
+  t.bugFixed "A308: a read before a wait"
+
+  # ...and in conditions, where nothing can stand ahead of the expression.
+  t.src """
+import str
+import seq
+
+type R = {s: str, n: int}
+
+object Keep:
+  c: R
+  n: int
+
+  fn turn({self: Self}) -> str:
+    self.c = {s: "xyz" + "w", n: 5} R
+    self.n = self.n + 1
+    return "a" + "b"
+
+  fn bump({self: Self}) -> int:
+    self.n = self.n + 1
+    self.c.s = self.c.s + "q"
+    return self.n
+
+  fn add({self: Self, v: int}) -> int:
+    self.n = self.n + v
+    return self.n
+
+  fn label({self: Self}) -> str:
+    return self.c.s + "!"
+
+fn join({a: str, b: str}) -> int:
+  return a.len * 10 + b.len
+
+fn mk() -> Keep:
+  let c = {s: "m" + "n", n: 1} R
+  return {c: c, n: 1} Keep
+
+fn cond() -> int:
+  var k = {} mk
+  var i = 0
+  for k.c.s == "m" + "n" and k.c.s + k.turn == "mnab":
+    i += 1
+  if k.n == 9:
+    return 9
+  elif k.c.s + k.turn != "xyzwab":
+    return 8
+  elif k.n + k.bump != 7:
+    return 7
+  var t = 0
+  for k.n + k.bump < 12:
+    t += 1
+  return i * 10 + t
+
+fn main() -> int:
+  var k = {} mk
+  let a = k.n + k.bump
+  let b = k.n * 10 + k.bump * k.n
+  let c = {a: k.c.s, b: k.turn} join
+  let d = k.label.len + k.turn.len
+  let e = k.c.s + k.label + k.turn
+  let f = k.add {v: k.n}
+  if a != 3: return 1
+  if b != 29: return b
+  if c != 42: return c
+  if d != 7: return 4
+  if e.len != 11: return 5
+  if f != 12: return 6
+  if k.c.s.len + k.bump + k.c.s.len != 22: return 7
+  return 100 + {} cond
+"""
+  t.quietly: t.odinTracked "A308: reads in conditions keep their order, nothing leaked", 112
+  t.bugFixed "A308: reads in conditions keep their order, nothing leaked"
+  t.quietly: t.hostRuns "A308: reads in conditions keep their order", 112
+  t.bugFixed "A308: reads in conditions keep their order"
+
+  # A309 (#276): a bare record literal is the construction of the type its place
+  # states. An actor's field did not say so to the backends...
+  t.src """
+type R = {a: str, b: int}
+type Q = {r: R, xs: Seq[R]}
+
+actor Log [queue: 64]:
+  r: R = {a: "a", b: 3}
+  q: Q = {r: {a: "x", b: 4}, xs: [{a: "y", b: 5}]}
+  on add({v: int}):
+    r = {a: "p", b: v}
+
+fn main() -> int:
+  let z: R = {a: "z", b: 1}
+  return Log.r.b + z.b + Log.q.r.b
+"""
+  t.quietly: t.hostRuns "A309: an actor field starts as a bare literal of its type", 8
+  t.bugFixed "A309: an actor field starts as a bare literal of its type"
+
+  # ...nor did any place whose type is an object.
+  t.src """
+type R = {a: int}
+
+object Keep:
+  c: R
+  n: int
+
+  fn size({self: Self}) -> int:
+    return self.n + self.c.a
+
+type H = {k: Keep}
+
+fn mk() -> Keep:
+  return {c: {a: 1}, n: 2}
+
+fn main() -> int:
+  let k: Keep = {c: {a: 1}, n: 2}
+  return k.size
+"""
+  t.quietly: t.hostRuns "A309: a bare literal builds the object its place states", 3
+  t.bugFixed "A309: a bare literal builds the object its place states"
+
+  # A310 (#275): a text built in a loop's condition, an `elif` or the right side
+  # of `and`/`or` had no statement to be freed in...
+  t.src """
+fn mk({n: int}) -> str:
+  return "ab" + (if n > 2: "c" else: "d")
+
+fn yes({t: str}) -> bool:
+  return t == "abc"
+
+fn pick({i: int}) -> int:
+  if i == 9:
+    return 1
+  elif {n: i} mk == "abd":
+    return 2
+  elif i > 5 or {n: i} mk == "abd":
+    return 4
+  else:
+    return 3
+
+fn count() -> int:
+  var i = 0
+  var odd = 0
+  for i < 8 and ({n: i} mk).len == 3:
+    i += 1
+    if i % 2 == 0 and not (i == 6 and {n: i} mk == "abc"):
+      continue
+    if i == 7 or {n: i} mk == "zz":
+      break
+    odd += 1
+  return i * 10 + odd
+
+fn main() -> int:
+  var i = 0
+  for {n: i} mk != "abc":
+    i += 1
+  let both = i > 0 and {n: i} mk == "abc"
+  let t = if both and {n: i} mk != "q": 10 else: 20
+  let a = {i: 1} pick
+  let b = {i: 3} pick
+  return ({} count) + i + t + a + b
+"""
+  t.quietly: t.odinTracked "A310: a text built in a condition is freed", 92
+  t.bugFixed "A310: a text built in a condition is freed"
+  t.quietly: t.hostRuns "A310: a text built in a condition is freed, on every backend", 92
+  t.bugFixed "A310: a text built in a condition is freed, on every backend"
+
+  # ...nor in the condition of an `if` used as a value.
+  t.src """
+fn mk({n: int}) -> str:
+  return "ab" + (if n > 2: "c" else: "d")
+
+fn pre({a: str, n: int}) -> str:
+  return "x" + (if n > 2: a else: "d")
+
+fn main() -> int:
+  let w = {n: 3} mk
+  let a = if {n: 3} mk == "abc": 1 else: 2
+  let b = if a == 1 and {n: 1} mk == "abc": 10 else: 20
+  let c = if a == 2: "p" + "q" else: w
+  let p = {a: w, n: 5} pre
+  let n = ({n: 4} mk).len
+  return if not ({n: 3} mk == "z") and c == "abc" and p.len == 4: a + b + n else: 9
+"""
+  t.quietly: t.odinTracked "A310: a text built to choose a value is freed", 24
+  t.bugFixed "A310: a text built to choose a value is freed"
+  t.quietly: t.hostRuns "A310: a text built to choose a value is freed, on every backend", 24
+  t.bugFixed "A310: a text built to choose a value is freed, on every backend"
+  t.quietly: t.emits "A310: Nim lends a chosen text its own bits", "tuckBits\\(\"d\"\\)"
+  t.bugFixed "A310: Nim lends a chosen text its own bits"
+
+  # A311 (#281): a value lent from a slab's cell is taken first where the cell
+  # may change before its last read. Into a call that replaces it: directly,
+  # through a fn value, an interface, a member, a raised event; a plain record
+  # too, which goes by its address.
+  t.src """
+fnsig Act = {t: str, r: NodesRef} -> int
+
+registry Ev:
+  | Gone({k: int})
+
+type P:
+  a: int
+  b: int
+  c: int
+  d: int
+  e: int
+
+type Node:
+  name: str
+  p: P
+
+slab Nodes = Node
+
+interface Job:
+  fn go({t: str, r: NodesRef}) -> int
+
+object Wipe:
+  satisfies Job
+  n: int
+  fn go({t: str, r: NodesRef}) -> int:
+    return {t: t, r: r} show
+
+object Keep:
+  satisfies Job
+  n: int
+  fn go({t: str, r: NodesRef}) -> int:
+    return t.len
+
+on Ev.Gone({k: int}):
+  Nodes.reset
+
+fn show({t: str, r: NodesRef}) -> int:
+  r.name = "ZZ" + "ZZ"
+  let other = "QQ" + "QQ"
+  if t == "good": return other.len
+  return 0
+
+fn first({p: P, r: NodesRef}) -> int:
+  r.p = {a: 9, b: 9, c: 9, d: 9, e: 9} P
+  return p.a
+
+fn through({act: Act, r: NodesRef}) -> int:
+  return {t: r.name, r: r} act
+
+fn raised({t: str}) -> int:
+  Ev.raise Gone {k: 1}
+  let other = "QQ" + "QQ"
+  if t == "good": return other.len
+  return 0
+
+fn does({j: Job, r: NodesRef}) -> int:
+  return j.go {t: r.name, r: r}
+
+fn main() -> int:
+  let p = {a: 1, b: 2, c: 3, d: 4, e: 5} P
+  let r = Nodes.new {name: "go" + "od", p: p}
+  let a = {t: r.name, r: r} show
+  r.name = "go" + "od"
+  let b = {act: :show, r: r} through
+  r.name = "go" + "od"
+  let w: Wipe = {n: 1}
+  let c = {j: w, r: r} does
+  r.name = "go" + "od"
+  let d = w.go {t: r.name, r: r}
+  r.name = "go" + "od"
+  let e = {p: r.p, r: r} first
+  let f = {t: r.name} raised
+  return a + b + c + d + e * 100 + f
+"""
+  t.quietly: t.odinTracked "A311: a value lent from a cell the call replaces", 120
+  t.bugFixed "A311: a value lent from a cell the call replaces"
+  t.quietly: t.hostRuns "A311: a value lent from a cell the call replaces, on every backend", 120
+  t.bugFixed "A311: a value lent from a cell the call replaces, on every backend"
+
+  # ...walked by a loop whose body replaces it (a list, a plain array), and in
+  # conditions, which have no statement of their own to take it in.
+  t.src """
+type Node:
+  name: str
+  kids: Seq[str]
+  pos: Array[3, int]
+
+slab Nodes = Node
+
+fn clear({r: NodesRef}) -> int:
+  r.kids = ["zz" + "zz"]
+  r.pos = [5, 5, 5]
+  return 1
+
+fn same({t: str, r: NodesRef}) -> bool:
+  r.name = "zz" + "zz"
+  let other = "yy" + "yy"
+  return t == "good" and other.len == 4
+
+fn main() -> int:
+  let a = "aa" + "aa"
+  let r = Nodes.new {name: "go" + "od", kids: [a, a, a], pos: [1, 1, 1]}
+  var t = 0
+  for k in r.kids:
+    let c = {r: r} clear
+    if k == "aaaa": t += 1
+  r.pos = [1, 1, 1]
+  for n in r.pos:
+    let c = {r: r} clear
+    t += n * 10
+  for {t: r.name, r: r} same:
+    t += 100
+  if t == 0: t = 1
+  elif {t: r.name, r: r} same: t = 2
+  Nodes.reset
+  return t
+"""
+  t.quietly: t.odinTracked "A311: a loop over a cell its body replaces", 133
+  t.bugFixed "A311: a loop over a cell its body replaces"
+  t.quietly: t.hostRuns "A311: a loop over a cell its body replaces, on every backend", 133
+  t.bugFixed "A311: a loop over a cell its body replaces, on every backend"
+
+  # ...and only there: a call or a body that changes ANOTHER field of the cell
+  # leaves the lent one alone, and a tree is walked without a copy per node.
+  t.src """
+type Node:
+  depth: int
+  label: str
+  kids: Seq[NodesRef]
+
+slab Nodes = Node
+
+fn mark({r: NodesRef, d: int}) -> int:
+  r.depth = d
+  var t = 1
+  for c in r.kids:
+    let k = {r: c, d: d + 1} mark
+    t += k
+  return t
+
+fn tag({s: str, r: NodesRef}) -> int:
+  r.depth = 7
+  return s.len
+
+fn main() -> int:
+  let a = Nodes.new {depth: 0, label: "a" + "b", kids: []}
+  let b = Nodes.new {depth: 0, label: "a" + "b", kids: [a]}
+  let k = {r: b, d: 0} mark
+  let j = {s: b.label, r: b} tag
+  Nodes.reset
+  return k * 10 + j
+"""
+  t.quietly: t.omits "A311: another field's change copies nothing", "tuckOwnTmp|tuckWalk|tuckCopy"
+  t.bugFixed "A311: another field's change copies nothing"
+  t.quietly: t.odinTracked "A311: another field's change copies nothing, and it runs", 22
+  t.bugFixed "A311: another field's change copies nothing, and it runs"
+
+  # A raise lends its payload to the handlers, and they may free the cell. One
+  # with a delivery kind runs them at once too, on a hosted build.
+  t.src """
+registry Ev:
+  | Gone({t: str})
+  | Late({k: int}) [latest]
+
+type Node:
+  name: str
+
+slab Nodes = Node
+
+on Ev.Gone({t: str}):
+  Nodes.reset
+  let o = "QQ" + "QQ"
+  if t != "good": Ev.raise Late {k: 1}
+
+on Ev.Late({k: int}):
+  Nodes.reset
+
+fn late({t: str}) -> int:
+  Ev.raise Late {k: 1}
+  let o = "QQ" + "QQ"
+  if t == "good": return o.len
+  return 0
+
+fn main() -> int:
+  let r = Nodes.new {name: "go" + "od"}
+  Ev.raise Gone {t: r.name}
+  let n = Nodes.count
+  let s = Nodes.new {name: "go" + "od"}
+  return {t: s.name} late * 10 + n
+"""
+  t.quietly: t.odinTracked "A311: a raise lent a cell its handler frees", 40
+  t.bugFixed "A311: a raise lent a cell its handler frees"
+  t.quietly: t.hostRuns "A311: a raise lent a cell its handler frees, on every backend", 40
+  t.bugFixed "A311: a raise lent a cell its handler frees, on every backend"
+
+  # A312 (#277): what a cell's field held is freed when it is replaced, a
+  # record's and a sum's too, and by `set`.
+  t.src """
+import seq
+
+type Sh:
+  | Box({w: str})
+  | Num({n: int})
+
+type In:
+  t: str
+  u: Seq[str]
+
+type Node:
+  name: str
+  items: Seq[str]
+  at1: In
+  sh: Sh
+
+slab Nodes = Node
+
+fn main() -> int:
+  let u = ["p" + "q"]
+  let i = {t: "a" + "b", u: u} In
+  let b = {w: "go" + "od"} Sh.Box
+  var r = Nodes.new {name: "g", items: u, at1: i, sh: b}
+  let s = r
+  for k in 0 ..< 4:
+    r.name = r.name + "x"
+    r.name = "<" + r.name
+    r.name += "y"
+    s.name = r.name
+    r.items = {items: r.items, value: "z" + "z"} push
+    r.items[0] = r.items[1] + "!"
+    r.at1 = {t: s.at1.t + "c", u: u} In
+    let c = {n: k} Sh.Num
+    r.sh = c
+    r.sh = b
+  let v = {name: r.name, items: u, at1: r.at1, sh: b} Node
+  Nodes.set {r: r, value: v}
+  let n = r.name.len * 10 + r.at1.t.len
+  Nodes.free {r: r}
+  return n
+"""
+  t.quietly: t.odinTracked "A312: what a cell held is freed when it is replaced", 136
+  t.bugFixed "A312: what a cell held is freed when it is replaced"
+  t.quietly: t.hostRuns "A312: what a cell held is freed when it is replaced, on every backend", 136
+  t.bugFixed "A312: what a cell held is freed when it is replaced, on every backend"
+  t.quietly: t.emits "A312: Nim's set frees the old value", "tuckReplace\\(tuckSlabCell\\([^)]*\\)\\.value, "
+  t.bugFixed "A312: Nim's set frees the old value"
+
+  # A313 (#284, ruled 2026-12-23): an arm reads its variant's fields only while
+  # nothing may have replaced the subject.
+  const Subject = """
+type Sh:
+  | Box({w: str})
+  | Num({n: int})
+
+type Node:
+  sh: Sh
+  n: int
+
+slab Nodes = Node
+
+fn num({k: int}) -> Sh:
+  return {n: k} Sh.Num
+
+fn wipe({r: NodesRef}) -> int:
+  r.sh = {k: 7} num
+  return 1
+
+fn touch({r: NodesRef}) -> int:
+  r.n = r.n + 1
+  return 1
+
+object K:
+  sh: Sh
+  n: int
+  fn bump() -> int:
+    self.n = self.n + 1
+    return self.n
+  fn turn() -> int:
+    self.sh = {k: 9} num
+    return 1
+  fn deep() -> int:
+    return self.turn
+  fn same() -> int:
+    self.sh = {w: "zz" + "zz"} Sh.Box
+    return 1
+
+fn main() -> int:
+  let b = {w: "go" + "od"} Sh.Box
+  var k: K = {sh: b, n: 1}
+  let r = Nodes.new {sh: b, n: 1}
+  match PLACE:
+    Box:
+BODY
+      return PLACE.w.len
+    Num: return 0
+"""
+  for (name, place, body) in [
+      ("a member that writes it", "k.sh", "      let j = k.deep"),
+      ("a store to it", "k.sh", "      k.sh = {k: 9} num"),
+      ("a store to what holds it", "k.sh", "      let o: K = {sh: b, n: 3}\n      k = o"),
+      ("a call that replaces its cell", "r.sh", "      let j = {r: r} wipe"),
+      ("another reference to its cell", "r.sh", "      let s = r\n      s.sh = {k: 9} num"),
+      ("one branch", "k.sh", "      if k.n > 0:\n        let j = k.turn"),
+      ("the turn of a loop before", "k.sh",
+       "      for i in 0 ..< 2:\n        let l = k.sh.w.len\n        let j = k.turn"),
+      ("a match in between", "k.sh",
+       "      let j = k.turn\n      match k.sh:\n        Box: k.n = 2\n        Num: k.n = 3")]:
+    t.src Subject.replace("PLACE", place).replace("BODY", body)
+    t.quietly: t.badCheck "A313: an arm's field after " & name, "TK-SC05.*may have replaced"
+    t.bugFixed "A313: an arm's field after " & name
+  for (name, place, body) in [
+      ("a change to another field", "k.sh", "      let j = k.bump\n      k.n = 5"),
+      ("a change to another field of its cell", "r.sh", "      let j = {r: r} touch\n      r.n = 8"),
+      ("a member that stores its own variant", "k.sh", "      let j = k.same"),
+      ("its own variant stored again", "k.sh", "      let c = {w: \"x\" + \"yyy\"} Sh.Box\n      k.sh = c"),
+      ("a branch that left", "k.sh", "      if k.n > 5:\n        return k.turn")]:
+    t.src Subject.replace("PLACE", place).replace("BODY", body)
+    t.quietly: t.hostRuns "A313: an arm's field after " & name & " is read", 4
+    t.bugFixed "A313: an arm's field after " & name & " is read"
+
+  # The object is another module's: its members are read there, by `check` too,
+  # which otherwise loads signatures alone.
+  t.src """
+import holder
+
+fn main() -> int:
+  var k = {w: "good"} make
+  match k.sh:
+    Box:
+      let n = k.turn
+      return k.sh.w.len + n
+    Num: return 0
+"""
+  t.addFile "holder.tuck", """
+type Sh:
+  | Box({w: str})
+  | Num({n: int})
+
+object K:
+  sh: Sh
+  fn turn() -> int:
+    let b = {n: 9} Sh.Num
+    self.sh = b
+    return 1
+
+fn make({w: str}) -> K:
+  let b = {w: w} Sh.Box
+  let k: K = {sh: b}
+  return k
+"""
+  t.quietly: t.badCheck "A313: a member of another module's object replaces it", "TK-SC05"
+  t.bugFixed "A313: a member of another module's object replaces it"
+  t.quietly: t.badCheck "A313: and with that module's signatures cached", "TK-SC05"
+  t.bugFixed "A313: and with that module's signatures cached"
+
+  # ...a fn declared to return the arm's variant keeps the proof, and one that
+  # may return any takes it from a plain local too.
+  t.src """
+type U = {id: int}
+type Conn:
+  | Idle({n: int})
+  | Authed({fd: int, user: U})
+  transitions:
+    Idle -> Authed
+    Authed -> Idle
+    Authed -> Authed
+
+type Sh:
+  | Box({w: str})
+  | Dot
+
+type K = {c: Conn, sh: Sh}
+
+fn keep({c: Conn.Authed, tag: int}) -> Conn.Authed:
+  return c
+
+fn drop({c: Conn.Authed}) -> Conn.Idle:
+  return {n: c.fd} Conn.Idle
+
+fn any({n: int}) -> Sh:
+  if n > 1: return {w: "a" + "b"} Sh.Box
+  return Sh.Dot
+
+fn main() -> int:
+  var c = {n: 1} Conn.Idle
+  let u = {id: 3} U
+  c = {fd: 2, user: u} Conn.Authed
+  let bx = {w: "a" + "b"} Sh.Box
+  var k = {c: c, sh: bx} K
+  var s = {w: "x" + "y"} Sh.Box
+  match k.c:
+    Authed:
+      k.c = {c: k.c, tag: 1} keep
+      return k.c.user.id
+    _: return 1
+"""
+  t.quietly: t.okCheck "A313: a store of a fn's declared variant is accepted"
+  t.bugFixed "A313: a store of a fn's declared variant is accepted"
+  t.src """
+type U = {id: int}
+type Conn:
+  | Idle({n: int})
+  | Authed({fd: int, user: U})
+  transitions:
+    Idle -> Authed
+    Authed -> Idle
+    Authed -> Authed
+
+type Sh:
+  | Box({w: str})
+  | Dot
+
+type K = {c: Conn, sh: Sh}
+
+fn keep({c: Conn.Authed, tag: int}) -> Conn.Authed:
+  return c
+
+fn drop({c: Conn.Authed}) -> Conn.Idle:
+  return {n: c.fd} Conn.Idle
+
+fn any({n: int}) -> Sh:
+  if n > 1: return {w: "a" + "b"} Sh.Box
+  return Sh.Dot
+
+fn main() -> int:
+  var c = {n: 1} Conn.Idle
+  let u = {id: 3} U
+  c = {fd: 2, user: u} Conn.Authed
+  let bx = {w: "a" + "b"} Sh.Box
+  var k = {c: c, sh: bx} K
+  var s = {w: "x" + "y"} Sh.Box
+  match c:
+    Authed:
+      c ..keep {tag: 1}
+      return c.user.id
+    _: return 1
+"""
+  t.quietly: t.okCheck "A313: a chain of one is accepted"
+  t.bugFixed "A313: a chain of one is accepted"
+  t.src """
+type U = {id: int}
+type Conn:
+  | Idle({n: int})
+  | Authed({fd: int, user: U})
+  transitions:
+    Idle -> Authed
+    Authed -> Idle
+    Authed -> Authed
+
+type Sh:
+  | Box({w: str})
+  | Dot
+
+type K = {c: Conn, sh: Sh}
+
+fn keep({c: Conn.Authed, tag: int}) -> Conn.Authed:
+  return c
+
+fn drop({c: Conn.Authed}) -> Conn.Idle:
+  return {n: c.fd} Conn.Idle
+
+fn any({n: int}) -> Sh:
+  if n > 1: return {w: "a" + "b"} Sh.Box
+  return Sh.Dot
+
+fn main() -> int:
+  var c = {n: 1} Conn.Idle
+  let u = {id: 3} U
+  c = {fd: 2, user: u} Conn.Authed
+  let bx = {w: "a" + "b"} Sh.Box
+  var k = {c: c, sh: bx} K
+  var s = {w: "x" + "y"} Sh.Box
+  match s:
+    Box:
+      s = {n: 1} any
+      return s.w.len
+    Dot: return 1
+"""
+  t.quietly: t.badCheck "A313: a local given any variant is refused", "TK-SC05"
+  t.bugFixed "A313: a local given any variant is refused"
+  t.src """
+type U = {id: int}
+type Conn:
+  | Idle({n: int})
+  | Authed({fd: int, user: U})
+  transitions:
+    Idle -> Authed
+    Authed -> Idle
+    Authed -> Authed
+
+type Sh:
+  | Box({w: str})
+  | Dot
+
+type K = {c: Conn, sh: Sh}
+
+fn keep({c: Conn.Authed, tag: int}) -> Conn.Authed:
+  return c
+
+fn drop({c: Conn.Authed}) -> Conn.Idle:
+  return {n: c.fd} Conn.Idle
+
+fn any({n: int}) -> Sh:
+  if n > 1: return {w: "a" + "b"} Sh.Box
+  return Sh.Dot
+
+fn main() -> int:
+  var c = {n: 1} Conn.Idle
+  let u = {id: 3} U
+  c = {fd: 2, user: u} Conn.Authed
+  let bx = {w: "a" + "b"} Sh.Box
+  var k = {c: c, sh: bx} K
+  var s = {w: "x" + "y"} Sh.Box
+  match s:
+    Box:
+      var t = 0
+      for i in 0 ..< 2:
+        t = t + s.w.len
+        s = {n: 1} any
+      return t
+    Dot: return 1
+"""
+  t.quietly: t.badCheck "A313: ...by the round of a loop before is refused", "TK-SC05"
+  t.bugFixed "A313: ...by the round of a loop before is refused"
+
+  # A314 (#287): a text or list built in an interface call's argument is freed.
+  t.src """
+interface Act:
+  fn go({t: str, k: int, u: Seq[str]}) -> str
+
+object Wipe:
+  satisfies Act
+  n: int
+  fn go({t: str, k: int, u: Seq[str]}) -> str:
+    return t
+
+object Keep:
+  satisfies Act
+  n: int
+  fn go({t: str, k: int, u: Seq[str]}) -> str:
+    return u[0] + "k"
+
+fn run({a: Act, s: str}) -> int:
+  var k = 0
+  for i in 0 ..< 3:
+    let p = a.go {t: s + "x", k: i, u: ["ab" + s]}
+    k += p.len
+    let q = a.go {t: s, k: i, u: [s, s]}
+    k += q.len
+    if i > 0 and (a.go {t: s + "zz", k: k, u: ["z" + s]}) == "goodzz": k += 100
+    let z = a.go {t: a.go {t: s + "x", k: 1, u: [s + "1"]}, k: 2, u: ["w" + "w"]}
+    k += z.len
+  return k
+
+fn main() -> int:
+  let w: Wipe = {n: 1}
+  let e: Keep = {n: 1}
+  let x = {a: w, s: "go" + "od"} run
+  let y = {a: e, s: "go" + "od"} run
+  return x % 100 + y
+"""
+  t.quietly: t.odinTracked "A314: an interface call's arguments are freed", 87
+  t.bugFixed "A314: an interface call's arguments are freed"
+  t.quietly: t.hostRuns "A314: an interface call's arguments are freed, on every backend", 87
+  t.bugFixed "A314: an interface call's arguments are freed, on every backend"
+
+  # A315 (#285): `n += f()` stored into a temporary when `f` changes `n`: the
+  # target and the operand were one node.
+  t.src """
+type Node:
+  n: int
+
+slab Nodes = Node
+
+fn bump({r: NodesRef}) -> int:
+  r.n = 100
+  return 5
+
+object Acc:
+  n: int
+  fn more({k: int}) -> int:
+    self.n = 50
+    return k
+  fn twice({k: int}) -> int:
+    self.n += self.more {k: k}
+    return self.n
+
+fn main() -> int:
+  let r = Nodes.new {n: 1}
+  r.n += {r: r} bump
+  var a: Acc = {n: 1}
+  let x = a.twice {k: 3}
+  let v = r.n * 10 + x
+  Nodes.reset
+  return v
+"""
+  t.quietly: t.hostRuns "A315: `n += f()` is stored when `f` changes `n`", 64
+  t.bugFixed "A315: `n += f()` is stored when `f` changes `n`"
+
+  # A316 (#286): a value that moves the cell it is stored in is computed before
+  # the cell is found.
+  t.src """
+type Node:
+  name: str
+  n: int
+  xs: Seq[str]
+  pos: Array[3, int]
+
+slab Nodes = Node [storage: contiguous]
+
+fn grow({k: int}) -> int:
+  for i in 0 ..< 2000:
+    let r = Nodes.new {name: "f" + "f", n: i, xs: [], pos: [1, 2, 3]}
+  return k
+
+fn named({k: int}) -> str:
+  let g = {k: k} grow
+  return "good" + "!"
+
+fn main() -> int:
+  var r = Nodes.new {name: "a" + "b", n: 1, xs: ["q" + "q"], pos: [1, 2, 3]}
+  r.n = {k: 40} grow
+  r.n += {k: 2} grow
+  r.pos[1] = {k: 7} grow
+  r.xs[0] = {k: 1} named
+  r.name += {k: 1} named
+  let v = r.n * 2 + r.name.len + r.pos[1] + r.xs[0].len
+  Nodes.reset
+  return v
+"""
+  t.quietly: t.odinTracked "A316: a store whose value moves the cell", 103
+  t.bugFixed "A316: a store whose value moves the cell"
+  t.quietly: t.hostRuns "A316: a store whose value moves the cell, on every backend", 103
+  t.bugFixed "A316: a store whose value moves the cell, on every backend"
+
+  # A317 (#288): a raise runs its handlers there and then, so an actor that
+  # raises reaches what they reach.
+  t.src """
+registry Ev:
+  | Gone({k: int})
+
+type Node:
+  name: str
+
+slab Nodes = Node
+
+on Ev.Gone({k: int}):
+  Nodes.reset
+
+actor A [queue: 4]:
+  n: int = 0
+  on go({k: int}):
+    Ev.raise Gone {k: k}
+
+fn main() -> int:
+  let r = Nodes.new {name: "go" + "od"}
+  A send go {k: 1}
+  return 0
+"""
+  t.quietly: t.badCheck "A317: a slab reached through a raised event", "TK-AC08.*on Ev.Gone"
+  t.bugFixed "A317: a slab reached through a raised event"
+
+  # ...and so does an event with a delivery kind: only a board queues it.
+  t.src """
+registry Ev:
+  | Gone({k: int}) [latest]
+
+type Node:
+  name: str
+
+slab Nodes = Node
+
+on Ev.Gone({k: int}):
+  Nodes.reset
+
+actor A [queue: 4]:
+  n: int = 0
+  on go({k: int}):
+    Ev.raise Gone {k: k}
+    n = k
+
+fn main() -> int:
+  let r = Nodes.new {name: "go" + "od"}
+  A send go {k: 1}
+  return r.name.len
+"""
+  t.quietly: t.badCheck "A317: a slab reached through a `[latest]` event", "TK-AC08.*on Ev.Gone"
+  t.bugFixed "A317: a slab reached through a `[latest]` event"
+
+  # A318 (#292): the check of the final-use marks took `r.p` in `{p: r.p, r: r}`
+  # for a final read when `r` was read again later, and stopped the compiler.
+  t.src """
+type P:
+  a: int
+  b: int
+
+type Node:
+  name: str
+  p: P
+
+fn first({p: P, r: Node}) -> int:
+  return p.a
+
+fn sized({t: str}) -> int:
+  return t.len
+
+fn main() -> int:
+  let p = {a: 1, b: 2} P
+  let r = {name: "go" + "od", p: p} Node
+  let e = {p: r.p, r: r} first
+  let f = {t: r.name} sized
+  return e * 10 + f
+"""
+  t.quietly: t.hostRuns "A318: a field and its record in one call, read again later", 14
+  t.bugFixed "A318: a field and its record in one call, read again later"
+
+  # A319 (#289): `xs[c.next] += 5` ran its index twice, for the read and the store.
+  t.src """
+object Cur:
+  i: int
+  fn next() -> int:
+    self.i = self.i + 1
+    return self.i
+
+type P = {n: int, ys: Array[3, int]}
+
+fn main() -> int:
+  var xs = [10, 20, 30, 40, 50]
+  var ps = [{n: 1, ys: [1, 2, 3]} P, {n: 2, ys: [4, 5, 6]} P, {n: 3, ys: [7, 8, 9]} P]
+  var c: Cur = {i: 0}
+  xs[c.next] += 5
+  if c.i == 1: xs[c.next] *= 2
+  c.i = 0
+  ps[c.next].n += 10
+  c.i = 2
+  xs[c.next - 1] -= xs[0]
+  return xs[1] + xs[2] + ps[1].n + c.i
+"""
+  t.quietly: t.odinTracked "A319: an index with a call in a compound assignment runs once", 90
+  t.bugFixed "A319: an index with a call in a compound assignment runs once"
+  t.quietly: t.hostRuns "A319: an index with a call in a compound assignment runs once, on every backend", 90
+  t.bugFixed "A319: an index with a call in a compound assignment runs once, on every backend"
+
+  # A320 (#291): a member that changes an object in a contiguous slab's cell wrote
+  # into the old cell once the slab had grown under it.
+  t.src """
+object Box:
+  n: int
+  s: str
+  fn fill() -> void:
+    for i in 0 ..< 3000:
+      let b: Box = {n: i, s: "x"}
+      let q = Nodes.new {box: b, k: i}
+  fn grow({k: int}) -> int:
+    self.fill
+    self.n = k
+    self.s = "go" + "od"
+    return k
+  fn quiet() -> void:
+    self.fill
+    self.n = self.n + 1
+  fn upTo({k: int}) -> bool:
+    self.fill
+    self.n = self.n + 1
+    return self.n < k
+
+type Node:
+  box: Box
+  k: int
+
+slab Nodes = Node [storage: contiguous]
+
+fn main() -> int:
+  let b: Box = {n: 1, s: "a" + "b"}
+  var r = Nodes.new {box: b, k: 1}
+  let a = r.box.grow {k: 7}
+  var t = r.box.n + r.box.s.len
+  r.box.quiet
+  t = t + r.box.n
+  if t > 0: r.box.quiet
+  t = t + r.box.n
+  for r.box.upTo {k: 12}:
+    t = t + 1
+  if t > 900: t = 0
+  elif r.box.upTo {k: 99}: t = t + r.box.n
+  Nodes.reset
+  return t
+"""
+  t.quietly: t.odinTracked "A320: a member grows the slab its object lies in", 43
+  t.bugFixed "A320: a member grows the slab its object lies in"
+  t.quietly: t.hostRuns "A320: a member grows the slab its object lies in, on every backend", 43
+  t.bugFixed "A320: a member grows the slab its object lies in, on every backend"
+
+  # A321 (#283): code outside an actor wrote its fields, racing with its thread.
+  for (how, stmt) in [("an assignment", "Log.name = \"zz\""),
+                      ("a compound one", "Log.n += 1"),
+                      ("an element", "Log.xs[0] = 1"),
+                      ("a part of a record", "Log.b.n = 1"),
+                      ("a member that writes its object", "{self: Log.b} up")]:
+    t.src """
+object Box:
+  n: int
+  fn up() -> void:
+    self.n = self.n + 1
+
+actor Log [queue: 8]:
+  name: str = "a"
+  n: int = 0
+  xs: Array[2, int] = [1, 2]
+  b: Box = {n: 0}
+  on add({v: int}):
+    b.up
+    Log.n = v
+
+fn main() -> int [io]:
+  """ & stmt & """
+
+  return Log.n
+"""
+    t.quietly: t.badCheck "A321: " & how & " from outside an actor", "TK-AC14"
+    t.bugFixed "A321: " & how & " from outside an actor"
+
+  # A322 (#282, audit C2): a read of another actor's text, list or record went to
+  # the actor's memory from the reader's thread, while a handler replaced it: 1700
+  # wrong reads in a run on Odin. The actor makes the copy, between two messages.
+  t.src """
+import str
+
+type P = {a: int, b: int, c: int, d: int}
+
+actor Log [queue: 64]:
+  name: str = "aaaa-aaaa"
+  p: P = {a: 0, b: 0, c: 0, d: 0} P
+  n: int = 0
+  on add({v: int}):
+    let k = (v % 9).toStr
+    name = k + k + k + k + "-" + k + k + k + k
+    p = {a: v, b: v, c: v, d: v} P
+    n = n + 1
+
+fn good({s: str}) -> bool:
+  let c = {s: s, index: 0} charAt
+  return s == c + c + c + c + "-" + c + c + c + c
+
+fn done() -> bool:
+  return Log.n == 100000
+
+task feed({n: int}) -> int:
+  for i in 1 .. n: Log send add {v: i}
+  return n
+
+fn main() -> int [io]:
+  var bad = 0
+  for i in 1 .. 100000:
+    Log send add {v: i}
+    if i % 10 == 0:
+      let s = Log.name
+      if not ({s} good): bad = bad + 1
+      let p = Log.p
+      if p.a != p.b or p.b != p.c or p.c != p.d: bad = bad + 1
+  Log.waitUntil {pred: :done}
+  bad echo
+  if Log.p.a == 100000 and Log.name.len == 9 and bad == 0: return 7
+  return 1
+"""
+  t.quietly: t.hostRuns "A322: a read never sees a value being replaced, on every backend", 7
+  t.bugFixed "A322: a read never sees a value being replaced, on every backend"
+  t.src """
+import str
+import seq
+type Bk = {bids: Seq[int], n: int, tag: str}
+type Kd = {A, B}
+type Sh:
+  | Circle({r: int, nm: str})
+  | Dot
+
+actor Log [queue: 8]:
+  name: str = "a"
+  names: Seq[str] = []
+  n: int = 0
+  k: Kd = Kd.A
+  arr: Array[3, int] = [1, 2, 3]
+  st: Bk = {bids: [], n: 0, tag: ""} Bk
+  all: Seq[Bk] = []
+  last: str?
+  sh: Sh = Sh.Dot
+  on add({v: int}):
+    name = "n" + v.toStr
+    names = ["x" + v.toStr, "yy"]
+    n = v
+    k = Kd.B
+    arr[1] = v
+    st = {bids: [v, v], n: v, tag: "t" + v.toStr} Bk
+    all = all.push {item: st}
+    sh = Sh.Circle {r: v, nm: "c" + v.toStr}
+
+fn isDone() -> bool:
+  return Log.n == 3 and Log.name == "n3"
+
+fn idx() -> int [io]:
+  "idx" echo
+  return 1
+
+fn area({s: Sh}) -> int:
+  match s:
+    Circle: return s.r + s.nm.len
+    Dot: return 100
+
+task look({k: int}) -> int:
+  let t = Log.st
+  return t.n + k
+
+fn main() -> int [io]:
+  for i in 1 .. 3: Log send add {v: i}
+  Log.waitUntil {pred: :isDone}
+  let i = 1
+  var t = 0
+  t = t + Log.names[i].len + Log.names[{} idx].len + Log.names[0].len
+  t = t + Log.all[i].n + Log.all[2].bids[i] + Log.arr[i] + Log.names.len + Log.all.len
+  if Log.k == Kd.B: t = t + 1
+  t = t + ({s: Log.sh} area)
+  let sh = Log.sh
+  match sh:
+    Circle: t = t + sh.r + sh.nm.len
+    Dot: t = 0
+  for b in Log.all: t = t + b.tag.len
+  let j = Log.name + Log.st.tag
+  j echo
+  if Log.name == "n3" and Log.st.tag != "t2": t = t + 1
+  let c = Log.st
+  t = t + c.bids.len + (Log.all[0].tag + "z").len
+  t echo
+  return t
+"""
+  t.quietly: t.hostRuns "A322: every kind of place read from outside, on every backend", 42
+  t.bugFixed "A322: every kind of place read from outside, on every backend"
+  t.quietly: t.odinTracked "A322: ...and each copy is freed", 42
+  t.bugFixed "A322: ...and each copy is freed"
+  t.src """
+import str
+
+actor Bb [queue: 4]:
+  txt: str = "b"
+  seen: int = 0
+  on go({n: int}):
+    for i in 1 .. n:
+      txt = "b" + i.toStr
+      let o = Aa.txt
+      seen = seen + (if o.len > 0: 1 else: 0)
+
+actor Aa [queue: 4]:
+  txt: str = "a"
+  seen: int = 0
+  on go({n: int}):
+    for i in 1 .. n:
+      txt = "a" + i.toStr
+      let o = Bb.txt
+      seen = seen + (if o.len > 0: 1 else: 0)
+
+fn both() -> bool:
+  return Aa.seen == 2000 and Bb.seen == 2000 and Bb.txt == "b2000" and Aa.txt == "a2000"
+
+fn main() -> int [io]:
+  Aa send go {n: 2000}
+  Bb send go {n: 2000}
+  Aa.waitUntil {pred: :both}
+  return Aa.txt.len + Bb.txt.len
+"""
+  t.quietly: t.hostRuns "A322: two actors reading each other finish, on every backend", 10
+  t.bugFixed "A322: two actors reading each other finish, on every backend"
+  t.src """
+import str
+import seq
+import time
+
+actor Log [queue: 8]:
+  name: str = "a"
+  n: int = 0
+  on add({v: int}):
+    name = "n" + v.toStr
+    n = v
+
+actor Mid [queue: 8]:
+  got: str = ""
+  on take({v: int}):
+    got = Log.name + ":" + v.toStr
+
+fn sees() -> bool:
+  return Mid.got == "n5:1" and Log.name == "n5"
+
+fn five() -> bool:
+  return Log.n == 5
+
+task look({k: int}) -> int [io]:
+  {ms: 1} sleepMs
+  let t = Log.name
+  return t.len + k
+
+task spin({k: int}) -> int [io]:
+  var s = 0
+  for i in 1 .. 50:
+    s = s + Log.name.len + (Log.name + Mid.got).len * 0
+  return s + k
+
+fn main() -> int [io]:
+  Log send add {v: 5}
+  Log.waitUntil {pred: :five}
+  Mid send take {v: 1}
+  Mid.waitUntil {pred: :sees}
+  let a = {k: 1} look
+  let b = {k: 2} spin
+  let x = a
+  let y = b
+  return x + y - 100
+"""
+  t.quietly: t.hostRuns "A322: a task, a handler and a predicate read another actor, on every backend", 5
+  t.bugFixed "A322: a task, a handler and a predicate read another actor, on every backend"
+  t.src """
+import str
+device Work:
+
+device Boss:
+  serves reboot
+
+device Board:
+
+system S:
+  work: Work
+  boss: Boss
+    owns: work
+  board: Board
+    phase: boot
+
+  board -> boss: reboot
+
+actor Worker [queue: 64, fulfils: work]:
+  n: int = 3
+  nm: str = "start"
+  on bump({k: int}):
+    nm = "bumped" + k.toStr
+    n = n + 10
+
+fn reboot() [fulfils: boss]:
+  restart work
+
+fn main() -> int [fulfils: board]:
+  var bad = 0
+  for i in 1 .. 2000:
+    Worker send bump {k: i}
+    if i % 10 == 0: reboot
+    let s = Worker.nm
+    if s != "start" and s.len < 7: bad = bad + 1
+  Worker.waitUntil {pred: :any}
+  reboot
+  return bad + Worker.nm.len
+
+fn any() -> bool:
+  return true
+"""
+  t.quietly: t.hostRuns "A322: `restart` resets a text on the part's own thread, on every backend", 5
+  t.bugFixed "A322: `restart` resets a text on the part's own thread, on every backend"
+
+  # A323 (#277, audit C1): an actor's field kept every value it ever held.
+  t.src """
+import str
+import seq
+type St = {tag: str, xs: Seq[int], n: int}
+
+fn grow({b: St, v: int}) -> St [consumes: b]:
+  var r = b
+  r.xs = r.xs.push {value: v}
+  r.n = r.n + 1
+  return r
+
+fn both({a: str, b: int}) -> int:
+  return a.len * 10 + b
+
+fn same({a: str, b: str}) -> int:
+  return a.len * 10 + b.len
+
+actor Log [queue: 8]:
+  name: str = "start"
+  items: Seq[str] = ["one", "two", "three"]
+  st: St = {tag: "t", xs: [], n: 0} St
+  got: Seq[int] = []
+  err: str = ""
+  n: int = 0
+  fn wipe() -> int:
+    name = "a longer name than before"
+    items = ["z"]
+    st.tag = "changed"
+    return 1
+  fn show({s: str}) -> int:
+    let k = {} wipe
+    return s.len + k
+  on go({v: int}):
+    name = "ab" + v.toStr
+    let q1 = {s: name} show
+    got = got.push {value: q1}
+    name = "ab" + v.toStr
+    let w = {} wipe
+    let q2 = {a: name, b: w} both
+    got = got.push {value: q2}
+    items = ["one", "two", "three"]
+    var t = 0
+    for x in items:
+      let k2 = {} wipe
+      t = t + x.len + k2
+    got = got.push {value: t}
+    st = {b: st, v: v} grow
+    st = {b: st, v: v} grow
+    st = if v > 2: ({b: st, v: v} grow) else: st
+    name += "!"
+    name += name
+    name = name
+    err = if v > 1: name else: err
+    items[0] = "q" + v.toStr
+    let old = name
+    name = "x"
+    let q3 = {a: old, b: name} same
+    got = got.push {value: q3}
+    n = n + 1
+
+fn done() -> bool:
+  return Log.n == 3
+
+fn main() -> int [io]:
+  for i in 1 .. 3: Log send go {v: i}
+  Log.waitUntil {pred: :done}
+  let g = Log.got
+  for x in g: x echo
+  Log.st.tag echo
+  Log.st.xs.len echo
+  Log.items[0] echo
+  Log.err.len echo
+  return Log.st.n
+"""
+  t.quietly: t.hostRuns "A323: a value lent from an actor's field outlives its replacement, on every backend", 7
+  t.bugFixed "A323: a value lent from an actor's field outlives its replacement, on every backend"
+  t.quietly: t.odinTracked "A323: a replaced actor field is freed", 7
+  t.bugFixed "A323: a replaced actor field is freed"
+
+  # A324 (#284): an arm outside the actor read its variant's field from the
+  # actor again, which may have another variant by then.
+  const Shared = """
+import str
+
+type Sh:
+  | Circle({r: int, nm: str})
+  | Dot
+
+actor Log [queue: 8]:
+  sh: Sh = Sh.Dot
+  got: int = 0
+  on add({v: int}):
+    sh = Sh.Circle {r: v, nm: "c" + v.toStr}
+    match sh:
+      Circle: got = sh.r + sh.nm.len
+      Dot: got = 0
+
+fn done() -> bool:
+  return Log.got > 0
+
+fn main() -> int [io]:
+  Log send add {v: 3}
+  Log.waitUntil {pred: :done}
+  let it = Log.sh
+  match it:
+    Circle: return it.r + it.nm.len + Log.got
+    Dot: return 0
+"""
+  t.src Shared
+  t.quietly: t.hostRuns "A324: a match on a copy of an actor's variant, on every backend", 10
+  t.bugFixed "A324: a match on a copy of an actor's variant, on every backend"
+  t.src Shared.replace("  let it = Log.sh\n", "").replace("match it", "match Log.sh").replace("it.r + it.nm", "Log.sh.r + Log.sh.nm")
+  t.quietly: t.badCheck "A324: an arm reads the variant from the actor again", "TK-SC05"
+  t.bugFixed "A324: an arm reads the variant from the actor again"
+
+  # A325 (#295): a store into a list or array inside an element of another one
+  # was given a copy of the inner one, which no backend but D let it change.
+  t.src """
+import str
+type Q = {zs: Seq[str], aa: Array[2, Array[2, int]], k: int}
+type P = {ys: Array[3, str], qs: Seq[Q], n: int}
+object Ob:
+  ps: Seq[P]
+  fn put({i: int}) -> void:
+    self.ps[i].ys[1] = "o" + i.toStr
+    self.ps[i].qs[0].zs[1] = "z" + i.toStr
+    self.ps[i].qs[0].k = 4
+    self.ps[i].qs[0].aa[1][0] = 9
+
+fn main() -> int:
+  let p = {ys: ["a", "b" + "c", "d"], qs: [{zs: ["x", "y" + "y"], aa: [[1, 2], [3, 4]], k: 1} Q], n: 0} P
+  var o = {ps: [p, p]} Ob
+  o.put {i: 1}
+  var ps = o.ps
+  for i in 0 ..< 2:
+    ps[i].ys[2] = ps[i].ys[1] + "!"
+    ps[i].qs[0].aa[0][1] += 5
+  let q = ps[1].qs[0]
+  ps[1].ys[2] echo
+  return ps[1].ys[2].len * 100 + ps[0].ys[1].len * 10 + q.zs[1].len + q.k + q.aa[1][0] + q.aa[0][1] + p.qs[0].aa[1][0]
+"""
+  t.quietly: t.hostRuns "A325: `ps[i].ys[j] = v` stores in place, on every backend", 89
+  t.bugFixed "A325: `ps[i].ys[j] = v` stores in place, on every backend"
+  t.quietly: t.odinTracked "A325: ...and leaks nothing", 89
+  t.bugFixed "A325: ...and leaks nothing"
+
+  # A326 (#299): `xs[c.next] = c.n * 2 + c.next` read `c.n` before the index ran, and a
+  # text built for the value was not freed when the index made a call.
+  t.src """
+import str
+object C:
+  n: int
+  fn next() -> int:
+    self.n = self.n + 1
+    return self.n
+type P = {ys: Seq[int], nm: str, k: int}
+
+fn say({k: int}) -> int [io]:
+  k echo
+  return k
+
+fn main() -> int [io]:
+  var c = {n: 0} C
+  let p = {ys: [0, 0, 0], nm: "x", k: 0} P
+  var ps = [p, p, p, p]
+  ps[c.next].k = c.n * 10
+  ps[c.next].nm = "v" + c.n.toStr
+  ps[c.n].k = c.next
+  var g = [[0, 0, 0], [0, 0, 0]]
+  g[{k: 1} say][{k: 2} say] = {k: 7} say
+  ps[{k: 1} say].nm = "w" + ({k: 8} say).toStr
+  ps[2].nm echo
+  ps[1].nm echo
+  let m = [1, 2, 3, 4]
+  var o = [0, 0, 0, 0]
+  o[c.n] = c.next + c.n
+  return ps[1].k * 10 + ps[2].k + g[1][2] + o[3] + m[0]
+"""
+  t.quietly: t.hostRuns "A326: a store's indices run before its value, on every backend", 119,
+    "1\\n2\\n7\\n1\\n8\\nv2\\nw8"
+  t.bugFixed "A326: a store's indices run before its value, on every backend"
+  t.quietly: t.odinTracked "A326: ...and what the value needs is freed", 119
+  t.bugFixed "A326: ...and what the value needs is freed"
+
+  # A327: a `T?`, `T!` or `T?!` is one sum, `ok | none | err`, and a match on
+  # one names its cases (ruled 2026-12-24). It was refused, and `none` had no
+  # place in a `T?!`.
+  t.src """
+import console
+type E:
+  | Bad
+  | Worse
+
+fn find({n: int}) -> int?:
+  if n < 0:
+    return none
+  return n
+
+fn risky({n: int}) -> int! [io, error: E]:
+  if n < 0:
+    return err E.Bad
+  return n
+
+fn both({n: int}) -> int?! [io, error: E]:
+  if n < 0:
+    return err E.Worse
+  if n == 0:
+    return none
+  return n
+
+fn viaOpt({n: int}) -> int:
+  let r = {n: n} find
+  match r:
+    ok: r.value
+    none: 100
+
+fn viaErr({n: int}) -> int [io]:
+  let r = {n: n} risky
+  match r:
+    err:
+      match r.err:
+        Bad: return 200
+        Worse: return 201
+    | ok -> return r.value
+
+fn viaBoth({n: int}) -> int [io]:
+  let r = {n: n} both
+  let k = match r:
+    none: 1000
+    ok: r.value
+    err: 2000
+  return k
+
+fn errOnly({n: int}) -> int [io]:
+  let r = {n: n} both
+  match r:
+    err: return 7
+    [ok, none]: return 8
+
+fn noneOnly({n: int}) -> int [io]:
+  let r = {n: n} both
+  match r:
+    none: return 7
+    [ok, err]: return 8
+
+type Box = {o: str?, k: int}
+
+fn main() -> int [io]:
+  if ({n: 5} viaOpt) != 5:
+    return 1
+  if ({n: -5} viaOpt) != 100:
+    return 2
+  if ({n: 5} viaErr) != 5:
+    return 3
+  if ({n: -5} viaErr) != 200:
+    return 4
+  if ({n: 5} viaBoth) != 5:
+    return 5
+  if ({n: 0} viaBoth) != 1000:
+    return 6
+  if ({n: -5} viaBoth) != 2000:
+    return 7
+  if ({n: -5} errOnly) != 7:
+    return 8
+  if ({n: 0} errOnly) != 8:
+    return 9
+  if ({n: 1} errOnly) != 8:
+    return 10
+  if ({n: -5} noneOnly) != 8:
+    return 11
+  if ({n: 0} noneOnly) != 7:
+    return 12
+  let b = {o: "abc", k: 1} Box
+  match b.o:
+    ok:
+      {text: b.o.value} console::printLine
+    _:
+      {text: "nothing"} console::printLine
+  return 0
+"""
+  t.quietly: t.hostRuns "A327: a match on `T?`, `T!` and `T?!`, on every backend", 0, "abc"
+  t.bugFixed "A327: a match on `T?`, `T!` and `T?!`, on every backend"
+  t.quietly: t.odinTracked "A327: ...and what it reads is freed", 0
+  t.bugFixed "A327: ...and what it reads is freed"
+  t.src """
+fn find({n: int}) -> int?:
+  if n < 0:
+    return none
+  return n
+
+fn main() -> int:
+  let r = {n: 3} find
+  match r:
+    ok: return 1
+"""
+  t.quietly: t.badCheck "A327: a match on a `T?` covers `none`", "missing `none`"
+  t.bugFixed "A327: a match on a `T?` covers `none`"
+  t.src """
+fn find({n: int}) -> int?:
+  if n < 0:
+    return none
+  return n
+
+fn main() -> int:
+  let r = {n: 3} find
+  match r:
+    ok: return 1
+    err: return 2
+"""
+  t.quietly: t.badCheck "A327: a `T?` has no `err`", "TK-TY53"
+  t.bugFixed "A327: a `T?` has no `err`"
+  t.src """
+fn find({n: int}) -> int?:
+  if n < 0:
+    return none
+  return n
+
+fn main() -> int:
+  let r = {n: 3} find
+  match {n: 3} find:
+    ok: return 1
+    none: return 1
+"""
+  t.quietly: t.badCheck "A327: a match on an optional reads a name", "TK-TY53"
+  t.bugFixed "A327: a match on an optional reads a name"
+  t.src """
+fn find({n: int}) -> int?:
+  if n < 0:
+    return none
+  return n
+
+fn main() -> int:
+  let r = {n: 3} find
+  match r:
+    ok: return r.value
+    none: return r.value
+"""
+  t.quietly: t.badCheck "A327: `.value` is not there in `none:`", "unhandled"
+  t.bugFixed "A327: `.value` is not there in `none:`"
+  t.src """
+fn find({n: int}) -> int?:
+  if n < 0:
+    return none
+  return n
+
+fn main() -> int:
+  let r = {n: 3} find
+  let k = 3
+  match k:
+    none: return 1
+    _: return 2
+"""
+  t.quietly: t.badCheck "A327: `none` is no case of an int", "TK-TY53"
+  t.bugFixed "A327: `none` is no case of an int"
+  t.src """
+type Fault:
+  | Bad
+
+fn both({n: int}) -> int?! [io, error: Fault]:
+  if n < 0:
+    return err Fault.Bad
+  if n == 0:
+    return none
+  return n
+
+fn main() -> int [io]:
+  let r = {n: 1} both
+  match r:
+    ok: return r.value
+    _: return 2
+"""
+  t.quietly: t.badCheck "A327: `_` does not answer the error of a `T?!`", "answered absence, not the error"
+  t.bugFixed "A327: `_` does not answer the error of a `T?!`"
+  t.src """
+actor Log [queue: 4]:
+  last: int? = none
+  on add({k: int}):
+    last = k
+
+fn main() -> int:
+  Log send add {k: 5}
+  match Log.last:
+    ok: return Log.last.value
+    none: return 9
+"""
+  t.quietly: t.badCheck "A327: another actor's field is copied before a match", "TK-TY53"
+  t.bugFixed "A327: another actor's field is copied before a match"
+  t.src """
+actor Log [queue: 4]:
+  last: int? = none
+  on add({k: int}):
+    last = k
+
+fn main() -> int:
+  Log send add {k: 5}
+  let last = Log.last
+  match last:
+    ok: return last.value
+    none: return 9
+"""
+  t.quietly: t.hostRuns "A327: ...and the copy is matched on", 5
+  t.bugFixed "A327: ...and the copy is matched on"
+
+  # A328 (#290): `if r.o.ok:` is the `ok` arm of a match on `r.o`, so what may
+  # replace `r.o` ends what it proved. A call that emptied the field left
+  # `.value` reading an absent text as an empty one.
+  t.src """
+type Node:
+  o: str?
+
+slab Nodes = Node
+
+fn wipe({r: NodesRef}) -> int:
+  r.o = none
+  return 1
+
+fn main() -> int:
+  let r = Nodes.new {o: "a" + "b"}
+  if r.o.ok:
+    let k = {r: r} wipe
+    return r.o.value.len
+  return 9
+"""
+  t.quietly: t.badCheck "A328: a call that may replace the field ends an `.ok` test", "TK-SC05"
+  t.bugFixed "A328: a call that may replace the field ends an `.ok` test"
+  t.src """
+type Node:
+  o: str?
+
+slab Nodes = Node
+
+fn wipe({r: NodesRef}) -> int:
+  r.o = none
+  return 1
+
+fn main() -> int:
+  let r = Nodes.new {o: "a" + "b"}
+  if not r.o.ok:
+    return 1
+  if true:
+    let k = {r: r} wipe
+    return r.o.value.len
+  return 9
+"""
+  t.quietly: t.badCheck "A328: ...after an early return too", "TK-SC05"
+  t.bugFixed "A328: ...after an early return too"
+  t.src """
+type Node:
+  o: str?
+
+slab Nodes = Node
+
+fn wipe({r: NodesRef}) -> int:
+  r.o = none
+  return 1
+
+fn main() -> int:
+  let r = Nodes.new {o: "a" + "b"}
+  match r.o:
+    ok:
+      let k = {r: r} wipe
+      return r.o.value.len
+    none:
+      return 9
+"""
+  t.quietly: t.badCheck "A328: ...and in a match's `ok:`", "TK-SC05"
+  t.bugFixed "A328: ...and in a match's `ok:`"
+  t.src """
+object Box:
+  o: str?
+  k: int
+  fn wipe():
+    self.o = none
+  fn bump():
+    self.k = self.k + 1
+  fn fine() -> int:
+    if self.o.ok:
+      self.wipe
+      return self.o.value.len
+    return 0
+  fn len() -> int:
+    match self.o:
+      ok: return self.o.value.len + 10
+      none: return 50
+
+fn main() -> int:
+  var b = {o: "a" + "bc", k: 1} Box
+  let x = b.fine
+  let y = b.len
+  b.wipe
+  let z = b.len
+  return x + y + z
+"""
+  t.quietly: t.badCheck "A328: ...and a member that stores into it", "TK-SC05"
+  t.bugFixed "A328: ...and a member that stores into it"
+  t.src """
+object Box:
+  o: str?
+  k: int
+  fn wipe():
+    self.o = none
+  fn bump():
+    self.k = self.k + 1
+  fn fine() -> int:
+    if self.o.ok:
+      self.bump
+      return self.o.value.len
+    return 0
+  fn len() -> int:
+    match self.o:
+      ok: return self.o.value.len + 10
+      none: return 50
+
+fn main() -> int:
+  var b = {o: "a" + "bc", k: 1} Box
+  if b.o.ok:
+    b.bump
+    let n = b.o.value.len
+    b.wipe
+    return n + b.o.value.len
+  return 1
+"""
+  t.quietly: t.badCheck "A328: ...on an object a name holds", "TK-SC05"
+  t.bugFixed "A328: ...on an object a name holds"
+  t.src """
+actor Log [queue: 4]:
+  last: int? = none
+  on add({k: int}):
+    last = k
+
+fn main() -> int:
+  Log send add {k: 5}
+  if Log.last.ok:
+    return Log.last.value
+  return 9
+"""
+  t.quietly: t.badCheck "A328: another actor's field is copied before a test", "let r = "
+  t.bugFixed "A328: another actor's field is copied before a test"
+  t.src """
+type Node:
+  o: str?
+
+slab Nodes = Node
+
+fn wipe({r: NodesRef}) -> int:
+  r.o = none
+  return 1
+
+fn main() -> int:
+  let r = Nodes.new {o: "a" + "b"}
+  let it = r.o
+  if it.ok:
+    let k = {r: r} wipe
+    let n = it.value.len
+    Nodes.free {r: r}
+    return n
+  return 9
+"""
+  t.quietly: t.hostRuns "A328: a copy taken before the test keeps its value", 2
+  t.bugFixed "A328: a copy taken before the test keeps its value"
+  t.src """
+type Node:
+  o: str?
+
+slab Nodes = Node
+
+fn wipe({r: NodesRef}) -> int:
+  r.o = none
+  return 1
+
+fn main() -> int:
+  let r = Nodes.new {o: "a" + "b"}
+  if r.o.ok:
+    let k = {r: r} wipe
+    if r.o.ok:
+      let n = r.o.value.len
+      Nodes.free {r: r}
+      return n
+    let n = 4
+    Nodes.free {r: r}
+    return n
+  return 9
+"""
+  t.quietly: t.hostRuns "A328: a second test proves it again", 4
+  t.bugFixed "A328: a second test proves it again"
+  t.src """
+type Node:
+  o: str?
+
+slab Nodes = Node
+
+fn wipe({r: NodesRef}) -> int:
+  r.o = none
+  return 1
+
+fn main() -> int:
+  let r = Nodes.new {o: "a" + "b"}
+  var n = 0
+  for r.o.ok:
+    n = n + r.o.value.len
+    let k = {r: r} wipe
+  Nodes.free {r: r}
+  return n
+"""
+  t.quietly: t.hostRuns "A328: a loop tests it each time round", 2
+  t.bugFixed "A328: a loop tests it each time round"
+  t.src """
+object Box:
+  o: str?
+  k: int
+  fn wipe():
+    self.o = none
+  fn bump():
+    self.k = self.k + 1
+  fn fine() -> int:
+    if self.o.ok:
+      self.bump
+      return self.o.value.len
+    return 0
+  fn len() -> int:
+    match self.o:
+      ok: return self.o.value.len + 10
+      none: return 50
+
+fn main() -> int:
+  var b = {o: "a" + "bc", k: 1} Box
+  let x = b.fine
+  let y = b.len
+  b.wipe
+  let z = b.len
+  return x + y + z
+"""
+  t.quietly: t.hostRuns "A328: a member that leaves the field alone does not end it", 66
+  t.bugFixed "A328: a member that leaves the field alone does not end it"
+  t.src """
+import scheduler
+
+actor Log [queue: 4]:
+  last: str? = none
+  n: int = 0
+  fn clear():
+    last = none
+  fn count():
+    n = n + 1
+  on add({k: str}):
+    last = k
+    if last.ok:
+      count
+      n = n + last.value.len
+  on bad({k: str}):
+    match last:
+      ok: n = n + last.value.len
+      none: n = 100
+
+fn done() -> bool:
+  return Log.n == 10
+
+fn main() -> int [io]:
+  Log send add {k: "abc"}
+  Log send bad {k: "abc"}
+  Log send bad {k: "abc"}
+  Log.waitUntil {pred: :done}
+  return Log.n
+"""
+  t.quietly: t.hostRuns "A328: an actor's own field, tested in its handler", 10
+  t.bugFixed "A328: an actor's own field, tested in its handler"
+  t.src """
+import scheduler
+
+actor Log [queue: 4]:
+  last: str? = none
+  n: int = 0
+  fn clear():
+    last = none
+  fn count():
+    n = n + 1
+  on add({k: str}):
+    last = k
+    if last.ok:
+      clear
+      n = n + last.value.len
+  on bad({k: str}):
+    match last:
+      ok: n = n + last.value.len
+      none: n = 100
+
+fn done() -> bool:
+  return Log.n > 5
+
+fn main() -> int [io]:
+  Log send add {k: "abc"}
+  Log send bad {k: "abc"}
+  Log send bad {k: "abc"}
+  Log.waitUntil {pred: :done}
+  return Log.n
+"""
+  t.quietly: t.badCheck "A328: ...and a member that empties it ends the test", "TK-SC05"
+  t.bugFixed "A328: ...and a member that empties it ends the test"
+
+  # An `if` as a fn's last line gives its value, as a `match` does. It was refused:
+  # 'reaches its end without a value'. `err X` in such an arm checked under
+  # `match` and built nowhere. Ruled 2026-12-24.
+  t.src """
+fn sign({n: int}) -> int:
+  if n > 0: 1 elif n < 0: 0 - 1 else: 0
+
+fn two({n: int}) -> int:
+  let k = n * 2
+  if k > 5: k else: {n: k} sign
+
+fn name({n: int}) -> str:
+  if n > 0: "pos" else: "non"
+
+fn early({n: int}) -> int:
+  if n > 9: return 9 else: return n
+
+fn blocks({n: int}) -> int:
+  if n > 9:
+    return 9
+  else:
+    return n
+
+fn main() -> int:
+  var t = ({n: 5} sign) + ({n: 0 - 5} sign) * 2 + ({n: 0} sign)
+  t = t + ({n: 4} two) + ({n: 1} two)
+  if ({n: 1} name) == "pos": t = t + 10
+  return t + ({n: 30} early) + ({n: 3} blocks)
+"""
+  t.quietly: t.hostRuns "A329: a tail `if` is the value of its fn", 30
+  t.bugFixed "A329: a tail `if` is the value of its fn"
+  t.src """
+type Bad:
+  | Neg
+  | Big
+fn f({n: int}) -> int! [io, error: Bad]:
+  if n < 0: err Bad.Neg else: n
+
+fn main() -> int [io]:
+  let r = {n: 4} f
+  match r:
+    ok: r.value
+    err: 1
+"""
+  t.quietly: t.hostRuns "A329: a tail `if` may give a value or an error", 4
+  t.bugFixed "A329: a tail `if` may give a value or an error"
+  t.src """
+type Bad:
+  | Neg
+  | Big
+fn f({n: int}) -> int! [io, error: Bad]:
+  match n:
+    0: err Bad.Neg
+    _: n
+
+fn main() -> int [io]:
+  let r = {n: 4} f
+  match r:
+    ok: r.value
+    err: 1
+"""
+  t.quietly: t.hostRuns "A329: a tail `match` may give a value or an error", 4
+  t.bugFixed "A329: a tail `match` may give a value or an error"
+  t.src """
+fn f({n: int}) -> int:
+  if n > 0:
+    1
+  else:
+    2
+
+fn main() -> int:
+  return {n: 1} f
+"""
+  t.quietly: t.badCheck "A329: an `if` in blocks is still a statement", "TK-TY52.*an indented block has no value"
+  t.bugFixed "A329: an `if` in blocks is still a statement"
+  t.src """
+import console
+type Bad:
+  | Neg
+  | Big
+fn f({n: int}) -> int! [io, error: Bad]:
+  if n < 0:
+    err Bad.Neg
+  else:
+    "x" console::printLine
+  return n
+fn main() -> int [io]:
+  let r = {n: 4} f
+  if r.ok: return r.value
+  return 1
+"""
+  t.quietly: t.hostRuns "A329: `err` beside a branch that gives nothing", 4
+  t.bugFixed "A329: `err` beside a branch that gives nothing"
+
+  # `x is Name` asks any sum for its variant, and narrows as the match arm it is
+  # (ruled 2026-12-24). It named only parts and a registry's latest event.
+  t.src """
+type Shape:
+  | Circle {r: int}
+  | Box {w: int, h: int}
+
+type Door:
+  | Open {user: int}
+  | Closed
+  transitions:
+    Open -> Closed
+    Closed -> Open
+
+type Hold = {sh: Shape, latest: Shape}
+
+fn area({s: Shape}) -> int:
+  if s is Circle: s.r * 3 elif s is Box: s.w * s.h else: 0
+
+fn blocks({s: Shape}) -> int:
+  if s is Circle:
+    return s.r
+  elif not (s is Box):
+    return 99
+  return s.w
+
+fn val({s: Shape}) -> int:
+  let round = s is Shape.Circle
+  if round and (s is Circle): 1 else: 0
+
+fn field({k: Hold}) -> int:
+  var n = 0
+  if k.sh is Box:
+    n = n + k.sh.w
+  if k.latest is Circle:
+    n = n + k.latest.r
+  return n
+
+fn userOf({d: Door}) -> int:
+  if not (d is Open): return 0
+  return d.user
+
+fn loopy() -> int:
+  var d = {user: 4} Door.Open
+  var sum = 0
+  for d is Open:
+    sum = sum + d.user
+    if sum > 10:
+      break
+    d = Door.Closed
+  return sum
+
+fn main() -> int:
+  let c = {r: 2} Shape.Circle
+  let b = {w: 3, h: 4} Shape.Box
+  let k = {sh: b, latest: c} Hold
+  let o = {user: 5} Door.Open
+  var t = {s: c} area
+  t = t + ({s: b} area)
+  t = t + ({s: c} blocks) + ({s: b} blocks)
+  t = t + ({s: c} val) + ({s: b} val)
+  t = t + ({k: k} field)
+  t = t + ({d: o} userOf)
+  return t + loopy
+"""
+  t.quietly: t.hostRuns "A330: `is` on a sum, as an `if`, an `elif`, a loop and a bool", 38
+  t.bugFixed "A330: `is` on a sum, as an `if`, an `elif`, a loop and a bool"
+  t.src """
+type Shape:
+  | Circle {r: int}
+  | Box {w: int, h: int}
+
+type R = {a: int, b: int}
+
+type Bad:
+  | Neg
+  | Big
+type One:
+  | Only {n: int}
+fn chk({s: Shape}) -> int! [io, error: Bad]:
+  if s is Box: err Bad.Neg
+  return s.r
+fn one({o: One}) -> int:
+  if o is Only: o.n else: 0
+fn opt({n: int}) -> int?:
+  if n > 1: return n
+  return none
+fn drop({s: Shape}):
+  if s is Circle:
+    return
+fn eq({s: Shape}) -> int:
+  let both = s is Circle or s is Box
+  if both: 1 else: 0
+fn main() -> int [io]:
+  let c = {r: 3} Shape.Circle
+  let b = {w: 3, h: 4} Shape.Box
+  let x = {s: c} chk
+  let y = {s: b} chk
+  let o = {n: 4} One.Only
+  let q = {n: 5} opt
+  let z = {n: 0} opt
+  var t = {o: o} one
+  if x is ok: t = t + x.value
+  if y is err: t = t + 10
+  if q.ok: t = t + q.value
+  if z is none: t = t + 100
+  {s: c} drop
+  return t + ({s: b} eq)
+"""
+  t.quietly: t.hostRuns "A330: `is ok`, `is none` and `is err` on a `T?!`", 123
+  t.bugFixed "A330: `is ok`, `is none` and `is err` on a `T?!`"
+  t.src """
+type Shape:
+  | Circle {r: int}
+  | Box {w: int, h: int}
+
+type R = {a: int, b: int}
+
+fn f({s: Shape}) -> int:
+  if s is Cirle: 1 else: 2
+"""
+  t.quietly: t.badCheck "A330: a name that is no variant is refused", "TK-TY54.*no `Cirle`"
+  t.bugFixed "A330: a name that is no variant is refused"
+  t.src """
+type Shape:
+  | Circle {r: int}
+  | Box {w: int, h: int}
+
+type R = {a: int, b: int}
+
+object K:
+  sh: Shape
+  fn turn():
+    sh = {w: 1, h: 2} Shape.Box
+  fn f() -> int:
+    if sh is Circle:
+      let n = 1
+      self.turn
+      return sh.r
+    return 0
+"""
+  t.quietly: t.badCheck "A330: what it proved ends when a call replaces the field", "TK-SC05"
+  t.bugFixed "A330: what it proved ends when a call replaces the field"
+
+  # GitHub #301: `true:` and `false:` cover a bool; #302: a record pattern checked
+  # and no backend built it.
+  t.src """
+fn f({b: bool}) -> int:
+  match b:
+    true: 1
+    false: 2
+
+fn g({b: bool}) -> int:
+  match b:
+    true: return 10
+    false: return 20
+
+fn main() -> int:
+  return ({b: true} f) + ({b: false} f) + ({b: true} g) + ({b: false} g)
+"""
+  t.quietly: t.hostRuns "A331: a match on a bool that names both is complete", 33
+  t.bugFixed "A331: a match on a bool that names both is complete"
+  t.src """
+type Shape:
+  | Circle {r: int}
+  | Box {w: int, h: int}
+
+type R = {a: int, b: int}
+
+fn f({r: R}) -> int:
+  match r:
+    {a: 1}: return 5
+    _: return 7
+"""
+  t.quietly: t.badCheck "A331: a record pattern is refused", "TK-TY55"
+  t.bugFixed "A331: a record pattern is refused"
 
   t.finish()

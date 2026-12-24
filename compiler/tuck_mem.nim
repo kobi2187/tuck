@@ -3,6 +3,7 @@
 ## calls (see the comment below). Imported by tuck_rt, which re-exports it, and
 ## by tuck_async / tuck_coro, which manage their own storage the same way.
 import std/typetraits
+import ./tuck_say   # tuckSay: stderr, logcat on Android, the console on metal
 
 # --- memory: the ownership rules, printed ------------------------------------
 # A Tuck program is compiled with `--mm:none -d:useMalloc`: no collector, no
@@ -20,7 +21,7 @@ import std/typetraits
 #
 # A seq and a string are one pointer to a block that begins with two words,
 # the length and the capacity; `tuckPush` and `tuckStrAppend` know that
-# layout (Nim 2.2.4, pinned in CI), `static` below checks the part they rely on.
+# layout (the Nim pinned in CI), `static` below checks the part they rely on.
 # Nim's own `copyMem`/`zeroMem` are calls into its system module (`nimCopyMem`,
 # `nimSetMem`, and `__memcpy_chk` under fortification) that the C compiler does
 # not inline, so moving a one-word seq was a call: 789k of them were 14% of
@@ -37,8 +38,26 @@ template fastZero(dest: pointer, n: untyped) = cMemset(dest, 0, csize_t(n))
 when defined(release) and defined(linux) and not defined(tuckNoArena):
   {.compile: "tuck_malloc.c".}
 
-proc heapAlloc(n: csize_t): pointer {.importc: "malloc", header: "<stdlib.h>".}
-proc heapGrow(p: pointer, n: csize_t): pointer {.importc: "realloc", header: "<stdlib.h>".}
+proc cMalloc(n: csize_t): pointer {.importc: "malloc", header: "<stdlib.h>".}
+proc cRealloc(p: pointer, n: csize_t): pointer {.importc: "realloc", header: "<stdlib.h>".}
+
+proc outOfMemory() {.noinline, noreturn.} =
+  ## No block to be had: the program stops here, not at a write through nil,
+  ## which a board without an MPU lets pass.
+  when defined(freestanding):
+    proc tuckFatal(msg: cstring) {.importc: "tuck_fatal", noreturn.}
+    tuckFatal("tuck heap exhausted")
+  else:
+    tuckSay("out of memory")
+    quit(1)
+
+template orStop(p: pointer): pointer =
+  let got = p
+  if unlikely(got == nil): outOfMemory()
+  got
+
+proc heapAlloc(n: csize_t): pointer {.inline.} = orStop(cMalloc(n))
+proc heapGrow(p: pointer, n: csize_t): pointer {.inline.} = orStop(cRealloc(p, n))
 proc heapFree(p: pointer) {.importc: "free", header: "<stdlib.h>".}
 
 type SeqHead = object

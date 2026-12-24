@@ -158,6 +158,9 @@ type
     dcTyFoldedName = "TK-TY50"          ## two names in one scope Nim folds to one (`my_val`, `myVal`)
     dcTyGeneratedName = "TK-TY51"       ## a type named like one the compiler makes (`<Pool>Handle`)
     dcTyTailNoValue = "TK-TY52"         ## a fn that owes a value can end without one
+    dcTyWrapperArm = "TK-TY53"          ## an arm of a match on a `T?`/`T!` that is none of its cases
+    dcTyIsTest = "TK-TY54"              ## `x is Name` where x can hold no Name
+    dcTyRecordArm = "TK-TY55"           ## `{a: 1}:` as an arm of a match
 
     # --- CO / DE / ST / TR / CN / EF / PE / PO / SE / SM -------------------
     dcCoNotImplemented = "TK-CO01"      ## a `satisfies` member is missing
@@ -222,6 +225,7 @@ type
     dcAcArmShape = "TK-AC11"            ## an `on select` arm longer than one line or call
     dcAcArmReturn = "TK-AC12"           ## an `on select` arm that `return`s
     dcAcUrgentPlace = "TK-AC13"         ## `[urgent]` on anything but an actor's `on` handler
+    dcAcOutsideWrite = "TK-AC14"        ## an actor's field written by code outside it
     dcMeSizeCount = "TK-ME01"           ## a pool/arena size or count is not positive
     dcMeArenaInert = "TK-ME02"          ## RETIRED 2026-10-04: the arena is built
     dcMeSlabInValue = "TK-ME03"         ## a slab declared inside an object or mixin
@@ -299,6 +303,7 @@ type
     dcScStateNotTaken = "TK-SC02"       ## an argument that can be in a state the param does not take
     dcScStateNotReturned = "TK-SC03"    ## a value returned in a state the signature does not name
     dcScBadStates = "TK-SC04"           ## states written where, or of a type for which, none are kept
+    dcScArmReplaced = "TK-SC05"         ## a match arm reads its variant's field after its subject may have been replaced
     dcTmCriticalNest = "TK-TM01"        ## `critical:` blocks nested inside each other
     dcTmStackDepth = "TK-TM02"          ## approximate worst-case stack, reported not rejected
     dcCrDecoded = "TK-CR01"             ## a decoded crash fault, reported post-mortem
@@ -677,6 +682,27 @@ proc parseExplanation(d: DiagCode): string =
     "the path that lacks one. A path may also end in `err`, or in " &
     "`{code: 1} sys::exit`, which never returns; a fn of your own that only " &
     "calls `exit` does not count, because its `-> void` says it returns."
+  of dcTyIsTest:
+    "`x is Name` asks which variant a sum value holds, so Name is a variant " &
+    "of x's type; on a `T?`, `T!` or `T?!` it is `ok`, `none` or `err`. " &
+    "`if s is Circle:` is a `match` with a `Circle:` arm and a `_:` arm, so " &
+    "inside it the fields of `Circle` are read as in that arm. A value that is " &
+    "not a sum has no variants: compare it with `==`. Which object an interface " &
+    "value holds is asked by a match, `| Flac f ->`, which also names it."
+  of dcTyRecordArm:
+    "An arm of a `match` names a variant, a constant or a literal. A record " &
+    "has fields to test instead, and a test of several is an `if` with `and`, " &
+    "or a `decision` table, which also proves that every combination is " &
+    "covered. Fix: `if r.a == 1:`, or match on the one field, `match r.a:`."
+  of dcTyWrapperArm:
+    "A `T?`, a `T!` and a `T?!` are one sum with up to three cases: `ok`, " &
+    "there is a value; `none`, there is none (not in a `T!`); `err`, it " &
+    "failed (not in a `T?`). A match on one names those cases, and `ok:` " &
+    "reads the value as `r.value`:\n\n" &
+    "    match r:\n      ok: r.value\n      none: 0\n\n" &
+    "The subject is a name or a field of one, so there is something to read " &
+    "`.value` from: write `let r = {n: 1} find` first. In `err:`, " &
+    "`match r.err:` asks which error it is. Ruled 2026-12-24."
   of dcTyGuardNotAlone:
     "A condition that tests `.ok` of a `T?` or `!T` is that test alone: " &
     "`if r.ok:` or `if not r.ok:` (an `elif` and a conditional `for` the " &
@@ -1256,6 +1282,12 @@ proc ruleExplanation(d: DiagCode): string =
     "actor's `on` handler receives messages, so only it may carry the " &
     "marker; on a fn, a member or a task it would mean nothing. Fix: remove " &
     "it, or move the work into an `on` handler of the actor."
+  of dcAcOutsideWrite:
+    "An actor's fields belong to its own thread. Code outside the actor may " &
+    "read them, but a write would race with the message being handled. Fix: " &
+    "give the actor an `on` handler that makes the change, and send it: " &
+    "`Log send rename {name: \"zz\"}`. A plain fn counts as outside even when " &
+    "only the actor calls it; an actor's own member `fn` is inside."
   of dcAcArmReturn:
     "An `on select` arm is void and ends nothing: an actor has no listening " &
     "loop for it to leave and no caller to hand a value to (a message is " &
@@ -1626,6 +1658,20 @@ proc ruleExplanation(d: DiagCode): string =
     "handler, a `fnsig`, an interface or group member and a fn used as a value " &
     "(`:f`) take none: whoever calls through them cannot see the state asked " &
     "for. Fix: take the plain type and `match` it inside."
+  of dcScArmReplaced:
+    "An arm of `match k.sh:` may read the fields of the variant it is for, " &
+    "because the match has just checked it. That holds until something may " &
+    "put another value there: an assignment to `k.sh` or to `k`, a member of " &
+    "`k` that writes `sh`, a call that replaces the slab cell it is in, or " &
+    "another task while a call waits. A field of another actor " &
+    "(`match Log.sh:`) may be replaced at any moment, by that actor's own " &
+    "thread. After that the arm no longer knows the " &
+    "variant. Fix: read what you need into a `let` first, or `match` the " &
+    "value again. Storing the arm's own variant (`k.sh = {w: \"x\"} Sh.Box`) " &
+    "keeps it known. A `T?` or `T!` is such a sum too, `ok | none | err`: " &
+    "`if r.last.ok:` is its `ok` arm, and `r.last.value` is read under the " &
+    "same rule. Fix: `let it = r.last` before the test and use `it`, or test " &
+    "`r.last.ok` again after the call."
   of dcTmCriticalNest:
     "A `critical:` block already disables interrupts for everything inside " &
     "it, so a `critical:` inside another adds nothing and hides the real " &

@@ -400,6 +400,12 @@ proc forgetPaths*(tc: var TypeChecker, prefix: string) =
   ## were proved on is gone.
   tc.dropPaths(proc (p: string): bool = p.startsWith(prefix & "."))
 
+proc forgetStates*(tc: var TypeChecker, prefix: string) =
+  ## The states known of the paths under `prefix`, but not their `.ok` guards:
+  ## a member ran, and `arm_subject` asks which fields it stores into.
+  for p in toSeq(tc.varVariants.keys):
+    if p.startsWith(prefix & "."): tc.varVariants.del(p)
+
 proc popScope*(tc: var TypeChecker) =
   ## Dropping a scope undoes the variant state of everything it BOUND.
   ##
@@ -548,18 +554,23 @@ proc clearUninit*(tc: var TypeChecker, name: string, field = "") =
       return
 
 type HoleState* = Table[string, HashSet[string]]
-  ## Per visible binding, the fields of its record that are still unsupplied.
+  ## For each visible binding with any, the fields of its record that are still
+  ## unsupplied.
 
-proc holeState*(tc: TypeChecker): HoleState =
+proc boundInside(tc: TypeChecker, name: string, scope: int): bool =
+  ## Does a scope inside `scope` bind `name` too?
+  for i in scope + 1 .. tc.scopes.high:
+    if tc.scopes[i].hasKey(name): return true
+
+proc holeState*(tc: var TypeChecker): HoleState =
   ## Every visible binding's holes, innermost binding of each name.
   for i in countdown(tc.scopes.high, 0):
-    for name, b in tc.scopes[i]:
-      if result.hasKey(name): continue
+    for name, b in tc.scopes[i].mpairs:      # `pairs` copies every binding
+      if b.typ == nil or b.typ.kind != tkRecord: continue
       var hs: HashSet[string]
-      if b.typ != nil and b.typ.kind == tkRecord:
-        for f in b.typ.fields:
-          if isUninit(f.typ): hs.incl f.name
-      result[name] = hs
+      for f in b.typ.fields:
+        if isUninit(f.typ): hs.incl f.name
+      if hs.len > 0 and not tc.boundInside(name, i): result[name] = hs
 
 proc unfilled*(t: Type, field: string): Type =
   ## `t` with `field` marked unsupplied again.
@@ -590,6 +601,7 @@ proc joinHoles*(tc: var TypeChecker, paths: openArray[HoleState]) =
   ## After paths rejoin, a field is a hole if it is one on ANY path: filled in
   ## the then-branch of an `if` with no `else`, in one arm, or in a loop body
   ## that may not run, it may still be missing (audit T10).
+  if paths.allIt(it.len == 0): return
   for i in countdown(tc.scopes.high, 0):
     for name, b in tc.scopes[i].mpairs:
       if b.typ == nil or b.typ.kind != tkRecord: continue

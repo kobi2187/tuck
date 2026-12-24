@@ -110,6 +110,12 @@ proc tuckStartActorFrame*(drain: DrainProc, name = ""): pointer {.discardable.} 
   tuckSlReady(addr slot.frame)
   cast[pointer](slot)
 
+proc tuckAsk*[T](handle: pointer, read: proc(): T {.nimcall.}): T = read()
+  ## A read of another actor's field: one thread, so nothing can be changing it.
+
+proc tuckAsk*[T, A](handle: pointer, read: proc(at: A): T {.nimcall.}, at: A): T =
+  read(at)
+
 proc tuckNotifySend*(handle: pointer) =
   ## After a send: put the actor on the ready list unless it already is.
   if handle == nil: return

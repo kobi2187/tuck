@@ -3,7 +3,8 @@
 # Operators: binary and unary, checked and saturating arithmetic, ranges,
 # a left operand pinned before a call reorders it, casts.
 
-import ../../[ast, resolution, ast_query, codegen_common]
+import ../../[bounds_guard, ast, resolution, ast_query, codegen_common]
+from ../../ownership_views import callWrites
 from ../../ownership_elab import comparedDeep
 import ./nim_type, ./nim_ctx
 
@@ -86,21 +87,24 @@ proc genSatStore(ctx: var CodegenCtx, e: Expr, base: string): string =
 
 const SharedReads = {exkActorRef, exkRegisterRef, exkRegistryRef, exkPoolRef,
                      exkPoolOp, exkSlabRef, exkSlabOp}
-  ## Reads of state a call can change. A local cannot be: no call reaches it.
+  ## Reads of state any call can change. A local is only changed by a member
+  ## called on it, or an extern that writes it.
 
-proc hasCallIn(e: Expr): bool =
-  for n in e.nodes:
+proc hasCallIn(ctx: CodegenCtx, e: Expr): bool =
+  for n in e.printed(ctx.res):
     if n.kind == exkCall: return true
 
-proc pinsLeft(e: Expr): bool =
+proc pinsLeft(ctx: CodegenCtx, e: Expr): bool =
   ## `Counter.n + f()`: Nim prints a location read beside a call as one C
   ## expression, whose operand order C leaves open, and the call ran first
   ## (audit C7: Odin and D read the field first). Such a left operand is
   ## evaluated into a temp before the right one. `and`/`or` already order.
   if e.binOp in {boAnd, boOr} or e.left == nil or e.right == nil: return false
-  if not hasCallIn(e.right): return false
+  if not ctx.hasCallIn(e.right): return false
   for n in e.left.nodes:
     if n.kind in SharedReads: return true
+    if n.kind == exkVar and ctx.res.callWrites(ctx.module, e.right, n.name):
+      return true
   false
 
 proc genPinnedLeft(ctx: var CodegenCtx, e: Expr): string =
@@ -117,15 +121,19 @@ proc genPinnedLeft(ctx: var CodegenCtx, e: Expr): string =
 
 proc genBinary*(ctx: var CodegenCtx, e: Expr): string =
   ## A binary expression, parenthesised; `str + str` goes through `tuckConcat`.
+  ##
+  ## The pin comes first: every form below prints both operands into one
+  ## expression, and the checked `+` was printed before it once (#273).
+  if ctx.pinsLeft(e): return ctx.genPinnedLeft(e)
   if isStringConcat(e):
     return "tuckConcat(" & ctx.genExpr(e.left) & ", " & ctx.genExpr(e.right) & ")"
   let satBase = ctx.res.satStoreBase(e)
   if satBase != "": return ctx.genSatStore(e, satBase)
   if e.binOp in {boAdd, boSub, boMul}:
-    let plan = ctx.res.arithPlan(ctx.module, ctx.realModules, e)
+    let plan = ctx.res.arithPlan(ctx.module, ctx.realModules, e,
+                                 e.provedSum(ctx.fastLoops))
     if plan.active: return ctx.genCheckedArith(e, plan)
   if e.binOp in {boRangeIncl, boRangeExcl}: return ctx.genRange(e)
-  if pinsLeft(e): return ctx.genPinnedLeft(e)
   if e.binOp in {boEq, boNeq} and
      ctx.res.comparedDeep(ctx.module, ctx.res.typeFor(e.right)):
     let call = "tuckEqual(" & ctx.genExpr(e.left) & ", " & ctx.genExpr(e.right) & ")"

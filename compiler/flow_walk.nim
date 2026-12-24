@@ -95,14 +95,17 @@ proc armEntry[W, E](w: var W, e: Expr, i: int, s: E): E =
 proc loopFlow[W, E](w: var W, s: E, cond, body: Expr, exitsAtCond: bool): E =
   ## Zero or more iterations, to a fixpoint; `break` leaves, `continue` goes
   ## round again.
-  mixin isDead, join, sameAs, deadOf
+  mixin isDead, join, sameAs, deadOf, narrowIf
   w.fs.loops.add LoopFrame[E](breaks: deadOf(E), continues: deadOf(E),
                               deferBase: w.fs.defers.len)
   var head = s
-  var atCond = s
+  var atCond = s                  # the states where the condition is false
   for _ in 0 ..< 16:
     atCond = if cond != nil: w.flow(cond, head) else: head
-    let next = head.join(w.flow(body, atCond)).join(w.fs.loops[^1].continues)
+    var inBody = atCond
+    when compiles(w.narrowIf(cond, atCond)):
+      if cond != nil and not atCond.isDead: (inBody, atCond) = w.narrowIf(cond, atCond)
+    let next = head.join(w.flow(body, inBody)).join(w.fs.loops[^1].continues)
     if next.sameAs(head): break
     head = next
     w.fs.loops[^1].continues = deadOf(E)

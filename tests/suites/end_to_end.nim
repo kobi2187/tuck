@@ -347,4 +347,19 @@ fn main() -> int [io]:
     t.no "MISSING-FEATURES open-bug count matches the suite",
          "doc says " & $declared & ", suite has " & $suite & " bugOpen assertions"
 
+  # Every Nim build type-checks what the runtime imports, whether or not the
+  # program uses it (#303): these cost more than the whole program does.
+  # tuck_rt_os may have them, since a program that needs no files leaves it out.
+  var heavy: seq[string]
+  for f in walkFiles("compiler/tuck_*.nim"):
+    if f in ["compiler/tuck_rt_os.nim", "compiler/tuck_poll.nim"]: continue
+    for line in readFile(f).splitLines():
+      let words = line.strip().split({' ', ',', '/', '[', ']'})
+      if words[0] notin ["import", "from"]: continue
+      for m in ["os", "osproc", "strutils", "strformat", "times", "monotimes",
+                "selectors", "nativesockets", "algorithm", "sequtils"]:
+        if m in words: heavy.add f & ": " & m
+  if heavy == @[]: t.ok "the Nim runtime imports none of the slow modules (#303)"
+  else: t.no "the Nim runtime imports none of the slow modules (#303)", heavy.join("; ")
+
   t.finish()

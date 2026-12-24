@@ -40,6 +40,7 @@ proc odinExprDispatch(ctx: var OdinCodegenCtx, e: Expr): string =
   of exkActorRef, exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef, exkSlabRef, exkArenaRef,
      exkMixinRef:
     e.refName
+  of exkIs: raiseAssert "`is` is a match once checked (variant_is)"
   of exkLatestIs:
     # The slot is a value, zeroed until the first raise, hence the flag.
     let reg = e.latestReg.refName
@@ -54,7 +55,8 @@ proc odinExprDispatch(ctx: var OdinCodegenCtx, e: Expr): string =
   of exkStruct: ctx.genStructLit(e)
   of exkList: ctx.genList(e)
   of exkFill: ctx.genFill(e)
-  of exkBracket, exkBracketAssign: ctx.genCallResolved(e)
+  of exkBracket: ctx.genCallResolved(e)
+  of exkBracketAssign: ctx.genIndexedStore(e)
   of exkFor: ctx.genFor(e, ind)
   of exkWhile: ctx.genWhile(e, ind)
   of exkBreak: ctx.frameJumps.getOrDefault(cast[pointer](e), "break")

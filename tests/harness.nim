@@ -27,7 +27,7 @@
 ## registered item from every suite in one pool bounded by the core count.
 ## The assertions look identical at the call site; `phase` is what differs.
 
-import std/[os, osproc, strutils, strformat, tables, re, streams, monotimes, times, locks]
+import std/[os, osproc, strutils, strformat, tables, sets, re, streams, monotimes, times, locks]
 
 type
   Verb* = enum
@@ -51,6 +51,7 @@ type
     rc*: int
     output*: string
     done*: bool
+    ms*: int           ## how long the command took, waiting for a slot not counted
     skipped*: bool     ## filtered out by --check/--quick, never attempted
       ## Distinct from `done == false`, which means "its dependency failed".
       ## Assertions must report a skipped item as SKIP, not as a failure —
@@ -80,6 +81,11 @@ type
     lastSkipped: bool
     bless*: bool
     root*: string               ## project root, for --root:
+    times*: seq[tuple[name: string, ms: int]]  ## each assertion's cost (settle)
+    charged: HashSet[int]       ## work items already in some assertion's cost
+    owed: int                   ## ms of the items the next assertion is charged
+    began*: MonoTime            ## when the suite's body first started
+    since: MonoTime             ## when the last assertion was reported
 
   SuiteProc* = proc (t: var T) {.nimcall.}
     ## A suite's body. It runs once per phase against the same `T`.
@@ -118,6 +124,22 @@ var quietPasses* = false
 # reporting it — that is how bugFixed/bugOpen re-interpret an assertion whose
 # failure is sometimes the expected result.
 
+proc charge(t: var T, idx: int) =
+  ## The assertion being evaluated reads item `idx`, so it is what the item was
+  ## run for. One that several share (one build, many `emits`) goes to the first.
+  if not t.charged.containsOrIncl(idx): t.owed += t.work[idx].ms
+
+proc settle(t: var T, name: string): string =
+  ## Records what `name` cost: the commands run for it, and the time since the
+  ## assertion before it, which is what it did itself (`sh`, a directory walk).
+  ## The text for its line, "" when it is too little to matter.
+  if t.since == default(MonoTime): t.since = t.began   # reported while collecting
+  let ms = t.owed + int((getMonoTime() - t.since).inMilliseconds)
+  t.owed = 0
+  t.since = getMonoTime()
+  t.times.add (name, ms)
+  if ms >= 100: &"  ({ms.float / 1000:.1f}s)" else: ""
+
 proc ok*(t: var T, name: string) =
   ## Records a passing assertion (or, in quiet mode, only its outcome for a
   ## following `bugFixed`/`bugOpen` to read).
@@ -125,7 +147,8 @@ proc ok*(t: var T, name: string) =
   t.lastSkipped = false
   if t.quiet: return
   t.passed.inc
-  if not quietPasses: echo &"  PASS  {name}"
+  let cost = t.settle(name)
+  if not quietPasses: echo &"  PASS  {name}{cost}"
 
 proc no*(t: var T, name, why: string) =
   ## Records a failing assertion with the reason (or, in quiet mode, only the
@@ -134,7 +157,7 @@ proc no*(t: var T, name, why: string) =
   t.lastSkipped = false
   if t.quiet: return
   t.failed.inc
-  echo &"  FAIL  {name}\n        {why}"
+  echo &"  FAIL  {name}{t.settle(name)}\n        {why}"
 
 proc skip*(t: var T, name: string) =
   ## This assertion needed a backend compile the current mode excludes.
@@ -146,6 +169,7 @@ proc skip*(t: var T, name: string) =
   t.lastSkipped = true
   if t.quiet: return
   t.skipped.inc
+  discard t.settle(name)
   if not quietPasses:
     echo &"  SKIP  {name} (needs a backend build; run without --check/--quick)"
 
@@ -249,6 +273,7 @@ proc need(t: var T, verb: Verb, dep = -1): int =
     t.byKey[key] = result
   else:
     result = t.byKey[key]
+    t.charge(result)
 
 proc item(t: T, idx: int): WorkItem =
   ## The work item at `idx`, with its results.
@@ -623,6 +648,7 @@ proc bugOpen*(t: var T, name: string) =
     t.no name, "NOW PASSING — that is GOOD. Change bugOpen to bugFixed to lock it in."
   else:
     t.open.inc
+    discard t.settle(name)
     echo &"  OPEN  {name} (known bug, still reproduces)"
 
 # --- ROADMAP claims ---------------------------------------------------------
@@ -649,6 +675,7 @@ proc featureMissing*(t: var T, name: string) =
   if t.lastOk:
     t.no name, "NOW BUILT — flip featureMissing to featureDone and update ROADMAP.md"
   else:
+    discard t.settle(name)
     echo &"  TODO  {name} (roadmap: not built yet)"
 
 # --- free-form escapes ---------------------------------------------------
@@ -714,8 +741,10 @@ proc skippedCmd*(t: T, idx: int): bool =
   ## that was never produced.
   t.work[idx].skipped
 
-proc resultOf*(t: T, idx: int): (int, string) =
-  ## The exit code and output of a raw command registered with `needCmd`.
+proc resultOf*(t: var T, idx: int): (int, string) =
+  ## The exit code and output of a raw command registered with `needCmd`. The
+  ## read is what charges its time: a suite may register them all up front.
+  t.charge(idx)
   (t.work[idx].rc, t.work[idx].output)
 
 # --- suite lifecycle -----------------------------------------------------
@@ -1164,6 +1193,7 @@ proc rewind*(t: var T) =
   t.cur = ""
   t.quiet = false
   t.lastOk = true
+  t.since = getMonoTime()
 
 proc finish*(t: var T) =
   ## Prints the suite's summary line (`<name>.sh: N passed, M failed`, and the

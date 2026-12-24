@@ -241,6 +241,24 @@ the slabs the checker MADE for arenas (one per element type) into their
 arena's module (`resolution.placeArenaSlabs`), so everything after typecheck
 finds them as declared slabs.
 
+Two more passes follow it on the same call graph. **`cell_changes`** records,
+for every fn, which *field* of which slab running it may change, by itself, by
+what it calls, or because it waits and another task runs. The ownership rules
+ask it whether a value lent from a cell must be copied first. **`arm_subject`**
+refuses a `match` arm that reads its variant's fields after something may have
+replaced the subject (TK-SC05). An `if r.last.ok:` is the `ok` arm of a match on
+`r.last`, so its `.value` reads follow the same rule; `wrapper_match` turns a
+`match` on a `T?` or `T!` into those tests while it is checked, and `variant_is`
+turns `if s is Circle:` into a two-arm `match`.
+
+**An actor's fields** get the same care. `actor_writes` refuses code outside the
+actor that writes one (TK-AC14). `actor_reads`, the first pass over a backend's
+copy, turns a read of another actor's text, list or record into a small fn the
+actor runs between two messages (`tuckAsk` in each runtime); a number is read
+directly. So only the actor's own thread touches its state, `cell_changes` can
+treat a field like a slab's cell, and the old value is freed as soon as it is
+replaced.
+
 ---
 
 ## Stage 6 — Mangling: making names safe
@@ -456,6 +474,15 @@ used to spell a missing argument three different ways. And each backend used
 to decide "is this name a field?" by looking it up in a set of field names,
 which cannot see a param that shadows one.
 
+Three passes of `backend_prepare` only make a program faster, and each states
+its proof at the top of its file. `bounds_guard` tests a loop's indexes once,
+before the loop, and the emitters print an unchecked copy of it under that
+test; the test itself saturates, so it never stops the program. `arith_fits`
+marks each `+ - *` on an `int` whose result must fit, from the ranges of its
+operands (`Resolution.arithAs`), and the emitters print those without the
+overflow check. `by_ref` passes a record that a fn consumes and hands back by
+reference (`Decl.refParams`, `Expr.refArgs`).
+
 Ownership goes one step further: its decisions are not handed over as
 tables at all, but written into the tree as nodes the emitters print (the
 last step of `backend_prepare`). An append grown in place is `exkAppend`
@@ -470,6 +497,14 @@ and a test can assert on it. The decisions come from the ownership rules
 - the elaborator (`ownership_elab`) answers rules P (which parameters a fn
   consumes), S (which sinks copy), D and M (where each owned place is dropped
   and reset) and G (what owning, dropping and copying a type means);
+- `cond_statements` runs first: a condition that builds a text becomes the
+  statements it stands for, so the text has a scope to be freed in;
+- `eval_order` runs ahead of them: a read whose value a later call in the
+  same expression may change is bound to a local first, so hoisting that call,
+  or the call freeing what the read points at, cannot change the answer. A
+  call's own argument, lent from a slab's cell that the call may change
+  (`cell_changes`), is bound first too, and so is a value whose computing may
+  change the place it is stored in;
 - `ownership_write` writes them into the one tree every backend prints
   (`backend_prepare.prepareCommon`, which takes no backend): the bindings
   that name temporaries, the copies (`exkCopy`), the drops (`exkDrop`,

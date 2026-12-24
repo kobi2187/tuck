@@ -44,9 +44,10 @@ proc dumpDrops*(res: Resolution, m: Module) =
   ## Rules D and M, per owned slot where its scope ends. Before the rules
   ## write the tree: the plan is made from the program as written.
   if DebugOwn != "drops": return
+  var memo: ConsumeMemo
   for d in m.allFnsAndTasks:
     if d == nil or d.fnBody == nil: continue
-    let plan = dropPlan(res, m, d)
+    let plan = dropPlan(res, m, d, memo)
     for k, fate in plan.scopeEnd:
       let parts = k.split('\t')
       echo "DROP ", d.name, " ", parts[0], " ",

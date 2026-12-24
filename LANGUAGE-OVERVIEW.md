@@ -134,7 +134,10 @@ fn header({episode: Episode, n: int}) -> str:
 
 Explicit `return`, or an **implicit tail return** — the last expression is the
 result (`tests/suites/typecheck.nim`). A trailing `match` is the result and gets wrapped
-(`tests/suites/cli_smoke.nim`, exit 9).
+(`tests/suites/cli_smoke.nim`, exit 9), and so is a trailing `if` with its values
+inline: `if n > 0: 1 elif n < 0: 2 else: 0` (ruled 2026-12-24). An `if` or an arm
+written as an indented block is a statement and has no value. An arm of either
+may be `err X` instead of a value.
 
 ### `.name` resolution
 
@@ -377,9 +380,36 @@ and each counts towards covering the subject. A name there is tested, never
 bound, and `_` is an arm of its own. A payload field every named variant has can
 be read in the arm. Decision table rows do not take brackets.
 
+**An arm reads its variant's fields only while nothing may have replaced the
+subject** (TK-SC05, ruled 2026-12-23). After a store to it, a member that writes
+it, or a call that may change the slab cell it is in, the arm no longer knows the
+variant. Read what you need first, or `match` again:
+
+```tuck
+match k.sh:
+  Box:
+    let w = k.sh.w       # before the call
+    let n = k.turn       # may store another variant in k.sh
+    return w.len + n     # `k.sh.w` here is refused
+  Num: return 0
+```
+
 **Exhaustiveness is enforced** over any closed domain: a missing variant errors
-naming it (`tests/suites/typecheck.nim`); `_` satisfies it. `match` is an expression and
-nests.
+naming it (`tests/suites/typecheck.nim`); `_` satisfies it. A `bool` is closed too:
+`true:` and `false:` cover it. `match` is an expression and nests. An arm does
+not test the fields of a record (`{a: 1}:` is `TK-TY55`): use `if`, or a decision
+table.
+
+**`is` asks for one variant** (ruled 2026-12-24):
+
+```tuck
+if s is Circle: s.r * 3 elif s is Box: s.w * s.h else: 0
+```
+
+An `if` whose condition is one `is`, or `not (s is Circle)`, is a `match` with
+that arm and a `_:` arm, so the variant's fields are read under the rules above.
+`for d is Open:` knows it in the loop's body. Anywhere else `s is Circle` is a
+`bool`. A name that is no variant is `TK-TY54`.
 
 ### Generics
 
@@ -465,13 +495,32 @@ of `?` links is walked with `up = up.value.parent` (#98). Assigning a `?T` to a
 narrowed name ends its narrowing there: the guard held for the old value.
 A guard narrows a **field path** of a record too — `if not b.n.ok: return`
 then `b.n.value` (A78, `known_bugs`). Re-binding or assigning the root (or a
-prefix), and a `..n` update, forget it; an **object** root does not narrow,
-since a member may rewrite its fields. **A guard stands alone in its
+prefix), and a `..n` update, forget it, and so does a call that may replace the
+field: another member of its object, or a fn given a reference to its slab cell
+(`TK-SC05`, #290). Copy it first (`let it = r.last`, `if it.ok:`) or test it
+again after the call. Another actor may replace its own field at any moment, so
+there the copy is the only way. **A guard stands alone in its
 condition**: `if x.ok and y > 0:`, `if not a.ok or not b.ok:` and the like are
 refused (`TK-TY46`, ruled 2026-10-22), in an `elif` and a conditional `for`
 too, because a guard mixed into `and`/`or` reads as one and narrows nothing.
 Nest the tests, or give each guard its own early return. A presence test may
 still be combined where it guards nothing: `let both = a.ok and b.ok`.
+
+**`match` names the cases** (ruled 2026-12-24). The three types are one sum,
+`ok | none | err`: a `T?` has no `err`, a `T!` no `none`, a `T?!` all three.
+
+```tuck
+match r:
+  ok: r.value
+  none: 0
+  err: 1
+```
+
+Every case is covered, or `_` takes the rest (it does not answer the error of a
+`T?!`: name `err`). The subject is a name or a field of one, so `let r = ...`
+comes first. An arm that is none of the cases is `TK-TY53`. `match r.err:`
+asks which error it is. The match IS those tests: `.value` in `ok:` follows
+the rules of a guard. `r is ok`, `r is none` and `r is err` ask one case each.
 
 Every unhandled shape is rejected with `unhandled`: arithmetic on `!T`, payload
 access, `or`-defaulting, a bare statement drop, an unhandled pool `acquire`.
@@ -1243,6 +1292,18 @@ Counter send add {n: i}          # send
 Counter.total                    # read public state
 ```
 
+**Only the actor writes its fields** (TK-AC14, ruled 2026-12-23). `Counter.total
+= 0` from outside is refused: give the actor a handler that does it, and send.
+
+**A text, list or record is read by asking the actor** (ruled 2026-12-23, #282).
+`Counter.total` is a number: it is read directly and never waits. For `Log.name`
+the actor makes the copy itself, between two messages, so the reader waits until
+the message being handled is done and never sees one half-way through. It passes
+the messages still in the queue. A task that waits this way lets other tasks run,
+and two actors may read each other. To follow the progress of a long handler, read
+a number. Each read is a copy of its own, so an arm of `match Log.sh:` may not go
+back to `Log.sh.r` (TK-SC05): `let it = Log.sh` first, and match on `it`.
+
 **A send into a full mailbox WAITS, unless the actor says otherwise**
 (`[on_full: wait | drop | assert]`, ruled 2026-09-28, #7). Every send used to
 drop silently. `wait` holds the sender until the actor has made room; `drop`
@@ -1901,7 +1962,14 @@ whose `new` is `?NodesRef`; `[storage: contiguous]` one growable array.
 The element may be a generic record, `slab Ints = Link[int, IntsRef]`; its
 type arguments come from the declaration.
 Identical on all three backends (`tests/suites/slabs.nim`); on Odin, a value
-that owns a `Seq` is deleted by the slab's own `free`/`set`/`reset`.
+that owns a `Seq` is deleted by the slab's own `free`/`set`/`reset`. Replacing a
+field (`r.name = ..`) frees what it held.
+
+**A value read from a cell is the value as it was when it was read.** In
+`{t: r.name, r: r} show`, `show` may replace `r.name` and still read `t`; a loop
+over `r.items` walks the list it started with. The compiler copies such a value
+only where that field may change meanwhile, by a call or by another task during
+a wait, so walking a structure costs no copies.
 `examples/48-slab-references.tuck` sets a doubly linked list, a tree with
 parent links and a graph with a cycle against their C and Rust forms.
 
@@ -2314,7 +2382,7 @@ fn main() -> int:
   - `handle T` with `protocol per T:` gives each value its own state (sessions, `[exclusive]`).
     T is a sum type with `transitions:` and a value's state is its variant: it moves by
     reassignment (`s = {s: s} close`) and is narrowed by `match`, as any sum value is. `enter`
-    and `is` are for parts only: hardware can change behind the code, a value cannot. A
+    is for parts only: hardware can change behind the code, a value cannot. A
     value taken out of a collection can be in any variant, so it is `match`ed first;
   - buffers pass between parts explicitly, `lend Ping to stream` and `take Ping from stream`
     (`owns:`, `lends`, `borrows … until`);

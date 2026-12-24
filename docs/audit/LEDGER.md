@@ -77,7 +77,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | O2 a call of the actor's own member ends views of its fields | A171 | |
 | O3 a `for` whose body writes the walked collection walks a copy of it | A171 | |
 | O6 a task owns its parameters: the caller hands over a copy or its last use, the task drops it | A172 | |
-| C1 another actor's field read into a local is a copy, never a move | A173 | C2 (may it cross threads?) still open |
+| C1 another actor's field read into a local is a copy, never a move | A173 | C2 is A322 |
 | Y12 a record literal under a stated named type is that type's construction | A174 | |
 | Y12, the rest: a bare record returned (`return`, a tail, `-> P?`) or assigned (`var s: P`, a field) as a named record, and from an imported module, built nowhere; now P's construction wherever the type is stated (found re-validating #197) | A194 | |
 | Y13 a plain value into a `T?` is wrapped for a generic `T` field and branch by branch in an `if`/`match` value | A174 | |
@@ -114,6 +114,45 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #221 a `waitUntil` predicate over several actors is tested again when any of them changes | A298 | `actor_watch.nim`; `stackless` runs `mixed_actors` in every actor mode |
 | A `[pure]` fn that divides, or can overflow, builds on Nim | A299 | the traps in `tuck_rt.nim` print, which Nim counted as a side effect |
 | GitHub #246 (Y1) `int`, `i64` and unary `-` trap on overflow on every backend | A300 | `codegen_common.overflowPlan`, `checkedNegation`; `overflow` suite |
+| GitHub #272: a loop's bounds check stopped the program for an index it never computes | A301 | `bounds_guard`: the guard saturates, so an overflow answers "not proved" |
+| GitHub #273: Nim read a left operand after the call on its right when the arithmetic was checked | A302 | `nim_ops.genBinary` pins the left operand before any form is printed |
+| GitHub #267: a store into part of a place never freed the old value | A231, A303 | `ownership_elab.overwritePart`: any depth, a variant's field, an element's field, and `self` in a member that writes it |
+| An argument read from the object a member changes could see the change | A304 | `ownership_write.separateFromSelf`: such an argument is a copy |
+| Odin: a match arm read its payload from a stale copy after a member call | A305 | `odin_match.callsChangeIt`: the capture is taken by address |
+| GitHub #257: a store into a variant's field | A306 | fixed earlier; now pinned |
+| Nim lost the text `echo` makes, and a copy made when a value enters an interface | A307 | `tuckEcho`; `nim_expr` wraps the value's own bits |
+| GitHub #274: a text, list or slab read was taken after the call on its right, and on Odin and D could be freed by it | A308 | `eval_order`: such a read is bound ahead of its statement, or copied where nothing can stand ahead |
+| GitHub #276: a bare literal for an actor field, or for an object, checked but built nowhere | A309 | `checkFieldInits` uses `constructedAs`; `constructionName` knows objects |
+| GitHub #275: a text built in a condition was never freed | A310 | `cond_statements` gives the condition statements of its own; `nim_control.genChosen` |
+| GitHub #281: a value lent from a slab's cell was read after the cell changed | A311 | `cell_changes` finds which field of which slab each fn may change, by a call or while it waits; `eval_order.keepLent` and `walkCopies` take the value first |
+| GitHub #277 (slab half): what a cell's field held was never freed when replaced | A312 | `ownership_write.replacesInCell`; Nim's `set` is `tuckReplace` |
+| GitHub #284: an arm read its variant's field after its subject was replaced | A313 | `arm_subject` refuses it (TK-SC05), after the checker, over the whole program |
+| GitHub #287: a text or list built in an interface call's argument was never freed | A314 | `eval_order.scanDispatch`: the arguments are the call's operands, taken once for every arm |
+| GitHub #285: `n += f()` was lost when `f` changes `n` | A315 | `parser_expr`: the operand is a node of its own |
+| GitHub #286: a store was lost when its value moved the cell | A316 | `eval_order.valueFirst` |
+| GitHub #288: an actor reached main's slab through a raised event | A317 | `slab_owner`: a raise has an edge to each handler |
+| GitHub #292: `{p: r.p, r: r} f`, with `r` read later, stopped the compiler | A318 | `analysis_liveness.stampSites` counts a whole read of a name that is still live |
+| GitHub #289: `xs[c.next] += 5` ran its index twice | A319 | `eval_order.indexOnce` binds an index that makes a call |
+| GitHub #291: a write was lost when a contiguous slab grew under a member | A320 | `eval_order.onCopy`: the member runs on a copy, stored back after it |
+| GitHub #283: code outside an actor wrote its fields | A321 | `actor_writes` refuses it (TK-AC14) |
+| GitHub #282 (audit C2): a read of another actor's text, list or record raced with its handler | A322 | the actor makes the copy between two messages (`actor_reads`, `tuckAsk`) |
+| GitHub #277 (audit C1's other half): an actor's field kept every value it ever held | A323 | freed on replacement; a value lent from it is copied first when a member may replace it (`cell_changes`) |
+| GitHub #284, across actors: an arm read its variant's field from the actor again | A324 | refused (TK-SC05): match on a `let` |
+| GitHub #295: a store into a list or array inside another one's element changed a copy, or did not build | A325 | `genIndexedStore` prints the container as a place, in all three backends |
+| GitHub #299: `xs[c.next] = c.n` could read `c.n` before the index ran; a text built for the value leaked | A326 | `eval_order.indicesFirst`, `ownership_write.liftStore` |
+| A match on a `T?`, `T!` or `T?!` was refused, and `none` had no place in a `T?!` | A327 | `wrapper_match` turns it into `.ok` tests while it is checked; arms `ok`, `none`, `err` (TK-TY53) |
+| GitHub #290: a call replaced a field after its `.ok` was tested | A328 | an `.ok` test is the `ok` arm: `arm_subject` asks what ran since (TK-SC05); an object's field narrows now |
+| A tail `if` gave no value; `err X` in a tail `match` arm built nowhere | A329 | `implicitTailValue` judges an `if` as a `match`; `injectTailReturn` returns into the arms when one raises |
+| `is` worked only on parts and a registry's latest event | A330 | `variant_is`: `if x is V` becomes the two-arm match before its branches are typed (TK-TY54) |
+| GitHub #301, #302: a bool match naming both was incomplete; a record pattern built nowhere | A331 | literals count as covered; a record pattern is refused (TK-TY55) |
+| On a board, Nim's runtime wrote through nil when the heap was spent and ran on (Odin and D stopped) | A332 | `tuck_mem.heapAlloc` looks at what malloc gave it; `panic_heap` in metal_runtime |
+| Nim 2.4+ writes one C statement per line, so DWARF named the line after the Tuck one | A333 | `c_lines`: `--debug-lines` repeats the `#line` before each statement; `panic_bounds` in metal_runtime |
+| `tuck ch` took 24 s on the drone: the protocol check walked every helper again at every call | A334 | a helper's result is kept per state entered; device_programs checks it within 10 s |
+| A loop with 150 branches took 40 s to check: a removed phi was looked for in every value and every block of the body | A335 | `ssa_build` keeps who takes a value and where it is held; `scaling` |
+| A long fn's time grew with its square: the live set was copied at each `if`, and Nim's `deepCopy` looks each node up in a list | A336 | `analysis_liveness.Live` changes in place; `tree_clone.clone` makes a backend's copy; `scaling` |
+| Every `findDecl`/`findFn` read its module from the top | A337 | an index per module, renewed when `ast.declsChanged` says so (`-d:checkIndex` compares the two); `scaling` |
+| An `elif` chain of 600 or a sum of 1000 terms crashed a debug compiler, and each `elif` was printed one level further in on Nim and Odin | A338 | `deep_stack` raises the stack limit; `genIf` prints the chain flat; `scaling` |
+| `--dlang` under stackless printed its jumps in an order that changed from run to run | A339 | `stages.jumps` keeps insertion order |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

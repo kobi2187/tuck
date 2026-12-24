@@ -158,6 +158,7 @@ proc fnParamList*(ctx: var OdinCodegenCtx, d: Decl): string =
       if marked != ty:
         ty = marked
         bound.incl(g)
+    if p.name in d.refParams: ty = "^" & ty
     params.add(p.name & ": " & ty)
   ctx.fnAsParam = false
   # A type param no parameter mentions cannot be inferred; it stays explicit
@@ -294,9 +295,14 @@ proc writtenParams(d: Decl, ptrSelf: bool): seq[string] =
   ## POINTER self, which is written through: a group provider's `self` is a
   ## record passed by value like any other parameter (A80).
   if d.fnBody == nil: return
+  var roots: seq[string]
   for n in d.fnBody.nodes:
-    let root = writtenRoot(n)
-    if root == "" or root in result or (root == "self" and ptrSelf): continue
+    roots.add writtenRoot(n)
+    if n.kind == exkCall:
+      for i in n.refArgs: roots.add n.args[i].name    # its address is taken
+  for root in roots:
+    if root == "" or root in result or root in d.refParams or
+       (root == "self" and ptrSelf): continue
     for p in d.fnParams:
       if p.name == root: result.add p.name
 
@@ -366,6 +372,8 @@ proc genOdinFnDecl*(ctx: var OdinCodegenCtx, d: Decl): string =
   # D backend does the same thing with `.dup`.
   let movedP = movedFnParam(ctx.res, ctx.module, d)
   let savedMoved = ctx.movedParam
+  let savedRefs = ctx.refParams
+  ctx.refParams = d.refParams
   ctx.movedParam = movedP
   var bodyStr = ctx.genFnBody(d, retTypeStr, ind)
   for p in writtenParams(d, ctx.ptrSelf):
@@ -378,6 +386,7 @@ proc genOdinFnDecl*(ctx: var OdinCodegenCtx, d: Decl): string =
       ind & "  if " & v & " > " & $d.fnDepth & " { rt.tuckDepthExceeded(\"" &
       depthDisplayName(d) & "\", " & $d.fnDepth & ") }\n" & bodyStr
   ctx.movedParam = savedMoved
+  ctx.refParams = savedRefs
   ctx.leaveReturnContext()
   ctx.definedVars = savedVars
   if movedP == "": depthDecl & header & "\n" & bodyStr & "\n" & ind & "}\n"

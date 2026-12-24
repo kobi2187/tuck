@@ -40,11 +40,14 @@ read it.
 
 ```sh
 nim c --hints:off -o:tuck tuck.nim   # build the compiler
+nim c -d:release --cc:clang --hints:off -o:tuck tuck.nim   # ...optimised: ~2 min to build, ~7x faster to run
 ./quick-test.sh                      # INNER LOOP: check-only, ~2s
 ./tests/run                          # every suite, every assertion (~30s)
 ./tests/run loop_var_type typecheck  # named suites (repeatable)
 ./tests/run --quick                  # + `tuck c`: emits/omits/goldens (~5s)
 ./tests/run --bless                  # rewrite goldens
+./tests/run --times:FILE             # every assertion's time; the 10 slowest always print
+./tests/run --times:FILE             # every assertion's time; the 10 slowest always print
 ./tests/run --jobs:N                 # pool bound; SERIAL by default (#31)
 TUCK_REQUIRE_ODIN=1 ./tests/run      # fail rather than SKIP if Odin is absent
 TUCK_CONCURRENCY=stackless ./tests/run  # every suite under stackless (#216);
@@ -54,7 +57,7 @@ TUCK_CONCURRENCY=stackless ./tests/run  # every suite under stackless (#216);
 `run-all-tests.sh` is a thin wrapper over `tests/run`; both are the pre-commit
 gate. CI (`.github/workflows/tests.yml`) runs the same full suite on every pull
 request and every push to `main`: Odin required, D built and run, toolchains
-pinned (Nim 2.2.4, Odin `b2354a04` against LLVM 18, dmd 2.112.0), and so are
+pinned (Nim `198eb026` from GitHub, Odin `b2354a04` against LLVM 18, dmd 2.112.0), and so are
 the three Nimble packages the compiler imports (jsony 1.1.6, msgpack4nim 0.4.4,
 npeg 1.3.0). When a toolchain or package moves, move its pin with it. `tests/run` is a **script** that conditionally rebuilds `tests/.runner-bin`
 from `tests/runner.nim`, `tests/harness.nim` and `tests/suites/*.nim`, then
@@ -175,6 +178,13 @@ delegates to `jsony`.
 `allFns` + tasks + `dkExpr` walk, once copied into ten passes, never reached a
 select arm or an initialiser.
 
+**Code that adds, removes or renames a module's declarations calls
+`ast.declsChanged()`.** `findDecl`/`findFn` answer from an index built per
+module; without the call they answer for the old list. A build with
+`-d:checkIndex` compares every answer with a scan. `tests/suites/scaling.nim`
+caps the CPU time of generated programs: a pass that scans the whole body,
+module or program per item fails it.
+
 **A call's callee is `ast_query.calleeDecl`, never re-derived from its name.**
 The checker resolves every spelling once (local, imported, `mod::fn`, extern)
 and records the edge; `assertCallEdges` fails the build when a call to a fn
@@ -188,7 +198,8 @@ table is `ast_ops.callKey` (`name` or `mod::name`), not `callee.name`.
 The clever reuse always costs more later, because every downstream stage has to
 learn the trick.
 
-**Each backend lowers its own deep copy** of the checked AST (`config.nims`
+**Each backend lowers its own deep copy** of the checked AST, made by
+`tree_clone.clone` (std `deepCopy` is quadratic; it is for small trees, and `config.nims`
 enables `--deepcopy:on` for this). Lowering mutates in place; sharing one tree
 means the second backend lowers already-lowered code.
 

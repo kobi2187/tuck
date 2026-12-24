@@ -47,7 +47,7 @@ type
                            # copy — what is copied is the copy pass's call
                            # (lowering_seqcopy, movedTransfer)
     errPolicy*: string     # from the errors declaration; "" = strict
-    realModules*: ModuleMap  # imported modules emitted as own Odin files
+    realModules* {.cursor.}: ModuleMap  # imported modules emitted as own Odin files
     used*: ModuleUse         # the modules this package reached through: its imports
     shapes*: ShapePool       # the program's shared record shapes; nil for one module
     staticAsserts*: seq[string]  # collected into one `static this()` block
@@ -60,6 +60,7 @@ type
     frameJumps*: Table[pointer, string]  # break/continue/arm carriers, by
                            # identity, printed as these jumps instead
     currentParams*: seq[FieldDef]  # enclosing fn's params — `input` rebuilds them
+    refParams*: seq[string]  # the fn's parameters taken by reference (by_ref)
     ptrSelf*: bool         # inside a member fn: `self` is ^T and needs a deref
     fnAsParam*: bool       # emitting a param list: a bare `fn` is `$T` there
     foreignLibs*: Table[string, string]  # C libs bound by extern blocks:

@@ -113,7 +113,7 @@ type
     subs*: seq[Decl]        ## the callee frames embedded in this one (one
                             ## at a time: `tuckSub` is their union)
     loops*: seq[Loop]
-    jumps*: Table[Expr, Jump] ## by node identity: what to print instead
+    jumps*: OrderedTable[Expr, Jump] ## by node identity, as made: what to print
     error*: string          ## non-empty: this body uses a shape not built yet
 
   Splitter = object

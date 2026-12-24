@@ -60,7 +60,7 @@
 #   * a read of `b.ask` with no definition in this body is not an entry value
 #     of `b.ask` but a PROJECTION of whatever `b` currently is, so that the
 #     two stay related when `b` is reassigned.
-import ast, tables, sets, strutils
+import ast, tables, sets, strutils, algorithm
 import resolution
 import ssa_ir
 
@@ -73,6 +73,17 @@ type
     fn: SsaFn
     cur: Table[Place, Table[BlockId, ValueId]]
       ## Braun's `currentDef`: place -> block -> the value live there
+    heldIn: seq[seq[BlockId]]
+      ## value -> the blocks it was made current in (it may have been
+      ## overwritten since). A removed phi is replaced there, not looked for
+      ## in every block of the body
+    under: Table[Place, seq[Place]]
+      ## place -> every path below it the body has named (`b` -> `b.ask`), in
+      ## the order it named them: what `reproject` renews
+    takers: seq[seq[ValueId]]
+      ## value -> the values built with it as an input, so a removed phi is
+      ## replaced where it is used, not looked for in the whole body. One that
+      ## takes something else by now may still be listed.
     here: BlockId               ## the block being filled
     readCount: int              ## how many reads are recorded so far
     versions: Table[Place, int] ## how many values each place has so far
@@ -110,6 +121,10 @@ proc newValue(b: var Builder, place: Place, def: Def, blk: BlockId): ValueId =
   b.versions[place] = version + 1
   b.fn.values.add Value(id: result, place: place, version: version,
                         def: def, blk: blk, freedBy: fkNotFreed)
+  b.takers.add @[]
+  b.heldIn.add @[]
+  for i in def.inputs:
+    if i.isSet: b.takers[int32(i)].add result
 
 proc parentOf(p: Place): Place =
   ## `b.ask` -> `b`, `b.ask.lo` -> `b.ask`, `b` -> "".
@@ -119,8 +134,14 @@ proc parentOf(p: Place): Place =
 proc writeVariable(b: var Builder, place: Place, blk: BlockId, v: ValueId) =
   ## Braun's `writeVariable`, plus Tuck's kill rule.
   if place.len == 0: return
-  if place notin b.cur: b.cur[place] = initTable[BlockId, ValueId]()
+  if place notin b.cur:
+    b.cur[place] = initTable[BlockId, ValueId]()
+    var root = parentOf(place)
+    while root.len > 0:
+      b.under.mgetOrPut(root, @[]).add place
+      root = parentOf(root)
   b.cur[place][blk] = v
+  b.heldIn[int32(v)].add blk
 
 proc reproject(b: var Builder, root: Place, newRoot: ValueId, blk: BlockId) =
   ## `w = ...` replaces the whole record, so every live version of `w.i` and
@@ -139,27 +160,28 @@ proc reproject(b: var Builder, root: Place, newRoot: ValueId, blk: BlockId) =
   # in THIS block: the read that goes wrong is precisely the one whose last
   # definition was in a predecessor, because that is the one that walks back
   # and finds the pre-assignment record.
-  var dead: seq[Place]
-  for p in b.cur.keys:
-    if p != root and p.isUnder(root): dead.add p
-  for p in dead:
+  for p in b.under.getOrDefault(root):
     let v = b.newValue(p, Def(kind: dkProject, inputs: @[newRoot]), blk)
     b.cur[p][blk] = v
+    b.heldIn[int32(v)].add blk
 
 proc readVariable(b: var Builder, place: Place, blk: BlockId): ValueId
 
 proc addPhiOperands(b: var Builder, place: Place, phi: ValueId): ValueId
 
+proc takersOf(b: Builder, v: ValueId): seq[ValueId] =
+  ## The values with `v` among their inputs, in the order they were made.
+  for t in b.takers[int32(v)]:
+    if v in b.fn.values[int32(t)].def.inputs and t notin result: result.add t
+  result.sort(proc (x, y: ValueId): int = cmp(int32(x), int32(y)))
+
 proc phiUsersOf(b: Builder, phi: ValueId): seq[ValueId] =
   ## Phis taking this one as an operand. They are the ones that may THEMSELVES
   ## have become trivial once it is gone, which is why removal recurses.
-  for v in b.fn.values:
-    if v.id == phi or v.def.kind != dkPhi: continue
-    for op in v.def.inputs:
-      if op == phi: result.add v.id; break
+  for t in b.takersOf(phi):
+    if t != phi and b.fn.values[int32(t)].def.kind == dkPhi: result.add t
 
-proc replaceEverywhere(b: var Builder, phi, same: ValueId,
-                       users: seq[ValueId]) =
+proc replaceEverywhere(b: var Builder, phi, same: ValueId) =
   ## Every reference to `phi` becomes a reference to `same`: phi operands,
   ## the node index, the current-definition map, and THE USES ALREADY
   ## RECORDED ON IT.
@@ -170,20 +192,23 @@ proc replaceEverywhere(b: var Builder, phi, same: ValueId,
   ## behind strands it on a value nothing refers to — `levels` in `zeroed` had
   ## its one use on a removed phi while the entry value it collapsed to showed
   ## `uses=0`. Found by the differential against the old builder.
-  # EVERY value's inputs, not just the phis in `users`: a projection built
-  # on the phi (`f.test` of a parked `f`) pointed at a tombstone otherwise.
-  # `users` is still what removal recurses over — only a phi can become
-  # trivial because an operand changed.
-  for u in 0 ..< b.fn.values.len:
-    for i in 0 ..< b.fn.values[u].def.inputs.len:
-      if b.fn.values[u].def.inputs[i] == phi:
-        b.fn.values[u].def.inputs[i] = same
-  for node, v in b.fn.byNode:
-    if v == phi: b.fn.byNode[node] = same
-  for p in b.cur.keys:
-    for blk in b.cur[p].keys:
-      if b.cur[p][blk] == phi: b.cur[p][blk] = same
+  # EVERY value's inputs, not just the phis: a projection built on the phi
+  # (`f.test` of a parked `f`) pointed at a tombstone otherwise. Removal
+  # recurses over the phis alone — only a phi can become trivial because an
+  # operand changed.
+  for u in b.takersOf(phi):
+    for op in b.fn.values[int32(u)].def.inputs.mitems:
+      if op == phi: op = same
+    b.takers[int32(same)].add u
+  # A phi is the current definition of its own place only, and the nodes it
+  # answers for are its reads.
+  let place = b.fn.values[int32(phi)].place
+  for blk in b.heldIn[int32(phi)]:
+    if b.cur[place].getOrDefault(blk, same) == phi:
+      b.cur[place][blk] = same
+      b.heldIn[int32(same)].add blk
   for u in b.fn.values[int32(phi)].uses:
+    if b.fn.byNode.getOrDefault(u.at, same) == phi: b.fn.byNode[u.at] = same
     b.fn.values[int32(same)].uses.add u
   b.fn.values[int32(phi)].uses = @[]
 
@@ -206,7 +231,7 @@ proc tryRemoveTrivialPhi(b: var Builder, phi: ValueId): ValueId =
                       Def(kind: dkUndef), b.fn.values[int32(phi)].blk)
 
   let users = b.phiUsersOf(phi)
-  b.replaceEverywhere(phi, same, users)
+  b.replaceEverywhere(phi, same)
   b.fn.values[int32(phi)].def.inputs = @[]    # detach; the slot stays for ids
   for u in users:
     discard b.tryRemoveTrivialPhi(u)
@@ -222,6 +247,7 @@ proc addPhiOperands(b: var Builder, place: Place, phi: ValueId): ValueId =
     # after it.
     doAssert op.isSet, "ssa_build: no value for " & place & " at " & $pred
     b.fn.values[int32(phi)].def.inputs.add op
+    b.takers[int32(op)].add phi
   b.tryRemoveTrivialPhi(phi)
 
 proc readVariableRecursive(b: var Builder, place: Place,

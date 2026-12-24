@@ -644,6 +644,9 @@ void* tuckStartActorFrame(DrainProc drain, string name = "")
 
 void* tuckStartActor(DrainProc drain, string name = "") { return tuckStartActorFrame(drain); }
 
+/// A read of another actor's field: one thread, so nothing can be changing it.
+T tuckAsk(T, A...)(void* handle, T function(A) read, A at) { return read(at); }
+
 void tuckNotifySend(void* handle)
 {
     if (handle is null) return;

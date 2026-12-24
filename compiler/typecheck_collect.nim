@@ -418,7 +418,7 @@ proc resolveInferredTypes*(tc: TypeChecker) =
   ## reading a type the checker worked out for itself has to re-derive the
   ## declaration by name — a decl-list scan, once per node. That is a stage
   ## boundary crossing: name resolution happening at emit time.
-  for t in semLayer.allTypes():
+  for t in semLayer.takeUnlinked():
     resolveTypeRefs(tc, t)
 
 proc checkFallibleNeedsIo*(name: string, ret: Type, effects: seq[EffectMarker], span: Span) =

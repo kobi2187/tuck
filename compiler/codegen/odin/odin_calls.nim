@@ -5,7 +5,7 @@
 # by value, actor members, interface dispatch, field access, and task spawns
 # and binds (stackful and stackless).
 
-import std/[strutils, sets, tables, options]
+import std/[strutils, sequtils, sets, tables, options]
 import ../../[bounds_guard, ast, lowering, resolution, ast_query, codegen_common, twin_calls, record_shape, concurrency]
 from ../../twin_shape import seqFieldNames
 import ./odin_util, ./odin_ctx
@@ -232,7 +232,7 @@ proc genSaturatingCtor(ctx: var OdinCodegenCtx, satT: Type,
   let satFn = if unsigned: "rt.tuckSat" else: "rt.tuckSatI"
   calleeStr & "(" & satFn & "(" & satBase & ", " & widen & "(" & arg & ")))"
 
-proc genRtCall(calleeStr: string, args: seq[string]): string =
+proc genRtCall*(calleeStr: string, args: seq[string]): string =
   ## A runtime intrinsic, by pointer or by value.
   if calleeStr in RtByPointer and args.len > 0:
     let rest = if args.len > 1: ", " & args[1..^1].join(", ") else: ""
@@ -305,7 +305,7 @@ proc genOdinActorMember(ctx: var OdinCodegenCtx, e: Expr): string =
   let rt = actorMemberRt(e)
   if rt == "": return ""
   "rt." & rt & "(" & ctx.odinActorPkg(e.args[0].refName) &
-    actorSlotName(e.args[0].refName) & ", " & ctx.genOdinExpr(e.args[1]) &
+    actorSlotName(e.args[0].refName) & ", " & e.args[1 .. ^1].mapIt(ctx.genOdinExpr(it)).join(", ") &
     actorMemberReads(e) & ")"
 
 proc providerArgs(ctx: var OdinCodegenCtx, e: Expr): seq[string] =
@@ -337,6 +337,10 @@ proc unshadowedCallee(ctx: OdinCodegenCtx, e: Expr, calleeStr: string): string =
       let foreign = ctx.qualifiedForeignFn(p.name)
       if foreign != "": return foreign
   calleeStr
+
+proc passAddresses(args: var seq[string], which: seq[int]) =
+  ## Records passed by reference (by_ref).
+  for i in which: args[i] = "&" & args[i]
 
 proc genOdinCall*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## A call in Odin, trying the special shapes first: `waitOn`, a sum
@@ -373,6 +377,7 @@ proc genOdinCall*(ctx: var OdinCodegenCtx, e: Expr): string =
   # needing to take one here.
   if args.len > 0 and callWritesSelf(ctx.res, ctx.module, e):
     args[0] = "&" & args[0]
+  args.passAddresses(e.refArgs)
   let emitted = ctx.genCallWithArgs(e, calleeStr, args)
   if emitted != "": return emitted
   # Stackless (#216): a task call reached here is never bound, so it spawns
@@ -606,7 +611,8 @@ proc genFieldAccess*(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =
   if isResultStatusTest(e):
     # parenthesised: a guard may negate it (`!r.ok`), and `!x == y` would
     # otherwise bind the `!` to the receiver alone
-    return "(" & ctx.genOdinExpr(e.receiver) & ".status == .Ok)"
+    return "(" & ctx.genOdinExpr(e.receiver) & ".status == ." &
+      [scOk: "Ok", scNone: "Absent", scErr: "Err"][statusAsked(e)] & ")"
   if isInputField(e, ctx.currentParams): return e.fieldName
   if isLenOnSized(ctx.res, e): return "len(" & ctx.genOdinExpr(e.receiver) & ")"
   let lease = ctx.leaseField(e)

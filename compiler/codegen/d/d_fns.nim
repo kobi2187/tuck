@@ -362,7 +362,7 @@ proc genDFnDecl*(ctx: var DCodegenCtx, d: Decl, nameOverride = "",
   if movedP != "":
     result.add ctx.genDTwinWrapper(d, fnName, tmplStr, retStr, movedP, refSelf)
   result.add(ctx.dVisibility(d) & ctx.dCallConv(d) & retStr & " " & emitName & tmplStr & "(" &
-             ctx.genDParams(d.fnParams, refSelf, d.fnGenerics.len > 0) & ") {\n")
+             ctx.genDParams(d.fnParams, refSelf, d.fnGenerics.len > 0, d.refParams) & ") {\n")
   let savedMoved = ctx.movedParam
   ctx.movedParam = movedP
   ctx.indent = 1

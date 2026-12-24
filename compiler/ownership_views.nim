@@ -30,21 +30,10 @@ import tables
 import ast, ast_ops, ast_query
 import resolution
 import ownership_rules, ownership_elab
+import cell_changes
 import call_args  # writtenArg: the argument an extern changes in place
 import twin_calls  # markBuilt: a node made after `prepare`
 from ssa_ir import rootOf
-
-proc rootName(e: Expr): string =
-  ## The local a chain of fields and index reads starts at, or "" when it
-  ## starts anywhere else (a call's result, a literal, a slab cell).
-  var x = e
-  while x != nil:
-    case x.kind
-    of exkVar: return x.name
-    of exkField: x = x.receiver
-    of exkBracket: x = x.brReceiver
-    else: return ""
-  ""
 
 proc readsPlainly(res: Resolution, e: Expr): bool =
   ## Is `e` only names, fields and index reads: a place, not a computation?
@@ -68,7 +57,7 @@ proc mutatesViaExtern(res: Resolution, m: Module, pu: PlaceUse): bool =
     (d.fnReturnType == nil or
      (d.fnReturnType.kind == tkNamed and d.fnReturnType.name == "void"))
 
-proc callWrites(res: Resolution, m: Module, stmt: Expr, root: string): bool =
+proc callWrites*(res: Resolution, m: Module, stmt: Expr, root: string): bool =
   ## Does a CALL in `stmt` change `root` in place: a member that writes its
   ## `self` called on it (`s.replace`), or an extern that `[writes:]` the
   ## argument it is given (`s.recs.setAt {..}`)? Neither is an assignment, so
@@ -182,6 +171,11 @@ proc walkCopies(res: Resolution, m: Module, d: Decl, memo: var ConsumeMemo) =
          res.owning(m, res.typeFor(s.iterable)):
         let root = rootName(s.iterable)
         if root.len > 0 and res.writes(m, memo, s.body, root):
+          blk.stmts.insert(res.walkCopy(s.iterable), i)
+          inc i
+      elif s.kind == exkFor and s.iterable != nil and s.iterable.kind != exkVar:
+        # The same for a collection in a slab's cell (#281), a plain array too.
+        if overlap(res.cellsRead(s.iterable), res.changedBy(m, s.body)):
           blk.stmts.insert(res.walkCopy(s.iterable), i)
           inc i
       inc i

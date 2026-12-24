@@ -162,8 +162,8 @@ fn main() -> int:
     return 1
   return 0
 """
-  t.badCheck "`is` outside `Registry.latest is` is refused with the fix",
-             "Registry.latest is Event.*use `match`"
+  t.badCheck "`is` on a value that is no sum is refused with the fix",
+             "TK-TY54.*`x` is int.*compare it with `==`"
 
 proc actorHandlers(t: var T) =
   ## Spec Part 10: a handler may live "in a manager or actor". An actor's

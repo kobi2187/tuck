@@ -609,37 +609,25 @@ proc isEffectAnnotation(p: Parser): bool =
   p.current().kind == tkLBracket and p.peek(1).kind == tkAttr and
     p.peek(2).kind == tkRBracket
 
-proc chainStateIs(p: var Parser, expr: Expr, sp: Span): Expr =
-  ## `inverter is Armed`: a part of the system tested for a state of its
-  ## protocol, at run time (the system layer keeps a shadow of each part's
-  ## state, moved by every `enter`).
-  discard p.advance()
-  if p.current().kind != tkIdent:
-    p.reportError("`" & expr.name & " is` needs a protocol state, as in `inverter is Armed`")
-  let state = p.advance().value
-  Expr(span: sp, kind: exkStateIs, enterTarget: expr.name, enterState: state)
-
-proc chainLatestIs(p: var Parser, expr: Expr, sp: Span): Expr =
-  ## `Registry.latest is Event` (spec Part 10's query). `is` is accepted only
-  ## there: a sum value is tested with `match`, and a bare `is` would
-  ## otherwise parse as a postfix call named `is`.
-  if expr.kind != exkField or expr.fieldName != "latest" or
-     expr.receiver == nil:
-    p.reportError("`is` tests a registry's most recent event: write " &
-                  "`Registry.latest is Event`. To test which variant a sum " &
-                  "value holds, use `match`.")
-  discard p.advance()
-  if p.current().kind != tkIdent:
-    p.reportError("`latest is` needs an event name, as in " &
-                  "`AppEvents.latest is LowMemory`")
-  let ev = p.advance().value
-  Expr(span: sp, kind: exkLatestIs, latestReg: expr.receiver, latestEvent: ev)
-
 proc chainIs(p: var Parser, expr: Expr, sp: Span): Expr =
-  ## `x is S`: a part's protocol state (a bare name) or a registry's latest
-  ## event (`Registry.latest is Event`).
-  if expr.kind == exkVar: p.chainStateIs(expr, sp)
-  else: p.chainLatestIs(expr, sp)
+  ## `x is S`. A `Registry.latest is Event` asks for a registry's most recent
+  ## event (spec Part 10). On a bare name, S may be a protocol state of a part
+  ## of the system (`inverter is Armed`) or a variant of a variable's sum; the
+  ## checker knows which, by whether the name is a variable. On any other
+  ## value, or with a qualified S, it is a variant.
+  discard p.advance()
+  if p.current().kind notin {tkIdent, tkNone}:
+    p.reportError("`is` needs the name of a variant, a protocol state or an " &
+                  "event, as in `shape is Circle`")
+  var name = p.advance().value
+  if p.current().kind == tkDot and p.peek().kind == tkIdent:
+    discard p.advance()
+    name.add "." & p.advance().value
+  elif expr.kind == exkVar:
+    return Expr(span: sp, kind: exkStateIs, enterTarget: expr.name, enterState: name)
+  elif expr.kind == exkField and expr.fieldName == "latest":
+    return Expr(span: sp, kind: exkLatestIs, latestReg: expr.receiver, latestEvent: name)
+  Expr(span: sp, kind: exkIs, isOf: expr, isName: name)
 
 proc chainStep(p: var Parser, expr: Expr, sp: Span, done: var bool): Expr =
   ## One postfix continuation. `done` is set when nothing continues the chain,
@@ -919,6 +907,12 @@ proc parseTypeTest(p: var Parser): Pattern =
                                    testType & " to").value
   Pattern(span: sp, kind: pkTypeTest, testType: testType, bindAs: bindAs)
 
+proc parseArmCase(p: var Parser): Pattern =
+  ## One pattern of an arm; `none` is a case of a `T?`, and a keyword.
+  if p.current().kind != tkNone: return p.parsePattern()
+  result = Pattern(span: p.getSpan(), kind: pkVar, name: "none")
+  discard p.advance()
+
 proc parseAlternatives(p: var Parser): Pattern =
   ## `["GET", "DEL"]:` — one arm for any of several values (#196). Each is a
   ## literal or a name to test: the arm says WHICH values it takes, so neither
@@ -931,7 +925,7 @@ proc parseAlternatives(p: var Parser): Pattern =
        (p.current().kind == tkIdent and p.current().value == "_"):
       p.reportError("Expected a literal or a name between `[` and `]`: the " &
                     "arm lists the values it takes")
-    let alt = p.parsePattern()
+    let alt = p.parseArmCase()
     result = if result == nil: alt
              else: Pattern(span: sp, kind: pkOr, left: result, right: alt)
     if p.current().kind != tkComma: break
@@ -944,7 +938,7 @@ proc parseAlternatives(p: var Parser): Pattern =
 proc parseArmPattern(p: var Parser): Pattern =
   if p.isTypeTestArm(): p.parseTypeTest()
   elif p.current().kind == tkLBracket: p.parseAlternatives()
-  else: p.parsePattern()
+  else: p.parseArmCase()
 
 proc parseMatchArm(p: var Parser): MatchArm =
   ## `| Pat -> body` and `Pat: body` are the same arm. The arrow form matches
@@ -1192,12 +1186,15 @@ proc parseExpr*(p: var Parser): Expr =
     let opKind = p.current().kind
     discard p.advance()
     let right = p.parseExpr()
-    # ponytail: `xs[i] += v` expands to `xs[i] = xs[i] + v`, so the receiver
-    # and index are evaluated twice. Fine for vars; bind to a temp if a
-    # side-effecting receiver ever needs to work here.
+    # `xs[i] += v` expands to `xs[i] = xs[i] + v`. An index that makes a call
+    # is bound to one local for both (eval_order.indexOnce, #289), which knows
+    # the pair by the span they share.
     let value = if opKind == tkAssign: right
                 else: Expr(span: sp, kind: exkBinary, binOp: compoundOps[opKind],
-                           left: left, right: right)
+                           left: deepCopy(left), right: right)
+    # The read is a node of its own: shared with the target, a pass that binds
+    # the read ahead of the statement (eval_order) rebound the target too, and
+    # `n += f()`, where `f` changes `n`, stored into the temporary.
     if left.kind == exkBracket:
       return Expr(span: sp, kind: exkBracketAssign,
                   brTarget: left, brValue: value)

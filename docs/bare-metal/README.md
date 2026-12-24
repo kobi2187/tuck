@@ -41,7 +41,7 @@ real hardware yet. What works and what is next is in
 ## Run it
 
 Needs `qemu-system-arm`, `arm-none-eabi-gcc`, `meson` + `ninja` (once, for
-picolibc), optionally `gdb-multiarch`. Nim 2.2.4 (the CI pin).
+picolibc), optionally `gdb-multiarch`. Nim at the CI pin (`.github/workflows/tests.yml`).
 
 ```sh
 boards/picolibc/build.sh                          # once

@@ -35,11 +35,13 @@
 # statement gets a block of its own only when a binding or a reset lands in
 # it.
 #
-# NOT YET: an actor's field overwritten (rule T).
 import tables, sets, strutils
 import ast, ast_ops, ast_query
 import resolution
 import ownership_rules, ownership_elab, ownership_nodes, ownership_views
+import cell_changes
+from system_super import restartSites
+import eval_order
 from twin_calls import markBuilt
 from ssa_ir import rootOf
 
@@ -49,6 +51,7 @@ type Writer = object
   memo: ConsumeMemo
   ps: Places
   refills: string     ## the place the enclosing assignment defines (the take)
+  refillsHalf: bool   ## ...on some paths only: then nothing takes it
   dry: bool           ## a first look: mark final reads, bind nothing
   redefined: string   ## the local the NEXT statement assigns whole, from a value that never reads it
 
@@ -70,7 +73,7 @@ proc copyNode(w: Writer, v: Expr, kind: CopyKind): Expr =
 proc taken(w: Writer, v: Expr): bool =
   ## The take: an actor's field handed over by the assignment that refills
   ## it, never seen empty.
-  w.refills.len > 0 and w.res.isOwnerField(v) and pathOf(v) == w.refills
+  w.refills.len > 0 and not w.refillsHalf and w.res.isOwnerField(v) and pathOf(v) == w.refills
 
 proc isConstruction(w: Writer, v: Expr): bool =
   ## `State.Ready`: a path that starts at a TYPE'S name builds a value of a
@@ -111,6 +114,10 @@ proc operands(w: Writer, e: Expr, use: Use, arg: ArgOf): seq[Operand] =
   var argNo = 0
   for (c, u) in w.res.uses(e):
     var a = NoArg
+    if u == uProject and use in {uSink, uArg} and not w.owns(w.res.typeFor(e)):
+      # `k.label.len` stored: the number is kept, the text only looked at.
+      result.add (c, uBorrow, NoArg)
+      continue
     if u in {uThrough, uProject}: a = arg
     elif u == uArg and e.kind == exkCall:
       a = argOf(e, argNo)
@@ -129,12 +136,40 @@ proc visitOne(w: var Writer, slot: var Expr, ops: seq[Operand]) =
   if k >= 0: w.visit(slot, ops[k].use, ops[k].arg)
   else: w.walk(slot, uNone, NoArg)
 
+proc takes(w: var Writer, value, field: Expr): bool =
+  ## Would `value`, put to a sink, take the actor's field `field`?
+  let place = pathOf(field)
+  for pu in w.res.placeUsesUnder(value, uSink):
+    if pu.path == place and w.res.isOwnerField(pu.read) and
+       (pu.use == uSink or pu.use == uArg and w.consumed(pu.arg)): return true
+
+proc takesHalf(w: var Writer, n: Expr): bool =
+  ## `err = if c: name else: err` takes `err` on one path and leaves an old
+  ## value to free on the other. No statement can do both, so it copies.
+  if n.target == nil or not w.res.isOwnerField(n.target): return false
+  for c in n.assignVal.printed(w.res):
+    var ways: seq[Expr]
+    case c.kind
+    of exkIf: ways = @[c.thenBranch, c.elseBranch]
+    of exkMatch:
+      for arm in c.arms: ways.add arm.body
+    else: continue
+    var taking = 0
+    for way in ways:
+      if way != nil and w.takes(way, n.target): inc taking
+    if taking notin [0, ways.len]: return true
+
+proc refill(w: var Writer, n: Expr) =
+  ## What follows is the value of the assignment `n`.
+  w.refills = if n.target != nil: pathOf(n.target) else: ""
+  w.refillsHalf = w.refills != "" and w.takesHalf(n)
+
 proc walkAssign(w: var Writer, n: Expr) =
   ## The value is a sink (copied where it is bound); the take is noticed.
-  let outer = w.refills
-  w.refills = if n.target != nil: pathOf(n.target) else: ""
+  let outer = (w.refills, w.refillsHalf)
+  w.refill(n)
   w.visit(n.assignVal, if n.viewBinding: uBorrow else: uSink, NoArg)
-  w.refills = outer
+  (w.refills, w.refillsHalf) = outer
 
 proc walk(w: var Writer, e: Expr, use: Use, arg: ArgOf) =
   ## Every operand under `e`, each decided where it is put.
@@ -160,47 +195,125 @@ proc walk(w: var Writer, e: Expr, use: Use, arg: ArgOf) =
 proc writeCopies(w: var Writer, d: Decl) =
   ## Rule S over one body: its value is the fn's result, a sink. And a `str`
   ## grown in a place the body owns frees its old bytes where a backend
-  ## frees (an actor's field is not the body's, and may hold a literal).
+  ## frees.
   w.ps = w.res.placesOf(w.m, d, w.memo)
   w.walk(d.fnBody, uSink, NoArg)
   for n in d.fnBody.nodes:
     if n.kind == exkAppend and not n.appendsElement:
-      n.appendFreesOld = not w.res.isOwnerField(n.appendTarget) and
-        w.ps.owns(rootOf(pathOf(n.appendTarget)))
+      let root = rootOf(pathOf(n.appendTarget))
+      n.appendFreesOld = w.ps.owns(root) or root == "self" and w.res.writesSelf(d) or
+        w.res.cellKeys(n.appendTarget).len > 0
 
-# --- names for values a rule needs to see bound -------------------------------
+# --- one-statement branches ------------------------------------------------------
 
-var tmpCount: int
-  ## Numbers the bindings this pass makes, unique in a build.
+const ArmStatements = {exkReturn, exkRaise, exkAssign, exkBracketAssign, exkAppend,
+                       exkBreak, exkContinue}
+  ## What a branch or arm may be without a block: one statement.
 
-proc bindHere(res: Resolution, n: Expr): Expr =
-  ## `n` becomes a read of a new local, and the binding of what `n` was is
-  ## returned. The value keeps its node's id, so its type and every fact
-  ## recorded against it follow it; the read is its local's only one, so it
-  ## is final.
-  inc tmpCount
-  let name = "tuckOwnTmp" & $tmpCount
-  let t = res.typeFor(n)
-  let val = Expr()
-  val[] = n[]
-  n[] = Expr(span: val.span, kind: exkVar, name: name)[]
-  res.setType(n, t)
-  res.markLastUseId(n.id)
-  let target = res.typed(Expr(span: val.span, kind: exkVar, name: name), t)
-  result = Expr(span: val.span, kind: exkAssign, target: target,
-                assignVal: val, isDecl: true)
-  # `[]` says nothing about its element type; Nim cannot infer it for a temp.
-  if val.kind == exkList and val.items.len == 0: result.declType = t
+proc blockOf(e: Expr): Expr =
+  ## A block of its own for the one statement `e`.
+  result = Expr(span: e.span, kind: exkBlock, stmts: @[e])
   fillIdsIn(result)
   markBuilt(result)
-  markBuilt(n)
+
+proc asBlock(e: Expr): Expr =
+  ## A branch or arm that is one statement, given a block, so a rule can put a
+  ## statement before or after it.
+  if e == nil or e.kind notin ArmStatements: e else: blockOf(e)
+
+iterator armSlots(body: Expr): var Expr =
+  ## Every branch and arm under `body`: a place a single statement can stand
+  ## without a block of its own.
+  var parents: seq[Expr]
+  for n in body.nodes:
+    if n.kind in {exkIf, exkMatch, exkFor, exkWhile}: parents.add n
+  for n in parents:
+    case n.kind
+    of exkIf:
+      yield n.thenBranch
+      yield n.elseBranch
+    of exkMatch:
+      for arm in n.arms.mitems: yield arm.body
+    of exkFor: yield n.body
+    of exkWhile: yield n.whileBody
+    else: discard
+
+# --- an argument that shares its storage with `self` ----------------------------
+
+proc sharesWith(res: Resolution, arg, receiver: Expr): bool =
+  ## Is `arg` read from the object `receiver` names (`k.grow {other: k.c}`)?
+  let root = rootName(receiver)
+  arg != nil and root.len > 0 and arg.kind in {exkVar, exkField, exkBracket} and
+    rootName(arg) == root
+
+proc copyShared(w: Writer, a: var Expr, receiver: Expr) =
+  if a != nil and a.kind == exkStruct:            # a payload, still whole
+    for f in a.fields.mitems: w.copyShared(f.value, receiver)
+  elif w.res.sharesWith(a, receiver) and w.owns(w.res.typeFor(a)):
+    a = w.copyNode(a, w.res.copyKindOf(w.m, w.res.typeFor(a)))
+
+proc holdReads(w: Writer, d: Decl) =
+  ## Every statement's reads taken before a call in it that may change them
+  ## (eval_order). A branch that is one statement gets a block only if needed.
+  w.res.holdInConditions(w.m, d.fnBody)
+  for slot in d.fnBody.armSlots:
+    if slot == nil or slot.kind notin ArmStatements and
+       not (slot.kind in {exkCall, exkField} and w.res.isVoid(slot)): continue
+    let held = w.res.heldAhead(w.m, slot)
+    if held.len > 0:
+      slot = blockOf(slot)
+      slot.stmts = held & slot.stmts
+  var blocks: seq[Expr]
+  for n in d.fnBody.nodes:
+    if n.kind == exkBlock: blocks.add n
+  for b in blocks:
+    var stmts: seq[Expr]
+    for s in b.stmts:
+      let held = w.res.heldAhead(w.m, s)
+      stmts.add held
+      stmts.add s
+    b.stmts = stmts
+
+proc separateFromSelf(w: Writer, d: Decl) =
+  ## A member that changes its object frees what it replaces, and an argument
+  ## read from the same object must not see that: by value semantics it is the
+  ## object as it was before the call. So it is a copy.
+  for c in w.res.callSites(d.fnBody):
+    if not w.res.writesSelf(memberCallDecl(w.res, w.m, c)): continue
+    for i in 1 .. c.args.high: w.copyShared(c.args[i], c.args[0])
+
+proc replacedFields(w: Writer): HashSet[string] =
+  ## The actor fields some code of the module stores into.
+  for d in w.m.allDecls:
+    for body in d.ownExprs:
+      if body == nil: continue
+      for n in body.nodes:
+        let place = if n.kind == exkAssign: n.target
+                    elif n.kind == exkAppend: n.appendTarget else: nil
+        for k in w.res.cellKeys(place):
+          if k.slab == ActorFields: result.incl k.field
+
+proc ownInitials(w: var Writer) =
+  ## An actor's field starts with a record its members may change and free part
+  ## by part, so the texts written in it are copies, as in any record. So is a
+  ## text by itself, unless nothing ever replaces it (a `restart` in any module
+  ## does).
+  let replaced = w.replacedFields
+  for d in w.m.allDecls:
+    if d.kind != dkActor: continue
+    for f in d.actorFields.mitems:
+      if f.default != nil and (f.default.kind != exkLit or
+                               f.name in replaced or restartSites.len > 0):
+        w.visit(f.default, uSink, NoArg)
+
+# --- names for values a rule needs to see bound -------------------------------
 
 proc isTemporary(w: Writer, n: Expr): bool =
   ## A value no place holds: a call's result, a construction, a list, an
   ## operator that builds one (`a + b` on `str`). An element read is its
   ## container's.
   let c = if n.kind notin ByOwnKind and w.res.hasCall(n): w.res.call(n) else: n
-  c != nil and (c.kind in {exkCall, exkList, exkFill, exkIfaceCall} or
+  c != nil and (c.kind in {exkCall, exkList, exkFill, exkIfaceCall, exkCopy} or
                 c.kind == exkBinary and c.binOp notin {boRangeIncl, boRangeExcl}) and
     not w.res.isPlaceRead(n) and not w.res.readsElement(w.m, n) and
     w.owns(w.res.typeFor(n))
@@ -221,13 +334,6 @@ proc pure(w: Writer, n: Expr): bool =
   for x in d.fnBody.nodes:
     if x.kind == exkSend: return false
   true
-
-proc conditional(n: Expr): bool =
-  ## Evaluated on some paths only, or more than once: nothing in it moves
-  ## ahead of its statement.
-  n.kind in {exkIf, exkMatch, exkBlock, exkSelect, exkFor, exkWhile,
-             exkDefer} or
-    (n.kind == exkBinary and n.binOp in {boAnd, boOr})
 
 proc readsLocal(w: Writer, n: Expr, name: string): tuple[reads, final: bool] =
   ## Does `n` read local `name`, and is one of those reads its final one?
@@ -324,56 +430,54 @@ proc lift(w: var Writer, n: Expr, use: Use, arg: ArgOf, L: var Lift,
     for o in w.operands(c, use, arg): w.lift(o.child, o.use, o.arg, L)
   if not own: w.liftSelf(n, use, arg, L, before)
 
+proc makesCall(w: Writer, n: Expr): bool =
+  for x in n.nodes:
+    if x.kind == exkCall or x.kind notin ByOwnKind and w.res.hasCall(x): return true
+
+proc bindIndices(w: Writer, place: Expr, L: var Lift) =
+  ## The indices of `place` that make a call (`xs[c.next]`), bound in order.
+  if place == nil or place.kind notin {exkBracket, exkField}: return
+  w.bindIndices(if place.kind == exkField: place.receiver else: place.brReceiver, L)
+  if place.kind == exkBracket:
+    for i in place.brArgs:
+      if w.makesCall(i): L.lifted.add w.res.bindHere(i)
+
+proc liftStore(w: var Writer, s: Expr, L: var Lift) =
+  ## `place[i] = v`. Finding the place only reads, once the calls in its
+  ## indices have run: they are bound first, then what `v` needs bound (rule
+  ## E, left to right).
+  w.lift(s.brTarget, uMutBorrow, NoArg, L)
+  var value: Lift
+  w.lift(s.brValue, uSink, NoArg, value)
+  if value.lifted.len > 0: w.bindIndices(s.brTarget, L)
+  L.lifted.add value.lifted
+
 proc liftStatement(w: var Writer, s: Expr): seq[Expr] =
   ## The bindings statement `s` needs before it.
   var L: Lift
   case s.kind
   of exkAssign:
-    let outer = w.refills
-    w.refills = if s.target != nil: pathOf(s.target) else: ""
+    let outer = (w.refills, w.refillsHalf)
+    w.refill(s)
     w.lift(s.assignVal, uSink, NoArg, L, own = true)
-    w.refills = outer
+    if L.lifted.len > 0 and not s.isDecl:
+      var first: Lift
+      w.bindIndices(s.target, first)
+      L.lifted = first.lifted & L.lifted
+    (w.refills, w.refillsHalf) = outer
   of exkReturn:
     L.leaving = true
     w.lift(s.returnVal, uSink, NoArg, L)
   of exkRaise:
     L.leaving = true
     w.lift(s.raiseVal, uSink, NoArg, L)
+  of exkBracketAssign: w.liftStore(s, L)
   of exkFor: w.lift(s.iterable, uBorrow, NoArg, L)
   of exkIf: w.lift(s.cond, uBorrow, NoArg, L)
   of exkMatch: w.lift(s.subject, uBorrow, NoArg, L)
   of exkWhile, exkBlock, exkDefer, exkSelect, exkBreak, exkContinue: discard
   else: w.lift(s, uNone, NoArg, L, own = true)
   L.lifted
-
-const ArmStatements = {exkReturn, exkRaise, exkAssign, exkBreak, exkContinue}
-  ## What a branch or arm may be without a block: one statement.
-
-proc asBlock(e: Expr): Expr =
-  ## A branch or arm that is one statement, given a block of its own, so a
-  ## rule can put a statement before or after it.
-  if e == nil or e.kind notin ArmStatements:
-    return e
-  result = Expr(span: e.span, kind: exkBlock, stmts: @[e])
-  fillIdsIn(result)
-  markBuilt(result)
-
-iterator armSlots(body: Expr): var Expr =
-  ## Every branch and arm under `body`: a place a single statement can stand
-  ## without a block of its own.
-  var parents: seq[Expr]
-  for n in body.nodes:
-    if n.kind in {exkIf, exkMatch, exkFor, exkWhile}: parents.add n
-  for n in parents:
-    case n.kind
-    of exkIf:
-      yield n.thenBranch
-      yield n.elseBranch
-    of exkMatch:
-      for arm in n.arms.mitems: yield arm.body
-    of exkFor: yield n.body
-    of exkWhile: yield n.whileBody
-    else: discard
 
 proc redefinedBy(w: Writer, b: Expr, i: int): string =
   ## `v = a.w` as statement `i` of `b`, where `a.w` never reads `v`: the value
@@ -569,14 +673,28 @@ proc dropsOld(n: Expr, plan: DropPlan, unreset: HashSet[string]): bool =
     if k.split('\t')[0] == root: return false
   true
 
+proc handsOver(w: Writer, value: Expr, place: string): bool =
+  ## Does `value` take the actor's field `place` that it refills
+  ## (`st = {b: st} apply`)? Then there is no old value left to free.
+  for n in value.printed(w.res):
+    if n.movedOut and w.res.isOwnerField(n) and n.name == place: return true
+
+proc replacesInCell(w: Writer, n: Expr): bool =
+  ## `r.name = v` through a slab reference, or an actor's own field: the cell
+  ## or the actor owns the old value, and whoever was still to read it has a
+  ## copy (cell_changes, #277).
+  not n.isDecl and w.owns(w.res.typeFor(n.target)) and
+    w.res.cellKeys(n.target).len > 0 and
+    not w.handsOver(n.assignVal, pathOf(n.target))
+
 proc overwriteDrops(w: Writer, d: Decl, plan: DropPlan,
                     unreset: HashSet[string], src: var DropSource) =
   ## Every overwrite whose old value is still owned, and which of them walk
   ## it (rule G).
   for n in d.fnBody.nodes:
     if n.kind != exkAssign or n.target == nil or
-       n.target.kind notin {exkVar, exkField} or not dropsOld(n, plan, unreset):
-      continue
+       n.target.kind notin {exkVar, exkField} or
+       not (dropsOld(n, plan, unreset) or w.replacesInCell(n)): continue
     src.overwriteDrops.incl n.id
     if w.res.dropsDeep(w.m, w.res.typeFor(n.target)):
       src.deepOverwrites.incl n.id
@@ -586,7 +704,7 @@ proc rulesDrops(w: var Writer, d: Decl): DropSource =
   ## owned where its scope ends, a `maybe` one once it is reset where it
   ## moves, and every overwrite whose old value is still owned. What each
   ## drop is, is rule G's.
-  let plan = w.res.dropPlan(w.m, d)
+  let plan = w.res.dropPlan(w.m, d, w.memo)
   let unreset = w.resetMoves(d, plan, maybeKeys(d, plan))
   for read in plan.partMoves:
     if w.storedAbove(d, read): w.resetBeforeStore(d, read, w.resetPart(read))
@@ -616,10 +734,14 @@ proc writeRules*(res: Resolution, m: Module) =
     for p in d.fnParams:
       if res.owning(m, p.typ) and res.consumes(m, d, p.name, w.memo):
         d.ownedParams.add p.name
+    w.holdReads(d)
+    w.separateFromSelf(d)
     res.markViews(m, d, w.memo)
     w.liftAll(d)
     w.writeCopies(d)
     sources[d.id] = w.rulesDrops(d)
+  w.ps = Places()
+  w.ownInitials()
   shareElementCalls(res, m)     # the copies written under a bracket are printed
   materializeDropsFrom(res, m, proc (d: Decl): DropSource =
     sources.getOrDefault(d.id))

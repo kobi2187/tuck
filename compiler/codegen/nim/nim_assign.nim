@@ -23,13 +23,22 @@ proc genAssignTarget*(ctx: var CodegenCtx, e: Expr): string =
   if not hasBracketBase(e): return ctx.genExpr(e)
   case e.kind
   of exkBracket:
-    ctx.genExpr(e.brReceiver) & "[" &
+    ctx.genAssignTarget(e.brReceiver) & "[" &
       ctx.genExpr(e.brArgs[0]) & "]"
   of exkField:
     let base = ctx.genAssignTarget(e.receiver)
     let inSum = ctx.sumFieldPlace(e, base)
     if inSum != "": inSum else: base & "." & e.fieldName
   else: ctx.genExpr(e)
+
+proc genIndexedStore*(ctx: var CodegenCtx, e: Expr): string =
+  ## `xs[i] = v`, the setter the checker chose. A container reached through
+  ## another index (`ps[i].ys[j] = v`) is printed as a place (#295).
+  if not storesInNested(ctx.res, e): return ctx.genCallResolved(e)
+  let call = ctx.res.call(e)
+  let args = payloadArgs(ctx.res, ctx.module, call)
+  "tuck_rt." & call.callee.name & "(" & ctx.genAssignTarget(args[0]) & ", " &
+    ctx.genExpr(args[1]) & ", " & ctx.genExpr(args[2]) & ")"
 
 proc genAppend*(ctx: var CodegenCtx, e: Expr): string =
   ## `xs += v` — an append, or a str concat, grown in place. ownership_nodes

@@ -150,15 +150,10 @@ proc genDFor*(ctx: var DCodegenCtx, e: Expr): string =
       ctx.genDNested(e.body) & ctx.indD & "}"
   # Its accesses are proved in range before the loop: an unchecked copy under
   # the guard, the original (checked) otherwise (bounds_guard).
-  let r = e.iterable
-  let lo = ctx.genDExpr(r.left)
-  let hi = "(" & ctx.genDExpr(r.right) & (if r.binOp == boRangeIncl: " + 1)" else: ")")
   var conds: seq[string]
   for g in guards:
-    let inv = if g.inv == nil: "0" else: ctx.genDExpr(g.inv)
-    conds.add "(" & lo & " + " & inv & " + " & $g.lo & " >= 0) && (" & hi &
-              " + " & inv & " + " & $g.hi & " <= cast(long)(" &
-              ctx.genDExpr(g.recv) & ").length)"
+    conds.add "(" & ctx.genDExpr(g.low) & " >= 0) && (" & ctx.genDExpr(g.high) &
+              " <= cast(long)(" & ctx.genDExpr(g.recv) & ").length)"
   let outer = ctx.indD
   let head = "foreach (" & dForVars(e) & "; " & iterStr & ") {\n"
   inc ctx.indent

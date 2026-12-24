@@ -446,6 +446,9 @@ type
                  # (ast_query.markUnimplemented); elsewhere — an actor
                  # body, an errors handler — it stays a no-op.
     exkStateIs   # `inverter is Armed` — a run-time test of a part's protocol state
+    exkIs        # `s is Circle` — which variant a sum value holds. The checker
+                 # replaces it by the match it stands for (variant_is), so
+                 # nothing after the checker sees one.
     exkShareRef  # a system `share` named in code, read or written inside its `lock`
     exkRestart   # `restart synth` — lowered before checking to the actor part's field resets
     exkHandover  # `lend Ping to stream` / `take Ping from stream` — a buffer's owner passes it
@@ -676,6 +679,8 @@ type
       # The payload-to-param mapping the checker decides for this call lives
       # in the semantic layer (resolution.argFieldsFor / callParamsFor), not
       # here — it is derived, not syntax.
+      refArgs*: seq[int]  # prepared only (by_ref): the arguments passed by
+                          # reference, each a local the callee writes
       argsExploded*: bool
         ## lowering.explodePayload made `args` the callee's params in order.
         ## A call to a one-param fn whose argument is a record literal —
@@ -699,6 +704,8 @@ type
       stmts*: seq[Expr]
     of exkIf:
       cond*, thenBranch*, elseBranch*: Expr
+      isMatch*: bool     # a `match` on a `T?`/`T!` (wrapper_match), so as a
+                         # fn's last statement its value is the fn's result
     of exkMatch:
       subject*: Expr
       arms*: seq[MatchArm]
@@ -856,6 +863,9 @@ type
       comb*: CombKind
       combRecv*: Expr   # the receiver; for ckMerge, the struct OF members
       combArg*: Expr    # the payload struct; nil for ckMerge
+    of exkIs:
+      isOf*: Expr            # the value asked about
+      isName*: string        # the variant, as written: `Circle`, `Shape.Circle`
     of exkLatestIs:
       latestReg*: Expr       # the registry (exkRegistryRef once resolved)
       latestEvent*: string   # the event name, as written
@@ -1174,6 +1184,8 @@ type
                                 # parameters the body owns (rule P). A call
                                 # hands them over; the copying wrapper `f`
                                 # of a moved twin copies each one first.
+      refParams*: seq[string]   # prepared only (by_ref): the parameters taken
+                                # by reference; the body writes the caller's
       fnFulfils*: string # `[fulfils: radio]`: the system instance this fn
                          # belongs to (the system layer); "" = its module's
       isUrgent*: bool    # `on reset() [urgent]:` — taken ahead of every
@@ -1314,6 +1326,12 @@ type
 
   ModuleMap* = Table[ModuleId, Module]
     ## The imported modules of a program, by identity.
+
+var declsVersion*: int
+  ## Moves on when a declaration is renamed or a module's list of them is
+  ## replaced, so that an index by name (`ast_query.findDecl`) starts afresh.
+
+proc declsChanged*() = inc declsVersion
 
 # --- SourceName: the name the user wrote -----------------------------------
 

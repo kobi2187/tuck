@@ -204,6 +204,7 @@ proc qualifyDeclarations(lm: LoadedModule, names: HashSet[string]) =
   for d in lm.m.decls:
     if d != nil and d.kind in Nominal and d.origin == NoModule and d.name in names:
       d.name = lm.name & "::" & d.name
+      declsChanged()
   for d in lm.m.decls(dkPublic):
     for n in d.publicNames.mitems:
       if n in names and lm.declaresType(lm.name & "::" & n):
