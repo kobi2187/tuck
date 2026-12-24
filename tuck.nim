@@ -147,7 +147,7 @@ run). Writes beside the source file, or into -o:DIR if given.
   --odin       target Odin instead of Nim
   --dlang      target D instead of Nim
   --c          target C99 instead of Nim: one file for the whole program.
-               No actors, tasks, slabs or registers yet; it says so
+               No actors or tasks yet; it says so
   -o:DIR       output directory
   --root:DIR   import search base (for std/ and sibling modules)
   --target:NAME  select which `when TARGET == "NAME":` blocks compile in
@@ -482,7 +482,7 @@ options:
   --dlang       (compile/build) target D instead of Nim
   --c           (compile/build) target C99 instead of Nim: the fastest
                 build (TinyCC, else clang or gcc; --release: clang -O2).
-                Not yet: actors, tasks, slabs, pools, registers
+                Not yet: actors, tasks, boards, --lib
                 (--odin, --dlang and --c are mutually exclusive; Nim is
                 the default target when none is given)
   -o:DIR        (compile/build) output directory (default: next to source)
@@ -2424,7 +2424,8 @@ when isMainModule:
       writeFile(cPath, cProgram.text)
       echo "wrote ", cPath
       vEnd(psEmitting, t0)
-      for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c", "tuck_store.h", "tuck_store.c"]:
+      for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c", "tuck_store.h", "tuck_store.c",
+                "tuck_shim.h"]:
         copyFile(getAppDir() / "compiler" / "tuckrt_c" / f, outDir / f)
     let m = prog[^1].m
     if cmd in ["build", "b"]:

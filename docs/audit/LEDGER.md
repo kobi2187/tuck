@@ -156,6 +156,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #307 `--stdlib:DIR` read DIR itself where the modules are in `DIR/modules` | A340 | `selectStdlib` looks in `modules/` first |
 | GitHub #309 a `break` in a match arm left only the `switch` on Odin and D, and the loop went on | A341 | `codegen_common.labelledLoop`: the loop takes a label those breaks name |
 | GitHub #310 `010` did not build on D, which reads it as octal | A342 | `decimalText` drops the zeros |
+| `xs[i] == a + b` never freed the text on Odin and C: an element read counted as an effect, and nothing after one is lifted | A343 | `ownership_write.pure` accepts `readsElement` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

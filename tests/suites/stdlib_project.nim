@@ -3,9 +3,9 @@
 ## Two halves. The flag: it shadows `std/` by module file name, it makes
 ## `when STDLIB == "NAME":` blocks compile in, and it refuses an unknown name.
 ## The modules: every `stdlib-project` module carries a `main` of its own
-## checks, so each one is built and run on Nim and on Odin; an exit code other
+## checks, so each one is built and run on every backend; an exit code other
 ## than 0 names the check that failed. Dogfooding means the stdlib is held to
-## the same two backends as everything else, and what it finds is fixed in the
+## the same backends as everything else, and what it finds is fixed in the
 ## compiler or the module, or recorded in `stdlib-project/ROADMAP.md`.
 
 import std/[os, strutils]
@@ -32,6 +32,7 @@ proc moduleScript(t: T, tier, dirName, name: string, backend: string): string =
   let (flag, bin) = case backend
                     of "odin": ("--odin ", "m_odin")
                     of "dlang": ("--dlang ", "m_d")
+                    of "c": ("--c ", "m_c")
                     else: ("", "m")
   # dmd may live outside PATH (the harness knows where); the driver needs it on it.
   let dmdPath = if backend == "dlang": "PATH=" & parentDir(findDmd()) & ":$PATH " else: ""
@@ -41,6 +42,15 @@ proc moduleScript(t: T, tier, dirName, name: string, backend: string): string =
   "mkdir -p " & dir & " && cp " & src & " " & dir / "m.tuck" & copyShims & " && cd " & dir &
     " && " & dmdPath & tuckAbs(t) & " b m.tuck " & flag &
     stdlibArg(t) & " --root:" & t.root & " > build.log 2>&1 && ./" & bin
+
+const LeakyOnC = ["dsu", "reflect"]   ## GitHub #308: one argument copied twice
+
+proc cModuleScript(t: T, tier, dirName, name: string): string =
+  ## The same on C, with every block counted: one never freed exits 90.
+  let track = if name in LeakyOnC: "" else: "TUCK_C_EXTRA=-DTUCK_TRACK "
+  t.moduleScript(tier, dirName, name, "c").replace(tuckAbs(t) & " b ",
+    track & tuckAbs(t) & " b ").replace(" && ./m_c",
+    " || { cat build.log; exit 99; }; ./m_c")
 
 proc run*(t: var T) =
   t.src """
@@ -97,19 +107,21 @@ fn main() -> int:
       else: t.no "`when STDLIB == \"NAME\":` compiles in only the chosen block", $rc4 & " " & o4
 
   # --- the modules ----------------------------------------------------------
-  var nim, odin, dlang: seq[(string, int)]
+  var nim, odin, dlang, c: seq[(string, int)]
   let haveD = findDmd().len > 0
   for (tier, dirName, name) in Modules:
     nim.add (name, t.needCmd(@["sh", "-c", moduleScript(t, tier, dirName, name, "")], verb = vRun))
     odin.add (name, t.needCmd(@["sh", "-c", moduleScript(t, tier, dirName, name, "odin")], verb = vRun))
+    c.add (name, t.needCmd(@["sh", "-c", cModuleScript(t, tier, dirName, name)], verb = vRun))
     if haveD:
       dlang.add (name, t.needCmd(@["sh", "-c", moduleScript(t, tier, dirName, name, "dlang")], verb = vRun))
   if t.phase != pCollect:
-    for (label, runs) in [("Nim", nim), ("Odin", odin), ("D", dlang)]:
+    for (label, runs) in [("Nim", nim), ("Odin", odin), ("D", dlang), ("C", c)]:
       for (name, idx) in runs:
         let title = "stdlib-project " & name & "'s own checks pass on " & label
         if t.skippedCmd(idx): t.skip title; continue
         let (rc, outp) = t.resultOf(idx)
+        if label == "C" and CNotYet in outp: t.skip title & " (not supported yet)"; continue
         if rc == 0: t.ok title
         else: t.no title, "exit " & $rc & "\n" & outp
 

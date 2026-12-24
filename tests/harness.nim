@@ -943,7 +943,7 @@ proc stageOdinPkg*(dir, odinSrc: string) =
 # because dmd is absent would hide a real Odin failure. The pass message says
 # which backends actually ran, so a green line cannot be misread as three.
 
-const CNotYet = "C backend does not yet support"
+const CNotYet* = "C backend does not yet support"
   ## What `--c` says of a construct it has no code for (c_ctx.cUnsupported).
 
 proc cLeg(t: var T, run: bool, tracked = false): int =

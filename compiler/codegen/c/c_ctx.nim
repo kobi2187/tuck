@@ -77,6 +77,7 @@ type
     usesSys*, usesStore*: bool      ## tuck_sys.c, tuck_store.c are part of it
     refTypes*: HashSet[string]      ## the resource kinds' handle types
     libs*, sources*: OrderedSet[string]  ## what the link needs
+    shims*: OrderedSet[string]      ## `impl: c` modules, from the output directory
 
   CCodegenCtx* = object
     res*: Resolution

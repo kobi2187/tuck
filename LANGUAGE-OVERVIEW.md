@@ -1708,7 +1708,9 @@ extern [impl: nim "std/strutils", odin "core:strings"]:
 ```
 
 `./` or `../` marks a path relative to the .tuck source and gets rebased off
-the output dir; anything else is a backend module name passed through.
+the output dir; anything else is a backend module name passed through. For
+`--c`, `c "./shim/x"` is the C file `shim/x.c`, which includes `tuck_shim.h`
+and defines `tuck_<name>` for each fn.
 
 **(c) `[c, header:, lib:]`** — direct C FFI:
 

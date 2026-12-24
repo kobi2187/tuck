@@ -151,7 +151,7 @@ proc examples(t: var T) =
   ## The examples whose constructs it has code for, with the exit codes
   ## d_backend runs them for.
   t.src "fn main() -> int:\n  return 0\n"
-  const runs = """24-stdlib:0 31-fnsig-callback:42 33-ffi-zlib:0 35-ffi-struct:0
+  const runs = """24-stdlib:0 31-fnsig-callback:42 33-ffi-zlib:0 34-ffi-cstring:0 35-ffi-struct:0
 36-ffi-enum-callback:0 37-ffi-handle:0 38-division:0 39-if-match-expr:0
 40-saturating:0 41-tostr-concat:0 44-recursive-tree:0 43-literal-payload:40
 13-arena-mem:55 25-pools:4 47-resource-registry:17 48-slab-references:0"""
@@ -161,9 +161,48 @@ proc examples(t: var T) =
       absolutePath("examples" / base & ".tuck") & " --c -o:" & base & " > " & base &
       ".log 2>&1 || { cat " & base & ".log; exit 99; }; " & base & "/*_c", code
 
+proc shims(t: var T) =
+  ## `impl: c "./shim/x"`: a C file of the program's own (tuck_shim.h).
+  t.src """
+extern [impl: c "./my-shims/words"]:
+  fn shout({text: str}) -> str
+  fn evens({upTo: int}) -> Seq[int]
+
+fn main() -> int:
+  let s = {text: "a" + "b"} shout
+  let xs = {upTo: 6} evens
+  if s != "ab!": return 1
+  return xs[2] * 10 + xs.len
+"""
+  t.addFile "my-shims/words.c", """
+#include "tuck_shim.h"
+#include <math.h>
+#pragma comment(lib, "m")
+tk_str tuck_shout(tk_str text) { return tk_str_cat(text, TK_LIT("!")); }
+tk_seq tuck_evens(int64_t upTo) {
+  int64_t r[8], n = 0;
+  for (int64_t i = 0; i < upTo; i += 2) r[n++] = i;
+  return tk_seq_of(r, n, sizeof *r);
+}
+"""
+  t.cScript "a C shim's text and sequence cross, and are freed",
+    "TUCK_C_EXTRA=-DTUCK_TRACK " & absolutePath("./tuck") & " b t.tuck --c -o:o --root:" &
+    t.root & " > log 2>&1 || { cat log; exit 99; }; o/t_c", 43
+  t.src """
+extern [impl: nim "std/strutils"]:
+  fn startsWith({s: str, prefix: str}) -> bool
+
+fn main() -> int:
+  if {s: "ab", prefix: "a"} startsWith: return 0
+  return 1
+"""
+  t.cScript "a shim with no C module is refused by name", absolutePath("./tuck") &
+    " c t.tuck --c -o:o --root:" & t.root, 1, "C backend does not yet support the extern 'startsWith'"
+
 proc run*(t: var T) =
   t.refusals()
   t.languageTraps()
   t.compilers()
+  t.shims()
   t.examples()
   t.finish()

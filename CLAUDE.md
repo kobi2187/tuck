@@ -254,11 +254,12 @@ compiler/          parser -> rewrite -> typecheck -> semantics -> lowering -> co
   codegen/d/         construct's three emitters are twins (COMPILER-TOUR Stage 8)
   codegen/c/       the C99 backend: one file per program, one C type and one
                      instance per closed type (c_types, c_instances). No
-                     actors, tasks or hardware yet: cUnsupported names them
+                     actors or tasks yet: cUnsupported names them
   codegen_common   what the backends share: queries, never syntax
   tuckrt/          the Odin runtime
   tuckrt_d/        the D runtime (the Nim one is compiler/tuck_*.nim)
-  tuckrt_c/        the C runtime (tuck_sys.c: files and processes, linked if used)
+  tuckrt_c/        the C runtime (tuck_sys.c: files and processes, tuck_store.c:
+                     slabs, pools, resources, linked if used; tuck_shim.h: for shims)
 std/               the standard library, in Tuck
 tests/suites/      one .nim per suite; harness.nim holds the assertions
 tools/             cyc.nim (complexity), emit_examples.sh, svd2tuck/ (SVD -> registers)

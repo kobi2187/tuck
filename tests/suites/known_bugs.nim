@@ -14375,4 +14375,36 @@ fn main() -> int:
   t.quietly: t.hostRuns "A342: a number with a leading zero", 17
   t.bugFixed "A342: a number with a leading zero"
 
+  # A343: an element read was taken for a call with an effect, so nothing after
+  # it in the statement was given an owner: `xs[i] == root + "/"` never freed
+  # the text. A call that changes what was read still runs after the read.
+  t.src """
+type Cell:
+  s: str
+
+slab Cells = Cell [leaks: ok]
+
+fn bump({r: CellsRef}) -> str:
+  r.s = r.s + "!"
+  return r.s + "?"
+
+fn indexed({root: str, want: Seq[str]}) -> int:
+  for i in 0 .. want.len - 1:
+    if want[i] == root + "/" + want[i]:
+      return 50
+  return 0
+
+fn main() -> int:
+  let r = Cells.new {s: "a"}
+  let rs = [r, r]
+  let u = rs[0].s + ({r: r} bump) + rs[1].s
+  if u != "aa!?a!": return 9
+  if rs[0].s == ({r: r} bump): return 8
+  return ({root: "r", want: ["a", "b"]} indexed) + 3
+"""
+  t.quietly: t.odinTracked "A343: a text beside an element read is freed", 3
+  t.bugFixed "A343: a text beside an element read is freed"
+  t.quietly: t.hostRuns "A343: the read still comes before the call that changes it", 3
+  t.bugFixed "A343: the read still comes before the call that changes it"
+
   t.finish()

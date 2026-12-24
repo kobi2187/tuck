@@ -414,7 +414,14 @@ ways from its twins:
 - **Expressions may print statements first.** C leaves the order of arguments
   open, so what must run earlier is named above the line (`temp`).
 
-It has no actors, tasks, slabs, pools or registers yet. `cUnsupported` refuses
+- **One storage runtime.** Slabs, pools and resources share `tuck_store.c`, whose
+  tables know a cell's size and not its type, as `tk_seq` does. Every reference
+  is a `tk_ref {slot, gen}`. It is linked only into a program that uses it.
+- **A shim is a C file.** `impl: c "./shim/x"` compiles `x.c` with the program;
+  it includes `tuck_shim.h`, defines `tuck_<name>` for each fn, and names its
+  libraries with `#pragma comment(lib, "z")`.
+
+It has no actors, tasks, boards or libraries (`--lib`) yet. `cUnsupported` refuses
 such a program with the construct's name. Every `hostRuns` in the suite also runs
 on C where the program is one it can print.
 

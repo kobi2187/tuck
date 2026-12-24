@@ -18,7 +18,7 @@ errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 type DisplayFault:
   | NoServer
 
-extern [impl: nim "./shim/x11_shim", odin "./shim", d "./shim/x11_shim"]:
+extern [impl: nim "./shim/x11_shim", odin "./shim", d "./shim/x11_shim", c "./shim/x11_shim"]:
   fn xOpen({title: str, w: int, h: int}) -> int [io: sys]
   fn xPoll({h: int, timeoutMs: int}) -> Seq[int] [io: sys]
   fn xInject({h: int, code: int, down: bool}) -> void [io: sys]

@@ -115,6 +115,19 @@ proc asForeign(ctx: var CCodegenCtx, f: FnEntry): string =
   ctx.prog.done.incl result
   ctx.prog.protos.add "extern " & ctx.signature(f, result, false) & ";\n"
 
+proc shimModule(d: Decl): string =
+  ## The C module an extern names for its body (`impl: c "./shim/x"`), or "".
+  for (backend, module) in d.externImpl:
+    if backend == "c": return module
+
+proc asShim(ctx: var CCodegenCtx, f: FnEntry, module: string): string =
+  ## A fn a C file of the program's own defines, as `tuck_<name>`
+  ## (tuck_shim.h), or by the exact name `emit:` gives.
+  result = if f.d.externEmit != "": f.d.externEmit else: "tuck_" & f.d.writtenName
+  ctx.prog.shims.incl module & ".c"
+  let name = result
+  ctx.once(name): ctx.prog.protos.add "extern " & ctx.signature(f, name, false) & ";\n"
+
 template inModule*(ctx: var CCodegenCtx, home: ModuleId, binds: Table[string, Type],
                    body: untyped) =
   ## `body` with names read as module `home` reads them, under `binds`.
@@ -132,6 +145,9 @@ proc requestFn*(ctx: var CCodegenCtx, f: FnEntry, binds: Table[string, Type],
   ## The C name of this instance of `f`, its body asked for.
   if f.d.isExtern and f.d.externHeader != "":
     ctx.inModule(f.home, binds): result = ctx.asForeign(f)
+    return
+  if f.d.isExtern and f.d.shimModule != "":
+    ctx.inModule(f.home, binds): result = ctx.asShim(f, f.d.shimModule)
     return
   result = ctx.instanceName(f, binds, providers)
   let moved = twin and ctx.movedParamOf(f) != ""

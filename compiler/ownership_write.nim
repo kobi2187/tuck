@@ -326,7 +326,10 @@ type Lift = object
 proc pure(w: Writer, n: Expr): bool =
   ## A call that can run earlier without anyone seeing: a fn with a body
   ## that declares no effect (`[io]`, `[may_block]`, ... are checked) and
-  ## sends nothing. Anything else, the runtime's included, has an effect.
+  ## sends nothing. So can an element read, which at most stops the program,
+  ## as such a fn may (A343). Anything else, the runtime's included, has an
+  ## effect.
+  if w.res.readsElement(w.m, n): return true
   let c = if n.kind notin ByOwnKind and w.res.hasCall(n): w.res.call(n) else: n
   if c == nil or c.kind != exkCall: return false
   let d = w.res.calleeOf(w.m, c)

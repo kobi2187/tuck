@@ -406,6 +406,7 @@ type Backend = tuple[label, flag, suffix: string]
 proc backends(): seq[Backend] =
   result = @[("Nim", "", ""), ("Odin", "--odin", "_odin")]
   if findDmd().len > 0: result.add ("D", "--dlang", "_d")
+  result.add ("C", "--c", "_c")
 
 proc buildDir(t: T, c: AppCase, b: Backend): string =
   t.curDir / (c.dir & "-" & b.label)
@@ -415,7 +416,7 @@ proc run*(t: var T) =
   t.src "fn main() -> int:\n  return 0\n"
   let tuck = absolutePath(tuckExe)
   var builds: seq[tuple[key: string, idx: int]]
-  var runs: seq[tuple[c: AppCase, b: Backend, idx: int]]
+  var runs: seq[tuple[c: AppCase, b: Backend, build, idx: int]]
   for c in Cases:
     for b in backends():
       let dir = t.buildDir(c, b)
@@ -426,22 +427,26 @@ proc run*(t: var T) =
       if bIdx < 0:
         let src = t.root / "stdlib-project" / "apps" / c.dir
         let dmdPath = if b.label == "D": "PATH=" & parentDir(findDmd()) & ":$PATH " else: ""
+        # A program C has no code for yet builds nothing, and its log says so.
+        let orNotYet = if b.label == "C": " || grep '" & CNotYet & "' build.log" else: ""
         bIdx = t.needCmd(@["sh", "-c", "mkdir -p " & dir & " && cp -r " & src & "/. " &
             dir & " && cd " & dir & " && " & dmdPath & tuck & " b " & c.file &
             ".tuck " & b.flag & " --stdlib:stdlib-project --root:" & t.root &
-            " > build.log 2>&1"], verb = vBuild)
+            " > build.log 2>&1" & orNotYet], verb = vBuild)
         builds.add (key, bIdx)
       # The feeding printf's own stderr is not the program's: a program that
       # exits before reading its input (a usage error) closes the pipe, and
       # printf's "I/O error" would land in the captured output by timing.
       let cmd = "cd " & dir & " && printf %s " & quoteShell(c.input) &
                 " 2>/dev/null | ./" & c.file & b.suffix & " " & c.args
-      runs.add (c, b, t.needCmdAfter(@["sh", "-c", cmd], bIdx,
+      runs.add (c, b, bIdx, t.needCmdAfter(@["sh", "-c", cmd], bIdx,
                                      proc (d: string) = discard, dir, verb = vRun))
   if t.phase == pCollect: return
-  for (c, b, idx) in runs:
+  for (c, b, build, idx) in runs:
     let title = c.dir & " " & c.args & " on " & b.label
     if t.skippedCmd(idx): t.skip title; continue
+    if b.label == "C" and CNotYet in t.resultOf(build)[1]:
+      t.skip title & " (not supported yet)"; continue
     let (rc, outp) = t.resultOf(idx)
     if rc == c.code and outp == c.want: t.ok title
     else:

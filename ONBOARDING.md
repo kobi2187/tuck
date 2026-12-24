@@ -206,10 +206,10 @@ Stackful coroutines on a cooperative scheduler plus an epoll/kqueue reactor.
   `MISSING-FEATURES.md`'s open-bug count must equal the number of `bugOpen`s.
 * Stdlib modules: each `stdlib-project/modules/<tier>/<name>/<name>.tuck` ends
   in a `main` returning 0 when its checks pass; register it in the `Modules`
-  list in `tests/suites/stdlib_project.nim`, which runs it on Nim, Odin and D.
-* **Shim modules** (`extern [impl: nim "./shim/x", odin "./shim", d "./shim/x"]:`)
-  keep three hand-written shim files (`shim/x.nim`, `shim/x.odin`,
-  `shim/x.d`) with identical behaviour. Algorithm-heavy modules (crypto,
+  list in `tests/suites/stdlib_project.nim`, which runs it on Nim, Odin, D and C.
+* **Shim modules** (`extern [impl: nim "./shim/x", odin "./shim", d "./shim/x", c "./shim/x"]:`)
+  keep four hand-written shim files (`shim/x.nim`, `shim/x.odin`,
+  `shim/x.d`, `shim/x.c`) with identical behaviour. Algorithm-heavy modules (crypto,
   compress, tz, sqlite, tls) are shims over vetted C libraries; basic building
   blocks (cli, http, env, process) are native Tuck on `std/sys` primitives.
   Handles are integers; bytes cross as `Seq[u8]`; a fallible byte result is

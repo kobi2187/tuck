@@ -17,6 +17,12 @@ proc cCompiler*(release: bool): string =
   if release: firstOnPath(["clang", "gcc", "cc"])
   else: firstOnPath(["tcc", "clang", "gcc", "cc"])
 
+proc shimLibs(path: string): seq[string] =
+  ## What a shim's `#pragma comment(lib, "z")` lines ask the link for.
+  const Mark = "#pragma comment(lib, \""
+  for line in readFile(path).splitLines:
+    if line.startsWith(Mark): result.add line[Mark.len ..< line.rfind('"')]
+
 proc cBuildCommand*(p: CFile, src, bin: string,
                     release, native, noInvariants: bool): string =
   ## `TUCK_C_EXTRA`: flags appended verbatim (`-DTUCK_TRACK` makes the program
@@ -39,5 +45,11 @@ proc cBuildCommand*(p: CFile, src, bin: string,
   if p.usesSys: result.add " " & quoteShell(dir / "tuck_sys.c")
   if p.usesStore: result.add " " & quoteShell(dir / "tuck_store.c")
   for s in p.sources: result.add " " & quoteShell(s)
-  for lib in p.libs: result.add " " & quoteShell("-l" & lib)
+  var libs = p.libs
+  for s in p.shims:
+    let path = if s.isAbsolute: s else: dir / s
+    result.add " " & quoteShell(path)
+    for lib in shimLibs(path):
+      if lib notin libs: libs.add lib
+  for lib in libs: result.add " " & quoteShell("-l" & lib)
   result.add " -lm"

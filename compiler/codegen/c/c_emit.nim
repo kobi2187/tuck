@@ -10,6 +10,7 @@ type CFile* = object
   text*: string
   usesSys*, usesStore*: bool
   libs*, sources*: seq[string]   ## what the link line needs
+  shims*: seq[string]            ## C files named from the output directory
 
 proc addFn(p: CProgram, home: ModuleId, d: Decl, name: string, refSelf = false) =
   p.fns[(home, name)] = FnEntry(d: d, home: home, name: name, refSelf: refSelf)
@@ -140,6 +141,7 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   result.usesStore = p.usesStore
   for lib in p.libs: result.libs.add lib
   for src in p.sources: result.sources.add src
+  for src in p.shims: result.shims.add src
   result.text = "/* " & base & ", written by the Tuck compiler. */\n#include \"tuck_rt.h\"\n" &
     (if p.usesStore: "#include \"tuck_store.h\"\n" else: "") & "\n" &
     p.types & "\n" & p.globals & "\n" & p.protos & "\n" & p.helpers & "\n" & p.bodies & entry

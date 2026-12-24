@@ -22,7 +22,7 @@ type MapError:
   | AccessDenied
   | MapFailed
 
-extern [impl: nim "./shim/mmap_shim", odin "./shim", d "./shim/mmap_shim"]:
+extern [impl: nim "./shim/mmap_shim", odin "./shim", d "./shim/mmap_shim", c "./shim/mmap_shim"]:
   fn mapOpen({path: str}) -> int [io: fs]
   fn mapSize({handle: int}) -> int [io: fs]
   fn mapClose({handle: int}) -> void [io: fs]
