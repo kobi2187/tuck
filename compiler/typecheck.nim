@@ -162,6 +162,8 @@ export typecheck_state
 import typecheck_flow
 import typecheck_identity       # spec 4.4c `identity:` lines
 import wrapper_match            # `match r:` on a `T?`/`T!`: `ok`, `none`, `err`
+import variant_is               # `s is Circle`, as the match it stands for
+from parser_stringify import toString
 import typecheck_edges          # spec 4.4b edges that name their fns
 import typecheck_stated         # spec 4.4b states in signatures
 export typecheck_flow
@@ -2452,6 +2454,16 @@ proc isNoValue(t: Type): bool =
   ## assignment are both statements, so an `if` may have one of each (#148).
   t != nil and t.kind == tkNamed and t.name in ["void", "unit"]
 
+proc raisesOut(s: Expr): bool =
+  ## Does this branch end in `err X`? It leaves the fn, so beside a branch that
+  ## gives no value it asks for none: `if n < 0: err Neg` / `else: log`.
+  if s == nil: return false
+  case s.kind
+  of exkRaise: true
+  of exkBlock: s.stmts.len > 0 and raisesOut(s.stmts[^1])
+  of exkIf: raisesOut(s.thenBranch) and raisesOut(s.elseBranch)
+  else: false
+
 proc noValueSide(what, side: string, valueT: Type): string =
   ## A value `if`/`match` where one side yields no value — it returns, or it
   ## is a statement — and another yields `valueT`. It was reported as
@@ -2461,21 +2473,6 @@ proc noValueSide(what, side: string, valueT: Type): string =
     "produce " & typeName(valueT) & ". Fix: give it a value, or use the " &
     "statement " & what & " and assign in each branch"
 
-proc synthIf(tc: var TypeChecker, e: Expr): Type =
-  ## Branches that produce values must agree on the type.
-  tc.checkCondition(e.cond, e.span)
-  let (thenT, elseT) = tc.synthBranches(e, tc.okGuardName(e.cond),
-                                        tc.negatedGuardName(e.cond))
-  if e.elseBranch != nil and not isFlexible(thenT) and not isFlexible(elseT) and
-     not (isNoValue(thenT) and isNoValue(elseT)) and
-     not tc.compatible(thenT, elseT) and not tc.compatible(elseT, thenT):
-    if isNoValue(thenT) != isNoValue(elseT):
-      fail(noValueSide("if", "the " & (if isNoValue(thenT): "then" else: "else") &
-                       " branch", if isNoValue(thenT): elseT else: thenT), e.span)
-    fail("Type Error: if branches produce different types: " &
-         typeName(thenT) & " vs " & typeName(elseT), e.span)
-  if isFlexible(thenT): elseT else: thenT
-
 proc matchErrEnums(tc: TypeChecker, subject: Expr): seq[string] =
   ## `match r.err` — the producer's declared error enums, if the subject is
   ## the `err` field of a binding that remembered them.
@@ -2483,6 +2480,118 @@ proc matchErrEnums(tc: TypeChecker, subject: Expr): seq[string] =
      subject.receiver == nil or subject.receiver.kind != exkVar or
      not tc.varErrTypes.hasKey(subject.receiver.name): return
   tc.varErrTypes[subject.receiver.name]
+
+proc failNotOneOf(test: Expr, t: Type, cases: seq[string]) =
+  fail(dcTyIsTest, "`" & test.toString() & "`, but " & typeName(t) & " has no `" &
+       test.isName & "`. It is one of " & cases.join(", "), test.span)
+
+proc isWrapperTest(tc: var TypeChecker, test: Expr, t: Type) =
+  ## `r is ok`, on a `T?`, `T!` or `T?!`, becomes the field it reads.
+  let cases = casesOf(t)
+  for c in cases:
+    if test.isName != $c: continue
+    if c == scErr and test.isOf.kind == exkVar: tc.markErrSeen(test.isOf.name)
+    isAsField(test, c, cases)
+    fillIdsIn(test)
+    return
+  failNotOneOf(test, t, cases.mapIt($it))
+
+proc settleIs(tc: var TypeChecker, test: Expr) =
+  ## Check that `x is Name` can hold; on a wrapper, `test` is then a field read.
+  tc.wrapperFieldRead = test.isOf.kind == exkVar
+  let t = tc.synthesize(test.isOf)
+  tc.wrapperFieldRead = false
+  if isWrapper(t): tc.isWrapperTest(test, t); return
+  if isFlexible(t) or tc.matchErrEnums(test.isOf).len > 0: return   # the match says
+  let body = tc.resolve(t)
+  if body == nil or body.kind != tkSum:
+    fail(dcTyIsTest, "`" & test.toString() & "` asks which variant a sum holds, but `" &
+         test.isOf.toString() & "` is " & typeName(t) & ". Fix: compare it with `==`" &
+         (if t.kind == tkNamed and tc.ifaceDecls.hasKey(t.name):
+            ", or, for the object an interface value holds, `match` it" else: ""), test.span)
+  let short = test.isName.rsplit('.', 1)[^1]
+  if not hasVariant(body, short) or
+     "." in test.isName and t.kind == tkNamed and test.isName != t.name & "." & short:
+    failNotOneOf(test, t, body.variants.mapIt(it.name))
+  test.isName = short
+
+proc asVariantTest(tc: TypeChecker, cond: Expr) =
+  ## Which question an `is` asks, now that names are known. `d is Open` asks a
+  ## variable for its variant; a part of the system, which is no variable, for
+  ## its protocol state. `x.latest is E` asks a registry, or a field `latest`.
+  if cond == nil: return
+  var of0: Expr
+  var name = ""
+  case cond.kind
+  of exkUnary:
+    tc.asVariantTest(cond.operand)
+    return
+  of exkStateIs:
+    if not tc.lookup(cond.enterTarget).found: return
+    of0 = Expr(span: cond.span, kind: exkVar, name: cond.enterTarget)
+    name = cond.enterState
+  of exkLatestIs:
+    if cond.latestReg.kind == exkRegistryRef: return
+    of0 = Expr(span: cond.span, kind: exkField, receiver: cond.latestReg, fieldName: "latest")
+    name = cond.latestEvent
+  else: return
+  let whole = Expr(span: cond.span, kind: exkIs, isOf: of0, isName: name, id: cond.id)
+  cond[] = whole[]
+  fillIdsIn(cond)
+
+proc isMatched(tc: var TypeChecker, e: Expr): bool =
+  ## Is the `if` a lone `is` on a sum? Then `e` is now the match it stands for.
+  tc.asVariantTest(e.cond)
+  let (test, holds) = isTestIn(e.cond)
+  if test == nil: return false
+  tc.settleIs(test)
+  if test.kind != exkIs: return false
+  ifAsMatch(e, test, holds)
+  fillIdsIn(e)
+  true
+
+proc synthIs(tc: var TypeChecker, e: Expr): Type =
+  ## `x is Name` as a bool.
+  tc.settleIs(e)
+  if e.kind == exkIs:
+    isAsMatch(e)
+    fillIdsIn(e)
+  tc.synthesize(e)
+
+proc synthStateIs(tc: var TypeChecker, e: Expr): Type =
+  tc.asVariantTest(e)
+  if e.kind == exkIs: tc.synthIs(e)
+  else: Type(span: e.span, kind: tkNamed, name: "bool")
+
+proc typesMeet(tc: TypeChecker, a, b: Type): bool =
+  ## May two branches, or two arms, stand side by side? When both give no
+  ## value, or either's type fits the other's.
+  isFlexible(a) or isFlexible(b) or isNoValue(a) and isNoValue(b) or
+    tc.compatible(a, b) or tc.compatible(b, a)
+
+proc failBranchesDiffer(e: Expr, thenT, elseT: Type) =
+  if isNoValue(thenT) == isNoValue(elseT):
+    fail("Type Error: if branches produce different types: " &
+         typeName(thenT) & " vs " & typeName(elseT), e.span)
+  let (side, valueT) = if isNoValue(thenT): ("then", elseT) else: ("else", thenT)
+  fail(noValueSide("if", "the " & side & " branch", valueT), e.span)
+
+proc branchType(tc: TypeChecker, e: Expr, thenT, elseT: Type): Type =
+  ## What an `if` with an `else` gives: the one type both branches agree on.
+  if isNoValue(elseT) and raisesOut(e.thenBranch): return elseT
+  if isNoValue(thenT) and raisesOut(e.elseBranch): return thenT
+  if not tc.typesMeet(thenT, elseT): failBranchesDiffer(e, thenT, elseT)
+  if isFlexible(thenT): elseT else: thenT
+
+proc synthIf(tc: var TypeChecker, e: Expr): Type =
+  ## Branches that produce values must agree on the type.
+  if tc.isMatched(e): return tc.synthesize(e)
+  tc.checkCondition(e.cond, e.span)
+  let (thenT, elseT) = tc.synthBranches(e, tc.okGuardName(e.cond),
+                                        tc.negatedGuardName(e.cond))
+  if e.elseBranch != nil: tc.branchType(e, thenT, elseT)
+  elif isFlexible(thenT): elseT
+  else: thenT
 
 proc enumsOwningVariant(tc: TypeChecker, enums: seq[string],
                         variant: string): seq[string] =
@@ -2635,8 +2744,7 @@ proc unifyArmType(tc: var TypeChecker, armT: var Type, t: Type, sp: Span) =
   ## `if` (#148): `| A -> f` beside `| B -> return` used to be refused as
   ## "void vs unit" (found by tests/metal/devices/recorder, 2026-11-22).
   if isNoValue(t) and isNoValue(armT): return
-  if not isFlexible(t) and not isFlexible(armT) and
-     not tc.compatible(t, armT) and not tc.compatible(armT, t):
+  if not tc.typesMeet(t, armT):
     if isNoValue(t) != isNoValue(armT):
       fail(noValueSide("match", "an arm", if isNoValue(t): armT else: t), sp)
     fail("Type Error: match arms produce different types: " &
@@ -2651,6 +2759,7 @@ proc synthArms(tc: var TypeChecker, e: Expr, subjT: Type, trackedVar,
   var mergedExit: Table[string, seq[string]]
   var firstArm = true
   var armHoles: seq[HoleState]
+  var raised: Type                           # what an `err X` arm is typed
   result = nil
   let entryHoles = tc.holeState()
   let subjName = if e.subject != nil and e.subject.kind == exkVar: e.subject.name
@@ -2670,7 +2779,11 @@ proc synthArms(tc: var TypeChecker, e: Expr, subjT: Type, trackedVar,
                    else: mergeVariants(mergedExit, tc.varVariants)
       firstArm = false
       armHoles.add tc.holeState()
-    tc.unifyArmType(result, t, arm.span)
+    if raisesOut(arm.body): raised = t
+    else: tc.unifyArmType(result, t, arm.span)
+  if raised != nil and not isNoValue(result):
+    tc.unifyArmType(result, raised, e.span)
+    result = raised              # a value or an error: whoever takes it handles both
   if not firstArm: tc.varVariants = mergedExit
   tc.armVariants = outerArm
   tc.joinHoles(armHoles)
@@ -2729,6 +2842,7 @@ proc checkExhaustive(tc: TypeChecker, e: Expr, domain: seq[string]) =
     else:
       for p in arm.pattern.alternatives:
         if p.kind == pkVar: covered.incl(p.name)
+        elif p.kind == pkLit: covered.incl(p.litValue)   # `true:`, `false:`
   if hasWild: return
   var missing: seq[string]
   for v in domain:
@@ -2877,6 +2991,15 @@ proc checkArmShapes(tc: TypeChecker, e: Expr, subjT: Type) =
     for p in arm.pattern.alternatives: tc.checkArmShape(p, subjT, body, seen)
     if tc.armCatchesAll(arm.pattern, body): caught = true
 
+proc failIfRecordArm(e: Expr) =
+  ## `{a: 1}:` checked, and built on no backend (#302).
+  for arm in e.arms:
+    for p in arm.pattern.alternatives:
+      if p.kind == pkRecord:
+        fail(dcTyRecordArm, "an arm of a match cannot test the fields of a " &
+             "record. Fix: test them with `if`, match on one of them, or " &
+             "write a `decision` table", p.span)
+
 proc synthWrapperMatch(tc: var TypeChecker, e: Expr, subjT: Type): Type =
   ## A match on a `T?`, `T!` or `T?!`, typed as the tests it stands for.
   let cases = wrapperCases(e, subjT)
@@ -2896,6 +3019,7 @@ proc synthMatch(tc: var TypeChecker, e: Expr): Type =
   let subjT = tc.synthesize(e.subject)
   tc.wrapperFieldRead = false
   if isWrapper(subjT): return tc.synthWrapperMatch(e, subjT)
+  failIfRecordArm(e)
   failIfNoneArm(e, subjT)
   if subjT != nil and subjT.kind == tkNamed and
      tc.ifaceDecls.hasKey(subjT.name):
@@ -5946,11 +6070,25 @@ proc synthFor(tc: var TypeChecker, e: Expr): Type =
   tc.popScope()
   unitType(e.span)
 
+proc narrowLoop(tc: var TypeChecker, e: Expr) =
+  ## `for d is Open: body` knows in `body` what `if d is Open:` does: the body
+  ## goes in that `if`.
+  tc.asVariantTest(e.whileCond)
+  if e.whileCond == nil or e.whileCond.kind != exkIs: return
+  tc.settleIs(e.whileCond)
+  if e.whileCond.kind != exkIs: return
+  let again = deepCopy(e.whileCond)
+  clearIds(again)
+  let inside = Expr(span: e.whileBody.span, kind: exkIf, thenBranch: e.whileBody, cond: again)
+  e.whileBody = Expr(span: e.whileBody.span, kind: exkBlock, stmts: @[inside])
+  fillIdsIn(e.whileBody)
+
 proc synthWhile(tc: var TypeChecker, e: Expr): Type =
   ## A while condition must be bool. `for x.ok:` narrows x in the body, as
   ## `if x.ok:` does its branch (#98): the condition holds at the top of
   ## every iteration, and a `?T` assigned to x in the body ends it there
   ## (synthReassign) — so `up = up.value.parent` walks a chain of links.
+  tc.narrowLoop(e)
   let guard = tc.okGuardName(e.whileCond)
   if e.whileCond != nil:
     let ct = tc.synthesize(e.whileCond)
@@ -6634,12 +6772,9 @@ proc synthLatestIs(tc: var TypeChecker, e: Expr): Type =
   ## `Registry.latest is Event` (spec Part 10's query): a bool. The receiver
   ## must name a registry and the event one of its variants, so a typo is a
   ## compile error here rather than a backend's unknown identifier.
+  tc.asVariantTest(e)
+  if e.kind == exkIs: return tc.synthIs(e)
   let r = e.latestReg
-  if r == nil or r.kind != exkRegistryRef:
-    fail(dcRgUnknownEvent,
-         "`.latest is` asks a registry for its most recent event: write " &
-         "`Registry.latest is Event`, where Registry names a `registry`",
-         e.span)
   let reg = semLayer.registryNames.getOrDefault(r.refName)
   var known = false
   if reg != nil:
@@ -6932,7 +7067,8 @@ proc synthesizeKind(tc: var TypeChecker, e: Expr): Type =
     e.stubPlan = tc.planFor(nil)
     pendingType(e.span)
   of exkEnter: Type(span: e.span, kind: tkNamed, name: "unit")
-  of exkStateIs: Type(span: e.span, kind: tkNamed, name: "bool")
+  of exkStateIs: tc.synthStateIs(e)
+  of exkIs: tc.synthIs(e)
   of exkHandover: Type(span: e.span, kind: tkNamed, name: "unit")
   of exkShareRef: Type(span: e.span, kind: tkNamed, name: e.shareType)
   of exkRestart: unitType(e.span)   # lowered before checking; a stray one is a no-op
@@ -7335,6 +7471,9 @@ proc failIfEndGivesNothing(name: string, body: Expr, bodyT, ret: Type) =
             elif last.kind == exkIf and last.elseBranch == nil:
               "but gives nothing when this `if` is not taken. Fix: add an `else`, " &
               "or a `return` after it"
+            elif last.kind == exkIf:
+              "but this `if` gives none: an indented block has no value. Fix: write " &
+              "the values inline (`if c: a else: b`), or `return` one on every path"
             else:
               "but can reach its end without a value. Fix: `return` one on every path"
   fail(dcTyTailNoValue, "'" & name & "' must give " & typeName(ret) & ", " & why, last.span)

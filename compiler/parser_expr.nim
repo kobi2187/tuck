@@ -609,37 +609,25 @@ proc isEffectAnnotation(p: Parser): bool =
   p.current().kind == tkLBracket and p.peek(1).kind == tkAttr and
     p.peek(2).kind == tkRBracket
 
-proc chainStateIs(p: var Parser, expr: Expr, sp: Span): Expr =
-  ## `inverter is Armed`: a part of the system tested for a state of its
-  ## protocol, at run time (the system layer keeps a shadow of each part's
-  ## state, moved by every `enter`).
-  discard p.advance()
-  if p.current().kind != tkIdent:
-    p.reportError("`" & expr.name & " is` needs a protocol state, as in `inverter is Armed`")
-  let state = p.advance().value
-  Expr(span: sp, kind: exkStateIs, enterTarget: expr.name, enterState: state)
-
-proc chainLatestIs(p: var Parser, expr: Expr, sp: Span): Expr =
-  ## `Registry.latest is Event` (spec Part 10's query). `is` is accepted only
-  ## there: a sum value is tested with `match`, and a bare `is` would
-  ## otherwise parse as a postfix call named `is`.
-  if expr.kind != exkField or expr.fieldName != "latest" or
-     expr.receiver == nil:
-    p.reportError("`is` tests a registry's most recent event: write " &
-                  "`Registry.latest is Event`. To test which variant a sum " &
-                  "value holds, use `match`.")
-  discard p.advance()
-  if p.current().kind != tkIdent:
-    p.reportError("`latest is` needs an event name, as in " &
-                  "`AppEvents.latest is LowMemory`")
-  let ev = p.advance().value
-  Expr(span: sp, kind: exkLatestIs, latestReg: expr.receiver, latestEvent: ev)
-
 proc chainIs(p: var Parser, expr: Expr, sp: Span): Expr =
-  ## `x is S`: a part's protocol state (a bare name) or a registry's latest
-  ## event (`Registry.latest is Event`).
-  if expr.kind == exkVar: p.chainStateIs(expr, sp)
-  else: p.chainLatestIs(expr, sp)
+  ## `x is S`. A `Registry.latest is Event` asks for a registry's most recent
+  ## event (spec Part 10). On a bare name, S may be a protocol state of a part
+  ## of the system (`inverter is Armed`) or a variant of a variable's sum; the
+  ## checker knows which, by whether the name is a variable. On any other
+  ## value, or with a qualified S, it is a variant.
+  discard p.advance()
+  if p.current().kind notin {tkIdent, tkNone}:
+    p.reportError("`is` needs the name of a variant, a protocol state or an " &
+                  "event, as in `shape is Circle`")
+  var name = p.advance().value
+  if p.current().kind == tkDot and p.peek().kind == tkIdent:
+    discard p.advance()
+    name.add "." & p.advance().value
+  elif expr.kind == exkVar:
+    return Expr(span: sp, kind: exkStateIs, enterTarget: expr.name, enterState: name)
+  elif expr.kind == exkField and expr.fieldName == "latest":
+    return Expr(span: sp, kind: exkLatestIs, latestReg: expr.receiver, latestEvent: name)
+  Expr(span: sp, kind: exkIs, isOf: expr, isName: name)
 
 proc chainStep(p: var Parser, expr: Expr, sp: Span, done: var bool): Expr =
   ## One postfix continuation. `done` is set when nothing continues the chain,

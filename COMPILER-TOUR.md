@@ -248,7 +248,8 @@ ask it whether a value lent from a cell must be copied first. **`arm_subject`**
 refuses a `match` arm that reads its variant's fields after something may have
 replaced the subject (TK-SC05). An `if r.last.ok:` is the `ok` arm of a match on
 `r.last`, so its `.value` reads follow the same rule; `wrapper_match` turns a
-`match` on a `T?` or `T!` into those tests while it is checked.
+`match` on a `T?` or `T!` into those tests while it is checked, and `variant_is`
+turns `if s is Circle:` into a two-arm `match`.
 
 **An actor's fields** get the same care. `actor_writes` refuses code outside the
 actor that writes one (TK-AC14). `actor_reads`, the first pass over a backend's

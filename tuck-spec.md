@@ -813,6 +813,9 @@ initial variant. It is independent of — and much smaller than — static
 transition checking below, which applies to every type that declares
 `transitions:`, sealed or not.
 
+`s is Connected` asks whether a sum value holds one variant. `if s is V: A else: B`
+is `match s:` with an arm `V: A` and an arm `_: B`, and narrows `s` as they do.
+
 ### 4.4b Static Transition Checking — `Type@Variant`
 
 A value of a type that declares `transitions:` is always typed not just as
@@ -2957,7 +2960,7 @@ The layer also checks:
   own. T is a sum type with `transitions:` whose variants are the protocol's states (owner,
   2026-11-30): a value's state is its variant, moved by reassignment and narrowed by `match`
   (§4.4b), and the check reads the variants the type checker tracked at each operation and
-  exit. `enter` and `is` name parts only (TK-SY26).
+  exit. `enter` names parts only (TK-SY26); `is` on a value asks for its variant (§4.4).
 - **Buffer ownership.** `owns:`, an edge `a -> b: lends B` and a device's
   `borrows B until Event` declare who holds a buffer. `lend B to X` and `take B from X` pass
   it, followed program-wide (TK-SY16, TK-SY22); within one part, `B.lend` gives an affine

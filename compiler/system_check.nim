@@ -73,9 +73,9 @@ const HardwareRules* = {dcSyForeignRegister, dcSyUnclaimedRegister, dcSyBindMism
   ## Always errors, `[strict]` or not (owner, 2026-11-29: "hw should be
   ## strict"): registers, pins and interrupt lines are the board itself.
 
-const IsUses* = ". `x is S` tests a part's protocol state; a registry's most " &
-  "recent event is `Registry.latest is Event`; to test which variant a sum value " &
-  "holds, use `match`"
+const IsUses* = ", nor a variable. `x is S` tests a part's protocol state, or which " &
+  "variant a variable's sum holds; a registry's most recent event is " &
+  "`Registry.latest is Event`"
 
 const AlwaysErrors* = HardwareRules + {dcSyBareEdge, dcSyShare, dcSySupervise, dcSySystemForm}
   ## Errors whatever `[strict]` says: the hardware, and an edge that names

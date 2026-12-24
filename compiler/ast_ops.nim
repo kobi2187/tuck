@@ -379,6 +379,7 @@ iterator childSlots*(e: Expr): var Expr =
       for arm in e.dispatchArms.mitems: yield arm.call
     of exkIfaceIs, exkIfacePayload: yield e.tagSubject
     of exkLatestIs: yield e.latestReg
+    of exkIs: yield e.isOf
     of exkWrapOk, exkAbsent: yield e.optValue
     of exkPoolOp:
       yield e.poolRef

@@ -446,6 +446,9 @@ type
                  # (ast_query.markUnimplemented); elsewhere — an actor
                  # body, an errors handler — it stays a no-op.
     exkStateIs   # `inverter is Armed` — a run-time test of a part's protocol state
+    exkIs        # `s is Circle` — which variant a sum value holds. The checker
+                 # replaces it by the match it stands for (variant_is), so
+                 # nothing after the checker sees one.
     exkShareRef  # a system `share` named in code, read or written inside its `lock`
     exkRestart   # `restart synth` — lowered before checking to the actor part's field resets
     exkHandover  # `lend Ping to stream` / `take Ping from stream` — a buffer's owner passes it
@@ -860,6 +863,9 @@ type
       comb*: CombKind
       combRecv*: Expr   # the receiver; for ckMerge, the struct OF members
       combArg*: Expr    # the payload struct; nil for ckMerge
+    of exkIs:
+      isOf*: Expr            # the value asked about
+      isName*: string        # the variant, as written: `Circle`, `Shape.Circle`
     of exkLatestIs:
       latestReg*: Expr       # the registry (exkRegistryRef once resolved)
       latestEvent*: string   # the event name, as written

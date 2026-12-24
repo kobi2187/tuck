@@ -134,7 +134,10 @@ fn header({episode: Episode, n: int}) -> str:
 
 Explicit `return`, or an **implicit tail return** — the last expression is the
 result (`tests/suites/typecheck.nim`). A trailing `match` is the result and gets wrapped
-(`tests/suites/cli_smoke.nim`, exit 9).
+(`tests/suites/cli_smoke.nim`, exit 9), and so is a trailing `if` with its values
+inline: `if n > 0: 1 elif n < 0: 2 else: 0` (ruled 2026-12-24). An `if` or an arm
+written as an indented block is a statement and has no value. An arm of either
+may be `err X` instead of a value.
 
 ### `.name` resolution
 
@@ -392,8 +395,21 @@ match k.sh:
 ```
 
 **Exhaustiveness is enforced** over any closed domain: a missing variant errors
-naming it (`tests/suites/typecheck.nim`); `_` satisfies it. `match` is an expression and
-nests.
+naming it (`tests/suites/typecheck.nim`); `_` satisfies it. A `bool` is closed too:
+`true:` and `false:` cover it. `match` is an expression and nests. An arm does
+not test the fields of a record (`{a: 1}:` is `TK-TY55`): use `if`, or a decision
+table.
+
+**`is` asks for one variant** (ruled 2026-12-24):
+
+```tuck
+if s is Circle: s.r * 3 elif s is Box: s.w * s.h else: 0
+```
+
+An `if` whose condition is one `is`, or `not (s is Circle)`, is a `match` with
+that arm and a `_:` arm, so the variant's fields are read under the rules above.
+`for d is Open:` knows it in the loop's body. Anywhere else `s is Circle` is a
+`bool`. A name that is no variant is `TK-TY54`.
 
 ### Generics
 
@@ -504,7 +520,7 @@ Every case is covered, or `_` takes the rest (it does not answer the error of a
 `T?!`: name `err`). The subject is a name or a field of one, so `let r = ...`
 comes first. An arm that is none of the cases is `TK-TY53`. `match r.err:`
 asks which error it is. The match IS those tests: `.value` in `ok:` follows
-the rules of a guard.
+the rules of a guard. `r is ok`, `r is none` and `r is err` ask one case each.
 
 Every unhandled shape is rejected with `unhandled`: arithmetic on `!T`, payload
 access, `or`-defaulting, a bare statement drop, an unhandled pool `acquire`.
@@ -2366,7 +2382,7 @@ fn main() -> int:
   - `handle T` with `protocol per T:` gives each value its own state (sessions, `[exclusive]`).
     T is a sum type with `transitions:` and a value's state is its variant: it moves by
     reassignment (`s = {s: s} close`) and is narrowed by `match`, as any sum value is. `enter`
-    and `is` are for parts only: hardware can change behind the code, a value cannot. A
+    is for parts only: hardware can change behind the code, a value cannot. A
     value taken out of a collection can be in any variant, so it is `match`ed first;
   - buffers pass between parts explicitly, `lend Ping to stream` and `take Ping from stream`
     (`owns:`, `lends`, `borrows … until`);

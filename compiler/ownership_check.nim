@@ -430,7 +430,7 @@ proc walkExpr(c: var Check, e: Expr, use: Use) =
      exkDiscard, exkTripleDot, exkEnter, exkStateIs, exkHandover, exkShareRef, exkRestart, exkImport, exkSend, exkAcquire, exkFinish,
      exkActorRef, exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef, exkMixinRef,
      exkSlabRef, exkArenaRef, exkCombinator, exkOrdinal, exkValidate,
-     exkIfaceCall, exkIfaceIs, exkLatestIs, exkIfacePayload, exkWrapOk, exkAbsent,
+     exkIfaceCall, exkIfaceIs, exkLatestIs, exkIs, exkIfacePayload, exkWrapOk, exkAbsent,
      exkPoolOp, exkSlabOp, exkSlabCell, exkArenaReset, exkAppend, exkCopy,
      exkDrop:
     c.step(e, use)

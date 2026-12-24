@@ -627,7 +627,7 @@ proc armReturns(b: Expr): bool =
     for arm in b.arms:
       if not armReturns(arm.body): return false
     true
-  of exkIf: b.isMatch and armReturns(b.thenBranch) and armReturns(b.elseBranch)
+  of exkIf: armReturns(b.thenBranch) and armReturns(b.elseBranch)
   else: false
 
 proc matchArmsReturn*(m: Expr): bool =
@@ -635,13 +635,22 @@ proc matchArmsReturn*(m: Expr): bool =
   ## ending in `return`, a bare `return`, or a nested `match` that returns in
   ## every arm. Such a match is already the function's result and must not be
   ## wrapped in another return.
-  if m.kind == exkIf:            # a match on a `T?`: the arms are its branches
+  ## An `if` is judged as a `match` is: its branches are the arms, and an
+  ## `elif` chain is one list of them.
+  if m.kind == exkIf:
     let rest = m.elseBranch
+    if rest == nil: return true    # a path that gives no value
     return armReturns(m.thenBranch) or
-      (if rest.kind == exkIf and rest.isMatch: matchArmsReturn(rest) else: armReturns(rest))
+      (if rest.kind == exkIf: matchArmsReturn(rest) else: armReturns(rest))
   for arm in m.arms:
     if armReturns(arm.body): return true
   false
+
+proc hasBlockBranch*(i: Expr): bool =
+  ## Is any branch of this `if` / `elif` chain an indented block?
+  for b in [i.thenBranch, i.elseBranch]:
+    if b == nil: continue
+    if b.kind == exkBlock or (b.kind == exkIf and hasBlockBranch(b)): return true
 
 proc implicitTailValue*(body: Expr): Expr =
   ## The expression a fn body's value falls off the end as — its last
@@ -669,7 +678,11 @@ proc implicitTailValue*(body: Expr): Expr =
     # table — subject == nil — keeps its per-row returns.)
     if lastS.subject != nil and not matchArmsReturn(lastS): lastS else: nil
   of exkIf:
-    if lastS.isMatch and not matchArmsReturn(lastS): lastS else: nil
+    # `if c: a else: b` in tail position is the fn's result, as a `match` is.
+    # One written in blocks is the statement form and has no value (R2/R3).
+    if lastS.isMatch or not hasBlockBranch(lastS):
+      if matchArmsReturn(lastS): nil else: lastS
+    else: nil
   of exkReturn, exkRaise, exkFor, exkWhile, exkBreak, exkContinue,
      exkAssign, exkAppend, exkDrop, exkReset, exkBlock, exkSelect, exkSend, exkDiscard,
      exkTripleDot, exkEnter, exkHandover, exkRestart:
@@ -678,9 +691,29 @@ proc implicitTailValue*(body: Expr): Expr =
      exkChain, exkBinary, exkUnary, exkCast, exkBracket, exkBracketAssign, exkImport,
      exkCombinator, exkActorRef, exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef, exkSlabRef, exkArenaRef,
      exkMixinRef, exkCritical, exkDefer, exkFinish, exkAcquire, exkOrdinal, exkValidate,
-     exkIfaceCall, exkIfaceIs, exkLatestIs, exkStateIs, exkShareRef, exkIfacePayload, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset, exkWrapOk,
+     exkIfaceCall, exkIfaceIs, exkLatestIs, exkStateIs, exkIs, exkShareRef, exkIfacePayload, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset, exkWrapOk,
      exkAbsent, exkCopy:
     lastS
+
+proc raisesInArm(v: Expr): bool =
+  ## Is an arm of the value `if` or `match` an `err X`, at any depth of arms?
+  case v.kind
+  of exkRaise: true
+  of exkIf: raisesInArm(v.thenBranch) or v.elseBranch != nil and raisesInArm(v.elseBranch)
+  of exkMatch: v.arms.anyIt(it.body != nil and raisesInArm(it.body))
+  else: false
+
+proc returning(v: Expr): Expr =
+  ## `return v`; where an arm of `v` is an `err X`, which is no value to give
+  ## back but a way out, the `return` goes into the arms that have one.
+  if v.kind == exkRaise: return v
+  if not raisesInArm(v): return Expr(span: v.span, kind: exkReturn, returnVal: v)
+  if v.kind == exkIf:
+    v.thenBranch = returning(v.thenBranch)
+    v.elseBranch = returning(v.elseBranch)
+  else:
+    for arm in v.arms.mitems: arm.body = returning(arm.body)
+  v
 
 proc injectTailReturn*(body: Expr) =
   ## Turn a value-returning fn body's trailing value (implicitTailValue) into
@@ -688,7 +721,7 @@ proc injectTailReturn*(body: Expr) =
   ## alone. Lowering's job (lowering.lowerTailReturns), for every backend.
   let v = implicitTailValue(body)
   if v != nil:
-    body.stmts[^1] = Expr(span: v.span, kind: exkReturn, returnVal: v)
+    body.stmts[^1] = returning(v)
 
 
 # --- sketch-mode type queries --------------------------------------------

@@ -47,7 +47,7 @@ proc baseCycles(e: Expr): int =
      exkDiscard, exkTripleDot, exkEnter, exkStateIs, exkHandover, exkShareRef, exkRestart, exkImport, exkActorRef, exkRegisterRef, exkBufferRef,
      exkRegistryRef, exkPoolRef, exkMixinRef: 1
   of exkField, exkQualified, exkCast, exkBinary, exkUnary, exkAssign,
-     exkReturn, exkCombinator, exkValidate, exkIfaceIs, exkLatestIs, exkIfacePayload,
+     exkReturn, exkCombinator, exkValidate, exkIfaceIs, exkLatestIs, exkIs, exkIfacePayload,
      exkBlock, exkCritical, exkDefer: 2
   of exkStruct, exkList, exkFill, exkBracket, exkBracketAssign, exkChain,
      exkSend, exkAcquire, exkFinish, exkIfaceCall, exkRaise, exkSelect,

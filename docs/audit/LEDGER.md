@@ -142,6 +142,9 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | GitHub #299: `xs[c.next] = c.n` could read `c.n` before the index ran; a text built for the value leaked | A326 | `eval_order.indicesFirst`, `ownership_write.liftStore` |
 | A match on a `T?`, `T!` or `T?!` was refused, and `none` had no place in a `T?!` | A327 | `wrapper_match` turns it into `.ok` tests while it is checked; arms `ok`, `none`, `err` (TK-TY53) |
 | GitHub #290: a call replaced a field after its `.ok` was tested | A328 | an `.ok` test is the `ok` arm: `arm_subject` asks what ran since (TK-SC05); an object's field narrows now |
+| A tail `if` gave no value; `err X` in a tail `match` arm built nowhere | A329 | `implicitTailValue` judges an `if` as a `match`; `injectTailReturn` returns into the arms when one raises |
+| `is` worked only on parts and a registry's latest event | A330 | `variant_is`: `if x is V` becomes the two-arm match before its branches are typed (TK-TY54) |
+| GitHub #301, #302: a bool match naming both was incomplete; a record pattern built nowhere | A331 | literals count as covered; a record pattern is refused (TK-TY55) |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

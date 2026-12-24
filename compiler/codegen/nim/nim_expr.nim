@@ -80,6 +80,7 @@ proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
   of exkVar: (if e.movedOut: "tuckMove(" & ctx.genVar(e) & ")" else: ctx.genVar(e))
   of exkActorRef, exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef, exkSlabRef, exkArenaRef, exkMixinRef:
     e.refName
+  of exkIs: raiseAssert "`is` is a match once checked (variant_is)"
   of exkLatestIs:
     # The slot is a ref, nil until the first raise (spec Part 10's query).
     let slot = "latest" & e.latestReg.refName

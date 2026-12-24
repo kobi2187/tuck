@@ -204,6 +204,7 @@ proc toString*(e: Expr): string =
     return e.tagSubject.toString() & " is " & e.tagObject
   of exkIfacePayload:
     return e.tagSubject.toString() & " as " & e.tagObject
+  of exkIs: return e.isOf.toString() & " is " & e.isName
   of exkLatestIs:
     return e.latestReg.toString() & ".latest is " & e.latestEvent
   of exkWrapOk:

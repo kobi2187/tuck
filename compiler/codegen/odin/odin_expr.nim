@@ -40,6 +40,7 @@ proc odinExprDispatch(ctx: var OdinCodegenCtx, e: Expr): string =
   of exkActorRef, exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef, exkSlabRef, exkArenaRef,
      exkMixinRef:
     e.refName
+  of exkIs: raiseAssert "`is` is a match once checked (variant_is)"
   of exkLatestIs:
     # The slot is a value, zeroed until the first raise, hence the flag.
     let reg = e.latestReg.refName

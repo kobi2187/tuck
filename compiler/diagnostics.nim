@@ -159,6 +159,8 @@ type
     dcTyGeneratedName = "TK-TY51"       ## a type named like one the compiler makes (`<Pool>Handle`)
     dcTyTailNoValue = "TK-TY52"         ## a fn that owes a value can end without one
     dcTyWrapperArm = "TK-TY53"          ## an arm of a match on a `T?`/`T!` that is none of its cases
+    dcTyIsTest = "TK-TY54"              ## `x is Name` where x can hold no Name
+    dcTyRecordArm = "TK-TY55"           ## `{a: 1}:` as an arm of a match
 
     # --- CO / DE / ST / TR / CN / EF / PE / PO / SE / SM -------------------
     dcCoNotImplemented = "TK-CO01"      ## a `satisfies` member is missing
@@ -680,6 +682,18 @@ proc parseExplanation(d: DiagCode): string =
     "the path that lacks one. A path may also end in `err`, or in " &
     "`{code: 1} sys::exit`, which never returns; a fn of your own that only " &
     "calls `exit` does not count, because its `-> void` says it returns."
+  of dcTyIsTest:
+    "`x is Name` asks which variant a sum value holds, so Name is a variant " &
+    "of x's type; on a `T?`, `T!` or `T?!` it is `ok`, `none` or `err`. " &
+    "`if s is Circle:` is a `match` with a `Circle:` arm and a `_:` arm, so " &
+    "inside it the fields of `Circle` are read as in that arm. A value that is " &
+    "not a sum has no variants: compare it with `==`. Which object an interface " &
+    "value holds is asked by a match, `| Flac f ->`, which also names it."
+  of dcTyRecordArm:
+    "An arm of a `match` names a variant, a constant or a literal. A record " &
+    "has fields to test instead, and a test of several is an `if` with `and`, " &
+    "or a `decision` table, which also proves that every combination is " &
+    "covered. Fix: `if r.a == 1:`, or match on the one field, `match r.a:`."
   of dcTyWrapperArm:
     "A `T?`, a `T!` and a `T?!` are one sum with up to three cases: `ok`, " &
     "there is a value; `none`, there is none (not in a `T!`); `err`, it " &

@@ -9169,8 +9169,9 @@ fn main() -> int [fulfils: board]:
     return 1
   return 0
 """
-  t.quietly: t.badCheck "A206: `is` on a value that is not a part is refused", "TK-SY26.*use `match`"
-  t.bugFixed "A206: `is` on a value that is not a part is refused"
+  # It was refused; `is` now works on any sum (owner, 2026-12-24).
+  t.quietly: t.hostRuns "A206: `is` on a variable asks for its variant, not a protocol state", 0
+  t.bugFixed "A206: `is` on a variable asks for its variant, not a protocol state"
 
   # A207: a C enum declared in an imported module's `extern [c]` block has no
   # name in the importer. Its record and opaque siblings work unqualified
@@ -14049,5 +14050,276 @@ fn main() -> int [io]:
 """
   t.quietly: t.badCheck "A328: ...and a member that empties it ends the test", "TK-SC05"
   t.bugFixed "A328: ...and a member that empties it ends the test"
+
+  # An `if` as a fn's last line gives its value, as a `match` does. It was refused:
+  # 'reaches its end without a value'. `err X` in such an arm checked under
+  # `match` and built nowhere. Ruled 2026-12-24.
+  t.src """
+fn sign({n: int}) -> int:
+  if n > 0: 1 elif n < 0: 0 - 1 else: 0
+
+fn two({n: int}) -> int:
+  let k = n * 2
+  if k > 5: k else: {n: k} sign
+
+fn name({n: int}) -> str:
+  if n > 0: "pos" else: "non"
+
+fn early({n: int}) -> int:
+  if n > 9: return 9 else: return n
+
+fn blocks({n: int}) -> int:
+  if n > 9:
+    return 9
+  else:
+    return n
+
+fn main() -> int:
+  var t = ({n: 5} sign) + ({n: 0 - 5} sign) * 2 + ({n: 0} sign)
+  t = t + ({n: 4} two) + ({n: 1} two)
+  if ({n: 1} name) == "pos": t = t + 10
+  return t + ({n: 30} early) + ({n: 3} blocks)
+"""
+  t.quietly: t.hostRuns "A329: a tail `if` is the value of its fn", 30
+  t.bugFixed "A329: a tail `if` is the value of its fn"
+  t.src """
+type Bad:
+  | Neg
+  | Big
+fn f({n: int}) -> int! [io, error: Bad]:
+  if n < 0: err Bad.Neg else: n
+
+fn main() -> int [io]:
+  let r = {n: 4} f
+  match r:
+    ok: r.value
+    err: 1
+"""
+  t.quietly: t.hostRuns "A329: a tail `if` may give a value or an error", 4
+  t.bugFixed "A329: a tail `if` may give a value or an error"
+  t.src """
+type Bad:
+  | Neg
+  | Big
+fn f({n: int}) -> int! [io, error: Bad]:
+  match n:
+    0: err Bad.Neg
+    _: n
+
+fn main() -> int [io]:
+  let r = {n: 4} f
+  match r:
+    ok: r.value
+    err: 1
+"""
+  t.quietly: t.hostRuns "A329: a tail `match` may give a value or an error", 4
+  t.bugFixed "A329: a tail `match` may give a value or an error"
+  t.src """
+fn f({n: int}) -> int:
+  if n > 0:
+    1
+  else:
+    2
+
+fn main() -> int:
+  return {n: 1} f
+"""
+  t.quietly: t.badCheck "A329: an `if` in blocks is still a statement", "TK-TY52.*an indented block has no value"
+  t.bugFixed "A329: an `if` in blocks is still a statement"
+  t.src """
+import console
+type Bad:
+  | Neg
+  | Big
+fn f({n: int}) -> int! [io, error: Bad]:
+  if n < 0:
+    err Bad.Neg
+  else:
+    "x" console::printLine
+  return n
+fn main() -> int [io]:
+  let r = {n: 4} f
+  if r.ok: return r.value
+  return 1
+"""
+  t.quietly: t.hostRuns "A329: `err` beside a branch that gives nothing", 4
+  t.bugFixed "A329: `err` beside a branch that gives nothing"
+
+  # `x is Name` asks any sum for its variant, and narrows as the match arm it is
+  # (ruled 2026-12-24). It named only parts and a registry's latest event.
+  t.src """
+type Shape:
+  | Circle {r: int}
+  | Box {w: int, h: int}
+
+type Door:
+  | Open {user: int}
+  | Closed
+  transitions:
+    Open -> Closed
+    Closed -> Open
+
+type Hold = {sh: Shape, latest: Shape}
+
+fn area({s: Shape}) -> int:
+  if s is Circle: s.r * 3 elif s is Box: s.w * s.h else: 0
+
+fn blocks({s: Shape}) -> int:
+  if s is Circle:
+    return s.r
+  elif not (s is Box):
+    return 99
+  return s.w
+
+fn val({s: Shape}) -> int:
+  let round = s is Shape.Circle
+  if round and (s is Circle): 1 else: 0
+
+fn field({k: Hold}) -> int:
+  var n = 0
+  if k.sh is Box:
+    n = n + k.sh.w
+  if k.latest is Circle:
+    n = n + k.latest.r
+  return n
+
+fn userOf({d: Door}) -> int:
+  if not (d is Open): return 0
+  return d.user
+
+fn loopy() -> int:
+  var d = {user: 4} Door.Open
+  var sum = 0
+  for d is Open:
+    sum = sum + d.user
+    if sum > 10:
+      break
+    d = Door.Closed
+  return sum
+
+fn main() -> int:
+  let c = {r: 2} Shape.Circle
+  let b = {w: 3, h: 4} Shape.Box
+  let k = {sh: b, latest: c} Hold
+  let o = {user: 5} Door.Open
+  var t = {s: c} area
+  t = t + ({s: b} area)
+  t = t + ({s: c} blocks) + ({s: b} blocks)
+  t = t + ({s: c} val) + ({s: b} val)
+  t = t + ({k: k} field)
+  t = t + ({d: o} userOf)
+  return t + loopy
+"""
+  t.quietly: t.hostRuns "A330: `is` on a sum, as an `if`, an `elif`, a loop and a bool", 38
+  t.bugFixed "A330: `is` on a sum, as an `if`, an `elif`, a loop and a bool"
+  t.src """
+type Shape:
+  | Circle {r: int}
+  | Box {w: int, h: int}
+
+type R = {a: int, b: int}
+
+type Bad:
+  | Neg
+  | Big
+type One:
+  | Only {n: int}
+fn chk({s: Shape}) -> int! [io, error: Bad]:
+  if s is Box: err Bad.Neg
+  return s.r
+fn one({o: One}) -> int:
+  if o is Only: o.n else: 0
+fn opt({n: int}) -> int?:
+  if n > 1: return n
+  return none
+fn drop({s: Shape}):
+  if s is Circle:
+    return
+fn eq({s: Shape}) -> int:
+  let both = s is Circle or s is Box
+  if both: 1 else: 0
+fn main() -> int [io]:
+  let c = {r: 3} Shape.Circle
+  let b = {w: 3, h: 4} Shape.Box
+  let x = {s: c} chk
+  let y = {s: b} chk
+  let o = {n: 4} One.Only
+  let q = {n: 5} opt
+  let z = {n: 0} opt
+  var t = {o: o} one
+  if x is ok: t = t + x.value
+  if y is err: t = t + 10
+  if q.ok: t = t + q.value
+  if z is none: t = t + 100
+  {s: c} drop
+  return t + ({s: b} eq)
+"""
+  t.quietly: t.hostRuns "A330: `is ok`, `is none` and `is err` on a `T?!`", 123
+  t.bugFixed "A330: `is ok`, `is none` and `is err` on a `T?!`"
+  t.src """
+type Shape:
+  | Circle {r: int}
+  | Box {w: int, h: int}
+
+type R = {a: int, b: int}
+
+fn f({s: Shape}) -> int:
+  if s is Cirle: 1 else: 2
+"""
+  t.quietly: t.badCheck "A330: a name that is no variant is refused", "TK-TY54.*no `Cirle`"
+  t.bugFixed "A330: a name that is no variant is refused"
+  t.src """
+type Shape:
+  | Circle {r: int}
+  | Box {w: int, h: int}
+
+type R = {a: int, b: int}
+
+object K:
+  sh: Shape
+  fn turn():
+    sh = {w: 1, h: 2} Shape.Box
+  fn f() -> int:
+    if sh is Circle:
+      let n = 1
+      self.turn
+      return sh.r
+    return 0
+"""
+  t.quietly: t.badCheck "A330: what it proved ends when a call replaces the field", "TK-SC05"
+  t.bugFixed "A330: what it proved ends when a call replaces the field"
+
+  # GitHub #301: `true:` and `false:` cover a bool; #302: a record pattern checked
+  # and no backend built it.
+  t.src """
+fn f({b: bool}) -> int:
+  match b:
+    true: 1
+    false: 2
+
+fn g({b: bool}) -> int:
+  match b:
+    true: return 10
+    false: return 20
+
+fn main() -> int:
+  return ({b: true} f) + ({b: false} f) + ({b: true} g) + ({b: false} g)
+"""
+  t.quietly: t.hostRuns "A331: a match on a bool that names both is complete", 33
+  t.bugFixed "A331: a match on a bool that names both is complete"
+  t.src """
+type Shape:
+  | Circle {r: int}
+  | Box {w: int, h: int}
+
+type R = {a: int, b: int}
+
+fn f({r: R}) -> int:
+  match r:
+    {a: 1}: return 5
+    _: return 7
+"""
+  t.quietly: t.badCheck "A331: a record pattern is refused", "TK-TY55"
+  t.bugFixed "A331: a record pattern is refused"
 
   t.finish()
