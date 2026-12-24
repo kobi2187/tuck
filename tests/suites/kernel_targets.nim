@@ -116,6 +116,16 @@ proc run*(t: var T) =
         "fn main() -> int:\n  return 0\n"
   t.kernelSays "bind is refused: a kernel has no vector table", "linux-kmod",
                "TK-KN03"
+  # A348: the default mode reached a kernel build, so TUCK_CONCURRENCY=stackful
+  # emitted tasks for a scheduler no kernel has.
+  let stackful = t.needCmd(@["./tuck", "c", Kdir / "async" / "kasync.tuck",
+                             "--target:linux-kmod", "--concurrency:stackful",
+                             "-o:" & getTempDir() / "tuck-kmod-stackful"])
+  if t.phase != pCollect:
+    let (rc, text) = resultOf(t, stackful)
+    if rc == 1 and "a kernel module is stackless" in text:
+      t.ok "a kernel module refuses --concurrency:stackful"
+    else: t.no "a kernel module refuses --concurrency:stackful", "rc=" & $rc & ": " & text
   # --- Linux: built with kbuild, loaded under QEMU ----------------------------
   for (b, on) in [("", ""), ("--c", " (C)")]:
     t.loads("a Tuck module loads, prints from main, and unload runs at rmmod" & on,

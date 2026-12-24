@@ -161,6 +161,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | the result of a task nobody awaits was never freed on Odin | A345 | `tuckSlFinish` in `tuck_sl.odin`; stackful: `unawaitedCall` in `odin_calls.nim` |
 | A task's loop that pushes and waits wrote past its Seq on D: cut into stages it lost the `reserve` and kept the unchecked pushes | A346 | `stages.unfill` |
 | An actor's fn called `drain` or `handle`, or `sendX` beside `on X`, was defined twice in C | A347 | the `ˑˑ` names in `c_actors.nim` |
+| A kernel build took the default concurrency mode, so `TUCK_CONCURRENCY=stackful` made a module with tasks fail to build | A348 | a kernel is stackless, as a board is (`tuck.nim`) |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

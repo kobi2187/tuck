@@ -1581,9 +1581,11 @@ when isMainModule:
   var cProgram: CFile        # --c: what the link line needs beside the file itself
   for o in opts:
     if o.startsWith("--board:"): board = loadBoard(o["--board:".len .. ^1])
-  if board.name != "" or "--freestanding" in opts:
+  let inKernel = kernelTargetOf(opts) != ktNone
+  if board.name != "" or "--freestanding" in opts or inKernel:
     if "--concurrency:stackful" in opts:
-      quit("tuck: bare metal is stackless: --concurrency:stackful needs mmap'd stacks", 1)
+      quit("tuck: " & (if inKernel: "a kernel module" else: "bare metal") &
+           " is stackless: --concurrency:stackful needs mmap'd stacks", 1)
     # Odin and D build for a board too (bare-metal roadmap Phase 8): their
     # emitters write the board entry and the driver copies the metal runtime.
     metalBuild = board.name != ""
