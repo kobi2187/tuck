@@ -72,7 +72,7 @@ proc conditional*(n: Expr): bool =
 
 type Order = object
   res: Resolution
-  m: Module
+  m {.cursor.}: Module    ## lent by the caller: one of these is made per statement
   seen: seq[Expr]        ## the operands evaluated so far, in order
   ahead: seq[Expr]       ## bindings to put before the statement
   fixed: bool            ## nothing can stand before the expression: copy

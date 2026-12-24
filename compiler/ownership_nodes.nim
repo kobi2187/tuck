@@ -238,17 +238,14 @@ proc walkScope(w: DropWalk, e: Expr, defined: HashSet[string]) =
 
 proc walkBlock(w: DropWalk, b: Expr, defined: var HashSet[string]) =
   ## A block's statements in order, each declaration followed by its drops.
-  var i = 0
-  while i < b.stmts.len:
-    let s = b.stmts[i]
-    inc i
+  var stmts = newSeqOfCap[Expr](b.stmts.len)
+  for s in b.stmts:
+    stmts.add s
     if s != nil and s.kind == exkAssign:
       w.walkDrops(s.assignVal, defined)
-      for drop in w.dropsAfter(s, defined):
-        b.stmts.insert(drop, i)
-        inc i
-      continue
-    w.walkDrops(s, defined)
+      stmts.add w.dropsAfter(s, defined)
+    else: w.walkDrops(s, defined)
+  b.stmts = stmts
 
 proc walkDrops(w: DropWalk, e: Expr, defined: var HashSet[string]) =
   ## Every statement under `e`, in the order the emitter prints it.

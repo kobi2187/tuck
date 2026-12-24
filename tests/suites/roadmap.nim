@@ -455,8 +455,10 @@ fn main() -> int [io]:
                         "--root:" & t.root], vEmit)
   t.quietly:
     if t.phase != pCollect:
-      let (rc, text) = t.resultOf(idx)
-      if rc == 0: t.ok name13 else: t.no name13, text
+      if t.skippedCmd(idx): t.skip name13
+      else:
+        let (rc, text) = t.resultOf(idx)
+        if rc == 0: t.ok name13 else: t.no name13, text
   t.featureMissing name13
 
 proc cmdItem(t: var T, name: string, argv: seq[string], verb: Verb,

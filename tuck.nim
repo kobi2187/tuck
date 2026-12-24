@@ -43,6 +43,7 @@ import algorithm, sequtils
 import os, strutils, times, tables, std/json, osproc, std/sets
 import jsony
 import lexer
+import compiler/deep_stack   # first of the work: raises the stack limit
 import compiler/crash_decode
 import compiler/c_lines   # --debug-lines: the Tuck line of every C statement
 import compiler/board_build   # --board: board objects, picolibc, linking (all backends)
@@ -1478,6 +1479,7 @@ proc runPropertyTests(path: string, opts: seq[string], verifyStages: bool) =
 
 when isMainModule:
   standInForCompiler()   # `nim c` runs tuck as its C compiler (c_lines)
+  deepenStack()
   # `help`/`-h`/`--help` take an optional COMMAND, never a file — answered
   # before the paramCount check below, which would otherwise treat a bare
   # `tuck help` (no command) as a missing-argument error instead of a request.

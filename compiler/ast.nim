@@ -1327,6 +1327,12 @@ type
   ModuleMap* = Table[ModuleId, Module]
     ## The imported modules of a program, by identity.
 
+var declsVersion*: int
+  ## Moves on when a declaration is renamed or a module's list of them is
+  ## replaced, so that an index by name (`ast_query.findDecl`) starts afresh.
+
+proc declsChanged*() = inc declsVersion
+
 # --- SourceName: the name the user wrote -----------------------------------
 
 

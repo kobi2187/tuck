@@ -175,7 +175,7 @@ type
   State = Table[string, Fate]
   DropWalk = object
     res: Resolution
-    m: Module
+    m {.cursor.}: Module               ## lent by the caller, one walk per body
     memo: ConsumeMemo
     slots: Table[string, seq[string]]  ## owned place -> its slots
     scopes: seq[seq[string]]           ## the owned places each open block declared
@@ -632,11 +632,14 @@ proc uniqueNames*(res: Resolution, m: Module) =
     for p in d.fnParams: u.visible[0].incl p.name
     u.uniquify(d.fnBody)
 
-proc dropPlan*(res: Resolution, m: Module, d: Decl): DropPlan =
+proc dropPlan*(res: Resolution, m: Module, d: Decl,
+               memo: var ConsumeMemo): DropPlan =
   ## Rules D and M for one fn: its owned locals, and its consuming
-  ## parameters (P), each with its fate where its scope ends.
+  ## parameters (P), each with its fate where its scope ends. `memo` is the
+  ## module's: with one of its own, each fn asked its whole call chain again.
   if d.fnBody == nil: return
-  var w = DropWalk(res: res, m: m, writesSelf: res.writesSelf(d))
+  var w = DropWalk(res: res, m: m, writesSelf: res.writesSelf(d),
+                   memo: move memo)
   w.scopes.add @[]
   for p in d.fnParams:
     if res.owning(m, p.typ) and res.consumes(m, d, p.name, w.memo):
@@ -644,7 +647,8 @@ proc dropPlan*(res: Resolution, m: Module, d: Decl): DropPlan =
   w.walkExpr(d.fnBody, uSink)
   if not w.dead:
     for place in w.scopes[0]: w.endScopeOf(place)
-  w.plan
+  memo = move w.memo
+  move w.plan
 
 # --- RULE S: which sinks copy ------------------------------------------------
 #
@@ -662,7 +666,7 @@ proc dropPlan*(res: Resolution, m: Module, d: Decl): DropPlan =
 type Places* = object
   ## A body's places: every parameter and local, and the ones it owns.
   all, owned: HashSet[string]
-  m: Module
+  m {.cursor.}: Module          ## lent by the caller, as the pass's own is
 
 proc patternNames(p: Pattern, names: var seq[string]) =
   ## The names a pattern binds (a bare name may also be a variant to test:

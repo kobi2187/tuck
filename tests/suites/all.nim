@@ -11,8 +11,10 @@ import actor_mode
 import actor_result
 import android_build
 import apps
+import arith_fits
 import auto_alias
 import bare_variant
+import by_ref
 import cli_smoke
 import complexity
 import containers_bench
@@ -40,6 +42,7 @@ import fuzz_corpus
 import generics
 import groups
 import h2tuck
+import identity
 import interface_call
 import interface_dispatch
 import interface_seq
@@ -53,10 +56,9 @@ import lib_build
 import lib_iface
 import lib_jvm
 import loop_var_type
-import arith_fits
-import by_ref
 import mailbox_full
 import mangle
+import match_alternatives
 import member_names
 import memory
 import memory_rules
@@ -68,7 +70,6 @@ import object_composition
 import odin_backend
 import optimize
 import overflow
-import match_alternatives
 import owner_fields
 import ownership_rules
 import pointer_containment
@@ -79,15 +80,14 @@ import recursive_types
 import resources
 import resources_rt
 import roadmap
+import safer_logic
+import scaling
 import sim_host
 import sim_tick
 import slabs
 import ssa
 import ssa_golden
 import stackless
-import identity
-import take_out
-import safer_logic
 import state_edges
 import state_fields
 import state_moves
@@ -100,6 +100,7 @@ import stdlib_surface
 import svd_import
 import syntax_ceilings
 import system_layer
+import take_out
 import task_select
 import timing_report
 import typecheck
@@ -121,8 +122,10 @@ let registry: seq[Entry] = @[
   ("actor_result",        SuiteProc(actor_result.run),        true),
   ("android_build",       SuiteProc(android_build.run),       false),
   ("apps",                SuiteProc(apps.run),                false),
+  ("arith_fits",          SuiteProc(arith_fits.run),          false),
   ("auto_alias",          SuiteProc(auto_alias.run),          false),
   ("bare_variant",        SuiteProc(bare_variant.run),        true),
+  ("by_ref",              SuiteProc(by_ref.run),              false),
   ("cli_smoke",           SuiteProc(cli_smoke.run),           false),
   ("complexity",          SuiteProc(complexity.run),          true),
   ("containers_bench",    SuiteProc(containers_bench.run),    false),
@@ -150,6 +153,7 @@ let registry: seq[Entry] = @[
   ("generics",            SuiteProc(generics.run),            false),
   ("groups",              SuiteProc(groups.run),              false),
   ("h2tuck",              SuiteProc(h2tuck.run),              false),
+  ("identity",            SuiteProc(identity.run),            true),
   ("interface_call",      SuiteProc(interface_call.run),      true),
   ("interface_dispatch",  SuiteProc(interface_dispatch.run),  false),
   ("interface_seq",       SuiteProc(interface_seq.run),       false),
@@ -162,11 +166,10 @@ let registry: seq[Entry] = @[
   ("lib_build",           SuiteProc(lib_build.run),           false),
   ("lib_iface",           SuiteProc(lib_iface.run),           false),
   ("lib_jvm",             SuiteProc(lib_jvm.run),             false),
-  ("arith_fits",          SuiteProc(arith_fits.run),          false),
-  ("by_ref",              SuiteProc(by_ref.run),              false),
   ("loop_var_type",       SuiteProc(loop_var_type.run),       false),
   ("mailbox_full",        SuiteProc(mailbox_full.run),        false),
   ("mangle",              SuiteProc(mangle.run),              true),
+  ("match_alternatives",  SuiteProc(match_alternatives.run),  false),
   ("member_names",        SuiteProc(member_names.run),        true),
   ("memory",              SuiteProc(memory.run),              false),
   ("memory_rules",        SuiteProc(memory_rules.run),        false),
@@ -178,7 +181,6 @@ let registry: seq[Entry] = @[
   ("odin_backend",        SuiteProc(odin_backend.run),        false),
   ("optimize",            SuiteProc(optimize.run),            false),
   ("overflow",            SuiteProc(overflow.run),            false),
-  ("match_alternatives",  SuiteProc(match_alternatives.run),  false),
   ("owner_fields",        SuiteProc(owner_fields.run),        false),
   ("ownership_rules",     SuiteProc(ownership_rules.run),     false),
   ("pointer_containment", SuiteProc(pointer_containment.run), true),
@@ -189,15 +191,14 @@ let registry: seq[Entry] = @[
   ("resources",           SuiteProc(resources.run),           false),
   ("resources_rt",        SuiteProc(resources_rt.run),        false),
   ("roadmap",             SuiteProc(roadmap.run),             false),
+  ("safer_logic",         SuiteProc(safer_logic.run),         true),
+  ("scaling",             SuiteProc(scaling.run),             false),
   ("sim_host",            SuiteProc(sim_host.run),            false),
   ("sim_tick",            SuiteProc(sim_tick.run),            false),
   ("slabs",               SuiteProc(slabs.run),               false),
   ("ssa",                 SuiteProc(ssa.run),                 false),
   ("ssa_golden",          SuiteProc(ssa_golden.run),          false),
   ("stackless",           SuiteProc(stackless.run),           false),
-  ("identity",            SuiteProc(identity.run),            true),
-  ("take_out",            SuiteProc(take_out.run),            true),
-  ("safer_logic",         SuiteProc(safer_logic.run),         true),
   ("state_edges",         SuiteProc(state_edges.run),         true),
   ("state_fields",        SuiteProc(state_fields.run),        true),
   ("state_moves",         SuiteProc(state_moves.run),         true),
@@ -210,6 +211,7 @@ let registry: seq[Entry] = @[
   ("svd_import",          SuiteProc(svd_import.run),          false),
   ("syntax_ceilings",     SuiteProc(syntax_ceilings.run),     true),
   ("system_layer",        SuiteProc(system_layer.run),        false),
+  ("take_out",            SuiteProc(take_out.run),            true),
   ("task_select",         SuiteProc(task_select.run),         false),
   ("timing_report",       SuiteProc(timing_report.run),       true),
   ("typecheck",           SuiteProc(typecheck.run),           true),

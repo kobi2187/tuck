@@ -47,7 +47,7 @@ type
                            # copy — what is copied is the copy pass's call
                            # (lowering_seqcopy, movedTransfer)
     errPolicy*: string     # from the errors declaration; "" = strict
-    realModules*: ModuleMap  # imported modules emitted as own Odin files
+    realModules* {.cursor.}: ModuleMap  # imported modules emitted as own Odin files
     used*: ModuleUse         # the modules this package reached through: its imports
     shapes*: ShapePool       # the program's shared record shapes; nil for one module
     staticAsserts*: seq[string]  # collected into one `static this()` block

@@ -185,6 +185,7 @@ proc stubMockedExterns*(prog: var seq[LoadedModule]): int =
         m.isMocked = true
         stubs.add m
       d.mixinMembers = kept
+      declsChanged()
     if stubs.len > 0:
       lm.m.decls.add Decl(id: newNodeId(), span: stubs[0].span, kind: dkPending,
                           name: "pending", mixinMembers: stubs)

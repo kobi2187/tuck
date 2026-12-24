@@ -44,6 +44,9 @@ type
     known: Table[string, Range]     ## what the conditions around here say
     marking: bool                   ## in the walk, where what is known holds
     fit: HashSet[NodeId]            ## operators whose result fits
+    done: Table[NodeId, Range]
+      ## the walk's sums so far. Each stands under what was known when it was
+      ## walked, which is where its parent asks for it again.
 
 const
   Any = Range(lo: low(int64), hi: high(int64))
@@ -160,6 +163,12 @@ proc binary(f: var Fits, e: Expr): Range =
   of boDivInt: quotient(a, b, all)
   else: all
 
+proc binaryOnce(f: var Fits, e: Expr): Range =
+  ## `binary`, asked once of each operator on the walk (`Fits.done`).
+  if not f.marking or not e.id.isSet: return f.binary(e)
+  if e.id notin f.done: f.done[e.id] = f.binary(e)
+  f.done[e.id]
+
 proc named(f: Fits, e: Expr): Range =
   result = f.names.getOrDefault(e.name, f.ofType(f.res.typeFor(e)))
   if f.res.isOwnerField(e): result = f.ofType(f.res.typeFor(e))
@@ -191,7 +200,7 @@ proc rangeOf(f: var Fits, e: Expr): Range =
   case n.kind
   of exkLit: f.literal(n)
   of exkVar: f.named(n)
-  of exkBinary: f.binary(n)
+  of exkBinary: f.binaryOnce(n)
   of exkUnary:
     if n.unaryOp != uoNeg: return all
     let (ok, r) = over(boSub, Range(lo: 0, hi: 0), f.rangeOf(n.operand))

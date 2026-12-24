@@ -44,6 +44,8 @@ type
     ## ordinary call once the checker knows the types.
     calls*: Table[NodeId, Expr]
     types*: Table[NodeId, Type]        # what the checker inferred
+    unlinked: seq[Type]
+      # ...and those of them no module has linked to their declarations yet
     shortcuts*: Table[NodeId, string]  # errors-policy drop sites
     asyncCalls*: HashSet[NodeId]       # call sites whose callee is [io] —
                                        # codegen awaits/yields them (async)
@@ -691,6 +693,7 @@ proc placeArenaSlabs*(m: var Module) =
     for s in made:
       if s.slabArena == d.name: decls.add s
   m.decls = decls
+  declsChanged()
 
 proc arenaRefName*(arena: string): string =
   ## The reference type an arena's `new` hands out: `<Arena>Ref[T]`, applied
@@ -778,6 +781,7 @@ proc setType*(r: Resolution, e: Expr, t: Type) =
   if e == nil: return
   ensureId(e)
   r.types[e.id] = t
+  if t != nil: r.unlinked.add t
 
 proc typed*(r: Resolution, e: Expr, t: Type): Expr =
   ## `e`, with an id and its type recorded — how a pass that builds nodes
@@ -787,12 +791,12 @@ proc typed*(r: Resolution, e: Expr, t: Type): Expr =
   r.setType(e, t)
   e
 
-iterator allTypes*(r: Resolution): Type =
-  ## Every type the checker recorded for an expression. For passes that need
-  ## to finish a job over inferred types — resolving their declaration edge,
-  ## say — rather than over the types the user wrote.
-  for t in r.types.values:
-    if t != nil: yield t
+proc takeUnlinked*(r: Resolution): seq[Type] =
+  ## Every type recorded for an expression since the last call: those of the
+  ## module just checked, whose names it is the one to know. Asked for all of
+  ## them after every module, a program of many modules cost their number
+  ## squared.
+  result = move r.unlinked
 
 proc typeFor*(r: Resolution, e: Expr): Type =
   ## The checker's type for this node, or nil if it was never typed.

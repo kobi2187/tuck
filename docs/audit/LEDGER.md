@@ -148,6 +148,11 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | On a board, Nim's runtime wrote through nil when the heap was spent and ran on (Odin and D stopped) | A332 | `tuck_mem.heapAlloc` looks at what malloc gave it; `panic_heap` in metal_runtime |
 | Nim 2.4+ writes one C statement per line, so DWARF named the line after the Tuck one | A333 | `c_lines`: `--debug-lines` repeats the `#line` before each statement; `panic_bounds` in metal_runtime |
 | `tuck ch` took 24 s on the drone: the protocol check walked every helper again at every call | A334 | a helper's result is kept per state entered; device_programs checks it within 10 s |
+| A loop with 150 branches took 40 s to check: a removed phi was looked for in every value and every block of the body | A335 | `ssa_build` keeps who takes a value and where it is held; `scaling` |
+| A long fn's time grew with its square: the live set was copied at each `if`, and Nim's `deepCopy` looks each node up in a list | A336 | `analysis_liveness.Live` changes in place; `tree_clone.clone` makes a backend's copy; `scaling` |
+| Every `findDecl`/`findFn` read its module from the top | A337 | an index per module, renewed when `ast.declsChanged` says so (`-d:checkIndex` compares the two); `scaling` |
+| An `elif` chain of 600 or a sum of 1000 terms crashed a debug compiler, and each `elif` was printed one level further in on Nim and Odin | A338 | `deep_stack` raises the stack limit; `genIf` prints the chain flat; `scaling` |
+| `--dlang` under stackless printed its jumps in an order that changed from run to run | A339 | `stages.jumps` keeps insertion order |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

@@ -5,7 +5,7 @@
 #
 # Seven steps, always the same seven, always in this order:
 #
-#   1. CLONE. Each backend lowers its own deepCopy, because lowering and the
+#   1. CLONE. Each backend lowers its own copy (`tree_clone`), because lowering and the
 #      emitters both mutate the tree in place. Sharing one would hand the
 #      second backend whatever the first left behind. Node ids survive the
 #      copy, which is what keeps the Resolution built during checking
@@ -63,7 +63,7 @@
 # WHAT IS NOT HERE: emitting. Each backend prints differently and that is the
 # point of having three; `prepare` ends where the printing starts.
 import tables, times, os, strutils
-import ast, ast_ops
+import ast, ast_ops, tree_clone
 import modules
 import resolution
 import name_prefix  # moduleSlug: where Odin writes an imported module
@@ -191,7 +191,7 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
   ## has a collector).
   for lm in prog:                                                   # 1. clone
     result.mods.add LoadedModule(name: lm.name, path: lm.path,
-                                 m: deepCopy(lm.m))
+                                 m: clone(lm.m))
   var cloned: seq[Module]
   for lm in result.mods: cloned.add lm.m
   relinkCalls(semLayer, cloned)                #    ...and its calls share it

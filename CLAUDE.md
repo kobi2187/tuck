@@ -178,6 +178,13 @@ delegates to `jsony`.
 `allFns` + tasks + `dkExpr` walk, once copied into ten passes, never reached a
 select arm or an initialiser.
 
+**Code that adds, removes or renames a module's declarations calls
+`ast.declsChanged()`.** `findDecl`/`findFn` answer from an index built per
+module; without the call they answer for the old list. A build with
+`-d:checkIndex` compares every answer with a scan. `tests/suites/scaling.nim`
+caps the CPU time of generated programs: a pass that scans the whole body,
+module or program per item fails it.
+
 **A call's callee is `ast_query.calleeDecl`, never re-derived from its name.**
 The checker resolves every spelling once (local, imported, `mod::fn`, extern)
 and records the edge; `assertCallEdges` fails the build when a call to a fn
@@ -191,7 +198,8 @@ table is `ast_ops.callKey` (`name` or `mod::name`), not `callee.name`.
 The clever reuse always costs more later, because every downstream stage has to
 learn the trick.
 
-**Each backend lowers its own deep copy** of the checked AST (`config.nims`
+**Each backend lowers its own deep copy** of the checked AST, made by
+`tree_clone.clone` (std `deepCopy` is quadratic; it is for small trees, and `config.nims`
 enables `--deepcopy:on` for this). Lowering mutates in place; sharing one tree
 means the second backend lowers already-lowered code.
 

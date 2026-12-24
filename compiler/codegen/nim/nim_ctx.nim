@@ -61,7 +61,7 @@ type
     errPolicy*: string     # from the errors declaration; "" = strict
     lineInfo*: bool        # emit `{.line: (...).}:` on statements (--debug-lines)
     srcPath*: string       # the Tuck file those line pragmas name
-    realModules*: ModuleMap  # imported modules emitted as own Nim files
+    realModules* {.cursor.}: ModuleMap  # imported modules emitted as own Nim files
     currentParams*: seq[FieldDef]  # enclosing fn's params — `input` rebuilds them
     moduleName*: string    # error codes hash over "module/Enum.Variant"
     idx: DeclIndex         # decl_index, shared by all three backends; read

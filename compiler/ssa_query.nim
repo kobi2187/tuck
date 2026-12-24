@@ -122,24 +122,97 @@ proc carry(fn: SsaFn, phis: Table[(int32, Place), ValueId],
     return
   result.v = NoValue
 
-proc readAgain(fn: SsaFn, succ: seq[seq[BlockId]],
-               phis: Table[(int32, Place), ValueId],
-               v: ValueId, start: BlockId): bool =
+# HOW FAR A WALK CAN MATTER. Asked of every read, a walk over the rest of the
+# body made a body's cost the square of its length. Blocks are ranked so that
+# no edge goes to a lower rank (the blocks of a loop share one), and each value
+# knows the highest rank any read of it, or of a phi it may become, stands at:
+# past that no walk can find one.
+
+proc rankOf(succ: seq[seq[BlockId]]): seq[int] =
+  ## Each block's rank: its strongly connected component, in topological
+  ## order (Tarjan, with a stack of its own: a body may be very long).
+  let n = succ.len
+  var order, low = newSeq[int](n)        # 0: not visited
+  var open = newSeq[bool](n)
+  var path: seq[int]
+  var count, comps = 0
+  result = newSeq[int](n)
+  for start in 0 ..< n:
+    if order[start] != 0: continue
+    var work = @[(blk: start, next: 0)]
+    while work.len > 0:
+      let b = work[^1].blk
+      if work[^1].next == 0:
+        inc count
+        order[b] = count
+        low[b] = count
+        path.add b
+        open[b] = true
+      if work[^1].next < succ[b].len:
+        let s = int(int32(succ[b][work[^1].next]))
+        inc work[^1].next
+        if order[s] == 0: work.add (blk: s, next: 0)
+        elif open[s]: low[b] = min(low[b], order[s])
+        continue
+      if low[b] == order[b]:
+        inc comps
+        while true:
+          let m = path.pop()
+          open[m] = false
+          result[m] = -comps             # found last first
+          if m == b: break
+      discard work.pop()
+      if work.len > 0: low[work[^1].blk] = min(low[work[^1].blk], low[b])
+
+const Unread = low(int)
+
+proc lastReads(fn: SsaFn, rank: seq[int]): seq[int] =
+  ## For each value, the highest rank it is read at, under its own name or
+  ## that of a phi it may become; `Unread` if it never is.
+  result = newSeq[int](fn.values.len)
+  var work: seq[ValueId]
+  for v in fn.values:
+    result[int32(v.id)] = Unread
+    for u in v.uses:
+      result[int32(v.id)] = max(result[int32(v.id)], rank[int32(u.blk)])
+    if v.def.kind == dkPhi: work.add v.id
+  # A phi's reads are its operands'. Last made first, so most need one visit.
+  while work.len > 0:
+    let phi = work.pop()
+    for op in fn.values[int32(phi)].def.inputs:
+      if result[int32(op)] < result[int32(phi)]:
+        result[int32(op)] = result[int32(phi)]
+        if fn.values[int32(op)].def.kind == dkPhi: work.add op
+
+type Flow = object
+  ## What the walks read: the graph forwards, its phis, and how far to go.
+  succ: seq[seq[BlockId]]
+  phis: Table[(int32, Place), ValueId]
+  rank, lastRead: seq[int]
+
+proc flowOf(fn: SsaFn): Flow =
+  result.succ = fn.successors()
+  result.phis = fn.phiIndex()
+  result.rank = rankOf(result.succ)
+  result.lastRead = fn.lastReads(result.rank)
+
+proc readAgain(fn: SsaFn, f: Flow, v: ValueId, start: BlockId): bool =
   ## Leaving `start` with the buffer named `v`, is it ever read again?
+  if f.lastRead[int32(v)] < f.rank[int32(start)]: return false
   let root = if fn.isField(v): fn.values[int32(v)].def.inputs[0] else: NoValue
   var seen: HashSet[Holder]
   var stack: seq[Holder]
-  for s in succ[int32(start)]:
-    let n = fn.carry(phis, (start, v, root), s)
+  for s in f.succ[int32(start)]:
+    let n = fn.carry(f.phis, (start, v, root), s)
     if n.v.isSet: stack.add n
   while stack.len > 0:
     let h = stack.pop()
-    if h in seen: continue
-    seen.incl h
+    if f.lastRead[int32(h.v)] < f.rank[int32(h.blk)] or
+       seen.containsOrIncl(h): continue
     for u in fn.values[int32(h.v)].uses:
       if u.blk == h.blk: return true
-    for s in succ[int32(h.blk)]:
-      let n = fn.carry(phis, h, s)
+    for s in f.succ[int32(h.blk)]:
+      let n = fn.carry(f.phis, h, s)
       if n.v.isSet: stack.add n
   false
 
@@ -172,21 +245,20 @@ proc overlapping(fn: SsaFn): Table[ValueId, seq[ValueId]] =
                                fn.values[int32(b)].place):
           result.mgetOrPut(a, @[]).add b
 
-proc reaches(succ: seq[seq[BlockId]], start, target: BlockId): bool =
+proc reaches(f: Flow, start, target: BlockId): bool =
   ## Can control get from `start` to `target` (through at least one edge)?
   var seen: HashSet[BlockId]
-  var stack = succ[int32(start)]
+  var stack = f.succ[int32(start)]
   while stack.len > 0:
     let b = stack.pop()
     if b == target: return true
-    if b in seen: continue
-    seen.incl b
-    for s in succ[int32(b)]: stack.add s
+    if f.rank[int32(b)] > f.rank[int32(target)] or seen.containsOrIncl(b):
+      continue
+    for s in f.succ[int32(b)]: stack.add s
   false
 
-proc readAfter(fn: SsaFn, succ: seq[seq[BlockId]],
-               phis: Table[(int32, Place), ValueId], others: seq[ValueId],
-               place: Place, u: Use): bool =
+proc readAfter(fn: SsaFn, f: Flow, others: seq[ValueId], place: Place,
+               u: Use): bool =
   ## Is any of `others` read after the read `u`: later in its block, or
   ## once control leaves it, as the same buffer (a loop's next turn reads a
   ## new version, which is not this one)?
@@ -199,14 +271,14 @@ proc readAfter(fn: SsaFn, succ: seq[seq[BlockId]],
     for w in fn.values[int32(o)].uses:
       if w.blk == u.blk and w.order > u.order and not (w.store and holds):
         return true
-    if fn.readAgain(succ, phis, o, u.blk): return true
+    if fn.readAgain(f, o, u.blk): return true
     # `others` are read out of the SAME record version as `u`. One first
     # named in a later block (`if c: r = q.xs.len` after `var m = q`) has no
     # value yet where `u` is, so carrying it across the edge found nothing and
     # `var m = q` looked final — Nim moved `q` and read an empty `q.xs` (audit
     # O4). Any read of it in a block reachable from here reads that buffer.
     for w in fn.values[int32(o)].uses:
-      if w.blk != u.blk and reaches(succ, u.blk, w.blk): return true
+      if w.blk != u.blk and f.reaches(u.blk, w.blk): return true
   false
 
 proc finalUses*(fn: SsaFn): HashSet[NodeId] =
@@ -218,16 +290,15 @@ proc finalUses*(fn: SsaFn): HashSet[NodeId] =
   ## Sibling arms need no rule: neither reaches the other. A `defer` does: it
   ## runs at scope exit, after every read the graph can see, so a root it
   ## names has no final read at all.
-  let succ = fn.successors()
-  let phis = fn.phiIndex()
+  let f = fn.flowOf()
   let related = fn.overlapping()
   for v in fn.values:
     if v.uses.len == 0: continue
     if rootOf(v.place) in fn.deferredRoots: continue
     for i, u in v.uses:
       if v.laterInBlock(i): continue
-      if fn.readAgain(succ, phis, v.id, u.blk): continue
-      if fn.readAfter(succ, phis, related.getOrDefault(v.id), v.place, u): continue
+      if fn.readAgain(f, v.id, u.blk): continue
+      if fn.readAfter(f, related.getOrDefault(v.id), v.place, u): continue
       result.incl u.at
 
 # --- structural invariants --------------------------------------------------

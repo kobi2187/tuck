@@ -87,6 +87,7 @@ proc renameDecl(d: Decl) =
   ## Renames a decl to its mangled form, keeping what the user wrote.
   rememberSource(d.sourceName, d.name)
   d.name = mangleName(d.name, declKind(d))
+  declsChanged()
 
 proc renameType(t: Type, kind: NameKind) =
   ## Renames a named type reference, keeping what the user wrote.
@@ -558,6 +559,7 @@ proc numberEventHandlers(m: Module) =
     seen.inc(key)
     if seen[key] > 1:
       d.name = mangleName(key, declKind(d)) & "_" & $seen[key]
+      declsChanged()
 
 proc mangleModuleWith(res: Resolution, m: Module, names: MangleNames) =
   ## Rename every manglable declaration in this module and every reference to

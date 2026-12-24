@@ -55,7 +55,7 @@ const MaxLoopRounds = 8
   ## which withholds stamps rather than granting wrong ones.
 
 type
-  Live = HashSet[string]
+  Live = object
     ## ACCESS PATHS, not bare names: `b`, `b.ask`, `b.inner.xs`.
     ##
     ## A record's fields are separate buffers, and the copies that remain in
@@ -67,12 +67,19 @@ type
     ## A bare `b` in the set stands for EVERY path under it — reading the
     ## whole record reads all of it — so membership is prefix-aware
     ## (`isLive`) rather than a plain lookup.
+    ##
+    ## CHANGED IN PLACE on the way back through a body, never rebuilt per
+    ## statement: a new set for each made a body's cost the square of its
+    ## length.
+    paths: HashSet[string]
+    below: Table[string, int]
+      ## `b` -> how many paths of the set lie under it (`b.ask`)
 
   Ctx = object
     ## Walk state for the backward liveness pass: the side-table to stamp, the
     ## names never moved from, and the live sets `break`/`continue` jump to.
     res: Resolution
-    skip: HashSet[string]     ## fields, and anything a `defer` reads
+    skip: Live                ## fields, and anything a `defer` reads
     afterLoop: Live           ## what `break` jumps to
     atLoopHead: Live          ## what `continue` jumps to
     inLoop: bool
@@ -83,20 +90,38 @@ proc rootOf(path: string): string =
   let i = path.find('.')
   if i < 0: path else: path[0 ..< i]
 
+iterator parents(path: string): string =
+  ## Every proper prefix of a path: `b.ask.n` -> `b`, `b.ask`.
+  var i = path.find('.')
+  while i >= 0:
+    yield path[0 ..< i]
+    i = path.find('.', i + 1)
+
+proc incl(live: var Live, path: string) =
+  if live.paths.containsOrIncl(path): return
+  for p in path.parents: inc live.below.mgetOrPut(p, 0)
+
+proc incl(live: var Live, other: Live) =
+  for p in other.paths: live.incl p
+
+proc excl(live: var Live, path: string) =
+  if live.paths.missingOrExcl(path): return
+  for p in path.parents:
+    dec live.below[p]
+    if live.below[p] == 0: live.below.del p
+
+proc contains(live: Live, path: string): bool = path in live.paths
+
 proc isLive(live: Live, path: string): bool =
   ## Is this location still wanted? A path is live if it is in the set, or if
   ## any PREFIX of it is — `b` being live means every field of b is.
   if path.len == 0: return true          # unnameable: assume the worst
   if path in live: return true
-  var i = path.find('.')
-  while i >= 0:
-    if path[0 ..< i] in live: return true
-    i = path.find('.', i + 1)
+  for p in path.parents:
+    if p in live: return true
   # ...and a path is also live if something UNDER it is: `b` is wanted when
   # `b.ask` is, because the record is how you reach the field.
-  for l in live:
-    if l.len > path.len and l.startsWith(path & "."): return true
-  false
+  path in live.below
 
 proc uses(c: Ctx, e: Expr, acc: var Live)
 
@@ -135,6 +160,10 @@ proc uses(c: Ctx, e: Expr, acc: var Live) =
   if e.kind == exkAssign:
     usesOfAssign(c, e, acc)
     return
+  if e.kind == exkCall and e.callee != nil and e.callee.kind == exkVar and
+     c.res.declFor(e) != nil:
+    for i in 0 ..< e.args.len: uses(c, e.args[i], acc)
+    return                       # a fn's name holds nothing to move
   for ch in e.children: uses(c, ch, acc)
 
 proc collectDeferReads(c: var Ctx, e: Expr) =
@@ -143,14 +172,14 @@ proc collectDeferReads(c: var Ctx, e: Expr) =
   if e.kind == exkDefer:
     var d: Live
     uses(c, e.deferBody, d)
-    for n in d: c.skip.incl(n)
+    c.skip.incl(d)
   for ch in e.children: collectDeferReads(c, ch)
 
 proc deadOf(used, live, skip: Live): Live =
   ## Which of these locations is nobody going to want again? Plain set
   ## difference is wrong once the set holds paths: `b.ask` is still wanted
   ## when `b` is live, and a `defer` naming `b` keeps every field of it.
-  for p in used:
+  for p in used.paths:
     if isLive(live, p): continue
     if p in skip or rootOf(p) in skip: continue
     result.incl(p)
@@ -159,13 +188,13 @@ proc deadOf(used, live, skip: Live): Live =
   # its fields, so stamping only `e.num.value` silently dropped the `sink`
   # off every fn that reads a parameter through a field. `isLive` already
   # answers this — a root is live if anything under it is.
-  for p in used:
+  for p in used.paths:
     let r = rootOf(p)
     if r.len == 0 or r in result: continue
     if isLive(live, r) or r in skip: continue
     result.incl(r)
 
-proc lastUseSites(c: Ctx, e: Expr, liveOut: Live, stamp: bool): Live
+proc lastUseSites(c: Ctx, e: Expr, live: var Live, stamp: bool)
 
 proc overlaps(p, q: string): bool =
   ## Does one path contain the other (`a` and `a.items`; not `a.tag`)?
@@ -219,104 +248,99 @@ proc stampSites(c: Ctx, e: Expr, dead: Live) =
       if other.at > last.at and overlaps(p, q): readAfter = true
     if not readAfter: markLastUse(c.res, last.site)
 
-proc seqLive(c: Ctx, stmts: seq[Expr], liveOut: Live, stamp: bool): Live =
+proc seqLive(c: Ctx, stmts: seq[Expr], live: var Live, stamp: bool) =
   ## A sequence, walked BACKWARD: each statement's liveOut is what the next
   ## one needs.
-  result = liveOut
-  for i in countdown(stmts.high, 0):
-    result = lastUseSites(c, stmts[i], result, stamp)
+  for i in countdown(stmts.high, 0): lastUseSites(c, stmts[i], live, stamp)
 
-proc loopLive(c: Ctx, cond, body: Expr, liveOut: Live, stamp: bool): Live =
+proc loopLive(c: Ctx, cond, body: Expr, live: var Live, stamp: bool) =
   ## A loop, to a fixpoint. The body may run again, so anything the NEXT
   ## iteration reads is live at the end of this one — which is exactly what
   ## the old pass could not express and why it vetoed loops outright.
-  var head = liveOut
+  var c2 = c
+  c2.inLoop = true
+  c2.afterLoop = live
   for _ in 0 ..< MaxLoopRounds:
-    var c2 = c
-    c2.inLoop = true
-    c2.afterLoop = liveOut
-    c2.atLoopHead = head
-    var inner = lastUseSites(c2, body, head, false)
+    c2.atLoopHead = live
+    var inner = live
+    lastUseSites(c2, body, inner, false)
     uses(c, cond, inner)
-    inner = inner + liveOut
-    if inner == head: break
-    head = inner
+    inner.incl c2.afterLoop
+    if inner.paths == live.paths: break
+    live = inner
   if stamp:
-    var c2 = c
-    c2.inLoop = true
-    c2.afterLoop = liveOut
-    c2.atLoopHead = head
-    discard lastUseSites(c2, body, head, true)
-  head
+    c2.atLoopHead = live
+    var last = live
+    lastUseSites(c2, body, last, true)
 
-proc readBefore(c: Ctx, cond: Expr, after: Live, stamp: bool): Live =
-  ## `cond` is read before whatever produced `after`: stamp its dead reads,
-  ## then add them.
-  result = after
+proc readBefore(c: Ctx, cond: Expr, live: var Live, stamp: bool) =
+  ## `cond` is read before whatever left `live`: stamp its dead reads, then
+  ## add them.
   if stamp:
-    var dead: Live
-    uses(c, cond, dead)
-    stampSites(c, cond, deadOf(dead, after, c.skip))
-  uses(c, cond, result)
+    var read: Live
+    uses(c, cond, read)
+    stampSites(c, cond, deadOf(read, live, c.skip))
+  uses(c, cond, live)
 
-proc ifLive(c: Ctx, e: Expr, liveOut: Live, stamp: bool): Live =
+proc ifLive(c: Ctx, e: Expr, live: var Live, stamp: bool) =
   ## Both arms see the same liveOut; the condition is read before either.
-  let a = lastUseSites(c, e.thenBranch, liveOut, stamp)
-  let b = lastUseSites(c, e.elseBranch, liveOut, stamp)
-  readBefore(c, e.cond, a + b, stamp)
+  var a = live
+  lastUseSites(c, e.thenBranch, a, stamp)
+  lastUseSites(c, e.elseBranch, live, stamp)
+  live.incl a
+  readBefore(c, e.cond, live, stamp)
 
-proc matchLive(c: Ctx, e: Expr, liveOut: Live, stamp: bool): Live =
+proc matchLive(c: Ctx, e: Expr, live: var Live, stamp: bool) =
   ## Every arm sees the same liveOut (after its guard's reads); the subject
   ## is read before any of them.
-  var r: Live
-  var any = false
-  for arm in e.arms:
-    let a = lastUseSites(c, arm.body, liveOut, stamp)
-    r = if any: r + a else: a
-    any = true
-  if not any: r = liveOut
-  readBefore(c, e.subject, r, stamp)
+  if e.arms.len > 0:
+    let after = live
+    live = Live()
+    for arm in e.arms:
+      var a = after
+      lastUseSites(c, arm.body, a, stamp)
+      live.incl a
+  readBefore(c, e.subject, live, stamp)
 
-proc exitLive(c: Ctx, e: Expr, stamp: bool): Live =
+proc exitLive(c: Ctx, e: Expr, live: var Live, stamp: bool) =
   ## An exit: nothing after it is live, only what it reads itself.
-  uses(c, e, result)
-  if stamp: stampSites(c, e, deadOf(result, Live(), c.skip))
+  live = Live()
+  uses(c, e, live)
+  if stamp: stampSites(c, e, deadOf(live, Live(), c.skip))
 
-proc stmtLive(c: Ctx, e: Expr, liveOut: Live, stamp: bool): Live =
+proc stmtLive(c: Ctx, e: Expr, live: var Live, stamp: bool) =
   ## Any other statement: what it reads, plus what is live after it — minus
   ## the name a plain `x = ...` overwrites.
-  var r: Live
-  uses(c, e, r)
   if stamp:
     # A name this statement reads and nothing after it wants is dead here.
     # A plain `x = ...` also KILLS x, but only for statements before it.
-    stampSites(c, e, deadOf(r, liveOut, c.skip))
-  var outp = liveOut
+    var read: Live
+    uses(c, e, read)
+    stampSites(c, e, deadOf(read, live, c.skip))
   if e.kind == exkAssign and e.target != nil and e.target.kind == exkVar:
-    outp.excl(e.target.name)
-  outp + r
+    live.excl(e.target.name)
+  uses(c, e, live)
 
-proc lastUseSites(c: Ctx, e: Expr, liveOut: Live, stamp: bool): Live =
-  ## Liveness flowing backward through one statement, stamping as it goes.
-  if e == nil: return liveOut
+proc lastUseSites(c: Ctx, e: Expr, live: var Live, stamp: bool) =
+  ## Liveness flowing backward through one statement, stamping as it goes:
+  ## `live` comes in as what is wanted after it and leaves as what is before.
+  if e == nil: return
   case e.kind
-  of exkBlock: seqLive(c, e.stmts, liveOut, stamp)
-  of exkIf: ifLive(c, e, liveOut, stamp)
-  of exkMatch: matchLive(c, e, liveOut, stamp)
-  of exkWhile: loopLive(c, e.whileCond, e.whileBody, liveOut, stamp)
+  of exkBlock: seqLive(c, e.stmts, live, stamp)
+  of exkIf: ifLive(c, e, live, stamp)
+  of exkMatch: matchLive(c, e, live, stamp)
+  of exkWhile: loopLive(c, e.whileCond, e.whileBody, live, stamp)
   of exkFor:
-    var r = loopLive(c, nil, e.body, liveOut, stamp)
-    uses(c, e.iterable, r)
-    r
-  of exkBreak: c.afterLoop
-  of exkContinue: c.atLoopHead
-  of exkReturn, exkRaise: exitLive(c, e, stamp)
-  of exkCritical: stmtLive(c, e, liveOut, stamp)
+    loopLive(c, nil, e.body, live, stamp)
+    uses(c, e.iterable, live)
+  of exkBreak: live = c.afterLoop
+  of exkContinue: live = c.atLoopHead
+  of exkReturn, exkRaise: exitLive(c, e, live, stamp)
   of exkDefer:
     # Its reads were hoisted into `skip` for the whole body, so it neither
     # stamps nor kills here.
-    liveOut
-  else: stmtLive(c, e, liveOut, stamp)
+    discard
+  else: stmtLive(c, e, live, stamp)
 
 proc markLivenessInto(res: Resolution, m: Module)
 
@@ -348,4 +372,4 @@ proc markLivenessInto(res: Resolution, m: Module) =
     var c = Ctx(res: res)
     collectDeferReads(c, body)
     var empty: Live
-    discard lastUseSites(c, body, empty, true)
+    lastUseSites(c, body, empty, true)

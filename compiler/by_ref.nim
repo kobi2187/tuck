@@ -585,5 +585,6 @@ proc passByReference*(res: Resolution, m: var Module) =
     decls.add d
     if d != nil and d.id in p.fns: decls.add p.fns[d.id].body
   m.decls = decls
+  declsChanged()
   for d in m.allFnsAndTasks:
     if d != nil and d.fnBody != nil and not d.isFrameDecl: p.updateLocals(d.fnBody)

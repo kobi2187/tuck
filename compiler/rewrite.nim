@@ -283,6 +283,7 @@ proc hoistSlabs(m: var Module) =
         discard
     decls.add d
   m.decls = decls
+  declsChanged()
 
 proc actorEventMessage*(event: string): string =
   ## The message name an actor's `on Registry.Event` handler is renamed to:

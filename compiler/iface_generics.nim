@@ -176,9 +176,11 @@ proc calleeName(e: Expr): string =
 
 type Generic = tuple[home: Module, homeName: string, d: Decl, idx: seq[int]]
 
-proc genericsOf(prog: Program): Table[string, Generic] =
+proc genericsOf(res: Resolution, prog: Program): Table[string, Generic] =
   ## Every interface-bounded fn in the program, by name, with the module that
-  ## declares it (whose interfaces bound it).
+  ## declares it (whose interfaces bound it). None when no call to one was
+  ## checked: this is asked once per module, and most programs have none.
+  if res.ifaceInstances.len == 0: return
   for (name, _, m) in prog:
     for d in m.decls:
       let idx = boundedByIface(m, d)
@@ -197,7 +199,7 @@ proc expandIfaceGenerics*(res: Resolution, prog: var Program, at: int,
   ## the library's, written against names the library sees, so each fn it
   ## names is respelled for the app where the app would read it differently
   ## (`rehomeNames`).
-  let generic = genericsOf(prog)
+  let generic = res.genericsOf(prog)
   if generic.len == 0: return false
   var m = prog[at].m
   var r = Rehome(res: res, into: prog[at].name, intoM: m, scopes: scopes)
@@ -234,3 +236,4 @@ proc dropIfaceGenerics*(m: var Module) =
   for d in m.decls:
     if boundedByIface(m, d).len == 0: kept.add(d)
   m.decls = kept
+  declsChanged()

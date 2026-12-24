@@ -704,7 +704,7 @@ proc rulesDrops(w: var Writer, d: Decl): DropSource =
   ## owned where its scope ends, a `maybe` one once it is reset where it
   ## moves, and every overwrite whose old value is still owned. What each
   ## drop is, is rule G's.
-  let plan = w.res.dropPlan(w.m, d)
+  let plan = w.res.dropPlan(w.m, d, w.memo)
   let unreset = w.resetMoves(d, plan, maybeKeys(d, plan))
   for read in plan.partMoves:
     if w.storedAbove(d, read): w.resetBeforeStore(d, read, w.resetPart(read))

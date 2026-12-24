@@ -15,4 +15,8 @@ when not defined(release) and not defined(danger):
   switch("cc", "clang")            # ~15% faster than gcc here
   switch("incremental", "on")      # reuse per-module C for untouched modules
   switch("parallelBuild", "0")     # 0 = one C job per core
+  # A debug build stops at 2000 nested calls, which a few hundred `if`s in one
+  # loop or `elif`s in one chain reach. compiler/deep_stack makes room for
+  # this many (the counter is an int16).
+  switch("define", "nimCallDepthLimit=32000")
 

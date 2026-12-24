@@ -238,16 +238,28 @@ proc genValueIf(ctx: var CodegenCtx, e: Expr, condStr: string): string =
   "(if " & condStr & ": " & ctx.genChosen(e.thenBranch) & " else: " &
     ctx.genChosen(e.elseBranch) & ")"
 
+proc standsApart(ctx: CodegenCtx, e: Expr): bool =
+  ## Must this `if` stay a statement of its own? A task's pause goes ahead of
+  ## the condition it runs for, and so does a line's marker.
+  if ctx.lineInfo: return true
+  if ctx.inTask:
+    for n in e.cond.nodes:
+      if ctx.res.isAsync(n): return true
+
 proc genIf*(ctx: var CodegenCtx, e: Expr, ind: string): string =
   ## An `if`: an if-expression in value position, otherwise a statement with
   ## indented branches.
   let condStr = ctx.genExpr(e.cond)
   if isValueIf(e): return ctx.genValueIf(e, condStr)
-  let thenStr = ctx.genIndented(e.thenBranch)
-  let elseStr = if e.elseBranch != nil:
-                  "\n" & ind & "else:\n" & ctx.genIndented(e.elseBranch)
-                else: ""
-  ind & "if " & condStr & ":\n" & thenStr & elseStr
+  result = ind & "if " & condStr & ":\n" & ctx.genIndented(e.thenBranch)
+  # An `elif` chain stays one, at one depth: nested, the text of a long chain
+  # grows with the square of its length.
+  var rest = e.elseBranch
+  while rest.isElif and not ctx.standsApart(rest):
+    result.add "\n" & ind & "elif " & ctx.genExpr(rest.cond) & ":\n"
+    result.add ctx.genIndented(rest.thenBranch)
+    rest = rest.elseBranch
+  if rest != nil: result.add "\n" & ind & "else:\n" & ctx.genIndented(rest)
 
 proc genRaiseValue(ctx: var CodegenCtx, e: Expr): string =
   ## The error result `err X` returns.

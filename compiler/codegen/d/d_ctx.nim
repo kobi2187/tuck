@@ -61,7 +61,7 @@ type
     hoisted*: seq[string]  # named decls hoisted out of field positions (records)
     recShapes*: Table[string, string]  # record shape signature -> struct name
     modPrefix*: string     # library modules prefix hoisted names
-    realModules*: ModuleMap
+    realModules* {.cursor.}: ModuleMap
     used*: ModuleUse      # the modules this file reached through: its imports
     shapes*: ShapePool    # the program's shared record shapes; nil for one module
     moduleName*: string

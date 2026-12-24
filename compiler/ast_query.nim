@@ -103,11 +103,8 @@ proc isFinishedModule*(m: Module): bool =
   ## PARTIAL and follows the entry module's policy.
   ownErrorPolicy(m) == "strict"
 
-proc findDecl*(m: Module, kind: DeclKind, name: string): Decl =
-  ## The named top-level declaration, or nil.
-  for d in m.decls(kind):
-    if d.name == name: return d
-  nil
+proc findDecl*(m: Module, kind: DeclKind, name: string): Decl
+  ## The named top-level declaration, or nil. Its body is beside `findFn`.
 
 iterator externBlocks*(m: Module): Decl =
   ## `extern:` / `extern [c, ...]:` blocks, whose members are the signatures.
@@ -268,6 +265,65 @@ iterator allFnsAndTasks*(m: Module): Decl =
       for mem in d.members():
         if mem.kind == dkFn: yield mem
 
+# FINDING A DECLARATION BY NAME. Every pass asks, for nearly every node, so a
+# walk over the module's declarations made each pass cost its size squared.
+# The answer comes from an index, made at the first question and made again
+# when the list is seen to differ or something was renamed (`declsChanged`).
+
+type NameIndex = ref object
+  first, last: Decl              ## the list indexed: its ends and its length
+  count: int
+  byKind: Table[(DeclKind, string), Decl]
+  fns: Table[string, Decl]       ## what `findFn` answers
+
+const FewDecls = 12
+  ## Up to here the walk is quicker than keeping an index.
+
+var
+  indexes: Table[pointer, NameIndex]   ## by the list's first declaration
+  indexedAt = -1                       ## the `declsVersion` they hold for
+
+proc scanDecl(m: Module, kind: DeclKind, name: string): Decl =
+  for d in m.decls(kind):
+    if d.name == name: return d
+  nil
+
+iterator callable(m: Module): Decl =
+  ## The fns a call by name can reach: see `findFn`.
+  for d in m.decls:
+    if d == nil: continue
+    if d.kind == dkTask or d.kind == dkFn and not d.isPending: yield d
+    if d.kind in {dkMixin, dkExtern, dkPending, dkType}:
+      for mem in d.members():
+        if mem.kind == dkFn and not mem.isPending: yield mem
+
+proc scanFn(m: Module, name: string): Decl =
+  for d in m.callable:
+    if d.name == name: return d
+  nil
+
+proc newIndex(m: Module): NameIndex =
+  result = NameIndex(first: m.decls[0], last: m.decls[^1], count: m.decls.len)
+  for d in m.decls:
+    if d != nil: discard result.byKind.hasKeyOrPut((d.kind, d.name), d)
+  for d in m.callable: discard result.fns.hasKeyOrPut(d.name, d)
+
+proc indexOf(m: Module): NameIndex =
+  if indexedAt != declsVersion:
+    indexes.clear
+    indexedAt = declsVersion
+  let key = cast[pointer](m.decls[0])
+  result = indexes.getOrDefault(key)
+  if result == nil or result.count != m.decls.len or result.last != m.decls[^1]:
+    result = m.newIndex
+    indexes[key] = result
+
+proc findDecl*(m: Module, kind: DeclKind, name: string): Decl =
+  if m.decls.len <= FewDecls: return m.scanDecl(kind, name)
+  result = m.indexOf.byKind.getOrDefault((kind, name))
+  when defined(checkIndex):
+    doAssert result == m.scanDecl(kind, name), "findDecl: a stale index at '" & name & "'"
+
 proc findFn*(m: Module, name: string): Decl =
   ## The fn declaration named `name`, wherever it sits: top level, or a member
   ## of a mixin/extern block or a manager type. Pending stubs do not count,
@@ -279,17 +335,10 @@ proc findFn*(m: Module, name: string): Decl =
   ## block, whose members the loop below covers, could make one before.)
   ## One lookup behind every "what are this fn's params" question; callers that
   ## only need a bool or the param list read it off the returned Decl.
-  for d in m.decls:
-    if d == nil: continue
-    if d.kind in {dkFn, dkTask} and d.name == name:
-      # `isPending` lives only on the dkFn branch of the variant.
-      if d.kind == dkTask or not d.isPending: return d
-    if d.kind in {dkMixin, dkExtern, dkPending, dkType}:
-      for mem in d.members():
-        if mem.kind == dkFn and not mem.isPending and mem.name == name:
-          return mem
-  nil
-
+  if m.decls.len <= FewDecls: return m.scanFn(name)
+  result = m.indexOf.fns.getOrDefault(name)
+  when defined(checkIndex):
+    doAssert result == m.scanFn(name), "findFn: a stale index at '" & name & "'"
 
 proc isImportedCopy*(d: Decl): bool =
   ## Is `d` an importer's copy of another module's type or object
@@ -534,6 +583,10 @@ proc isValueIf*(e: Expr): bool =
   e.thenBranch != nil and e.thenBranch.kind != exkBlock and
   e.elseBranch != nil and e.elseBranch.kind != exkBlock and
   not isStatementBranch(e.thenBranch) and not isStatementBranch(e.elseBranch)
+
+proc isElif*(e: Expr): bool =
+  ## Is `e`, an `if`'s else branch, a statement `if` of its own (an `elif`)?
+  e != nil and e.kind == exkIf and not isValueIf(e)
 
 proc isSingleFieldPayload*(e: Expr): bool =
   ## A payload carrying exactly one field: `{n}`, `{value: 5}`, `{host: h}`.
@@ -867,9 +920,7 @@ proc memberOwner*(m: Module, recvT: Type): string =
   ## The object type a member call dispatches on, or "" when the receiver is
   ## not an object (a record's `.fn` is a free fn and keeps its bare name).
   if recvT == nil or recvT.kind != tkNamed: return ""
-  for d in m.decls:
-    if d != nil and d.kind == dkObject and d.name == recvT.name: return d.name
-  ""
+  if m.findDecl(dkObject, recvT.name) != nil: recvT.name else: ""
 
 proc memberDeclOf*(m: Module, owner, calleeName: string): Decl =
   ## The member fn of object `owner` a call named `calleeName` reaches, or nil
@@ -1633,6 +1684,7 @@ proc markUnimplemented*(d: Decl) =
   if d.kind != dkFn or d.takesSelf(): return
   d.isPending = true
   d.fnBody = nil
+  declsChanged()
 
 # --- a GENERIC fnsig ---------------------------------------------------------
 #

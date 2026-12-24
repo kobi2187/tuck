@@ -53,8 +53,9 @@ type
     frArm = "select arm"
     frFn = "fn"
 
-  BodyRef = object
-    ## One body the analysis walks: a fn or task decl, or a select arm.
+  BodyRef = ref object
+    ## One body the analysis walks: a fn or task decl, or a select arm. A
+    ## `ref`: it holds its module, whose declarations a copy would copy.
     decl: Decl              ## nil for a select arm
     actor: Decl             ## the actor a handler, arm or member belongs to
     body: Expr

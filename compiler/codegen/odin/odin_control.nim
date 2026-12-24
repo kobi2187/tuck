@@ -210,11 +210,16 @@ proc genIf*(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =
   ## Odin: no parens around the condition, braces mandatory.
   let condStr = ctx.genOdinExpr(e.cond)
   if isValueIf(e): return ctx.genTernary(e, condStr)
-  let thenStr = ctx.genBranch(e.thenBranch, ind)
-  var elseStr = ""
-  if e.elseBranch != nil:
-    elseStr = "\n" & ind & "} else {\n" & ctx.genBranch(e.elseBranch, ind)
-  ind & "if " & condStr & " {\n" & thenStr & elseStr & "\n" & ind & "}"
+  result = ind & "if " & condStr & " {\n" & ctx.genBranch(e.thenBranch, ind)
+  # An `elif` chain stays one, at one depth, as on Nim and D.
+  var rest = e.elseBranch
+  while rest.isElif:
+    result.add "\n" & ind & "} else if " & ctx.genOdinExpr(rest.cond) & " {\n"
+    result.add ctx.genBranch(rest.thenBranch, ind)
+    rest = rest.elseBranch
+  if rest != nil:
+    result.add "\n" & ind & "} else {\n" & ctx.genBranch(rest, ind)
+  result.add "\n" & ind & "}"
 
 proc frameReturn*(ctx: OdinCodegenCtx, ret: string): string =
   ## In a stackless stage (#216) a `return [v]` finishes the FRAME: the

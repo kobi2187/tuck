@@ -19,7 +19,8 @@ QUICK = {
     "syntax_ceilings", "fn_size", "actor_mode", "frames", "isr_discipline",
     "timing_report", "crash_decode", "state_fields", "state_moves", "state_signatures", "state_edges",
     "state_owner",
-    "protocol_manifest", "mumble_attacks",
+    "protocol_manifest", "mumble_attacks", "identity", "take_out",
+    "safer_logic",
 }
 
 # Not suites: the registry itself, and helper modules that export no `run`.
