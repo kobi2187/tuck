@@ -5,6 +5,7 @@
 import std/[json, os, sets, strutils, tables]
 import ../../[ast, ast_query, codegen_common, concurrency, modules, resolution]
 import ./c_bodies, ./c_lib, ./c_expr, ./c_fns, ./c_frames
+from ../../mangle import mangleName, nkFn
 
 type CFile* = object
   text*: string
@@ -132,12 +133,23 @@ proc mainCall(ctx: var CCodegenCtx, mainFn: Decl): string =
   if mainFn == nil: ""
   else: ctx.requestFn(ctx.lookupIn(ctx.prog.entry, mainFn.name), initTable[string, Type]()) & "()"
 
+proc kernelExit(ctx: var CCodegenCtx, m: Module): string =
+  ## `fn unload`, when declared, runs as the module goes.
+  let f = m.findFn(mangleName("unload", nkFn))
+  "void NimMain(void) {}\nvoid tuck_kmod_exit(void) {" &
+    (if f == nil: "" else: " " & ctx.requestFn(ctx.lookupIn(ctx.prog.entry, f.name),
+                                             initTable[string, Type]()) & "(); ") & "}\n"
+
 proc genBoardMain(ctx: var CCodegenCtx, m: Module, mainFn: Decl, mains, boot: string,
                   handler: bool): string =
   ## What the board's startup calls (board_build.entryGlue); its value is the
   ## run's exit status. The bound lines are enabled just before `fn main`.
+  ## In a kernel it is what the platform's glue calls at load, and `unload`
+  ## what it calls at the end (platforms/tuck_platform.h).
   let answers = mainFn != nil and mainFn.returnsValue
-  "int tuck_main(void) {\n" & ctx.starting(handler) & boot & mains & "  tuck_bind_init();\n" &
+  let entry = if kernelBuild: ctx.kernelExit(m) & "int tuck_kmod_init(void) {\n"
+              else: "int tuck_main(void) {\n"
+  entry & ctx.starting(handler) & boot & mains & (if kernelBuild: "" else: "  tuck_bind_init();\n") &
     (if answers: "  int rc = (int)" else: "  ") & ctx.mainCall(mainFn) & ";\n" & ctx.settled(m) &
     "  return " & (if answers: "rc" else: "0") & ";\n}\n"
 
@@ -146,7 +158,7 @@ proc genMain(ctx: var CCodegenCtx, m: Module, mains, boot: string, handler: bool
   ## whose value is the exit status.
   let mainFn = mainDecl(m)
   if mainFn == nil and mains == "": return ""
-  if metalBuild: return ctx.genBoardMain(m, mainFn, mains, boot, handler)
+  if bareBuild(): return ctx.genBoardMain(m, mainFn, mains, boot, handler)
   result = "int main(int argc, char **argv) {\n  tk_set_args(argc, argv);\n" &
     ctx.starting(handler) & "  tk_leak_mark();\n" & boot & mains
   let call = ctx.mainCall(mainFn)
@@ -192,7 +204,7 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   template m: untyped = p.mods[^1]
   let handler = ctx.errorPolicy(m)
   for d in m.decls(dkResources):
-    if metalBuild: cUnsupported("`resources` on a board")
+    if bareBuild(): cUnsupported("`resources` " & bareName())
     ctx.genCResourceTables(d)
   ctx.addActorMembers()
   let mains = ctx.genMains(m)

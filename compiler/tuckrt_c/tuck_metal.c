@@ -1,4 +1,5 @@
-/* The Tuck runtime for the C backend on a board (`--board:NAME`): what
+/* The Tuck runtime for the C backend on a board (`--board:NAME`) and in a
+ * kernel module (`--target:linux-kmod`, `windows-kmd`): what
  * tuck_rt.c leaves to the system, and the scheduler and the actors of
  * tuck_task.h. Twin of the other backends' metal runtimes (tuckrt_metal,
  * tuckrt_d_metal); linked instead of tuck_task.c and tuck_sys.c.
@@ -11,39 +12,58 @@
 
 /* --- saying and stopping ------------------------------------------------- */
 static char words[160];
-static size_t words_n;
+static volatile size_t words_n;
 
 static void put(const char *p, size_t n) {
-  if (n > sizeof words - 2 - words_n) n = sizeof words - 2 - words_n;
-  memcpy(words + words_n, p, n);
-  words_n += n;
-  words[words_n] = 0;
+  /* Its own copy of the place: one that lands in the middle (an interrupt,
+   * another processor) may spoil the text, never write past it. */
+  size_t at = words_n;
+  if (n > sizeof words - 2 - at) n = sizeof words - 2 - at;
+  memcpy(words + at, p, n);
+  words[at + n] = 0;
+  words_n = at + n;
 }
 void tk_say(const char *text) { put(text, strlen(text)); }
 void tk_say_str(tk_str s) { if (s.len) put(s.p, (size_t)s.len); }
 void tk_said(void) {
-  words[words_n] = '\n';
-  words[words_n + 1] = 0;
+  size_t at = words_n;
+  words[at] = '\n';
+  words[at + 1] = 0;
   words_n = 0;
   tuck_board_puts(words);
 }
 void tk_stop_saying(void) { tuck_fatal(words); }
 
 /* --- std/console: the board has one channel ------------------------------ */
-void tk_print(tk_str s) {
+/* The line's end goes with its last piece: a kernel's log keeps each call as
+ * a record of its own. */
+static void print(tk_str s, bool line) {
   char piece[64];
-  for (int64_t at = 0; at < s.len;) {
+  int64_t at = 0;
+  do {
     size_t n = 0;
-    while (n < sizeof piece - 1 && at < s.len) piece[n++] = s.p[at++];
+    while (n < sizeof piece - 2 && at < s.len) piece[n++] = s.p[at++];
+    if (line && at >= s.len) piece[n++] = '\n';
     piece[n] = 0;
-    tuck_board_puts(piece);
-  }
+    if (n) tuck_board_puts(piece);
+  } while (at < s.len);
 }
-void tk_print_line(tk_str s) { tk_print(s); tuck_board_puts("\n"); }
+void tk_print(tk_str s) { print(s, false); }
+void tk_print_line(tk_str s) { print(s, true); }
 void tk_print_error(tk_str s) { tk_print_line(s); }
+#ifdef TUCK_KERNEL
+void exit(int code) __attribute__((noreturn));
+void tk_exit(int64_t code) { exit((int)code); }
+#else
 void tk_exit(int64_t code) { tuck_board_exit((int)(code & 0xFF)); }
+#endif
 
 /* --- frames --------------------------------------------------------------- */
+#ifdef TUCK_KERNEL
+#include <stdlib.h>
+static void *frame_room(size_t size) { return tk_alloc(size); }
+void tk_frame_free(tk_frame *f) { tk_free(f); }
+#else
 /* From one fixed block, sized from the program (board_build.metalSizing). A
  * frame given back goes on a list, and the next of its size takes it. */
 #ifndef TUCK_FRAME_HEAP
@@ -70,17 +90,18 @@ static void *frame_room(size_t size) {
   r->size = (uint32_t)need;
   return (char *)r + HEAD;
 }
+void tk_frame_free(tk_frame *f) {
+  room *r = (room *)((char *)f - HEAD);
+  r->next = rooms;
+  rooms = r;
+}
+#endif
 void *tk_frame_new(void *at, size_t size, tk_stage stage) {
   tk_frame *f = at ? at : frame_room(size);
   memset(f, 0, size);
   f->stage = stage;
   f->embedded = at != 0;
   return f;
-}
-void tk_frame_free(tk_frame *f) {
-  room *r = (room *)((char *)f - HEAD);
-  r->next = rooms;
-  rooms = r;
 }
 
 /* --- the scheduler ---------------------------------------------------------- */
@@ -128,9 +149,13 @@ void tk_await_main(tk_slot *s) {
  * masked, so one that lands between them is not slept through; WFI wakes on it
  * and unmasking runs it. */
 static void idle(bool (*pred)(void)) {
+#ifdef TUCK_KERNEL
+  if (!first && !pred()) tuck_idle();      /* it sleeps: never with interrupts off */
+#else
   unsigned saved = tuck_irq_save();
   if (!first && !pred()) tuck_wfi();
   tuck_irq_restore(saved);
+#endif
 }
 void tk_run_until(bool (*pred)(void)) {
   while (!pred()) {

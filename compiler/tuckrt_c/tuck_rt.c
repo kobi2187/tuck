@@ -5,7 +5,9 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE 1
 #include "tuck_rt.h"
+#ifndef TUCK_KERNEL
 #include <math.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,7 +27,37 @@ void tk_say_int(int64_t v) {
   if (v < 0) buf[--i] = '-';
   tk_say(buf + i);
 }
-#ifndef TUCK_METAL
+#if defined __ANDROID__
+/* An app's stdout and stderr go nowhere: a line is a logcat record, tagged
+ * with the module's name. Its parts gather here, for each thread. */
+#include <android/log.h>
+#ifndef TUCK_LOG_TAG
+#define TUCK_LOG_TAG "tuck"
+#endif
+typedef struct { size_t n; char at[1024]; } line_text;
+static _Thread_local line_text said, printed;
+static void log_line(line_text *l, int prio) {
+  l->at[l->n] = 0;
+  l->n = 0;
+  __android_log_write(prio, TUCK_LOG_TAG, l->at);
+}
+/* A line longer than the buffer goes out as several records. */
+static void gather(line_text *l, int prio, const char *p, size_t n) {
+  while (n) {
+    size_t room = sizeof l->at - 1 - l->n, k = n < room ? n : room;
+    memcpy(l->at + l->n, p, k);
+    l->n += k; p += k; n -= k;
+    if (n) log_line(l, prio);
+  }
+}
+void tk_say(const char *text) { gather(&said, ANDROID_LOG_ERROR, text, strlen(text)); }
+void tk_say_str(tk_str s) { gather(&said, ANDROID_LOG_ERROR, s.p, (size_t)s.len); }
+void tk_said(void) { log_line(&said, ANDROID_LOG_ERROR); }
+void tk_stop_saying(void) { tk_said(); exit(1); }
+void tk_print(tk_str s) { gather(&printed, ANDROID_LOG_INFO, s.p, (size_t)s.len); }
+void tk_print_line(tk_str s) { tk_print(s); log_line(&printed, ANDROID_LOG_INFO); }
+void tk_print_error(tk_str s) { tk_say_str(s); tk_said(); }
+#elif !defined TUCK_METAL
 /* What the program printed goes out before the reason it stopped. */
 void tk_say(const char *text) { fflush(stdout); fputs(text, stderr); }
 void tk_say_str(tk_str s) { fflush(stdout); if (s.len) fwrite(s.p, 1, (size_t)s.len, stderr); }
@@ -35,6 +67,8 @@ void tk_stop_saying(void) {
   fflush(stderr);
   exit(1);
 }
+#endif
+#ifndef TUCK_METAL
 void tk_out_of_bounds(int64_t index, int64_t len, const char *op) {
   tk_say(op); tk_say(": index "); tk_say_int(index);
   tk_say(" out of bounds for seq of length "); tk_say_int(len);
@@ -201,6 +235,7 @@ static tk_str digits(bool neg, uint64_t u) {
 tk_str tk_int_text(int64_t v) { return digits(v < 0, v < 0 ? 0 - (uint64_t)v : (uint64_t)v); }
 tk_str tk_uint_text(uint64_t v) { return digits(false, v); }
 tk_str tk_bool_text(bool v) { return v ? text_of("true", 4) : text_of("false", 5); }
+#ifndef TUCK_KERNEL                /* no floats: a kernel does not save their registers */
 /* One rule on every backend (A67): the fewest digits that read back as the
  * same number, laid out as Python's `repr` lays them out. */
 tk_str tk_float_text(double x, bool single) {
@@ -242,6 +277,7 @@ tk_str tk_float_text(double x, bool single) {
   }
   return text_of(out, (size_t)o);
 }
+#endif
 tk_str tk_char_at(tk_str s, int64_t i) { return text_of(s.p + tk_index(i, s.len, "charAt"), 1); }
 bool tk_contains(tk_str s, tk_str part) {
   for (int64_t i = 0; i + part.len <= s.len; i++)
@@ -276,6 +312,7 @@ tk_str tk_join(tk_seq parts, tk_str sep) {
   return r;
 }
 tk_str tk_from_bytes(tk_seq b) { return text_of(b.p, (size_t)b.len); }
+#ifndef TUCK_KERNEL
 /* The whole text must be the number; blanks around it are not. */
 bool tk_parse_float(tk_str s, double *out) {
   char buf[64], *z = s.len < (int64_t)sizeof buf ? buf : tk_alloc((size_t)s.len + 1), *end;
@@ -295,6 +332,7 @@ double tk_pow(double b, double e) { return pow(b, e); }
 double tk_sin(double v) { return sin(v); }
 double tk_cos(double v) { return cos(v); }
 double tk_ln(double v) { return log(v); }
+#endif
 int64_t tk_popcount(uint64_t a) { int64_t n = 0; for (; a; a &= a - 1) n++; return n; }
 int64_t tk_clz(uint64_t a) { int64_t n = 64; for (; a; a >>= 1) n--; return n; }
 int64_t tk_ctz(uint64_t a) { int64_t n = 0; if (!a) return 64; for (; !(a & 1); a >>= 1) n++; return n; }
@@ -313,9 +351,11 @@ uint64_t tk_mix(uint64_t x) {
 
 #ifndef TUCK_METAL
 /* --- the system --------------------------------------------------------- */
+#ifndef __ANDROID__
 void tk_print(tk_str s) { if (s.len) fwrite(s.p, 1, (size_t)s.len, stdout); fflush(stdout); }
 void tk_print_line(tk_str s) { if (s.len) fwrite(s.p, 1, (size_t)s.len, stdout); putchar('\n'); }
 void tk_print_error(tk_str s) { if (s.len) fwrite(s.p, 1, (size_t)s.len, stderr); fputc('\n', stderr); }
+#endif
 bool tk_read_line(tk_str *out) {
   tk_str r = {0, 0, 0};
   int c, any = 0;

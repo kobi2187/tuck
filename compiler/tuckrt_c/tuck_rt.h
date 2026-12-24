@@ -31,8 +31,10 @@ typedef struct { char *p; int64_t len, cap; } tk_str;
  * program read it through the same one. The emitter casts `p`. */
 typedef struct { void *p; int64_t len, cap; } tk_seq;
 
+/* TUCK_METAL: no system layer below, a board's startup or a kernel's glue in
+ * its place. TUCK_KERNEL with it: the kernel's, so 64-bit, without floats. */
 /* Tuck's `int`: the machine's word. */
-#ifdef TUCK_METAL
+#if defined TUCK_METAL && !defined TUCK_KERNEL
 typedef int32_t tk_int;
 #else
 typedef int64_t tk_int;
@@ -70,6 +72,8 @@ unsigned tuck_basepri_raise(unsigned level);
 void tuck_basepri_restore(unsigned saved);
 void tuck_dmb(void);
 void tuck_wfi(void);
+void tuck_mem_barrier(void);            /* these two a kernel's glue gives */
+void tuck_idle(void);
 void tuck_bind_init(void);
 extern int tuck_bind_count;
 extern const int tuck_prio_bits;
@@ -137,7 +141,9 @@ static inline void tk_str_drop(tk_str *s) {
 }
 tk_str tk_int_text(int64_t v);
 tk_str tk_uint_text(uint64_t v);
+#ifndef TUCK_KERNEL
 tk_str tk_float_text(double v, bool single);
+#endif
 tk_str tk_bool_text(bool v);
 tk_str tk_char_at(tk_str s, int64_t i);
 bool tk_contains(tk_str s, tk_str part);
@@ -145,7 +151,9 @@ int64_t tk_ord(tk_str s);
 tk_seq tk_split_lines(tk_str s);
 tk_str tk_join(tk_seq parts, tk_str sep);
 tk_str tk_from_bytes(tk_seq bytes);
+#ifndef TUCK_KERNEL
 bool tk_parse_float(tk_str s, double *out);
+#endif
 TK_INLINE uint8_t tk_byte_at(tk_str s, int64_t i) {
   return (uint8_t)s.p[tk_index(i, s.len, "byteAt")];
 }
@@ -268,12 +276,14 @@ TK_DIVU(u32, uint32_t)
 TK_DIVU(u64, uint64_t)
 
 /* std/math, std/bits, std/hash */
+#ifndef TUCK_KERNEL
 double tk_fmod(double a, double b);
 double tk_sqrt(double v);
 double tk_pow(double b, double e);
 double tk_sin(double v);
 double tk_cos(double v);
 double tk_ln(double v);
+#endif
 static inline uint64_t tk_shl(uint64_t a, int64_t by) { return by >= 64 || by < 0 ? 0 : a << by; }
 static inline uint64_t tk_shr(uint64_t a, int64_t by) { return by >= 64 || by < 0 ? 0 : a >> by; }
 static inline uint64_t tk_rotl(uint64_t a, int64_t by) { by &= 63; return by == 0 ? a : (a << by) | (a >> (64 - by)); }

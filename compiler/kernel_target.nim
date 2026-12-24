@@ -63,6 +63,29 @@ const WindowsKernelCFlags = [
   "-ffreestanding", "-fno-stack-protector", "-mno-sse", "-mno-sse2",
   "-mno-mmx", "-mno-80387", "-mno-3dnow", "-fno-asynchronous-unwind-tables"]
 
+proc run(cmd: string, what: string): bool =
+  let (output, rc) = execCmdEx(cmd)
+  if rc != 0:
+    stderr.writeLine "tuck: " & what & " failed:\n" & output
+  rc == 0
+
+proc kernelCObjects*(t: KernelTarget, src, outDir: string, noInvariants: bool): string =
+  ## The C backend's program and the runtime files a kernel uses, compiled
+  ## with the kernel's own flags; the folder of the objects, or "".
+  let objs = outDir / "c-objs"
+  removeDir(objs)
+  createDir(objs)
+  let cc = if t == ktWindows: "x86_64-w64-mingw32-gcc" else: "gcc"
+  let flags = @(if t == ktWindows: @WindowsKernelCFlags else: @LinuxKernelCFlags).join(" ")
+  for f in [src, outDir / "tuck_rt.c", outDir / "tuck_store.c", outDir / "tuck_metal.c"]:
+    if not run(cc & " -c -O2 -g -w -fno-strict-aliasing -fwrapv -U_FORTIFY_SOURCE " &
+               flags & " -DTUCK_METAL -DTUCK_KERNEL" &
+               (if noInvariants: " -DTUCK_NO_INVARIANTS" else: "") & " " & getEnv("TUCK_C_EXTRA") &
+               " -I" & quoteShell(outDir) & " " & quoteShell(f) & " -o " &
+               quoteShell(objs / f.extractFilename.changeFileExt("o")), "compiling " & f.extractFilename):
+      return ""
+  objs
+
 proc kernelNimFlags*(t: KernelTarget): string =
   ## What `nim c` needs to compile the program into objects for `t`: nothing
   ## is linked or given a C `main` here; linkKernelModule does the rest.
@@ -128,12 +151,6 @@ proc nimObjects(nimCache: string): seq[string] =
     if p.endsWith(".o") or p.endsWith(".obj"): result.add p
   result.sort
 
-proc run(cmd: string, what: string): bool =
-  let (output, rc) = execCmdEx(cmd)
-  if rc != 0:
-    stderr.writeLine "tuck: " & what & " failed:\n" & output
-  rc == 0
-
 proc linkLinux(name, nimCache, outDir, appDir: string,
                cSources: seq[string]): string =
   ## kbuild in outDir/kmod: the glue compiled against the headers, the
@@ -147,7 +164,7 @@ proc linkLinux(name, nimCache, outDir, appDir: string,
              nimObjects(nimCache).mapIt(quoteShell(it)).join(" "),
              "combining the program's objects"): return ""
   writeFile(work / ".tuck_nim.o.cmd",
-    "savedcmd_tuck_nim.o := ld -r (tuck build: the Tuck program, compiled by Nim with kernel flags)\n")
+    "savedcmd_tuck_nim.o := ld -r (tuck build: the Tuck program, compiled with kernel flags)\n")
   copyFile(appDir / "platforms" / "linux-kmod" / "tuck_kglue.c", work / "tuck_kglue.c")
   copyFile(appDir / "platforms" / "tuck_platform.h", work / "tuck_platform.h")
   # The program's own C (`extern [c, lib: "x.c"]`): compiled here, against

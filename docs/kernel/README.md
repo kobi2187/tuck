@@ -7,6 +7,7 @@
 ```sh
 ./tuck b driver.tuck --target:linux-kmod -o:out    # out/driver.ko
 ./tuck b driver.tuck --target:windows-kmd -o:out   # out/driver.sys
+./tuck b driver.tuck --target:linux-kmod --c -o:out  # ...through the C backend
 tools/kernel/linux-run.sh out/driver.ko            # load it under QEMU
 TUCK_KMOD_EXERCISE='cat /dev/tuckcount' tools/kernel/linux-run.sh out/tuckcount.ko
 ```
@@ -52,6 +53,11 @@ fn unload() [io]:              # optional: runs at rmmod / DriverUnload
                                                                                  driver.ko / .sys
 ```
 
+With `--c` the program is one C file and three of the C backend's runtime
+files (`tuck_rt.c`, `tuck_store.c`, `tuck_metal.c`), compiled with the same
+kernel flags; the glue and the link are the same. Odin and D have no kernel
+target.
+
 The program is compiled as for a board: freestanding, no memory manager,
 the stackless scheduler. It targets x86-64 with the kernel's C flags (no
 SSE/x87, no red zone, the kernel code model, retpolines on Linux). It never
@@ -93,8 +99,8 @@ its tools are absent.
 | | Evidence |
 |---|---|
 | Rules | TK-KN01..03 refuse |
-| Linux, loaded | Ubuntu's 6.8 kernel under QEMU with two CPUs. `hello_kmod`: init prints, `unload` runs at rmmod. `tuckcount`: `/dev/tuckcount` answers three reads 1, 4, 9 from a Tuck function. `kruntime`: a growing `Seq`, nested `critical:`, a pool, a slab and an error result all work |
-| Windows, built | `hello_kmod.sys` and `wincount.sys` (a WDM device with its C half): native subsystem, entered at `DriverEntry`, imports only `ntoskrnl.exe`, exports nothing |
+| Linux, loaded | Ubuntu's 6.8 kernel under QEMU with two CPUs. `hello_kmod`: init prints, `unload` runs at rmmod. `tuckcount`: `/dev/tuckcount` answers three reads 1, 4, 9 from a Tuck function. `kruntime`: a growing `Seq`, nested `critical:`, a pool, a slab and an error result all work. `kasync`: tasks awaiting tasks, and an actor whose full mailbox makes the sender wait. Each on Nim and on C |
+| Windows, built | `hello_kmod.sys` and `wincount.sys` (a WDM device with its C half): native subsystem, entered at `DriverEntry`, imports only `ntoskrnl.exe`, exports nothing. Each on Nim and on C |
 
 To run the Linux part you need kernel headers with a matching readable
 image, `qemu-system-x86_64`, a static `busybox` and `cpio`. The Windows part

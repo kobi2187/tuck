@@ -121,6 +121,11 @@ proc androidNimFlags*(abi: AndroidAbi, module: string): string =
     " --clang.exe:" & quoteShell(clang) & " --clang.linkerexe:" & quoteShell(clang) &
     " -d:tuckLogTag=" & module & " --passL:-llog "
 
+proc androidCFlags*(abi: AndroidAbi, module: string): string =
+  ## The C backend's: logcat's tag, and its library.
+  if abi == aaNone: ""
+  else: " " & quoteShell("-DTUCK_LOG_TAG=\"" & module & "\"") & " -llog"
+
 # --- Odin (docs/android/DESIGN.md step 9) ----------------------------------
 # Odin targets Android itself (`-subtarget:android`, shared libraries only),
 # finding the NDK through ODIN_ANDROID_NDK. Its runtime links one C archive,

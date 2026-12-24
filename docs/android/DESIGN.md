@@ -568,7 +568,10 @@ JNI glue are unchanged; only the library's own entry differs:
   module, as Nim's does: `tuck_rt.odin` under `ODIN_PLATFORM_SUBTARGET ==
   .Android` (`TUCK_LOG_TAG` via `-define`), `tuck_rt.d` under
   `version (Android)` (the tag from a generated `tuck_logtag.d`).
-- `tuck droid new --odin|--dlang` records the backend in `gradle.properties`
+- The C backend (`--c`) is one run of the NDK's clang over the program's C
+  file and the runtime (`androidCFlags`); `tk_say` and `tk_print` in
+  `tuck_rt.c` are logcat under `__ANDROID__`.
+- `tuck droid new --odin|--dlang|--c` records the backend in `gradle.properties`
   (`tuck.backend`), which the preBuild task passes on.
 - Every stop the runtimes make says why through one diagnostics line:
   `tuckSay` (`tuck_say.nim`), `tuckErrln` / `tuckErrf` in `tuck_rt.odin`,

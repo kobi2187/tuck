@@ -42,7 +42,8 @@ static inline TuckBytes tk_lib_bytes_out(tk_seq b) {
   return r;
 }
 static inline void tk_lib_empty(const char *fn, const char *install) {
-  fprintf(stderr, "tuck: unhandled error in %s: called before the app installed it (%s)\n", fn, install);
+  tk_say("tuck: unhandled error in "); tk_say(fn);
+  tk_say(": called before the app installed it ("); tk_say(install); tk_say(")"); tk_said();
   abort();
 }
 """

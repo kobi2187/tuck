@@ -402,7 +402,7 @@ bodies recurse into each other.
 ### The C backend (`--c`)
 
 `compiler/codegen/c/` prints one C99 file for the whole program: the fastest
-build there is (TinyCC, tens of milliseconds), and `clang -O2` for `--release`.
+build there is (TinyCC, tens of milliseconds), and `clang -O3` for `--release`.
 C has no generics, no overloads and no inferred types, so it differs in three
 ways from its twins:
 

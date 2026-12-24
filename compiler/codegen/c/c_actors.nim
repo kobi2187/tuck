@@ -61,7 +61,7 @@ proc genBox(ctx: var CCodegenCtx, a: Actor, urgent: bool) =
   ## Two buffers of the declared size: senders fill one while the other empties.
   let box = a.box(urgent)
   let size = actorQueueSize(ctx.module, a.d)
-  if metalBuild:      # a ring, and the one message being handled (tuck_metal.c)
+  if bareBuild():      # a ring, and the one message being handled (tuck_metal.c)
     ctx.prog.globals.add "static " & a.message & " " & box & "ˑroom[" & size & "], " & box & "ˑone;\n" &
       "static tk_box " & box & " = {{" & box & "ˑroom, &" & box & "ˑone}, {0, 0}, " & size & ", 0};\n"
     return
@@ -191,7 +191,7 @@ proc asActorCall*(ctx: var CCodegenCtx, e: Expr): string =
     return ctx.handlerCall(f, args)
   let rt = actorMemberRt(e)
   if rt == "": return ""
-  if metalBuild and rt notin ["tuckAsk", "tuckWaitOn"]: cUnsupported("a ping on a board", e)
+  if bareBuild() and rt notin ["tuckAsk", "tuckWaitOn"]: cUnsupported("a ping " & bareName(), e)
   let slot = "&" & ctx.actorNamed(e.args[0].refName).slot
   case rt
   of "tuckAsk": ctx.askText(e)

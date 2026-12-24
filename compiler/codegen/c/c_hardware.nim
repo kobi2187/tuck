@@ -89,9 +89,9 @@ proc genCCritical*(ctx: var CCodegenCtx, e: Expr) =
   ctx.line("{")
   ctx.scopes.add Scope()
   ctx.nested:
-    if metalBuild:
+    if bareBuild():
       let was = ctx.fresh()
-      let ceiling = ctx.res.criticalCeilings.getOrDefault(e.id, -1)
+      let ceiling = if metalBuild: ctx.res.criticalCeilings.getOrDefault(e.id, -1) else: -1
       let (mask, unmask) = if ceiling < 0: ("tuck_irq_save()", "tuck_irq_restore(")
                            else: ("tuck_basepri_raise(" & $ceiling & "u << (8 - tuck_prio_bits))",
                                   "tuck_basepri_restore(")

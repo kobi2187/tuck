@@ -143,7 +143,7 @@ proc deliveryOf(ctx: var CCodegenCtx, r: Raised): string =
       "  return did;\n}\n\n"
 
 proc raiseBody(ctx: var CCodegenCtx, r: Raised, args: seq[string]): string =
-  if metalBuild and r.v.delivery != edNone:
+  if bareBuild() and r.v.delivery != edNone:
     let d = ctx.deliveryOf(r)
     return ctx.postBody(ctx.queuedOf(r)) & "  tk_post(&" & d & ", " & d & "ˑrun);\n"
   result = "  " & ctx.latestVar(r.d, r.home) & " = " & $r.code & ";\n"

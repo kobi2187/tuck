@@ -13,7 +13,9 @@
 #include <signal.h>
 #include <sys/signalfd.h>
 #include <sys/timerfd.h>
+#ifndef __ANDROID__
 #include <spawn.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -243,6 +245,46 @@ static char **split_args(char *z, int64_t len) {
   argv[k] = NULL;
   return argv;
 }
+/* Start argv[0] with the pipes `p` as its stdin, stdout and stderr. */
+#ifdef __ANDROID__
+/* posix_spawn is Android 9's; a library runs from 8 on. A failed exec says so
+ * on a pipe that a successful one closes. */
+static bool start_child(char **argv, const int p[6], pid_t *child) {
+  int failed[2];
+  if (pipe(failed) != 0) return false;
+  fcntl(failed[0], F_SETFD, FD_CLOEXEC);
+  fcntl(failed[1], F_SETFD, FD_CLOEXEC);
+  pid_t pid = fork();
+  if (pid == 0) {
+    dup2(p[0], 0); dup2(p[3], 1); dup2(p[5], 2);
+    for (int i = 0; i < 6; i++) close(p[i]);
+    execvp(argv[0], argv);
+    if (write(failed[1], "x", 1) < 0) _exit(126);
+    _exit(127);
+  }
+  close(failed[1]);
+  char c;
+  ssize_t n = 0;
+  if (pid > 0)
+    do n = read(failed[0], &c, 1); while (n < 0 && errno == EINTR);
+  close(failed[0]);
+  if (pid > 0 && n > 0) waitpid(pid, NULL, 0);
+  *child = pid;
+  return pid > 0 && n <= 0;
+}
+#else
+static bool start_child(char **argv, const int p[6], pid_t *child) {
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_adddup2(&fa, p[0], 0);
+  posix_spawn_file_actions_adddup2(&fa, p[3], 1);
+  posix_spawn_file_actions_adddup2(&fa, p[5], 2);
+  for (int i = 0; i < 6; i++) posix_spawn_file_actions_addclose(&fa, p[i]);
+  bool ok = posix_spawnp(child, argv[0], &fa, NULL, argv, environ) == 0;
+  posix_spawn_file_actions_destroy(&fa);
+  return ok;
+}
+#endif
 void tk_spawn(tk_str args, int64_t *pid, int64_t *input, int64_t *output, int64_t *errors) {
   int p[6];                  /* stdin's two ends, stdout's, stderr's */
   *pid = *input = *output = *errors = -1;
@@ -253,16 +295,9 @@ void tk_spawn(tk_str args, int64_t *pid, int64_t *input, int64_t *output, int64_
       while (i-- > 0) close(p[i]);
       return;
     }
-  posix_spawn_file_actions_t fa;
-  posix_spawn_file_actions_init(&fa);
-  posix_spawn_file_actions_adddup2(&fa, p[0], 0);
-  posix_spawn_file_actions_adddup2(&fa, p[3], 1);
-  posix_spawn_file_actions_adddup2(&fa, p[5], 2);
-  for (int i = 0; i < 6; i++) posix_spawn_file_actions_addclose(&fa, p[i]);
   char *z = zt(args), **argv = split_args(z, args.len);
   pid_t child;
-  bool ok = posix_spawnp(&child, argv[0], &fa, NULL, argv, environ) == 0;
-  posix_spawn_file_actions_destroy(&fa);
+  bool ok = start_child(argv, p, &child);
   tk_free(argv);
   tk_free(z);
   close(p[0]); close(p[3]); close(p[5]);

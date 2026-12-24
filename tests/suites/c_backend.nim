@@ -41,8 +41,34 @@ fn main() -> int [io]:
   t.src "fn main() -> int:\n  return 0\n"
   t.cScript "two targets at once are refused", absolutePath("./tuck") &
             " c t.tuck --c --dlang -o:o", 1, "mutually exclusive"
-  t.cScript "a kernel module is refused", absolutePath("./tuck") &
-            " b t.tuck --c --target:linux-kmod -o:o", 1, "--c has no kernel or Android target yet"
+  # What an Android library does without a device: a line is one logcat record,
+  # a stop says why there, and a child process starts by `fork` (Android 8 has
+  # no posix_spawn). Built for this machine, with a log that prints.
+  t.src """
+import console
+import str
+import sys
+
+fn main() -> int [io]:
+  {text: "one "} console::print
+  let c = {argv: "sh\0-c\0cat; exit 7"} sys::spawnProcess
+  let w = {fd: c.input, data: "hello"} sys::fdWrite
+  {fd: c.input} sys::fdClose
+  let o = {fd: c.output, max: 100} sys::fdRead
+  let r = {pid: c.pid} sys::waitProcess
+  {text: o.data + r.code.toStr + w.sent.toStr} console::printLine
+  let gone = {argv: "/no/such/program"} sys::spawnProcess
+  let xs = [1, 2]
+  return xs[gone.pid]
+"""
+  t.addFile "android/log.h", """
+#include <stdio.h>
+enum { ANDROID_LOG_INFO = 4, ANDROID_LOG_ERROR = 6 };
+static int __android_log_write(int p, const char *t, const char *s) { return printf("<%d %s %s>", p, t, s); }
+"""
+  t.cScript "on Android a line is one log record and a child starts by fork",
+            "export TUCK_CC=gcc TUCK_C_EXTRA='-D__ANDROID__ -I.'; " & t.tuckC & "./o/t_c",
+            1, "<4 tuck one hello75><6 tuck at: index -1 out of bounds"
   let onBoard = absolutePath("./tuck") & " c t.tuck --c --board:lm3s6965evb -o:o --root:" & t.root
   t.src """
 import time

@@ -283,8 +283,8 @@ partial; `types.json` maps each boundary kind to what the templates print.
   -o:DIR       where the files go
   --flag:NAME  set NAME true for the templates (kotlin-jni: `host` leaves
                out the Android-only annotations, for a desktop JVM)""",
-  "droid": """tuck droid new DIR [--package:ID] [--module:NAME] [--odin|--dlang]
-tuck droid app.tuck [--prepare] [--run] [--abi:arm64|x86_64] [--odin|--dlang]
+  "droid": """tuck droid new DIR [--package:ID] [--module:NAME] [--odin|--dlang|--c]
+tuck droid app.tuck [--prepare] [--run] [--abi:arm64|x86_64] [--odin|--dlang|--c]
 tuck droid doctor [--for:lib|android|apk|run] [--json]
 
 An Android app whose logic is a Tuck module (docs/android/DESIGN.md §9).
@@ -293,7 +293,7 @@ An Android app whose logic is a Tuck module (docs/android/DESIGN.md §9).
 a starter NAME.tuck, all yours to edit.
   --package:ID  the application id (default com.example.NAME)
   --module:NAME the Tuck module (default DIR's name)
-  --odin, --dlang  build the libraries on that backend (default Nim); kept in
+  --odin, --dlang, --c  build the libraries on that backend (default Nim); kept in
                 gradle.properties (tuck.backend) for the IDE's builds
 
 `tuck droid app.tuck`, at the project's root, builds the debug APK: the
@@ -302,7 +302,7 @@ bindings into app/src/main/java/tuck/, then Gradle assembleDebug.
   --prepare     stop before Gradle (what the project's preBuild task runs)
   --run         then install it with adb, start it, and follow its logcat
   --abi:A       only this ABI (repeatable; default arm64 and x86_64)
-  --odin, --dlang  the libraries' backend (D needs LDC and its Android runtime)
+  --odin, --dlang, --c  the libraries' backend (D needs LDC and its Android runtime)
 
 `doctor`: what an Android build needs, grouped by what it is needed for, each check
 OK, WARN (optional, or not the pinned version) or MISSING with the command
@@ -481,9 +481,8 @@ options:
   --odin        (compile/build) target Odin instead of Nim
   --dlang       (compile/build) target D instead of Nim
   --c           (compile/build) target C99 instead of Nim: the fastest
-                build (TinyCC, else clang or gcc; --release: clang -O2).
-                Actors run on main's thread. Not yet: kernel
-                and Android targets
+                build (TinyCC, else clang or gcc; --release: clang -O3).
+                Actors run on main's thread
                 (--odin, --dlang and --c are mutually exclusive; Nim is
                 the default target when none is given)
   -o:DIR        (compile/build) output directory (default: next to source)
@@ -651,7 +650,7 @@ proc droidNewVerb() =
     let a = paramStr(i)
     if a.startsWith("--module:"): module = a["--module:".len .. ^1]
     elif a.startsWith("--package:"): pkg = a["--package:".len .. ^1]
-    elif a in ["--odin", "--dlang"]: backend = a
+    elif a in ["--odin", "--dlang", "--c"]: backend = a
     else: die("tuck droid new: unexpected argument: " & a)
   if not validModule(module):
     die("tuck droid new: `" & module & "` is not a module name (a-z, 0-9, _): pass --module:NAME")
@@ -676,7 +675,7 @@ proc droidBuildOf(source: string, opts: seq[string]): DroidBuild =
       if abi == aaNone: die("tuck droid: unknown " & a & " (arm64, x86_64)")
       result.abis.add abi
     elif a.startsWith("--root:"): result.extra.add a
-    elif a in ["--odin", "--dlang"]: result.backend = a
+    elif a in ["--odin", "--dlang", "--c"]: result.backend = a
     elif a notin ["--prepare", "--run"]: die("tuck droid: unexpected argument: " & a)
   if result.abis.len == 0: result.abis = @[aaArm64, aaX86_64]
 
@@ -2418,8 +2417,9 @@ when isMainModule:
     of bkC:
       # The whole program is one C file: C has no modules, and a C compiler
       # drops nothing across files.
-      if kernelBuildTarget != ktNone or androidTargetOf(opts) != aaNone:
-        die("tuck: --c has no kernel or Android target yet")
+      if kernelBuildTarget != ktNone:
+        kernelBuild = true
+        debugLineTags = true
       let cTree = prepare(prog, bkC, semLayer, outDir)
       if verifyStages:
         assertChainsLowered(cTree.modules)
@@ -2999,13 +2999,30 @@ when isMainModule:
           echo "built ", elf, "  ", reportBuild(elf, (epochTime() - bT0) * 1000)
           echo "OK (", elapsedMs(t0), ")"
           quit(0)
+        if kernelBuildTarget != ktNone:
+          let missing = kernelToolsMissing(kernelBuildTarget)
+          if missing != "": die("tuck: --target:" & $kernelBuildTarget & " needs " & missing)
+          let objs = kernelCObjects(kernelBuildTarget, outDir / (base & ".c"), outDir, noInvariants)
+          if objs == "": die("tuck: C compilation for --target:" & $kernelBuildTarget & " failed")
+          let module = linkKernelModule(kernelBuildTarget, binBase, objs, outDir, getAppDir(),
+                                        cProgram.ownFiles(outDir))
+          if module == "": die("tuck: linking the " & $kernelBuildTarget & " module failed")
+          echo "built ", module, "  (", $kernelBuildTarget, ", ", getFileSize(module) div 1024, " KB)"
+          echo "OK (", elapsedMs(t0), ")"
+          quit(0)
         let cBin = if libBuild: outDir / libFileName(libReport["module"].getStr)
                    else: outDir / (binBase & "_c")
         let cT0 = epochTime()
+        let androidT = androidTargetOf(opts)
+        if androidT != aaNone:
+          let missing = androidToolsMissing(androidT)
+          if missing != "": die("tuck: --target:" & $androidT & " needs " & missing)
         let cmd = cBuildCommand(cProgram, outDir / (base & ".c"), cBin,
                                 release = wantRelease, native = "--native" in opts,
                                 noInvariants = noInvariants,
-                                exports = (if libBuild: outDir / "exports.map" else: ""))
+                                exports = (if libBuild: outDir / "exports.map" else: ""),
+                                compiler = (if androidT != aaNone: ndkClang(androidNdk(), androidT)
+                                            else: "")) & androidCFlags(androidT, binBase)
         if cmd == "": die("tuck: no C compiler (tcc, clang, gcc or cc) on PATH")
         if execShellCmd(cmd) != 0: die("tuck: C compilation failed")
         echo "built ", cBin, "  ", reportBuild(cBin, (epochTime() - cT0) * 1000)

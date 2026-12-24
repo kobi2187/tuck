@@ -55,6 +55,12 @@ proc tuckSourceTrailer*(path: string): string =
   if not debugLineTags or path == "": "" else: "\n// @tuck-source " & path & "\n"
 
 var metalBuild* = false
+var kernelBuild* = false
+  ## A module for an operating system's kernel (`--target:linux-kmod`), on the
+  ## C backend: no system layer below it, as on a board, but the host's words,
+  ## and a program that is loaded and unloaded rather than run.
+proc bareBuild*(): bool = metalBuild or kernelBuild
+  ## Nothing below the program but the platform's own few calls.
   ## A board build (`--board:NAME`, bare-metal roadmap Phase 8): the Odin and D
   ## emitters write a `tuck_main` the board's startup calls instead of a hosted
   ## `main`, and the driver copies the metal runtime beside the program. Nim

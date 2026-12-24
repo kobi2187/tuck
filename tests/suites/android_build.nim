@@ -12,7 +12,7 @@
 ##     variant: @CriticalNative fns take no JNIEnv) compiles against the NDK's
 ##     jni.h with every warning an error, and links the library into
 ##     lib<module>_jni.so, which exports JNI_OnLoad.
-##   - every stop the three runtimes make says why through their one
+##   - every stop the four runtimes make says why through their one
 ##     diagnostics line (tuck_say.nim, tuckErrln / tuckErrf, tuck_say.d),
 ##     the line that is logcat on Android: a stray `stderr.write*` or
 ##     `fmt.eprint` would print to the stderr Android drops (a read of the
@@ -55,7 +55,6 @@ proc backendMissing(b: LibBackend, abi: AndroidAbi): string =
   ## alone, with LDC's runtime built for the ABI (android_target).
   case b.label
   of "D": androidDMissing(abi)
-  of "C": "--c has no Android target yet"
   else: b.missing
 
 proc strayStderr(pattern: string, allowed: openArray[string],
@@ -73,15 +72,16 @@ proc strayStderr(pattern: string, allowed: openArray[string],
         if w in line: result.add extractFilename(f) & ":" & $n & ": " & line.strip
 
 proc runtimeSaysWhy(t: var T) =
-  let name = "Nim, Odin and D runtimes: every stop says why through the logcat line"
+  let name = "Nim, Odin, D and C runtimes: every stop says why through the logcat line"
   if t.phase == pCollect: return
   let c = t.root / "compiler"
   let stray = strayStderr(c / "tuck_*.nim", ["tuck_say.nim"], ["stderr.write"]) &
     strayStderr(c / "tuckrt" / "*.odin", [], ["fmt.eprint"]) &
-    strayStderr(c / "tuckrt_d" / "*.d", ["tuck_say.d"], ["stderr.write", "fprintf(stderr"])
+    strayStderr(c / "tuckrt_d" / "*.d", ["tuck_say.d"], ["stderr.write", "fprintf(stderr"]) &
+    strayStderr(c / "tuckrt_c" / "*.c", ["tuck_rt.c"], ["fprintf(stderr", ", stderr)"])
   if stray.len == 0: t.ok name
   else: t.no name, "these write stderr, which Android drops; use tuckSay (Nim, D) " &
-                   "or tuckErrln/tuckErrf (Odin):\n  " & stray.join("\n  ")
+                   "tuckErrln/tuckErrf (Odin) or tk_say (C):\n  " & stray.join("\n  ")
 
 proc run*(t: var T) =
   t.runtimeSaysWhy()

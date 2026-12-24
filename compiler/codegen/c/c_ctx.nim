@@ -130,6 +130,9 @@ proc cName*(name: string): string =
   ## name stands as it is; only C's own words need another spelling.
   if name in CKeywords: name & "ˑ" else: name
 
+proc bareName*(): string = (if kernelBuild: "in a kernel module" else: "on a board")
+  ## Where a refusal says the program would run.
+
 proc cUnsupported*(construct: string, e: Expr = nil) {.noreturn.} =
   ## The C backend refuses what it cannot yet emit, naming it: silent wrong
   ## code is the one outcome that is never allowed.

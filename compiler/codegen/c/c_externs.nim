@@ -175,8 +175,8 @@ proc externText(ctx: var CCodegenCtx, name: string, b: ExternBody): string =
            else: ""
 
 proc refuseOnBoard(f: FnEntry, name: string) =
-  if metalBuild and name in Hosted:
-    cUnsupported("the extern '" & f.d.name.writtenSpelling & "' on a board")
+  if bareBuild() and name in Hosted:
+    cUnsupported("the extern '" & f.d.name.writtenSpelling & "' " & bareName())
 
 proc genCExtern*(ctx: var CCodegenCtx, f: FnEntry, cname: string) =
   ## The C fn for one binding of a runtime extern.

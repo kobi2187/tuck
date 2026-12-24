@@ -16,8 +16,8 @@
 enum { STACK_BYTES = 1024 * 1024 };
 
 TK_COLD static void die(int code, const char *text) {
-  fflush(stdout);
-  fprintf(stderr, "%s\n", text);
+  tk_say(text);
+  tk_said();
   exit(code);
 }
 
@@ -436,9 +436,9 @@ static bool put(tk_box *box, const void *msg, size_t size) {
   return true;
 }
 TK_COLD static void full(const char *label, const char *why) {
-  fflush(stdout);
-  fprintf(stderr, "TUCK ACTOR [%s]: mailbox full \xE2\x80\x94 %s\n", label, why);
-  exit(1);
+  tk_say("TUCK ACTOR ["); tk_say(label);
+  tk_say("]: mailbox full \xE2\x80\x94 "); tk_say(why);
+  tk_stop_saying();
 }
 /* False: the message was not taken (`on_full: drop`). */
 bool tk_send(tk_actor *a, tk_box *box, const void *msg, size_t size, int on_full, const char *label) {
