@@ -219,9 +219,25 @@ fn main() -> int:
           "pool_stale", "pool-stale", 1,
           @["PANIC: TUCK POOL: read of slot 0, which nobody holds"],
           board = "lm3s6965evb")
-  # Odin's and D's board runtimes have no resource tables.
-  t.metal("resource tables, with a cap and without, on a board", "resource_table",
-          "resources", 7, @["qemu exit: 7"], board = "lm3s6965evb", backends = ["nim", "c"])
+  t.metal("A364: resource tables, with a cap and without, on a board", "resource_table",
+          "resources", 7, @["qemu exit: 7"], board = "lm3s6965evb")
+  # What only an OS or its clock can do is refused by Tuck (#319).
+  for (what, code, says) in [
+      ("a ping", "actor A:\n  n: int = 0\n\n  on add({k: int}):\n    n += k\n\n" &
+       "fn main() -> int:\n  if A.alive {withinMs: 500}:\n    return 7\n  return 1\n",
+       "needs a clock"),
+      ("`on_finish`", "resources:\n  file [cap: 2, on_finish: flush]\n\nfn main() -> int:\n  return 7\n",
+       "calls the operating system")]:
+    t.src code
+    for (flag, where) in [("--board:lm3s6965evb", "on a board"), ("--board:lm3s6965evb --odin", "on a board"),
+                          ("--board:lm3s6965evb --dlang", "on a board"),
+                          ("--target:linux-kmod", "in a kernel module")]:
+      let r = t.needCmd(@["sh", "-c", "./tuck c " & t.curDir / "t.tuck " & flag & " -o:" & t.curDir / "bare"])
+      if t.phase == pCollect: continue
+      let (rc, text) = t.resultOf(r)
+      let name = "A364: " & what & " is refused by Tuck, " & flag
+      if rc != 0 and says in text and where in text: t.ok name
+      else: t.no name, "exit " & $rc & ": " & text
   # Renode (tools/metal/renode-run.sh): the Blue Pill's STM32F103, its
   # console on USART1 and its exit a `TUCK_EXIT` line. The same programs as
   # under QEMU, on the chip the device programs were written for.

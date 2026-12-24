@@ -313,6 +313,7 @@ proc genOdinActorMember(ctx: var OdinCodegenCtx, e: Expr): string =
   ## Twin of the Nim genActorMember.
   let rt = actorMemberRt(e)
   if rt == "": return ""
+  failIfBarePing(e, rt)
   "rt." & rt & "(" & ctx.odinActorPkg(e.args[0].refName) &
     actorSlotName(e.args[0].refName) & ", " & e.args[1 .. ^1].mapIt(ctx.genOdinExpr(it)).join(", ") &
     actorMemberReads(e) & ")"

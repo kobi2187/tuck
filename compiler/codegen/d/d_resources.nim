@@ -3,7 +3,7 @@
 # Resources: the bounded-resource tables (spec §7.4).
 
 import std/[strutils]
-import ../../[ast, resolution]
+import ../../[ast, resolution, codegen_common]
 
 proc dPolicyName(p: ResourcePolicy): string =
   ## D spells the runtime enum's members qualified. Exhaustive, so a new
@@ -27,7 +27,7 @@ proc genDResourceTables*(d: Decl): string =
   ## handle table, not one thread's.
   for k in d.resKinds:
     result.add("alias " & resourceHandleName(k.name) & " = rt.ResourceHandle;\n")
-    let onFin = rtOnFinishProc(k.onFinish)
+    let onFin = onFinishProc(k.onFinish)
     result.add("__gshared rt.ResourceTable " & resourceTableName(k.name) &
                " = {kind: " & escape(k.name) & ", cap: " & $k.cap &
                ", policy: " & dPolicyName(k.policy) & ", onFull: " &

@@ -1,5 +1,5 @@
 # Resource tables without an operating system (spec 7.4): one with a cap, whose
-# storage the image sets aside, and one that grows. Nim and C; exits 7.
+# storage the image sets aside, and one that grows. Exits 7 on every backend.
 
 resources:
   pin   [cap: 2, policy: strict]

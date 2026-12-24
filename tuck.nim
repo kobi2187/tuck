@@ -1593,6 +1593,7 @@ when isMainModule:
     # emitters write the board entry and the driver copies the metal runtime.
     metalBuild = board.name != ""
     wordIs32 = metalBuild
+    kernelBuild = inKernel
     # A board build names Tuck lines in its PANICs (`--debug-lines`, which
     # the board profile turns on): Odin and D tag each generated statement.
     debugLineTags = board.name != ""
@@ -2322,9 +2323,9 @@ when isMainModule:
         # archive it links against.
         for f in walkFiles(rtSrc / "*.odin"):
           copyFile(f, rtDst / extractFilename(f))
-        if metalBuild:          # the value half is one file for both runtimes
-          copyFile(getAppDir() / "compiler" / "tuckrt" / "tuck_values.odin",
-                   rtDst / "tuck_values.odin")
+        if metalBuild:          # what needs no OS is one file for both runtimes
+          for shared in ["tuck_values.odin", "tuck_resources.odin"]:
+            copyFile(getAppDir() / "compiler" / "tuckrt" / shared, rtDst / shared)
         elif androidTargetOf(opts) != aaNone:
           # The runtime's one C archive, for the Android ABI (android_target).
           if not androidMinicoro(androidTargetOf(opts),
@@ -2426,7 +2427,6 @@ when isMainModule:
       # The whole program is one C file: C has no modules, and a C compiler
       # drops nothing across files.
       if kernelBuildTarget != ktNone:
-        kernelBuild = true
         debugLineTags = true
       let cTree = prepare(prog, bkC, semLayer, outDir)
       if verifyStages:

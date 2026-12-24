@@ -534,6 +534,23 @@ proc actorMemberRt*(e: Expr): string =
      e.args[0].kind != exkActorRef: return ""
   ActorMembers.getOrDefault(e.callee.name)
 
+proc bareName*(): string = (if kernelBuild: "in a kernel module" else: "on a board")
+  ## Where a refusal says the program would run.
+
+proc onFinishProc*(f: ResourceOnFinish): string =
+  ## `rtOnFinishProc`, refused where there is no OS to ask (#319).
+  result = rtOnFinishProc(f)
+  if result != "" and bareBuild():
+    quit("tuck: `on_finish: " & (if f == rfFlush: "flush" else: "shutdown") &
+         "` calls the operating system, and there is none " & bareName() &
+         "; do it before `finish`", 1)
+
+proc failIfBarePing*(e: Expr, rt: string) =
+  ## A ping is timed, and a build without an OS has no clock of its own (#319).
+  if bareBuild() and rt in ["tuckPingUs", "tuckAlive"]:
+    quit("tuck: a ping (`.alive`, `.pingUs`) needs a clock, and there is none " &
+         bareName() & " (line " & $e.span.line & ")", 1)
+
 proc actorMemberReads*(e: Expr): string =
   ## The last arguments of a `waitUntil`: `, "Log"` for each other actor its
   ## predicate reads (actor_watch). String literals are one spelling on all

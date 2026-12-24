@@ -265,6 +265,7 @@ proc genDActorMember(ctx: var DCodegenCtx, e: Expr): string =
   ## Twin of the Nim and Odin versions.
   let rt = actorMemberRt(e)
   if rt == "": return ""
+  failIfBarePing(e, rt)
   # No `&` here: a `:fnRef` already emits D's address-of, and adding one gave
   # `&&tuck_done`.
   "rt." & rt & "(" & ctx.dActorPkg(e.args[0].refName) &

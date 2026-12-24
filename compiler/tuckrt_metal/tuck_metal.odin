@@ -99,6 +99,13 @@ tuckPoolMisuse :: proc(what: string) {
 	tuckFatal("TUCK POOL: ", what)
 }
 
+tuckResourceMisuse :: proc(table: string, what: string) {
+	tuckFatal("TUCK RESOURCE [", table, "]: ", what)
+}
+
+// Nothing reads a report on a board: its program does not end.
+reportOpenResources :: proc(t: ^ResourceTable) {}
+
 tuckSlabMisuse :: proc(name: string, what: string) {
 	tuckFatal("TUCK SLAB [", name, "]: ", what)
 }

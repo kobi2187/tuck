@@ -1461,3 +1461,274 @@ TuckResult!double parseFloat(string t)
     tuckDrop(z);
     return whole ? tok(cast(double) v) : tnone!double();
 }
+
+// --- resource tables (twin of tuckrt_d's, without the collector's `~=`) ----------
+
+void tuckResourceMisuse(string table, scope const(char)[] what) nothrow @nogc
+{
+    tuckFatal("TUCK RESOURCE [", table, "]: ", what);
+}
+
+private void resizeTable(ref ResourceEntry[] entries, int cap)
+{
+    while (entries.length < cap) tuckPush(entries, ResourceEntry.init);
+}
+
+/// What an acquire hands back: WHICH entry, and WHICH TENANCY of it. A plain
+/// value, never the resource itself — the ref stays in the table, which is
+/// what closes the fd-reuse bug class by construction.
+struct ResourceHandle
+{
+    int slot;
+    uint gen;
+}
+
+/// When the OS handle actually closes. MARKING is identical under all three,
+/// so buggy code behaves the same way in every mode.
+enum RtResourcePolicy : ubyte
+{
+    Strict, /// close at the mark. Deterministic; the embedded/debug default
+    Lazy,   /// mark only; the inline watermark sweep reclaims
+    Exit,   /// close-all at program end
+}
+
+/// What a CAPPED table does when it fills.
+enum RtOnFull : ubyte
+{
+    Absent, /// report absence; the caller decides (the default)
+    Error,  /// abort, naming the kind and its cap
+}
+
+/// How THIS kind's OS handle is released. A callback because the runtime
+/// cannot know: an fd, an mmap and a TLS session are three different syscalls.
+alias ResourceCloser = void function(long reference);
+
+struct ResourceEntry
+{
+    long reference;  /// the OS handle: an fd, or a pointer cast to int
+    uint gen;        /// tenancy; bumped at the MARK, so the handle dies there
+    bool live;       /// this slot is occupied at all
+    bool finished;   /// marked; awaiting reclamation. Only these are evicted
+    string site;     /// where it was acquired — the report's whole value
+}
+
+struct ResourceTable
+{
+    string kind;
+    int cap;         /// 0 = unbounded (slice-backed); >0 = the bound
+    RtResourcePolicy policy;
+    RtOnFull onFull; /// only consulted when `cap` > 0
+    int sweepBatch;  /// 0 = evict every finished entry; >0 = that many
+    ResourceCloser onFinish;  /// runs at the MARK, always (file: flush)
+    ResourceCloser onClose;   /// runs at reclamation
+    ResourceEntry[] entries;
+    int[] order;     /// registration order — close-all walks it backwards
+    int finishedCount;
+}
+
+void initResourceTable(ref ResourceTable t, string kind, int cap,
+                       RtResourcePolicy policy, int sweepBatch,
+                       RtOnFull onFull = RtOnFull.Absent)
+{
+    t.kind = kind;
+    t.cap = cap;
+    t.policy = policy;
+    t.sweepBatch = sweepBatch;
+    t.onFull = onFull;
+    // A capped kind is array-shaped from the start: the cap is a LINK-TIME
+    // memory budget, not a limit discovered at runtime.
+    if (cap > 0 && t.entries.length < cap)
+        resizeTable(t.entries, cap);
+}
+
+void setResourceHooks(ref ResourceTable t, ResourceCloser onFinish,
+                      ResourceCloser onClose)
+{
+    t.onFinish = onFinish;
+    t.onClose = onClose;
+}
+
+private void rtReclaim(ref ResourceTable t, size_t i)
+{
+    // Never called on a LIVE entry: 7.4 has no time-based eviction, and an
+    // entry nobody finished is still in use by definition.
+    if (!t.entries[i].live || !t.entries[i].finished) return;
+    if (t.onClose !is null) t.onClose(t.entries[i].reference);
+    t.entries[i].live = false;
+    t.entries[i].site = "";
+    t.finishedCount--;
+    foreach (k, slot; t.order)
+        if (slot == cast(int) i)
+        {
+            foreach (j; k + 1 .. t.order.length) t.order[j - 1] = t.order[j];
+            t.order = t.order[0 .. $ - 1];
+            break;
+        }
+}
+
+/// Also the `kind::sweep` an explicit scheduled cleanup calls — the inline
+/// trigger and the explicit one are one function, so a program that sweeps by
+/// hand and one that lets the marks do it cannot drift apart.
+int sweepResources(ref ResourceTable t)
+{
+    int taken = 0;
+    const limit = t.sweepBatch > 0 ? t.sweepBatch : cast(int) t.entries.length;
+    foreach (i; 0 .. t.entries.length)
+    {
+        if (taken >= limit) break;
+        if (t.entries[i].live && t.entries[i].finished)
+        {
+            rtReclaim(t, i);
+            taken++;
+        }
+    }
+    return taken;
+}
+
+private bool rtWatermarkReached(ref ResourceTable t)
+{
+    // ~75% of cap. An uncapped table has no watermark: its bound is the OS
+    // ulimit, and there is no budget to measure against.
+    return t.cap > 0 && (t.finishedCount * 4) >= (t.cap * 3);
+}
+
+/// Exhaustion is ABSENCE, not an error — the caller decides what running out
+/// means, exactly as 7.2's pool does.
+TuckResult!ResourceHandle acquireResource(ref ResourceTable t, long reference,
+                                          string site)
+{
+    // Sizes a capped table on first use, so a table built as a plain literal
+    // behaves exactly as one built through initResourceTable — which is what
+    // lets the backend emit the declaration with no start-up code at all.
+    if (t.cap > 0 && t.entries.length < t.cap) resizeTable(t.entries, t.cap);
+    foreach (i; 0 .. t.entries.length)
+    {
+        if (t.entries[i].live) continue;
+        t.entries[i].gen++;
+        t.entries[i].reference = reference;
+        t.entries[i].live = true;
+        t.entries[i].finished = false;
+        t.entries[i].site = site;
+        tuckPush(t.order, cast(int) i);
+        return tok(ResourceHandle(cast(int) i, t.entries[i].gen));
+    }
+    // The cap is the leak alarm as much as the budget: a table that FILLS is
+    // a bug surfacing early rather than an OOM three days in. Which of those
+    // two readings applies is the kind's own `on_full`.
+    if (t.cap > 0)
+    {
+        if (t.onFull == RtOnFull.Error)
+            tuckResourceMisuse(t.kind,
+                "table is full and the kind declares `on_full: error`");
+        return tnone!ResourceHandle();
+    }
+    ResourceEntry e;
+    e.reference = reference;
+    e.gen = 1;
+    e.live = true;
+    e.site = site;
+    tuckPush(t.entries, e);
+    tuckPush(t.order, cast(int)(t.entries.length - 1));
+    return tok(ResourceHandle(cast(int)(t.entries.length - 1), 1));
+}
+
+private size_t rtEntryFor(ref ResourceTable t, ResourceHandle h, string what)
+{
+    // Every way of being wrong is caught rather than absorbed: out of range,
+    // never handed out, and — the one that matters — a generation that has
+    // moved on, which is a handle held past its finish.
+    //
+    // `what` names the OPERATION, and the message says which slot and which
+    // tenancies — that is the whole diagnosis. Worded exactly as the Nim
+    // runtime words it, so one program reports one thing whichever backend
+    // built it.
+    const i = h.slot;
+    Words w;
+    w.put(what);
+    if (i < 0 || i >= t.entries.length)
+    {
+        w.put(" of a handle that names no slot ("); w.put(i); w.put(")");
+        tuckResourceMisuse(t.kind, w.text);
+    }
+    else if (!t.entries[i].live)
+    {
+        w.put(" of slot "); w.put(i); w.put(", which nobody holds");
+        tuckResourceMisuse(t.kind, w.text);
+    }
+    else if (t.entries[i].gen != h.gen)
+    {
+        w.put(" of a stale handle for slot "); w.put(i); w.put(": tenancy "); w.put(h.gen);
+        w.put(", slot is on "); w.put(t.entries[i].gen);
+        tuckResourceMisuse(t.kind, w.text);
+    }
+    return cast(size_t) i;
+}
+
+/// The only way to reach the OS handle, which is what makes the generation
+/// check unavoidable rather than something a caller can forget.
+long derefResource(ref ResourceTable t, ResourceHandle h)
+{
+    return t.entries[rtEntryFor(t, h, "use")].reference;
+}
+
+/// 7.4's mark: release INTENT, not necessarily release. on_finish runs, the
+/// entry is marked, and the generation bumps — under every policy, so the
+/// handle dies AT THE MARK. Only reclamation is policy, which is what makes
+/// durability independent of sweep timing.
+void finishResource(ref ResourceTable t, ResourceHandle h)
+{
+    const i = rtEntryFor(t, h, "finish");
+    if (t.onFinish !is null) t.onFinish(t.entries[i].reference);
+    t.entries[i].finished = true;
+    t.entries[i].gen++;
+    t.finishedCount++;
+    final switch (t.policy)
+    {
+        case RtResourcePolicy.Strict:
+            rtReclaim(t, i);
+            break;
+        case RtResourcePolicy.Lazy:
+            // Sweeping is INLINE — no thread, no background actor. The
+            // trigger lives in the mark itself, so a loop acquiring ten
+            // thousand times against a cap in the thousands never blocks.
+            if (rtWatermarkReached(t)) sweepResources(t);
+            break;
+        case RtResourcePolicy.Exit:
+            break;
+    }
+}
+
+/// LIFO in REGISTRATION order: files flush before the directories holding
+/// them close, a TLS session shuts down before the socket under it.
+void closeAllResources(ref ResourceTable t)
+{
+    foreach_reverse (slot; t.order)
+    {
+        const i = cast(size_t) slot;
+        if (!t.entries[i].live) continue;
+        if (!t.entries[i].finished && t.onFinish !is null)
+            t.onFinish(t.entries[i].reference);
+        if (t.onClose !is null) t.onClose(t.entries[i].reference);
+        t.entries[i].live = false;
+        t.entries[i].finished = false;
+        t.entries[i].site = "";
+    }
+    t.order = t.order[0 .. 0];
+    t.finishedCount = 0;
+}
+
+int openResourceCount(ref ResourceTable t)
+{
+    int n = 0;
+    foreach (slot; t.order)
+    {
+        const i = cast(size_t) slot;
+        if (t.entries[i].live && !t.entries[i].finished) n++;
+    }
+    return n;
+}
+
+void shutdownResources(ref ResourceTable t)
+{
+    closeAllResources(t);
+}
