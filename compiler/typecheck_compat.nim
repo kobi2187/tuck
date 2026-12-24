@@ -199,7 +199,8 @@ proc recordsAreOne(tc: TypeChecker, a, e: Type): bool =
 
 proc bothDeclareFields(tc: TypeChecker, a, e: Type): bool =
   ## Two declared types with fields of their own, at least one a record.
-  proc shaped(t: Type): bool = tc.isRecordDecl(t.name) or tc.objDecls.hasKey(t.name)
+  # a template: a proc here would capture `tc`, copying every table it has
+  template shaped(t: Type): bool = tc.isRecordDecl(t.name) or tc.objDecls.hasKey(t.name)
   shaped(a) and shaped(e)
 
 proc nominalCompatible*(tc: TypeChecker, a, e: Type): bool =
@@ -360,7 +361,7 @@ proc fnRefVerdict(tc: TypeChecker, a, e: Type): FnRefVerdict =
 proc genericVerdict(tc: TypeChecker, a, e: Type): FnRefVerdict =
   ## A generic record type, `Box[int]`: the same type as another when the two
   ## declarations are one and their arguments fit; never a plain record type.
-  proc recordApp(t: Type): bool =
+  template recordApp(t: Type): bool =   # not a proc: see `shaped`
     t.kind == tkApp and t.base != nil and t.base.kind == tkNamed and
       tc.isRecordDecl(t.base.name)
   if recordApp(a) and recordApp(e):
