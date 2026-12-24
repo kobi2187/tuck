@@ -282,7 +282,7 @@ file's row marked done with the commit id.
    turned `0x15a` into `0x346`.
 6. **QEMU ignores stores to unmapped addresses** on these boards; use
    `CCR.UNALIGN_TRP` for a precise fault.
-7. **The toolchain pin is the toolchain.** Build with the CI's Nim 2.2.4: a
+7. **The toolchain pin is the toolchain.** Build with the CI's Nim: a
    newer Nim hid a missing `findIt` and a doubled `panic` for 30 commits.
 8. **-O0 hides ordering bugs.** When 1.1 lands, expect volatile and barrier
    bugs to surface; they were always there.

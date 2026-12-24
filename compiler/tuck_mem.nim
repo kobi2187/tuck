@@ -20,7 +20,7 @@ import std/typetraits
 #
 # A seq and a string are one pointer to a block that begins with two words,
 # the length and the capacity; `tuckPush` and `tuckStrAppend` know that
-# layout (Nim 2.2.4, pinned in CI), `static` below checks the part they rely on.
+# layout (the Nim pinned in CI), `static` below checks the part they rely on.
 # Nim's own `copyMem`/`zeroMem` are calls into its system module (`nimCopyMem`,
 # `nimSetMem`, and `__memcpy_chk` under fortification) that the C compiler does
 # not inline, so moving a one-word seq was a call: 789k of them were 14% of

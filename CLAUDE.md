@@ -45,6 +45,8 @@ nim c --hints:off -o:tuck tuck.nim   # build the compiler
 ./tests/run loop_var_type typecheck  # named suites (repeatable)
 ./tests/run --quick                  # + `tuck c`: emits/omits/goldens (~5s)
 ./tests/run --bless                  # rewrite goldens
+./tests/run --times:FILE             # every assertion's time; the 10 slowest always print
+./tests/run --times:FILE             # every assertion's time; the 10 slowest always print
 ./tests/run --jobs:N                 # pool bound; SERIAL by default (#31)
 TUCK_REQUIRE_ODIN=1 ./tests/run      # fail rather than SKIP if Odin is absent
 TUCK_CONCURRENCY=stackless ./tests/run  # every suite under stackless (#216);
@@ -54,7 +56,7 @@ TUCK_CONCURRENCY=stackless ./tests/run  # every suite under stackless (#216);
 `run-all-tests.sh` is a thin wrapper over `tests/run`; both are the pre-commit
 gate. CI (`.github/workflows/tests.yml`) runs the same full suite on every pull
 request and every push to `main`: Odin required, D built and run, toolchains
-pinned (Nim 2.2.4, Odin `b2354a04` against LLVM 18, dmd 2.112.0), and so are
+pinned (Nim `198eb026` from GitHub, Odin `b2354a04` against LLVM 18, dmd 2.112.0), and so are
 the three Nimble packages the compiler imports (jsony 1.1.6, msgpack4nim 0.4.4,
 npeg 1.3.0). When a toolchain or package moves, move its pin with it. `tests/run` is a **script** that conditionally rebuilds `tests/.runner-bin`
 from `tests/runner.nim`, `tests/harness.nim` and `tests/suites/*.nim`, then

@@ -5,7 +5,9 @@
 # the D backend built and run. Toolchains are pinned to the versions the suite
 # is kept green on, and cached once built.
 #
-#   Nim   2.2.4      the compiler's own language, and the Nim backend
+#   Nim   198eb026   2.4.5 in development, built from source: the compiler's own
+#                    language, and the Nim backend. Its koch.nim pins the
+#                    parts it is built with (nimony, checksums, nimble)
 #   Odin  b2354a04   dev-2026-09, built from source against LLVM 18 (as the
 #                    reference container's is)
 #   dmd   2.112.0    2.109 lacks `pipe2` and cannot build the D runtime
@@ -36,7 +38,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      NIM_VERSION: 2.2.4
+      NIM_COMMIT: 198eb026e1dc693ff65416137447d57ddd102426
       ODIN_COMMIT: b2354a04b98cd1fe9aa592fc4396373f33bcdf2b
       TUCK_REQUIRE_ODIN: "1"
     steps:
@@ -57,15 +59,14 @@ jobs:
             ~/toolchains/nim
             ~/toolchains/odin
             ~/.nimble
-          key: toolchains-${{ runner.os }}-nim-${{ env.NIM_VERSION }}-odin-${{ env.ODIN_COMMIT }}-v2
+          key: toolchains-${{ runner.os }}-nim-${{ env.NIM_COMMIT }}-odin-${{ env.ODIN_COMMIT }}-v2
 
       - name: Nim
         run: |
           if [ ! -x ~/toolchains/nim/bin/nim ]; then
-            mkdir -p ~/toolchains
-            curl -sSfL "https://nim-lang.org/download/nim-${NIM_VERSION}-linux_x64.tar.xz" \
-              | tar -xJ -C ~/toolchains
-            mv ~/toolchains/nim-${NIM_VERSION} ~/toolchains/nim
+            git clone --filter=blob:none https://github.com/nim-lang/Nim ~/toolchains/nim
+            git -C ~/toolchains/nim checkout --quiet "$NIM_COMMIT"
+            (cd ~/toolchains/nim && sh build_all.sh)
           fi
           echo "$HOME/toolchains/nim/bin" >> "$GITHUB_PATH"
 
