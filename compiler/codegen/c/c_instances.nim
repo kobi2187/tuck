@@ -77,7 +77,7 @@ proc bindingsOf*(ctx: var CCodegenCtx, d: Decl, args: seq[Type], ret: Type,
 proc cSymbol(mem: Decl): string =
   if mem.externEmit != "": mem.externEmit else: mem.name
 
-proc instanceName(ctx: CCodegenCtx, f: FnEntry, binds: Table[string, Type],
+proc instanceName*(ctx: CCodegenCtx, f: FnEntry, binds: Table[string, Type],
                   providers: Table[string, string]): string =
   ## The entry module's names stand; another module's carry it, so two modules
   ## may each have a private `step`.
@@ -100,6 +100,25 @@ proc signature*(ctx: var CCodegenCtx, f: FnEntry, cname: string, byRef: bool): s
     ps.add ctx.cType(p.typ) & (if star: " *" else: " ") & cName(p.name)
   ctx.cType(f.d.fnReturnType) & " " & cname & "(" &
     (if ps.len == 0: "void" else: ps.join(", ")) & ")"
+
+proc calleeName*(e: Expr): string =
+  if e.callee == nil: return ""
+  case e.callee.kind
+  of exkVar: e.callee.name
+  of exkQualified: e.callee.qualName
+  else: ""
+
+proc calleeOf*(ctx: CCodegenCtx, e: Expr): FnEntry =
+  ## The fn a call reaches: an object's member, `mod::fn`, or a bare name.
+  let member = memberCallee(ctx.res, ctx.module, e)
+  if member != "":
+    return ctx.lookupIn(memberCalleeModule(ctx.res, ctx.module, e), member)
+  if e.callee != nil and e.callee.kind == exkQualified and e.callee.modulePath.len > 0:
+    return ctx.lookupIn(e.callee.qualModule, e.callee.qualName)
+  result = ctx.lookupFn(calleeName(e))
+  if result.d == nil:
+    let home = declOrigin(ctx.module, ctx.realModules, calleeName(e), {dkTask})
+    if home != NoModule: result = ctx.lookupIn(home, calleeName(e))
 
 proc movedParamOf*(ctx: CCodegenCtx, f: FnEntry): string =
   ## The container a fn's twin takes destructively, or "" when it has none.

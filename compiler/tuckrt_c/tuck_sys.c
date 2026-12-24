@@ -2,15 +2,17 @@
  * std/sys). Compiled only into a program that uses one of them.
  *
  * A function that can fail with an FsError answers TK_FS_*; one with several
- * results fills them through its last pointers. Reads and waits block: this
- * backend has no tasks yet. */
+ * results fills them through its last pointers. What waits does so through
+ * tk_wait, and reading or writing a file through tk_offload, so that in a
+ * program with tasks only the caller waits. */
 #define _GNU_SOURCE 1
 #include "tuck_rt.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <signal.h>
+#include <sys/signalfd.h>
+#include <sys/timerfd.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,7 +64,7 @@ static bool drain(int fd, tk_str *out) {
     tk_str_append(out, (tk_str){buf, n, 0});
   }
 }
-int tk_read_file(tk_str path, tk_str *out) {
+static int read_whole(tk_str path, tk_str *out) {
   int fd = open_at(path, O_RDONLY);
   if (fd < 0) return io_error(TK_FS_FAILED);
   bool ok = drain(fd, out);
@@ -81,8 +83,23 @@ static int put(tk_str path, tk_str text, int flags) {
   }
   return close(fd) == 0 && at == text.len ? TK_FS_OK : TK_FS_DENIED;
 }
-int tk_write_file(tk_str path, tk_str text) { return put(path, text, O_TRUNC); }
-int tk_append_file(tk_str path, tk_str text) { return put(path, text, O_APPEND); }
+/* A file has no readiness to wait for: its reads and writes are offloaded. */
+typedef struct { tk_str path, text, *out; int flags, answer; } file_job;
+static void do_file(void *arg) {
+  file_job *j = arg;
+  j->answer = j->out ? read_whole(j->path, j->out) : put(j->path, j->text, j->flags);
+}
+static int file(file_job j) {
+  tk_offload(do_file, &j);
+  return j.answer;
+}
+int tk_read_file(tk_str path, tk_str *out) { return file((file_job){.path = path, .out = out}); }
+int tk_write_file(tk_str path, tk_str text) {
+  return file((file_job){.path = path, .text = text, .flags = O_TRUNC});
+}
+int tk_append_file(tk_str path, tk_str text) {
+  return file((file_job){.path = path, .text = text, .flags = O_APPEND});
+}
 bool tk_file_exists(tk_str path) {
   struct stat st;
   char *z = zt(path);
@@ -256,12 +273,6 @@ void tk_spawn(tk_str args, int64_t *pid, int64_t *input, int64_t *output, int64_
   parent_end(p[1]); parent_end(p[2]); parent_end(p[4]);
   *pid = child; *input = p[1]; *output = p[2]; *errors = p[4];
 }
-static bool ready(int64_t fd, short what, int64_t ms) {
-  struct pollfd p = {(int)fd, what, 0};
-  int n;
-  do n = poll(&p, 1, (int)ms); while (n < 0 && errno == EINTR);
-  return n != 0;
-}
 /* Up to `max` bytes; "" is the end. False when `ms` pass first (-1: never). */
 bool tk_fd_read_within(int64_t fd, int64_t max, int64_t ms, tk_str *out) {
   *out = (tk_str){0};
@@ -269,7 +280,7 @@ bool tk_fd_read_within(int64_t fd, int64_t max, int64_t ms, tk_str *out) {
   char *buf = tk_alloc((size_t)max);
   ssize_t n;
   do {
-    if (!ready(fd, POLLIN, ms)) { tk_free(buf); return false; }
+    if (!tk_wait(fd, false, ms)) { tk_free(buf); return false; }
     n = read((int)fd, buf, (size_t)max);
   } while (n < 0 && (errno == EAGAIN || errno == EINTR));
   if (n > 0) *out = owned(buf, (size_t)n);
@@ -286,7 +297,7 @@ int64_t tk_fd_write(int64_t fd, tk_str data) {
   while (sent < data.len) {
     ssize_t n = write((int)fd, data.p + sent, (size_t)(data.len - sent));
     if (n > 0) sent += n;
-    else if (n < 0 && (errno == EAGAIN || errno == EINTR)) ready(fd, POLLOUT, -1);
+    else if (n < 0 && (errno == EAGAIN || errno == EINTR)) tk_wait(fd, true, -1);
     else break;
   }
   return sent;
@@ -311,20 +322,26 @@ int64_t tk_kill_process(int64_t pid, int64_t sig) {
 
 /* --- signals as values: blocked, then taken one at a time ----------------- */
 static sigset_t watched;
-static bool watching;
+static int sigfd = -1;
 void tk_watch_signal(int64_t number) {
-  if (!watching) sigemptyset(&watched);
-  watching = true;
+  if (sigfd < 0) sigemptyset(&watched);
   sigaddset(&watched, (int)number);
   sigprocmask(SIG_BLOCK, &watched, NULL);
+  sigfd = signalfd(sigfd, &watched, SFD_NONBLOCK | SFD_CLOEXEC);
 }
 bool tk_next_signal(int64_t ms, int64_t *number) {
-  if (!watching) return false;
-  struct timespec t = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
-  int n;
-  do n = ms < 0 ? sigwaitinfo(&watched, NULL) : sigtimedwait(&watched, NULL, &t);
-  while (n < 0 && errno == EINTR);
-  *number = n;
-  return n > 0;
+  struct signalfd_siginfo got;
+  if (sigfd < 0) return false;
+  while (read(sigfd, &got, sizeof got) != (ssize_t)sizeof got)
+    if (!tk_wait(sigfd, false, ms)) return false;
+  *number = got.ssi_signo;
+  return true;
+}
+/* A descriptor that becomes readable once, after `ms`. */
+int64_t tk_open_source(int64_t ms) {
+  struct itimerspec t = {{0, 0}, {ms / 1000, ms <= 0 ? 1 : (ms % 1000) * 1000000}};
+  int fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+  if (fd >= 0) timerfd_settime(fd, 0, &t, NULL);
+  return fd;
 }
 void tk_raise_signal(int64_t number) { raise((int)number); }

@@ -991,7 +991,7 @@ proc runsOdin*(t: var T, name: string, want: int) =
   if rc == want: t.ok name
   else: t.no name, "exit " & $rc & ", want " & $want
 
-proc hostRuns*(t: var T, name: string, code: int, pattern = "") =
+proc hostRuns*(t: var T, name: string, code: int, pattern = "", cCode = -1) =
   ## Build AND RUN on every available backend, asserting the same exit code —
   ## and, when `pattern` is given, that each one's output matches it.
   ##
@@ -1004,6 +1004,9 @@ proc hostRuns*(t: var T, name: string, code: int, pattern = "") =
   ##
   ## Output is matched against the combined streams: a diagnostic of this kind
   ## goes to stderr, and which stream it lands on is not the thing under test.
+  ##
+  ## `cCode`: what C exits with instead, for a program that asks whether an
+  ## actor runs BESIDE `main`: C's never do (`--actors:single`).
   let nimB = t.need(vBuild)
   let nimR = t.need(vRun, dep = nimB)
   let odinExe = findOdin()
@@ -1037,8 +1040,9 @@ proc hostRuns*(t: var T, name: string, code: int, pattern = "") =
     if idx < 0 or t.skippedCmd(idx): continue
     if label == "c" and t.cRefused(idx): continue
     let (rc, output) = t.resultOf(idx)
-    if rc != code:
-      t.no name, label & " exited " & $rc & ", wanted " & $code &
+    let want = if label == "c" and cCode >= 0: cCode else: code
+    if rc != want:
+      t.no name, label & " exited " & $rc & ", wanted " & $want &
                  (if output.strip == "": " (NO OUTPUT)"
                   else: ": " & tailLines(output, 2))
       return

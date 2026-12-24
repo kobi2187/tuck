@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <math.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -340,10 +341,28 @@ static uint64_t clock_ns(clockid_t which) {
 }
 uint64_t tk_now_ms(void) { return clock_ns(CLOCK_REALTIME) / 1000000u; }
 uint64_t tk_mono_ns(void) { return clock_ns(CLOCK_MONOTONIC); }
+bool (*tk_wait_hook)(int64_t fd, bool write, int64_t ms);
+void (*tk_offload_hook)(void (*fn)(void *), void *arg);
+bool tk_wait(int64_t fd, bool write, int64_t ms) {
+  struct pollfd p = {(int)fd, write ? POLLOUT : POLLIN, 0};
+  uint64_t end = tk_mono_ns() + (uint64_t)(ms < 0 ? 0 : ms) * 1000000u;
+  if (tk_wait_hook) return tk_wait_hook(fd, write, ms);
+  for (;;) {
+    int n = poll(&p, 1, ms < 0 ? -1 : ms > INT32_MAX ? INT32_MAX : (int)ms);
+    if (n > 0) return true;
+    if (n < 0 && errno != EINTR) return true;   /* what comes next says why */
+    if (ms < 0) continue;
+    uint64_t now = tk_mono_ns();                /* a signal, or a very long wait */
+    if (now >= end) return false;
+    ms = (int64_t)((end - now + 999999u) / 1000000u);
+  }
+}
+void tk_offload(void (*fn)(void *), void *arg) {
+  if (tk_offload_hook) tk_offload_hook(fn, arg); else fn(arg);
+}
 void tk_sleep_ms(uint32_t ms) {
-  struct timespec t = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
   fflush(stdout);
-  while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+  tk_wait(-1, false, ms);
 }
 uint64_t tk_os_seed(void) {
   uint64_t v = 0;

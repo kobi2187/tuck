@@ -4,30 +4,7 @@
 # a validator's, the error handler's. Each is written once, from the queue.
 import std/[sets, strutils, tables]
 import ../../[ast, ast_query, codegen_common, resolution, twin_shape]
-import ./c_expr, ./c_externs
-
-proc start(ctx: var CCodegenCtx, j: Job) =
-  ## A clean slate for one body.
-  ctx.enter(j.fn.home)
-  ctx.subst = j.subst
-  ctx.providers = j.providers
-  ctx.buf = ""
-  ctx.indent = 1
-  ctx.scopes = @[Scope()]
-  ctx.forgetAll()
-  ctx.refs.clear()
-  ctx.matchNarrowed.clear()
-  ctx.currentParams = @[]
-  ctx.retType = nil
-  ctx.retAbsent = false
-
-proc setReturn(ctx: var CCodegenCtx, t: Type) =
-  let c = ctx.canon(t)
-  ctx.retType = if c.isVoid: nil else: c
-  ctx.retAbsent = absentCapable(t)
-
-proc write(ctx: var CCodegenCtx, signature: string) =
-  ctx.prog.bodies.add "static " & signature & " {\n" & ctx.buf & "}\n\n"
+import ./c_bodies, ./c_expr, ./c_externs, ./c_stages
 
 proc genWrapper(ctx: var CCodegenCtx, j: Job) =
   ## The borrowing entry of a fn with a moved twin: what the body owns is
@@ -136,7 +113,7 @@ proc genMemo(ctx: var CCodegenCtx, j: Job) =
   ctx.line("return tk_r;")
 
 proc genCFn(ctx: var CCodegenCtx, j: Job) =
-  ctx.start(j)
+  ctx.startBody(j)
   let d = j.fn.d
   ctx.setReturn(d.fnReturnType)
   let wraps = not j.moved and ctx.movedParamOf(j.fn) != ""
@@ -149,11 +126,11 @@ proc genCFn(ctx: var CCodegenCtx, j: Job) =
   elif d.isMemo: ctx.genMemo(j)
   elif wraps: ctx.genWrapper(j)
   else: ctx.genBody(j)
-  ctx.write(ctx.signature(j.fn, j.cname, not wraps))
+  ctx.writeBody(ctx.signature(j.fn, j.cname, not wraps))
 
 proc genValidator(ctx: var CCodegenCtx, j: Job) =
   ## Each invariant tested on `self`; `--no-invariants` leaves an empty fn.
-  ctx.start(j)
+  ctx.startBody(j)
   ctx.line("#ifndef TUCK_NO_INVARIANTS")
   for m in j.fn.d.typeMembers:
     if m != nil and m.kind == dkExpr:
@@ -161,34 +138,35 @@ proc genValidator(ctx: var CCodegenCtx, j: Job) =
       ctx.line("if (!" & cond & ") tk_invariant_failed(" & invariantCondLit(m.expr) & ", " &
                invariantTypeLit(j.fn.d.name) & ");")
   ctx.line("#endif")
-  ctx.write("void " & j.cname & "(" & ctx.cType(Type(kind: tkNamed, name: j.fn.d.name)) & " self)")
+  ctx.writeBody("void " & j.cname & "(" & ctx.cType(Type(kind: tkNamed, name: j.fn.d.name)) & " self)")
 
 proc genJob*(ctx: var CCodegenCtx, j: Job) =
   ## One owed body.
   case j.kind
   of jkFn: ctx.genCFn(j)
+  of jkFrame: ctx.genCFrame(j)
   of jkValidate: ctx.genValidator(j)
   of jkExtern:
-    ctx.start(j)
+    ctx.startBody(j)
     ctx.genCExtern(j.fn, j.cname)
 
 proc genCErrHandler*(ctx: var CCodegenCtx, d: Decl): bool =
   ## The application's `on unhandled({code, site})`: the runtime's report, then
   ## its own body. Was there one to write?
   if d.errHandler == nil: return false
-  ctx.start(Job(fn: FnEntry(home: ctx.prog.entry)))
+  ctx.startBody(Job(fn: FnEntry(home: ctx.prog.entry)))
   ctx.define("code", Type(kind: tkNamed, name: "u32"))
   ctx.define("site", Type(kind: tkNamed, name: "str"))
   ctx.line("tk_report_unhandled(code, site);")
   ctx.genCBlock(d.errHandler.fnBody)
   ctx.payDownTo(0)
   ctx.prog.protos.add "static void " & UnhandledHandlerName & "(uint32_t code, tk_str site);\n"
-  ctx.write("void " & UnhandledHandlerName & "(uint32_t code, tk_str site)")
+  ctx.writeBody("void " & UnhandledHandlerName & "(uint32_t code, tk_str site)")
   true
 
 proc genMains*(ctx: var CCodegenCtx, m: Module): string =
   ## The entry module's top-level statements, run before `fn main`.
-  ctx.start(Job(fn: FnEntry(home: ctx.prog.entry)))
+  ctx.startBody(Job(fn: FnEntry(home: ctx.prog.entry)))
   for d in m.decls:
     if d != nil and d.kind == dkExpr: ctx.genCStmt(d.expr)
   ctx.payDownTo(0)

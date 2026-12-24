@@ -253,6 +253,15 @@ bool tk_get_env(tk_str name, tk_str *out);
 uint64_t tk_now_ms(void);
 uint64_t tk_mono_ns(void);
 void tk_sleep_ms(uint32_t ms);
+
+/* --- waiting ------------------------------------------------------------ */
+/* Until `fd` can be read (or written), or `ms` have passed: true when it can.
+ * `ms` < 0 is for ever, `fd` < 0 is no descriptor: a sleep. The scheduler
+ * (tuck_task.c) takes both over, so that only the task that asked waits. */
+bool tk_wait(int64_t fd, bool write, int64_t ms);
+void tk_offload(void (*fn)(void *), void *arg);   /* `fn(arg)`, which may block */
+extern bool (*tk_wait_hook)(int64_t fd, bool write, int64_t ms);
+extern void (*tk_offload_hook)(void (*fn)(void *), void *arg);
 uint64_t tk_os_seed(void);
 /* --- files and processes: tuck_sys.c, linked when the program uses it ----- */
 enum { TK_FS_OK, TK_FS_NOT_FOUND, TK_FS_DENIED, TK_FS_FAILED, TK_FS_NOT_EMPTY };
@@ -286,5 +295,15 @@ int64_t tk_kill_process(int64_t pid, int64_t sig);
 void tk_watch_signal(int64_t number);
 bool tk_next_signal(int64_t ms, int64_t *number);
 void tk_raise_signal(int64_t number);
+int64_t tk_open_source(int64_t ms);
+
+/* --- std/net (tuck_net.c) ----------------------------------------------- */
+enum { TK_NET_OK, TK_NET_REFUSED, TK_NET_IN_USE, TK_NET_UNREACHABLE, TK_NET_CLOSED, TK_NET_FAILED };
+int tk_net_listen(int64_t port, int64_t *fd);
+int tk_net_accept(int64_t fd, int64_t *client);
+int tk_net_connect(tk_str host, int64_t port, int64_t *fd);
+int tk_net_recv(int64_t fd, int64_t max, tk_str *data);
+int tk_net_send(int64_t fd, tk_str data, int64_t *sent);
+void tk_net_close(int64_t fd);
 
 #endif

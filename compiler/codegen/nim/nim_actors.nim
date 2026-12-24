@@ -5,6 +5,7 @@
 
 import std/[strutils, sets]
 import ../../[ast, resolution, ast_query, codegen_common, concurrency]
+from ../../ownership_elab import owning
 import ./nim_type, ./nim_ctx, ./nim_expr
 import ./nim_fns
 
@@ -88,7 +89,9 @@ proc genActorDispatch*(ctx: CodegenCtx, d: Decl, msgTypeName: string,
   for h in handlers:
     var caseBody = ""
     for p in h.params:
-      caseBody.add("    let " & p.name & " = msg." & p.name & "\n")
+      # The handler owns its payload, and frees it (rule T): `var` for that.
+      let binder = if ctx.res.owning(ctx.module, p.typ): "var " else: "let "
+      caseBody.add("    " & binder & p.name & " = msg." & p.name & "\n")
     handlerCases.add("  of " & msgVariantName(h.name) & ":\n" & caseBody & armBody(h.body))
     hctx.definedVars = outer
   "proc handleMsg*(self: " & d.name & ", msg: " & msgTypeName & ") =\n  case msg." & TagField & "\n" &

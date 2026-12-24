@@ -4,7 +4,7 @@
 # list of what must run when it is left (`defer`, and the drops the ownership
 # rules put in one), and every way out prints it: the block's end, a `return`,
 # a `break` or `continue` out of it.
-import std/[sets, strutils]
+import std/[sets, strutils, tables]
 import ../../[ast, ast_query, resolution, codegen_common]
 import ./c_ctx, ./c_types, ./c_literals
 
@@ -75,9 +75,18 @@ proc loopDepth(ctx: CCodegenCtx, e: Expr): int =
     if ctx.scopes[i].kind == scLoop: return i
   cUnsupported("a `break` or `continue` outside a loop", e)
 
+proc asFrameJump(ctx: var CCodegenCtx, e: Expr): bool =
+  ## In a stage, a jump out of a loop that pauses goes to another stage.
+  let code = ctx.frameJumps.getOrDefault(cast[pointer](e))
+  if code.len == 0: return false
+  ctx.payDownTo(0)
+  for c in code: ctx.line(c)
+  true
+
 proc genCBreak*(ctx: var CCodegenCtx, e: Expr) =
   ## Out of the loop. Inside a C `switch` that takes a label, since a C
   ## `break` there leaves only the switch.
+  if ctx.asFrameJump(e): return
   let loop = ctx.loopDepth(e)
   ctx.payDownTo(loop)
   for i in loop + 1 .. ctx.scopes.high:
@@ -88,6 +97,7 @@ proc genCBreak*(ctx: var CCodegenCtx, e: Expr) =
   ctx.line("break;")
 
 proc genCContinue*(ctx: var CCodegenCtx, e: Expr) =
+  if ctx.asFrameJump(e): return
   ctx.payDownTo(ctx.loopDepth(e))
   ctx.line("continue;")
 

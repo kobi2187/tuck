@@ -6,15 +6,21 @@ import std/[sets, strutils]
 import ../../[ast, ast_query, bounds_guard, codegen_common, resolution]
 import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_stmts
 
+proc handedBack(ctx: CCodegenCtx, value: string): string =
+  ## What a `return` returns. In a stage it ends the frame, which hands the
+  ## value to whoever waits for it.
+  if ctx.frameRet == "": value
+  else: ctx.frameRet & "(tuckF" & (if value == "": "" else: ", " & value) & ")"
+
 proc leaveWith(ctx: var CCodegenCtx, value: string, plain = false) =
   ## `return value`, the value taken before the drops run. `plain`: nothing a
   ## drop could touch is in it.
   if not ctx.owesAnything:
-    ctx.line("return " & value & ";")
+    ctx.line("return " & ctx.handedBack(value) & ";")
     return
   let v = if plain: value else: ctx.temp(ctx.shapeOf(ctx.retType), value)
   ctx.payDownTo(0)
-  ctx.line("return " & v & ";")
+  ctx.line("return " & ctx.handedBack(v) & ";")
 
 proc carrier(ctx: var CCodegenCtx, status: string, rest = ""): string =
   "(" & ctx.cType(ctx.retType) & "){.status = " & status & rest & "}"
@@ -52,7 +58,7 @@ proc genBareReturn(ctx: var CCodegenCtx) =
   ## No value: absent where the type admits it, else plain success.
   if ctx.retType == nil:
     ctx.payDownTo(0)
-    ctx.line("return;")
+    ctx.line("return " & ctx.handedBack("") & ";")
   elif ctx.shapeOf(ctx.retType).kind == skCarrier:
     ctx.leaveWith(ctx.carrier(if ctx.retAbsent: "TK_ABSENT" else: "TK_OK"), plain = true)
   else: ctx.leaveWith(ctx.shapeOf(ctx.retType).zero, plain = true)
@@ -139,6 +145,31 @@ proc genCIf*(ctx: var CCodegenCtx, e: Expr) =
   for _ in 0 ..< open:
     dec ctx.indent
     ctx.line("}")
+
+# --- on select ------------------------------------------------------------------------
+
+proc genCSelect*(ctx: var CCodegenCtx, e: Expr) =
+  ## A task's `on select` (spec 9.3): `read fd` against `timeout ms`, whichever
+  ## is first. One arm alone is a plain wait.
+  var read, timeout: Expr
+  var fd = "-1"
+  var ms = "-1"
+  for arm in e.selArms:
+    case arm.sourceKind
+    of sskRead: (read, fd) = (arm.body, ctx.genCExpr(arm.arg))
+    of sskTimeout: (timeout, ms) = (arm.body, "(int64_t)" & ctx.genCExpr(soleFieldValue(arm.arg)))
+    of sskTimeoutTyped, sskOther: cUnsupported("this arm of `on select`", e)
+  let wait = "tk_wait(" & fd & ", false, " & ms & ")"
+  if read == nil or timeout == nil:
+    ctx.line(wait & ";")
+    ctx.line("{")
+    ctx.genCScope(if read == nil: timeout else: read)
+  else:
+    ctx.line("if (" & wait & ") {")
+    ctx.genCScope(read)
+    ctx.line("} else {")
+    ctx.genCScope(timeout)
+  ctx.line("}")
 
 # --- loops -------------------------------------------------------------------------------
 

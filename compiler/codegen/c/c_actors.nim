@@ -1,0 +1,229 @@
+# compiler/codegen/c/c_actors.nim
+#
+# Actors (spec Part 9). Each is one static of its own struct, a mailbox, a slot
+# the scheduler knows it by, a C fn per handler, one that empties the mailbox,
+# and one per message that puts it there. Every actor runs on main's thread, as
+# `--actors:single` does on the other backends (tuck_task.h), so a read of a
+# field from outside is a plain read.
+import std/[sets, strutils, tables]
+import ../../[ast, ast_query, codegen_common, concurrency, resolution]
+import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops, ./c_registry, ./c_store
+
+type Actor = object
+  d: Decl
+  home: ModuleId
+  name: string          ## what its C names start with
+  handlers: seq[ActorMsgHandler]
+
+proc state(a: Actor): string = a.name & "ˑstate"
+proc slot(a: Actor): string = a.name & "ˑslot"
+proc box(a: Actor, urgent: bool): string = a.name & (if urgent: "ˑurgent" else: "ˑbox")
+proc message(a: Actor): string = a.name & "ˑmsg"
+proc isUrgent(a: Actor, h: ActorMsgHandler): bool = urgentSend(a.d, h.name)
+
+proc actorOf(ctx: CCodegenCtx, d: Decl, home: ModuleId): Actor =
+  Actor(d: d, home: home, name: ctx.globalName(home, d.name), handlers: collectHandlers(d))
+
+proc noArgs(): Table[string, Type] = initTable[string, Type]()
+
+proc addActorMembers*(ctx: var CCodegenCtx) =
+  ## Every actor's own fns, under the names calls reach them by.
+  for i in 0 ..< ctx.prog.mods.len:
+    let home = ctx.prog.mods[i].id
+    for d in ctx.prog.mods[i].decls(dkActor):
+      if d.origin != NoModule or isActorTemplate(d): continue
+      for m in actorMemberFns(d):
+        let name = memberProcName(d.name, m.name)
+        ctx.prog.fns[(home, name)] = FnEntry(d: m, home: home, name: name,
+                                             owner: ctx.actorOf(d, home).state)
+
+# --- what the program declares for one -----------------------------------------------
+
+proc genState(ctx: var CCodegenCtx, a: Actor) =
+  var fields = ""
+  for f in a.d.actorFields: fields.add "  " & ctx.cType(f.typ) & " " & cName(f.name) & ";\n"
+  if fields == "": fields = "  char none;\n"
+  ctx.prog.globals.add "static struct {\n" & fields & "} " & a.state & ";\n"
+
+proc genMessage(ctx: var CCodegenCtx, a: Actor) =
+  ## The envelope: which message, and what it carries.
+  var carried = ""
+  for i, h in a.handlers:
+    if h.params.len == 0: continue
+    carried.add "    struct {"
+    for p in h.params: carried.add " " & ctx.cType(p.typ) & " " & cName(p.name) & ";"
+    carried.add " } m" & $i & ";\n"
+  if carried != "": carried = "  union {\n" & carried & "  } u;\n"
+  ctx.prog.types.add "typedef struct {\n  int kind;\n" & carried & "} " & a.message & ";\n"
+
+proc genBox(ctx: var CCodegenCtx, a: Actor, urgent: bool) =
+  ## Two buffers of the declared size: senders fill one while the other empties.
+  let box = a.box(urgent)
+  let size = actorQueueSize(ctx.module, a.d)
+  ctx.prog.globals.add "static " & a.message & " " & box & "ˑroom[2][" & size & "];\n" &
+    "static tk_box " & box & " = {{" & box & "ˑroom[0], " & box & "ˑroom[1]}, {0, 0}, " & size & ", 0};\n"
+
+proc handlerEntry(a: Actor, h: ActorMsgHandler): FnEntry =
+  let d = Decl(span: a.d.span, kind: dkFn, id: a.d.id, name: h.name, fnParams: h.params, fnBody: h.body)
+  FnEntry(d: d, home: a.home, name: a.d.name & "ˑon" & h.name, owner: a.state)
+
+proc genHandle(ctx: var CCodegenCtx, a: Actor) =
+  ## One message to its handler.
+  var arms = ""
+  for i, h in a.handlers:
+    var args: seq[string]
+    for p in h.params: args.add "m->u.m" & $i & "." & cName(p.name)
+    arms.add "  case " & $i & ": " & ctx.handlerCall(a.handlerEntry(h), args) & "; break;\n"
+  ctx.prog.bodies.add "static void " & a.name & "ˑhandle(" & a.message & " *m) {\n" &
+    "  switch (m->kind) {\n" & arms & "  }\n  tk_handled(&" & a.slot & ");\n}\n\n"
+
+proc genDrain(ctx: var CCodegenCtx, a: Actor) =
+  ## Everything waiting, in order; an actor with an `[urgent]` message looks
+  ## for one before each ordinary one (spec 9.1).
+  let head = "static bool " & a.name
+  let each = "  for (int64_t i = 0; i < n; i++) "
+  let one = a.name & "ˑhandle((" & a.message & " *)batch + i);"
+  template taken(urgent: bool): string =
+    "  void *batch;\n  int64_t n = tk_box_take(&" & a.box(urgent) & ", &batch);\n"
+  let urgent = actorHasUrgent(a.d)
+  let first = a.name & "ˑfirst()"
+  if urgent:
+    ctx.prog.bodies.add head & "ˑfirst(void) {\n" & taken(true) & each & one & "\n  return n > 0;\n}\n\n"
+  ctx.prog.bodies.add head & "ˑdrain(void) {\n" &
+    (if urgent: "  bool did = " & first & ";\n" else: "") & taken(false) &
+    each & (if urgent: "{\n    " & one & "\n    " & first & ";\n  }\n" else: one & "\n") &
+    "  return n > 0" & (if urgent: " || did" else: "") & ";\n}\n\n"
+
+proc sendName(a: Actor, h: ActorMsgHandler): string = a.name & "ˑsend" & h.name
+
+proc genSender(ctx: var CCodegenCtx, a: Actor, i: int, h: ActorMsgHandler) =
+  ## The message is moved into the mailbox: the ownership rules made it the
+  ## actor's own (rule T). One that is not taken is dropped here.
+  var params, given: seq[string]
+  var drops = ""
+  for p in h.params:
+    let s = ctx.shapeOf(p.typ)
+    params.add s.c & " " & cName(p.name)
+    given.add "." & cName(p.name) & " = " & cName(p.name)
+    if ctx.owns(s): drops.add " " & ctx.dropStmt(s, cName(p.name))
+  let sig = "static void " & a.sendName(h) & "(" & (if params.len == 0: "void" else: params.join(", ")) & ")"
+  let full = [ofWait: "TK_WAIT", ofDrop: "TK_DROP", ofAssert: "TK_ASSERT"][actorOnFull(a.d)]
+  let put = "tk_send(&" & a.slot & ", &" & a.box(a.isUrgent(h)) & ", &m, sizeof m, " & full & ", " &
+            cString(actorLabel(a.d, a.d.name)) & ")"
+  ctx.prog.protos.add sig & ";\n"
+  ctx.prog.bodies.add sig & " {\n  " & a.message & " m = {.kind = " & $i &
+    (if given.len == 0: "" else: ", .u.m" & $i & " = {" & given.join(", ") & "}") & "};\n" &
+    (if drops == "": "  " & put & ";\n" else: "  if (!" & put & ") {" & drops & " }\n") & "}\n\n"
+
+proc genActor(ctx: var CCodegenCtx, a: Actor) =
+  ctx.inModule(a.home, noArgs()):
+    ctx.genState(a)
+    if a.handlers.len > 0:
+      ctx.prog.usesTask = true
+      ctx.genMessage(a)
+      ctx.prog.globals.add "static tk_actor " & a.slot & ";\n"
+      ctx.genBox(a, false)
+      if actorHasUrgent(a.d): ctx.genBox(a, true)
+      ctx.genHandle(a)
+      ctx.genDrain(a)
+      for i, h in a.handlers: ctx.genSender(a, i, h)
+
+proc requestActor(ctx: var CCodegenCtx, d: Decl, home: ModuleId): Actor =
+  result = ctx.actorOf(d, home)
+  let a = result
+  ctx.once(a.state): ctx.genActor(a)
+
+proc requestActor*(ctx: var CCodegenCtx, d: Decl) =
+  ## One the current module declares, whether anything names it or not.
+  if not isActorTemplate(d) and d.origin == NoModule: discard ctx.requestActor(d, ctx.module.id)
+
+proc actorNamed(ctx: var CCodegenCtx, name: string): Actor =
+  ## The actor `name` reaches from here, and what the program needs of it.
+  let origin = actorOrigin(ctx.module, ctx.realModules, name)
+  let home = if origin == NoModule: ctx.module.id else: origin
+  let d = ctx.moduleAt(home).findDecl(dkActor, name)
+  if d == nil: cUnsupported("the actor '" & name & "'")
+  ctx.requestActor(d, home)
+
+# --- using one ---------------------------------------------------------------------------
+
+proc actorState*(ctx: var CCodegenCtx, name: string): string = ctx.actorNamed(name).state
+
+proc genCSend*(ctx: var CCodegenCtx, e: Expr) =
+  ## `Actor send handler {payload}`.
+  let a = ctx.actorNamed(e.sendActor)
+  let payload = if e.sendPayload != nil and e.sendPayload.kind == exkStruct: e.sendPayload.fields
+                else: @[]
+  for h in a.handlers:
+    if h.name != e.sendHandler: continue
+    var want: seq[Shape]
+    var values: seq[Expr]
+    ctx.inModule(a.home, noArgs()):
+      for p in h.params: want.add ctx.shapeOf(p.typ)
+    for p in h.params:
+      for f in payload:
+        if f.name == p.name: values.add f.value
+    if values.len != h.params.len: cUnsupported("this payload of '" & h.name & "'", e)
+    ctx.line(a.sendName(h) & "(" & ctx.genOperands(values, want).join(", ") & ");")
+    return
+  cUnsupported("the message '" & e.sendHandler & "'", e)
+
+proc askText(ctx: var CCodegenCtx, e: Expr): string =
+  ## A read of another actor's text, list or record. Nothing runs beside it
+  ## here, so the fn that makes the copy is called where it stands.
+  var args: seq[string]
+  for a in e.args[2 .. ^1]: args.add ctx.genCExpr(a)
+  ctx.genCExpr(e.args[1]) & "(" & args.join(", ") & ")"
+
+proc asActorCall*(ctx: var CCodegenCtx, e: Expr): string =
+  ## A built-in member of an actor, or its own member fn called from its own
+  ## code. "" for any other call.
+  let member = actorMemberCallee(ctx.res, e)
+  if member != "":
+    let f = ctx.lookupFn(member)
+    var args: seq[string]
+    for a in ctx.genOperands(e.args, @[]): args.add a
+    return ctx.handlerCall(f, args)
+  let rt = actorMemberRt(e)
+  if rt == "": return ""
+  let slot = "&" & ctx.actorNamed(e.args[0].refName).slot
+  case rt
+  of "tuckAsk": ctx.askText(e)
+  of "tuckWaitOn": "tk_wait_until(" & ctx.genCExpr(e.args[1]) & ")"
+  of "tuckAlive": "(tk_ping_ns(" & slot & ", " & ctx.genCExpr(e.args[1]) & ") >= 0)"
+  else:
+    let ns = ctx.fresh()
+    ctx.line("int64_t " & ns & " = tk_ping_ns(" & slot & ", " & ctx.genCExpr(e.args[1]) & ");")
+    "(" & ctx.shapeFor(e).c & "){.status = " & ns & " < 0 ? TK_ABSENT : TK_OK, .value = " & ns & " / 1000}"
+
+# --- the program's start and end ------------------------------------------------------------
+
+proc runningActors(ctx: var CCodegenCtx): seq[Actor] =
+  ## The entry module's, then every other module's.
+  let entry = ctx.moduleAt(ctx.prog.entry)
+  for id in @[entry.id] & actorBootModules(entry, ctx.realModules):
+    for d in ctx.moduleAt(id).decls(dkActor):
+      if d.origin == NoModule and not isActorTemplate(d): result.add ctx.requestActor(d, id)
+
+proc genActorsBoot*(ctx: var CCodegenCtx): string =
+  ## Their fields' starting values (#87), then each is started.
+  for a in ctx.runningActors:
+    ctx.inModule(a.home, noArgs()):
+      result.add ctx.capture do:
+        for f in a.d.actorFields:
+          if f.default != nil:
+            let v = ctx.genAs(f.default, ctx.shapeOf(f.typ))
+            ctx.line(a.state & "." & cName(f.name) & " = " & v & ";")
+        if a.handlers.len > 0:
+          ctx.line("tk_actor_start(&" & a.slot & ", " & a.name & "ˑdrain, " &
+                   $(actorStarter(a.d) == "tuckStartActorFrame") & ");")
+
+proc actorsAtExit*(ctx: var CCodegenCtx): string =
+  ## Their state lives to the end by design; a tracked build hands it back, so
+  ## that the report names what the program leaked.
+  for a in ctx.runningActors:
+    ctx.inModule(a.home, noArgs()):
+      for f in a.d.actorFields:
+        let s = ctx.shapeOf(f.typ)
+        if ctx.owns(s): result.add "  " & ctx.dropStmt(s, a.state & "." & cName(f.name)) & "\n"
+  if result != "": result = "#ifdef TUCK_TRACK\n" & result & "#endif\n"

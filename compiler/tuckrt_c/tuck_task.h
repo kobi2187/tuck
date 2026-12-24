@@ -1,0 +1,84 @@
+/* The Tuck runtime for the C backend: tasks and actors. Linked only into a
+ * program that has some.
+ *
+ * ONE THREAD. A task, and a fn that can pause, is a FRAME: a struct starting
+ * with tk_frame, and stages, C fns that take it and answer the next one to run
+ * (compiler/stages.nim cuts them). A statement that waits inside the runtime
+ * runs on a pooled helper stack (minicoro), and only that stack is parked.
+ * Every actor runs on the same thread, as `--actors:single` does elsewhere, so
+ * no field of one is ever read half written. */
+#ifndef TUCK_TASK_H
+#define TUCK_TASK_H
+#include "tuck_rt.h"
+
+/* What a stage answers: run `fn(env)` next, or nothing when it is null. */
+typedef struct tk_hop { struct tk_hop (*fn)(void *env); void *env; } tk_hop;
+typedef tk_hop (*tk_stage)(void *env);
+
+typedef struct tk_frame {
+  tk_stage stage;                  /* where it goes on */
+  struct tk_frame *caller, *next;
+  bool embedded;                   /* inside another frame, or on a stack */
+} tk_frame;
+typedef struct { bool done; tk_frame *waiter; } tk_slot;    /* a task somebody awaits */
+
+/* A zeroed frame: at `at`, storage the caller has, or on the heap. */
+void *tk_frame_new(void *at, size_t size, tk_stage first);
+void tk_ready(tk_frame *f);
+void tk_complete(tk_slot *s);
+void tk_await_main(tk_slot *s);    /* from a fn that is no frame */
+/* `f` is over: free it, and go on in whoever called it. */
+static inline tk_hop tk_return_from(tk_frame *f) {
+  tk_hop h = f->caller ? (tk_hop){f->caller->stage, f->caller} : (tk_hop){0, 0};
+  if (!f->embedded) tk_free(f);
+  return h;
+}
+static inline tk_hop tk_yield_to(tk_frame *f, tk_stage next) {
+  f->stage = next;
+  tk_ready(f);
+  return (tk_hop){0, 0};
+}
+static inline tk_hop tk_await(tk_frame *f, tk_slot *s, tk_stage next) {
+  f->stage = next;
+  if (s->done) return (tk_hop){next, f};
+  s->waiter = f;
+  return (tk_hop){0, 0};
+}
+/* Run `body(f)`, which may wait, on a helper stack; then go on at `next`. */
+tk_hop tk_on_stack(tk_frame *f, tk_stage next, void (*body)(void *));
+
+void tk_run_frames(void);          /* until none is ready */
+void tk_run_tasks(void);           /* until none is ready and none waits */
+void tk_stop(void);
+void tk_run_until(bool (*pred)(void));
+
+/* Waiting is tk_wait (tuck_rt.h), which this file takes over at tk_task_init:
+ * only the caller waits, or main lends its thread meanwhile. */
+void tk_task_init(void);
+
+/* --- actors ----------------------------------------------------------------- */
+typedef struct {
+  void *buf[2];                    /* senders fill one, the actor empties the other */
+  int64_t fill[2], cap;
+  int cur;
+} tk_box;
+typedef struct tk_actor {
+  tk_frame frame;                  /* first: an actor that never waits is a frame */
+  bool (*drain)(void);
+  struct tk_co *co;                /* one that may wait has a stack */
+  bool queued, working;
+  int64_t probe, answered;
+  uint64_t answered_at;
+  struct tk_actor *next;
+} tk_actor;
+enum { TK_WAIT, TK_ASSERT, TK_DROP };   /* a full mailbox: `on_full` */
+
+void tk_actor_start(tk_actor *a, bool (*drain)(void), bool pure);
+bool tk_send(tk_actor *a, tk_box *box, const void *msg, size_t size, int on_full, const char *label);
+int64_t tk_box_take(tk_box *box, void **batch);
+void tk_handled(tk_actor *a);      /* after each message: pings, and who waits */
+void tk_wait_until(bool (*pred)(void));
+int64_t tk_ping_ns(tk_actor *a, int64_t within_ms);
+void tk_drain_actors(void);
+
+#endif

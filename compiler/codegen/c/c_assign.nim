@@ -42,6 +42,8 @@ proc genCAssign*(ctx: var CCodegenCtx, e: Expr) =
      e.target.receiver.kind == exkRegisterRef:
     ctx.genCRegisterWrite(e)
     return
+  if e.assignVal != nil and taskCallee(ctx.res, ctx.module, e.assignVal) != nil:
+    ctx.awaited.incl e.assignVal.id
   if not ctx.isNewLocal(e):
     ctx.genStore(e)
     return

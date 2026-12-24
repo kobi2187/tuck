@@ -26,7 +26,9 @@ const Direct = {
   # fs, sys
   "fileExists": "tk_file_exists", "listDir": "tk_list_dir",
   "runCommand": "tk_run_command", "fdClose": "tk_fd_close",
-  "watchSignal": "tk_watch_signal", "raiseSignal": "tk_raise_signal"}.toTable
+  "watchSignal": "tk_watch_signal", "raiseSignal": "tk_raise_signal",
+  # scheduler, net
+  "runTasksUntil": "tk_run_until", "stop": "tk_stop", "close": "tk_net_close"}.toTable
   ## The externs whose types are the runtime fn's.
 
 const OneField = {
@@ -37,7 +39,8 @@ const OneField = {
   "exePath": "tk_exe_path()", "cpuCount": "tk_cpu_count()",
   "hostName": "tk_host_name()", "osName": "TK_LIT(\"linux\")",
   "fdRead": "tk_fd_read($1, $2)", "fdWrite": "tk_fd_write($1, $2)",
-  "waitProcess": "tk_wait_process($1)", "killProcess": "tk_kill_process($1, $2)"}.toTable
+  "waitProcess": "tk_wait_process($1)", "killProcess": "tk_kill_process($1, $2)",
+  "openSource": "tk_open_source($1)"}.toTable
   ## Those that answer a record of one field.
 
 type Answer = enum
@@ -46,6 +49,7 @@ type Answer = enum
   anOrAbsent   ## false is absence
   anOrEnd      ## false is the end of the console's input
   anOrFsError  ## TK_FS_*
+  anOrNetError ## TK_NET_*
 
 const Filled = {
   "parseFloat": ("tk_parse_float", anOrAbsent), "getEnv": ("tk_get_env", anOrAbsent),
@@ -58,7 +62,10 @@ const Filled = {
   "captureCommand": ("tk_capture", anAlways), "spawnProcess": ("tk_spawn", anAlways),
   "fdReadWithin": ("tk_fd_read_within", anOrAbsent),
   "pollProcess": ("tk_poll_process", anOrAbsent),
-  "nextSignal": ("tk_next_signal", anOrAbsent)}.toTable
+  "nextSignal": ("tk_next_signal", anOrAbsent),
+  "listen": ("tk_net_listen", anOrNetError), "accept": ("tk_net_accept", anOrNetError),
+  "connect": ("tk_net_connect", anOrNetError), "recv": ("tk_net_recv", anOrNetError),
+  "send": ("tk_net_send", anOrNetError)}.toTable
   ## Those that fill their results, a record's fields in order.
 
 const InSys = toHashSet([
@@ -67,8 +74,11 @@ const InSys = toHashSet([
   "captureCommand", "spawnProcess", "fdRead", "fdReadWithin", "fdWrite",
   "fdClose", "waitProcess", "pollProcess", "killProcess", "setEnv", "unsetEnv",
   "currentDir", "changeDir", "exePath", "cpuCount", "hostName", "watchSignal",
-  "nextSignal", "raiseSignal"])
+  "nextSignal", "raiseSignal", "openSource"])
   ## Those of tuck_sys.c, which is linked for them alone.
+
+const InNet = toHashSet(["listen", "accept", "connect", "recv", "send", "close"])
+const InTask = toHashSet(["runTasksUntil", "stop"])
 
 type ExternBody = object
   ## What a body is written from.
@@ -87,11 +97,14 @@ proc bitText(name: string, ps: seq[string]): string =
 const FsErrors = [("TK_FS_NOT_FOUND", "NotFound"), ("TK_FS_DENIED", "AccessDenied"),
                   ("TK_FS_NOT_EMPTY", "NotEmpty")]
 
-proc fsErrText(got: string): string =
-  ## The FsError a TK_FS_* stands for, as its code.
-  for (tag, name) in FsErrors:
-    result.add got & " == " & tag & " ? " & errCodeText("fs/FsError." & name) & " : "
-  result.add errCodeText("fs/FsError.IoFailed")
+const NetErrors = [("TK_NET_REFUSED", "Refused"), ("TK_NET_IN_USE", "AddressInUse"),
+                   ("TK_NET_UNREACHABLE", "Unreachable"), ("TK_NET_CLOSED", "Closed")]
+
+proc errText(errors: openArray[(string, string)], sum: string): string =
+  ## The error `got` stands for, a TK_FS_* or TK_NET_*, as its code.
+  for (tag, name) in errors:
+    result.add "got == " & tag & " ? " & errCodeText(sum & name) & " : "
+  result.add errCodeText(sum & "IoFailed")
 
 proc filledBody(ctx: var CCodegenCtx, b: ExternBody, call: (string, Answer)): string =
   ## Zeroed results, the call that fills them, then what its answer means.
@@ -110,7 +123,9 @@ proc filledBody(ctx: var CCodegenCtx, b: ExternBody, call: (string, Answer)): st
     of anOrEnd: "  if (!" & text & ") " & failed & "TK_ERR, .err = " &
                 errCodeText("console/IoError.EndOfInput") & "};\n"
     of anOrFsError: "  int got = " & text & ";\n  if (got != TK_FS_OK) " & failed &
-                    "TK_ERR, .err = " & fsErrText("got") & "};\n") & "  return r;\n"
+                    "TK_ERR, .err = " & errText(FsErrors, "fs/FsError.") & "};\n"
+    of anOrNetError: "  int got = " & text & ";\n  if (got != TK_NET_OK) " & failed &
+                     "TK_ERR, .err = " & errText(NetErrors, "net/NetError.") & "};\n") & "  return r;\n"
 
 proc hashKeyText(ctx: var CCodegenCtx, s: Shape, value: string): string =
   case s.kind
@@ -159,6 +174,8 @@ proc genCExtern*(ctx: var CCodegenCtx, f: FnEntry, cname: string) =
   ## The C fn for one binding of a runtime extern.
   let name = if f.d.externEmit != "": f.d.externEmit else: f.d.name
   if name in InSys: ctx.prog.usesSys = true
+  if name in InNet: ctx.prog.usesNet = true
+  if name in InTask: ctx.prog.usesTask = true
   var b = ExternBody(ret: ctx.shapeOf(f.d.fnReturnType))
   for p in f.d.fnParams:
     b.ps.add cName(p.name)

@@ -23,6 +23,26 @@ proc shimLibs(path: string): seq[string] =
   for line in readFile(path).splitLines:
     if line.startsWith(Mark): result.add line[Mark.len ..< line.rfind('"')]
 
+proc runtimeFiles(p: CFile, dir: string): string =
+  ## The runtime's C files, each only for a program that uses it.
+  for (used, f) in [(true, "tuck_rt.c"), (p.usesSys, "tuck_sys.c"),
+                    (p.usesStore, "tuck_store.c"), (p.usesNet, "tuck_net.c"),
+                    (p.usesTask, "tuck_task.c")]:
+    if used: result.add " " & quoteShell(dir / f)
+  if p.usesTask: result.add " -pthread"
+
+proc foreignFiles(p: CFile, dir: string): string =
+  ## The program's own C files and shims, then the libraries they and its
+  ## externs name.
+  for s in p.sources: result.add " " & quoteShell(s)
+  var libs = p.libs
+  for s in p.shims:
+    let path = if s.isAbsolute: s else: dir / s
+    result.add " " & quoteShell(path)
+    for lib in shimLibs(path):
+      if lib notin libs: libs.add lib
+  for lib in libs: result.add " " & quoteShell("-l" & lib)
+
 proc cBuildCommand*(p: CFile, src, bin: string,
                     release, native, noInvariants: bool): string =
   ## `TUCK_C_EXTRA`: flags appended verbatim (`-DTUCK_TRACK` makes the program
@@ -40,16 +60,5 @@ proc cBuildCommand*(p: CFile, src, bin: string,
   elif not cc.extractFilename.startsWith("tcc"): result.add " -O0 -fwrapv"
   if noInvariants: result.add " -DTUCK_NO_INVARIANTS"
   result.add " " & getEnv("TUCK_C_EXTRA")   # before the files: tcc reads in order
-  result.add " -I" & quoteShell(dir) & " -o " & quoteShell(bin) & " " & quoteShell(src) &
-    " " & quoteShell(dir / "tuck_rt.c")
-  if p.usesSys: result.add " " & quoteShell(dir / "tuck_sys.c")
-  if p.usesStore: result.add " " & quoteShell(dir / "tuck_store.c")
-  for s in p.sources: result.add " " & quoteShell(s)
-  var libs = p.libs
-  for s in p.shims:
-    let path = if s.isAbsolute: s else: dir / s
-    result.add " " & quoteShell(path)
-    for lib in shimLibs(path):
-      if lib notin libs: libs.add lib
-  for lib in libs: result.add " " & quoteShell("-l" & lib)
-  result.add " -lm"
+  result.add " -I" & quoteShell(dir) & " -o " & quoteShell(bin) & " " & quoteShell(src)
+  result.add runtimeFiles(p, dir) & foreignFiles(p, dir) & " -lm"

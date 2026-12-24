@@ -22,31 +22,22 @@ proc tuckC(t: T, flags = "", dir = "o"): string =
   absolutePath("./tuck") & " b t.tuck --c -o:" & dir & " --root:" & t.root & " " & flags &
     " > log 2>&1 || { cat log; exit 99; }; "
 
-proc refuses(t: var T, name, construct, code: string) =
-  t.src code
-  t.cScript name, absolutePath("./tuck") & " c t.tuck --c -o:o --root:" & t.root, 1,
-            "C backend does not yet support " & construct
-
 proc refusals(t: var T) =
-  t.refuses "an actor is refused by name", "actors", """
-actor Counter:
-  n: int = 0
-
-  on bump():
-    n += 1
-
-fn main() -> int:
-  Counter send bump
-  return 0
-"""
-  t.refuses "a task is refused by name", "tasks", """
+  t.src """
 task work({n: int}) -> int [io]:
   n echo
   return n
 
-fn main() -> int:
-  return 0
+fn main() -> int [io]:
+  let r = {n: 3} work
+  return r
 """
+  t.cScript "a coroutine per task is refused", absolutePath("./tuck") &
+            " c t.tuck --c --concurrency:stackful -o:o --root:" & t.root, 1,
+            "C backend does not yet support tasks under --concurrency:stackful"
+  t.cScript "a thread per actor is refused when asked for", absolutePath("./tuck") &
+            " c t.tuck --c --actors:thread -o:o --root:" & t.root, 1,
+            "does not yet support --actors:thread"
   t.src "fn main() -> int:\n  return 0\n"
   t.cScript "two targets at once are refused", absolutePath("./tuck") &
             " c t.tuck --c --dlang -o:o", 1, "mutually exclusive"
@@ -154,7 +145,8 @@ proc examples(t: var T) =
   const runs = """24-stdlib:0 31-fnsig-callback:42 33-ffi-zlib:0 34-ffi-cstring:0 35-ffi-struct:0
 36-ffi-enum-callback:0 37-ffi-handle:0 38-division:0 39-if-match-expr:0
 40-saturating:0 41-tostr-concat:0 44-recursive-tree:0 43-literal-payload:40
-13-arena-mem:55 25-pools:4 47-resource-registry:17 48-slab-references:0"""
+13-arena-mem:55 25-pools:4 47-resource-registry:17 48-slab-references:0
+45-intersection:3 46-h264-driver:41"""
   for w in runs.splitWhitespace:
     let (base, code) = (w.split(':')[0], w.split(':')[1].parseInt)
     t.cScript "example " & base & " runs", absolutePath("./tuck") & " b " &

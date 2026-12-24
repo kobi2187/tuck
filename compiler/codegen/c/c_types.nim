@@ -383,7 +383,8 @@ proc typeAt*(ctx: var CCodegenCtx, e: Expr): Type
 proc heldField(ctx: var CCodegenCtx, e: Expr): Type =
   ## The type the receiver's record declares the field with, nil when `e` is no
   ## plain field of a record.
-  if e.receiver == nil or ctx.res.hasCall(e): return nil
+  if e.receiver == nil or ctx.res.hasCall(e) or e.receiver.kind == exkActorRef or
+     ctx.isActorSelf(e.receiver): return nil
   let t = ctx.typeAt(e.receiver)
   if t == nil: return nil
   let s = ctx.shapeOf(t)
@@ -435,11 +436,18 @@ proc fieldType(ctx: var CCodegenCtx, e: Expr): Type =
   elif isResultStatusTest(e): named("bool")
   else: ctx.heldField(e)
 
+proc bufferType(ctx: var CCodegenCtx, e: Expr): Type =
+  ## The array a `buffer` was declared as.
+  let home = declOrigin(ctx.module, ctx.realModules, e.refName, {dkBuffer})
+  let d = (if home == NoModule: ctx.module else: ctx.moduleAt(home)).findDecl(dkBuffer, e.refName)
+  if d == nil: nil else: ctx.canon(d.bufType)
+
 proc ownType(ctx: var CCodegenCtx, e: Expr): Type =
   ## What the emitter knows better than the checker's note, or nil.
   case e.kind
   of exkWrapOk, exkAbsent: app("!?", ctx.canon(e.optInner))
   of exkCopy: ctx.typeAt(e.copied)
+  of exkBufferRef: ctx.bufferType(e)
   of exkField: ctx.fieldType(e)
   of exkVar: ctx.localType(e)
   of exkOrdinal: named("i64")

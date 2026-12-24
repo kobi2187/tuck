@@ -13745,8 +13745,12 @@ actor Log [queue: 4]:
   on add({k: int}):
     last = k
 
+fn added() -> bool:
+  return Log.last.ok
+
 fn main() -> int:
   Log send add {k: 5}
+  Log.waitUntil {pred: :added}
   let last = Log.last
   match last:
     ok: return last.value
@@ -14406,5 +14410,95 @@ fn main() -> int:
   t.bugFixed "A343: a text beside an element read is freed"
   t.quietly: t.hostRuns "A343: the read still comes before the call that changes it", 3
   t.bugFixed "A343: the read still comes before the call that changes it"
+
+  # A344: a send hands its payload over (rule T), and no handler freed what it
+  # was handed: every text and container sent leaked, on Odin and on C. A
+  # message `on_full: drop` drops is freed by the send.
+  t.src """
+import str
+import seq
+
+type Item = {name: str, tags: Seq[str]}
+
+actor Log [queue: 4]:
+  lines: Seq[str] = []
+  last: Item = {name: "none", tags: []}
+  on add({text: str}):
+    lines = {items: lines, value: text} push
+  on item({it: Item}):
+    last = it
+  on halt({n: int}) [urgent]:
+    let t = "halt " + n.toStr
+    lines = {items: lines, value: t} push
+
+actor Lossy [queue: 2, on_full: drop]:
+  got: int = 0
+  on take({text: str, xs: Seq[str]}):
+    got = xs.len
+
+fn done() -> bool:
+  return Log.lines.len == 11 and Log.last.tags.len > 0
+
+fn fill({n: int}) -> Seq[str]:
+  var parts: Seq[str] = []
+  for i in 0 ..< n:
+    let t = "line " + i.toStr
+    parts = {items: parts, value: t} push
+    Log send add {text: t}
+  return parts
+
+fn main() -> int:
+  let parts = {n: 10} fill
+  Log send halt {n: 3}
+  let made = {name: "xy", tags: parts} Item
+  Log send item {it: made}
+  for i in 0 ..< 20:
+    let t = "t" + i.toStr
+    Lossy send take {text: t, xs: parts}
+  Log.waitUntil {pred: :done}
+  return Log.last.tags.len + parts.len + Log.lines[10].len
+"""
+  t.quietly: t.odinTracked "A344: a message's payload is freed by its handler", 26
+  t.bugFixed "A344: a message's payload is freed by its handler"
+  t.quietly: t.hostRuns "A344: and what the handler kept is its own", 26
+  t.bugFixed "A344: and what the handler kept is its own"
+
+  # A345: a task nobody awaits returns to nobody, and on Odin its result was
+  # never freed.
+  t.src """
+import str
+import time
+
+type R = {name: str, tags: Seq[str], n: int}
+
+task lit({n: int}) -> str [io]:
+  {ms: 1} time::sleepMs
+  if n > 1: return "literal"
+  return "built" + n.toStr
+
+task rec({n: int}) -> R [io]:
+  {ms: 1} time::sleepMs
+  let tags = ["a", "b" + n.toStr]
+  let r = {name: "r" + n.toStr, tags: tags, n: n} R
+  return r
+
+task opt({n: int}) -> ?str [io]:
+  {ms: 1} time::sleepMs
+  if n > 1: return none
+  return "opt" + n.toStr
+
+fn main() -> int [io]:
+  {n: 1} lit
+  {n: 2} lit
+  {n: 1} rec
+  let r = {n: 3} rec
+  let o = {n: 1} opt
+  let l = {n: 2} lit
+  var k = r.tags.len + l.len
+  if o.ok: k = k + o.value.len
+  return k
+"""
+  t.quietly: t.odinTracked "A345: the result of a task nobody awaits is freed", 13
+  t.bugFixed "A345: the result of a task nobody awaits is freed"
 
   t.finish()

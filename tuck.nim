@@ -147,7 +147,7 @@ run). Writes beside the source file, or into -o:DIR if given.
   --odin       target Odin instead of Nim
   --dlang      target D instead of Nim
   --c          target C99 instead of Nim: one file for the whole program.
-               No actors or tasks yet; it says so
+               Actors and tasks all run on main's thread
   -o:DIR       output directory
   --root:DIR   import search base (for std/ and sibling modules)
   --target:NAME  select which `when TARGET == "NAME":` blocks compile in
@@ -482,7 +482,7 @@ options:
   --dlang       (compile/build) target D instead of Nim
   --c           (compile/build) target C99 instead of Nim: the fastest
                 build (TinyCC, else clang or gcc; --release: clang -O2).
-                Not yet: actors, tasks, boards, --lib
+                Actors run on main's thread. Not yet: boards, --lib
                 (--odin, --dlang and --c are mutually exclusive; Nim is
                 the default target when none is given)
   -o:DIR        (compile/build) output directory (default: next to source)
@@ -1713,6 +1713,10 @@ when isMainModule:
       die("tuck: no such actor mode: '" & name & "'\n" &
           "  available: " & actorModeNames())
     actorPolicy.mode = m
+    if "--c" in opts and m != amSingle:
+      die("tuck: the C backend runs every actor on main's thread (--actors:single); " &
+          "it does not yet support --actors:" & $m)
+  if "--c" in opts: actorPolicy.mode = amSingle
   var batchKnobGiven = false
   for o in opts:
     for (flag, isCount) in [("--batch-count:", true), ("--batch-timeout:", false)]:
@@ -2425,8 +2429,10 @@ when isMainModule:
       echo "wrote ", cPath
       vEnd(psEmitting, t0)
       for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c", "tuck_store.h", "tuck_store.c",
-                "tuck_shim.h"]:
+                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c"]:
         copyFile(getAppDir() / "compiler" / "tuckrt_c" / f, outDir / f)
+      copyFile(getAppDir() / "compiler" / "vendor" / "minicoro" / "minicoro.h",
+               outDir / "minicoro.h")
     let m = prog[^1].m
     if cmd in ["build", "b"]:
       # entry point: `fn main` runs when the binary starts. No main =

@@ -7,7 +7,7 @@ import std/[options, sets, strutils, tables]
 import ../../[ast, ast_query, call_args, codegen_common, lowering, record_shape,
               resolution, twin_calls, twin_shape]
 import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops,
-       ./c_registry, ./c_hardware
+       ./c_registry, ./c_hardware, ./c_frames, ./c_actors
 
 proc callArgs*(ctx: CCodegenCtx, e: Expr): seq[Expr] =
   ## The arguments in the callee's parameter order.
@@ -166,22 +166,6 @@ proc genSizeOf(ctx: var CCodegenCtx, e: Expr, name: string): string =
 
 # --- plain calls -----------------------------------------------------------------------
 
-proc calleeName(e: Expr): string =
-  if e.callee == nil: return ""
-  case e.callee.kind
-  of exkVar: e.callee.name
-  of exkQualified: e.callee.qualName
-  else: ""
-
-proc calleeOf(ctx: CCodegenCtx, e: Expr): FnEntry =
-  ## The fn a call reaches: an object's member, `mod::fn`, or a bare name.
-  let member = memberCallee(ctx.res, ctx.module, e)
-  if member != "":
-    return ctx.lookupIn(memberCalleeModule(ctx.res, ctx.module, e), member)
-  if e.callee != nil and e.callee.kind == exkQualified and e.callee.modulePath.len > 0:
-    return ctx.lookupIn(e.callee.qualModule, e.callee.qualName)
-  ctx.lookupFn(calleeName(e))
-
 proc providersOf(ctx: var CCodegenCtx, f: FnEntry, types: seq[Type]): Table[string, string] =
   ## The fns a group bound promises and the callee's own module cannot name
   ## (A34): found here, by the type of the argument, and part of the instance.
@@ -255,19 +239,65 @@ proc argTypes(ctx: var CCodegenCtx, e: Expr, args: seq[Expr]): seq[Type] =
     for f in s.fields:
       if f.name == name: result.add f.typ
 
-proc genFnCall(ctx: var CCodegenCtx, e: Expr, f: FnEntry): string =
+type CallParts = object
+  ## A call of a declared fn, its arguments worked out.
+  binds: Table[string, Type]
+  providers: Table[string, string]
+  twin: bool
+  texts: seq[string]
+
+proc callParts(ctx: var CCodegenCtx, e: Expr, f: FnEntry): CallParts =
   let args = ctx.callArgs(e)
   var types: seq[Type]
   if f.d.fnGenerics.len > 0: types = ctx.argTypes(e, args)
-  let binds = if f.d.fnGenerics.len == 0: initTable[string, Type]()
-              else: ctx.bindingsOf(f.d, types, ctx.typeAt(e), ctx.res.callTypeArgsFor(e))
-  let providers = if types.len == 0: initTable[string, string]()
-                  else: ctx.providersOf(f, types)
-  let twin = callsTwin(e)
+  if f.d.fnGenerics.len > 0:
+    result.binds = ctx.bindingsOf(f.d, types, ctx.typeAt(e), ctx.res.callTypeArgsFor(e))
+    result.providers = ctx.providersOf(f, types)
+  result.twin = callsTwin(e)
   let exploded = ctx.explodedArg(e, f)
-  let texts = if exploded.isSome: exploded.get
-              else: ctx.genArgs(f, args, binds, twin or ctx.movedParamOf(f) == "")
-  ctx.requestFn(f, binds, providers, twin) & "(" & texts.join(", ") & ")"
+  result.texts = if exploded.isSome: exploded.get
+                 else: ctx.genArgs(f, args, result.binds, result.twin or ctx.movedParamOf(f) == "")
+
+proc genFnCall(ctx: var CCodegenCtx, e: Expr, f: FnEntry): string =
+  let c = ctx.callParts(e, f)
+  ctx.requestFn(f, c.binds, c.providers, c.twin) & "(" & c.texts.join(", ") & ")"
+
+proc genNewFrame*(ctx: var CCodegenCtx, e: Expr, at, slot, dest: string): string =
+  ## The frame of a call of a task, or of a fn that can pause: built at `at`
+  ## (null: on the heap), not yet run. `slot` is told when it is over, and its
+  ## value goes to `dest`.
+  let f = ctx.calleeOf(e)
+  let c = ctx.callParts(e, f)
+  var texts = @[at, slot, dest]
+  let copies = ctx.movedParamOf(f) != "" and not c.twin
+  for i, p in f.d.fnParams:
+    # What its body owns is its own, as in a borrowing call (c_fns.genWrapper).
+    if copies and p.name in f.d.ownedParams:
+      var s: Shape
+      ctx.inModule(f.home, c.binds): s = ctx.shapeOf(p.typ)
+      texts.add ctx.copyText(s, c.texts[i])
+    else: texts.add c.texts[i]
+  "TuckNewˑ" & ctx.requestFrame(f) & "(" & texts.join(", ") & ")"
+
+proc genTaskCall(ctx: var CCodegenCtx, e: Expr): string =
+  ## A task called outside a frame. Bound to a name, this fn waits for it
+  ## here, its frame on this very stack; else it runs when its turn comes, and
+  ## there is no value.
+  if e.id notin ctx.awaited:
+    ctx.line("tk_ready(&" & ctx.genNewFrame(e, "0", "0", "0") & "->tk_hdr);")
+    return ""
+  let f = ctx.calleeOf(e)
+  let slot = ctx.fresh()
+  var s: Shape
+  ctx.inModule(f.home, initTable[string, Type]()): s = ctx.shapeOf(f.d.fnReturnType)
+  let void = s.kind == skVoid
+  ctx.line("tk_slot " & slot & " = {0};")
+  ctx.line("TuckFˑ" & ctx.requestFrame(f) & " " & slot & "f;")
+  if not void: ctx.line(s.c & " " & slot & "v;")
+  let frame = ctx.genNewFrame(e, "&" & slot & "f", "&" & slot, if void: "0" else: "&" & slot & "v")
+  ctx.line("tk_ready(&" & frame & "->tk_hdr);")
+  ctx.line("tk_await_main(&" & slot & ");")
+  if void: "true" else: slot & "v"
 
 proc genValueCall(ctx: var CCodegenCtx, e: Expr): string =
   ## A call through a value: a param, a local or a field of fn type.
@@ -277,12 +307,6 @@ proc genValueCall(ctx: var CCodegenCtx, e: Expr): string =
     for p in t.params: want.add ctx.shapeOf(p)
   let f = ctx.genCExpr(e.callee)
   f & "(" & ctx.genOperands(ctx.callArgs(e), want).join(", ") & ")"
-
-proc refuseConcurrency(ctx: CCodegenCtx, e: Expr) =
-  ## Actors and tasks are this backend's second stage.
-  if actorMemberRt(e) != "" or actorMemberCallee(ctx.res, e) != "":
-    cUnsupported("actors", e)
-  if taskCallee(ctx.res, ctx.module, e) != nil: cUnsupported("tasks", e)
 
 proc asIntrinsic(ctx: var CCodegenCtx, e: Expr, name: string): string =
   ## A callee the emitter itself answers for, or "".
@@ -300,7 +324,9 @@ proc isValueCallee(ctx: var CCodegenCtx, e: Expr, name: string): bool =
     ctx.res.hasCall(e.callee)
 
 proc genCCall*(ctx: var CCodegenCtx, e: Expr): string =
-  ctx.refuseConcurrency(e)
+  if taskCallee(ctx.res, ctx.module, e) != nil: return ctx.genTaskCall(e)
+  result = ctx.asActorCall(e)
+  if result != "": return
   let name = calleeName(e)
   result = ctx.asVariantCall(e)
   if result == "": result = ctx.asIntrinsic(e, name)
@@ -415,14 +441,15 @@ proc asDeclaredField(ctx: var CCodegenCtx, e: Expr): string =
   ## A field of something declared, not of a value: a register, a buffer. ""
   ## for any other.
   if e.receiver == nil: return ""
+  if ctx.isActorSelf(e.receiver): return ctx.owner & "." & cName(e.fieldName)
   case e.receiver.kind
-  of exkActorRef: cUnsupported("actors", e)
+  of exkActorRef: ctx.actorState(e.receiver.refName) & "." & cName(e.fieldName)
   of exkRegisterRef: ctx.genCRegisterRead(e)
   else: ctx.asBufferField(e)
 
 proc genCField*(ctx: var CCodegenCtx, e: Expr): string =
   ## A `.name`: a resolved call, a status, a length, a variant, or a field.
-  if isInputField(e, ctx.currentParams): return cName(e.fieldName)
+  if isInputField(e, ctx.currentParams): return ctx.localText(e.fieldName)
   if isErrorDotRef(e): return errCodeText(e.fieldName)
   if isResultStatusTest(e): return ctx.statusTest(e)
   if isLenOnSized(ctx.res, e): return ctx.genLen(e)

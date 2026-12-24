@@ -1,5 +1,5 @@
 ## `--concurrency:stackless` (#216, docs/stackless-concurrency.md), phases
-## 2-3: tasks on all three backends run as frames and stages instead of
+## 2-3: tasks on every backend run as frames and stages instead of
 ## minicoro coroutines, with the SAME semantics. So the assertion here is a
 ## differential one: each program is built under both flags and must exit
 ## with the same code and print the same lines in the same order. Order is
@@ -48,13 +48,14 @@ const Programs = ["tests/stackless/order.tuck", "tests/stackless/values.tuck",
   # examples/42-net-echo (sockets) runs the same too, checked by hand: it
   # binds a fixed port, so it cannot run beside itself in the pool.
 
-type Backend = enum bNim = "", bOdin = "--odin", bD = "--dlang"
+type Backend = enum bNim = "", bOdin = "--odin", bD = "--dlang", bC = "--c"
 
 proc binary(b: Backend): string =
   case b
   of bNim: "t"
   of bOdin: "t_odin"
   of bD: "t_d"
+  of bC: "t_c"
 
 proc buildDir(t: T, mode: string, b: Backend, extra: seq[string]): string =
   t.curDir / (mode & $b & extra.join("").replace(":", "_").replace("-", ""))
@@ -79,6 +80,7 @@ proc toolchains(t: var T): seq[Backend] =
   elif getEnv("TUCK_REQUIRE_ODIN") == "1" and t.phase == pReport:
     t.no "odin is available", "odin not found and TUCK_REQUIRE_ODIN=1"
   if findDmd() != "": result.add bD
+  result.add bC          # any C compiler will do, and Nim needs one
 
 proc runOutput(output: string): string =
   ## A run's stdout, without the build chatter the harness may interleave.
@@ -131,6 +133,7 @@ proc label(b: Backend): string =
   of bNim: "Nim"
   of bOdin: "Odin"
   of bD: "D"
+  of bC: "C"
 
 proc actorModes(t: var T, others: seq[Backend]) =
   ## Odin and D reach parity with Nim's actor modes: each actor program,
@@ -147,7 +150,9 @@ proc actorModes(t: var T, others: seq[Backend]) =
         t.same("--actors:batch: Nim stackless matches stackful: " & p.extractFilename,
                reference, t.buildRun("stackless", bNim, flags))
       for b in others:
-        for cm in ["stackful", "stackless"]:
+        # C has frames only, and every actor on main's thread.
+        if b == bC and mode == "batch": continue
+        for cm in (if b == bC: @["stackless"] else: @["stackful", "stackless"]):
           t.same("--actors:" & mode & ": " & b.label & " " & cm &
                  " matches Nim: " & p.extractFilename,
                  reference, t.buildRun(cm, b, flags))

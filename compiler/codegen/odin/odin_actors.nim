@@ -6,7 +6,8 @@
 
 import std/[strutils, sets, tables, options]
 import ../../[ast, resolution, ast_query, codegen_common, concurrency]
-import ./odin_ctx, ./odin_expr
+from ../../ownership_elab import owning, dropsDeep
+import ./odin_ctx, ./odin_expr, ./odin_memory
 
 const DefaultMailboxSize = "8"
   ## Messages an actor's ring holds unless `[queue: N]` says otherwise.
@@ -165,13 +166,15 @@ proc genDrain*(d: Decl, ind: string): string =
     ind & "\t}\n" &
     ind & "\treturn didWork\n" & ind & "}\n"
 
-proc odinEnqueue(d: Decl, msg: string, box = "mailbox"): string =
+proc odinEnqueue(d: Decl, msg, drops: string, box: string): string =
   ## A send helper's enqueue of `msg` under the actor's `on_full` (R6): wait
   ## for room (the default), stop the program, or drop — the bare enqueue
-  ## every send used to be.
+  ## every send used to be. `drops` frees the payload of a dropped message.
   let actor = "\"" & actorLabel(d, d.name) & "\""
   case actorOnFull(d)
-  of ofDrop: "_ = rt.enqueue(&self." & box & ", " & msg & ")"
+  of ofDrop:
+    let put = "rt.enqueue(&self." & box & ", " & msg & ")"
+    if drops == "": "_ = " & put else: "if !" & put & " {" & drops & " }"
   of ofWait: "rt.sendWaiting(&self." & box & ", " & msg & ", " &
              actorSlotName(d.name) & ", " & actor & ")"
   of ofAssert: "rt.sendAsserting(&self." & box & ", " & msg & ", " & actor & ")"
@@ -180,36 +183,21 @@ proc genSendHelper*(ctx: var OdinCodegenCtx, d: Decl, h: ActorMsgHandler,
                    ind: string): string =
   ## Enqueue an envelope under the actor's `on_full` (R6, `odinEnqueue`).
   ##
-  ## A CONTAINER PAYLOAD IS COPIED IN. `[dynamic]T` assignment copies the
-  ## header, so `Msg{xs = xs}` handed the actor the sender's own buffer: the
-  ## sender's next write landed in the actor's mailbox, breaking value
-  ## semantics and actor isolation at once, and under `--actors:thread` that
-  ## is two OS threads on one buffer with no synchronisation. EV-13.
-  ##
-  ## Copied HERE rather than at each send site because this proc is the one
-  ## place every send goes through, and it is where a future move — the send
-  ## is really an ownership transfer — would replace the copy.
+  ## The payload is the mailbox's from here (rule T): the send site has
+  ## copied what the sender still reads and moved the rest, so a container is
+  ## stored as it comes. A dropped message is freed here, by nobody else.
   var params: seq[string]
   var ctorArgs = TagField & " = ." & msgVariantName(h.name)
-  var copies = ""
+  var drops = ""
   for p in h.params:
     params.add(p.name & ": " & ctx.odinType(p.typ))
     ctorArgs.add(", " & p.name & " = " & p.name)
-    if copyableContainer(ctx.res, ctx.module, p.typ):
-      # Odin parameters are immutable, so shadow before copying — the same
-      # two-step the MOVED wrapper uses a few procs up.
-      copies.add(ind & "\t" & p.name & " := " & p.name & "\n")
-      let fields = movedCopyFields(ctx.res, ctx.module, p.typ)
-      if fields.len == 0:
-        copies.add(ind & "\t" & p.name & " = rt.tuckSeqCopy(" & p.name & ")\n")
-      else:
-        for f in fields:
-          copies.add(ind & "\t" & p.name & "." & f & " = rt.tuckSeqCopy(" &
-                     p.name & "." & f & ")\n")
+    if ctx.res.owning(ctx.module, p.typ):
+      drops.add " " & ctx.odinDrop(p.typ, p.name, ctx.res.dropsDeep(ctx.module, p.typ)) & ";"
   let sep = if params.len > 0: ", " else: ""
   "\n" & ind & "send" & h.name.capitalize() & "_" & d.name & " :: proc(self: ^" &
-    d.name & sep & params.join(", ") & ") {\n" & copies &
-    ind & "\t" & odinEnqueue(d, d.name & "Msg{" & ctorArgs & "}",
+    d.name & sep & params.join(", ") & ") {\n" &
+    ind & "\t" & odinEnqueue(d, d.name & "Msg{" & ctorArgs & "}", drops,
                              if urgentSend(d, h.name): UrgentMailbox
                              else: "mailbox") & "\n" &
     # An urgent send is handed over at once, batch or not (`flushNow`).

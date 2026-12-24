@@ -1188,6 +1188,8 @@ type
                                 # by reference; the body writes the caller's
       fnFulfils*: string # `[fulfils: radio]`: the system instance this fn
                          # belongs to (the system layer); "" = its module's
+      ownsMessage*: bool # an actor's `on name(...)`: the send handed its
+                         # payload over (rule T), so the body owns it
       isUrgent*: bool    # `on reset() [urgent]:` — taken ahead of every
                          # ordinary message (spec §9.1, message priority)
       isOnHandler*: bool # spelled `on name(...)`: in an actor, a MESSAGE

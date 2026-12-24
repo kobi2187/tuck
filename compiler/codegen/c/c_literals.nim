@@ -172,13 +172,15 @@ proc genAs*(ctx: var CCodegenCtx, e: Expr, want: Shape): string =
 # --- names -------------------------------------------------------------------------
 
 proc selfText*(ctx: CCodegenCtx): string =
-  if "self" in ctx.refs: "(*self)" else: "self"
+  if ctx.owner != "": ctx.owner
+  elif "self" in ctx.refs: "(*self)"
+  else: "self"
 
 proc inputPayload(ctx: var CCodegenCtx): string =
   ## `input`: the whole incoming payload, as its record.
   let s = ctx.shapeOf(Type(kind: tkRecord, fields: ctx.currentParams))
   var parts: seq[string]
-  for f in s.fields: parts.add "." & f.c & " = " & f.c
+  for f in s.fields: parts.add "." & f.c & " = " & ctx.localText(f.name)
   "(" & s.c & "){" & parts.join(", ") & "}"
 
 proc tagText*(ctx: var CCodegenCtx, s: Shape, tag: string): string =
@@ -240,11 +242,10 @@ proc genCVar*(ctx: var CCodegenCtx, e: Expr): string =
   if ctx.res.hasCall(e): return ctx.genCExpr(ctx.res.call(e))
   if isInputRef(e, ctx.currentParams): return ctx.inputPayload()
   if ctx.res.isOwnerField(e): return ctx.selfText & "." & cName(e.name)
-  if e.name in ctx.refs: return "(*" & cName(e.name) & ")"
   if e.name notin ctx.locals:
     let global = ctx.globalName(e)
     if global != "": return global
-  cName(e.name)
+  ctx.localText(e.name)
 
 proc genCQualified*(ctx: var CCodegenCtx, e: Expr): string =
   ## `mod::name` where it is a value: a fn or a const of that module.
@@ -269,7 +270,9 @@ proc genCCopy*(ctx: var CCodegenCtx, e: Expr): string =
 proc isPlace*(ctx: CCodegenCtx, e: Expr): bool =
   ## Does `e` print as something with an address?
   case e.kind
-  of exkVar: not ctx.res.hasCall(e) and (e.name in ctx.locals or ctx.res.isOwnerField(e))
+  of exkVar: not ctx.res.hasCall(e) and (e.name in ctx.locals or ctx.res.isOwnerField(e) or
+                                         ctx.isActorSelf(e))
+  of exkActorRef: true
   of exkField: not ctx.res.hasCall(e) and e.receiver != nil and ctx.isPlace(e.receiver)
   of exkBracket: ctx.isPlace(e.brReceiver)
   of exkIfacePayload: ctx.isPlace(e.tagSubject)

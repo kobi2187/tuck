@@ -8,9 +8,9 @@ import std/[sets, strutils]
 import ../../[ast, ast_query, codegen_common, resolution]
 import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops,
        ./c_calls, ./c_stmts, ./c_assign, ./c_control, ./c_match,
-       ./c_store, ./c_registry, ./c_hardware
+       ./c_store, ./c_registry, ./c_hardware, ./c_actors
 export c_ctx, c_types, c_helpers, c_instances, c_literals, c_ops, c_calls, c_stmts,
-       c_store
+       c_store, c_actors
 
 proc genWrapOk(ctx: var CCodegenCtx, e: Expr): string =
   ## A plain value into a `T?` place (lowering_optional).
@@ -73,8 +73,7 @@ proc cExprDispatch(ctx: var CCodegenCtx, e: Expr): string =
     "lowering_chains rewrites every one into statements"
   of exkIs: raiseAssert "`is` is a match once checked (variant_is)"
   of exkRestart: ""                 # lowered before checking (system_super)
-  of exkActorRef, exkSend, exkSelect: cUnsupported("actors", e)
-  of exkCritical, exkArenaReset:
+  of exkCritical, exkArenaReset, exkSend, exkSelect:
     ctx.cStmtDispatch(e)
     ""
   of exkBufferRef: ctx.genCBuffer(e)
@@ -89,7 +88,7 @@ proc cExprDispatch(ctx: var CCodegenCtx, e: Expr): string =
   of exkFinish: ctx.genCFinish(e)
   of exkAcquire: ctx.genCAcquire(e)
   of exkMixinRef, exkRegisterRef, exkRegistryRef, exkPoolRef, exkSlabRef,
-     exkArenaRef: e.refName
+     exkArenaRef, exkActorRef: e.refName
 
 proc genDiscard(ctx: var CCodegenCtx, e: Expr) =
   if e.discardVal == nil: return
@@ -127,6 +126,8 @@ proc cStmtDispatch(ctx: var CCodegenCtx, s: Expr) =
     ctx.line(ctx.requestValidator(ctx.res.typeFor(s.validated).name) & "(" &
              ctx.genCExpr(s.validated) & ");")
   of exkArenaReset: ctx.genCArenaReset(s)
+  of exkSend: ctx.genCSend(s)
+  of exkSelect: ctx.genCSelect(s)
   of exkBlock, exkCritical:
     # `critical:` guards against interrupts and other threads that write what
     # it touches; on a host one thread runs the whole program.
@@ -137,7 +138,7 @@ proc cStmtDispatch(ctx: var CCodegenCtx, s: Expr) =
      exkBracket, exkBracketAssign, exkCall, exkCombinator, exkBinary, exkUnary,
      exkCast, exkCopy, exkIfaceCall, exkIfaceIs, exkIfacePayload, exkWrapOk,
      exkAbsent, exkOrdinal, exkImport, exkChain, exkIs, exkRestart,
-     exkActorRef, exkSend, exkSelect, exkRegisterRef, exkBufferRef, exkHandover, exkEnter, exkShareRef, exkStateIs,
+     exkActorRef, exkRegisterRef, exkBufferRef, exkHandover, exkEnter, exkShareRef, exkStateIs,
      exkRegistryRef, exkLatestIs, exkPoolRef, exkPoolOp, exkSlabRef,
      exkSlabOp, exkSlabCell, exkArenaRef, exkMixinRef,
      exkFinish, exkAcquire:

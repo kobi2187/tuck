@@ -24,7 +24,7 @@
 # THE HOOKS. genCExpr and genCStmt forward to proc variables c_expr.nim fills
 # in when it is loaded, as in the other backends' *_ctx.nim.
 import std/[tables, sets, strutils]
-import ../../[ast, resolution, codegen_common]
+import ../../[ast, resolution, codegen_common, stages]
 
 type
   Owed* = object
@@ -47,9 +47,10 @@ type
     home*: ModuleId
     name*: string      ## as a call names it (a member: its joined name)
     refSelf*: bool     ## a member that changes its object
+    owner*: string     ## an actor's code: the C text of the state it works on
 
   JobKind* = enum
-    jkFn, jkExtern, jkValidate
+    jkFn, jkExtern, jkValidate, jkFrame
 
   Job* = object
     ## A body still to be written.
@@ -59,6 +60,11 @@ type
     moved*: bool       ## the twin that may take its container destructively
     subst*: Table[string, Type]
     providers*: Table[string, string]
+
+  CFrame* = object
+    ## A task, or a fn that can pause: the stages it is cut into (stages.nim).
+    d*: Decl
+    plan*: StagePlan
 
   CProgram* = ref object
     ## What every module's emission shares.
@@ -74,7 +80,8 @@ type
     fns*: Table[(ModuleId, string), FnEntry]
     entry*: ModuleId
     modDirs*: Table[ModuleId, string]    ## where each module's file is
-    usesSys*, usesStore*: bool      ## tuck_sys.c, tuck_store.c are part of it
+    usesSys*, usesStore*, usesNet*, usesTask*: bool   ## which runtime files it needs
+    frames*: Table[string, CFrame]  ## by C name
     refTypes*: HashSet[string]      ## the resource kinds' handle types
     libs*, sources*: OrderedSet[string]  ## what the link needs
     shims*: OrderedSet[string]      ## `impl: c` modules, from the output directory
@@ -90,8 +97,14 @@ type
     scopes*: seq[Scope]
     heldIndex*: Table[NodeId, string]  # a store's outer indices, already worked out
     locals*: Table[string, Type]    ## the names in scope, with their closed types
-    declared: seq[(string, Type)]   ## each declaration, and what it hid
+    declared: seq[(string, Type, bool)]   ## each declaration, and what it hid
     refs*: HashSet[string]          ## params passed by address
+    inFrame*: HashSet[string]       ## the names that live in `tuckF`, the frame
+    frameRet*: string               ## in a stage: the C fn that ends the frame
+    frameJumps*: Table[pointer, seq[string]]  ## in a stage: what a `break`, a
+                                    ## `continue` or an arm prints, by identity
+    owner*: string                  ## in an actor's code: its state
+    awaited*: HashSet[NodeId]       ## task calls whose value is wanted
     fastLoops*: HashSet[NodeId]     ## loops whose unchecked copy is printing
     currentParams*: seq[FieldDef]
     subst*: Table[string, Type]     ## this instance's type parameters, closed
@@ -150,7 +163,8 @@ let hidNothing = Type(kind: tkNamed)
 
 proc define*(ctx: var CCodegenCtx, name: string, t: Type) =
   ## `name` is in scope from here, holding a `t`.
-  ctx.declared.add (name, ctx.locals.getOrDefault(name, hidNothing))
+  ctx.declared.add (name, ctx.locals.getOrDefault(name, hidNothing), name in ctx.inFrame)
+  ctx.inFrame.excl name
   ctx.locals[name] = t
 
 proc namesMark*(ctx: CCodegenCtx): int = ctx.declared.len
@@ -158,12 +172,29 @@ proc namesMark*(ctx: CCodegenCtx): int = ctx.declared.len
 proc forgetTo*(ctx: var CCodegenCtx, mark: int) =
   ## Out of a scope: its names go, and those they hid come back.
   while ctx.declared.len > mark:
-    let (name, hidden) = ctx.declared.pop
+    let (name, hidden, inFrame) = ctx.declared.pop
+    if inFrame: ctx.inFrame.incl name
     if hidden == hidNothing: ctx.locals.del name else: ctx.locals[name] = hidden
 
 proc forgetAll*(ctx: var CCodegenCtx) =
   ctx.declared.setLen 0
+  ctx.inFrame.clear()
   ctx.locals.clear()
+
+proc defineInFrame*(ctx: var CCodegenCtx, name: string, t: Type) =
+  ## `name` is a field of the frame: an assignment to it declares nothing.
+  ctx.define(name, t)
+  ctx.inFrame.incl name
+
+proc localText*(ctx: CCodegenCtx, name: string): string =
+  ## A local's or a param's C text.
+  if name in ctx.inFrame: "tuckF->" & cName(name)
+  elif name in ctx.refs: "(*" & cName(name) & ")"
+  else: cName(name)
+
+proc isActorSelf*(ctx: CCodegenCtx, e: Expr): bool =
+  ## `self` in an actor's code: its state, which has no type of its own.
+  ctx.owner != "" and e.kind == exkVar and e.name == "self"
 
 template nested*(ctx: var CCodegenCtx, body: untyped) =
   ## `body` one level in, with its own names.

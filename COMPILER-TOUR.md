@@ -421,8 +421,17 @@ ways from its twins:
   it includes `tuck_shim.h`, defines `tuck_<name>` for each fn, and names its
   libraries with `#pragma comment(lib, "z")`.
 
-It has no actors, tasks, boards or libraries (`--lib`) yet. `cUnsupported` refuses
-such a program with the construct's name. Every `hostRuns` in the suite also runs
+- **Tasks and actors share main's thread.** `stages.planStages` cuts a task or
+  a waiting fn as it does for the other backends; `c_frames` declares the frame
+  and `c_stages` prints one C fn per stage. A jump back or into another frame
+  returns a `tk_hop` to the driver in `tuck_task.c`, since C promises no tail
+  calls. An actor that waits only on mailboxes is a frame too; one that does
+  more gets a stack (minicoro). A socket, a timer and a signal wait in one
+  `epoll`, and a file read runs on a worker thread. So C is always
+  `--concurrency:stackless --actors:single`, and refuses the other modes.
+
+It has no boards or libraries (`--lib`) yet. `cUnsupported` refuses what it has
+no code for with the construct's name. Every `hostRuns` in the suite also runs
 on C where the program is one it can print.
 
 ### The decision-table trick
