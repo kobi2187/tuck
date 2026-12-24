@@ -1,0 +1,50 @@
+# std/str on a board: its functions, on every backend (#320). The loop fails
+# if a text is not freed: picolibc's heap has no room for all of them.
+import str
+import seq
+
+extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim", c "./host_sim/print_shim"]:
+  fn say({text: str}) -> void
+
+fn main() -> int:
+  var log = "n=" + 5.toStr
+  log += " " + (0 - 42).toStr
+  log += "\n"
+  log say
+  let nums = [1.5, 100.0, 1.0e21, 0.00012, 0.0 - 2.25]
+  var floats = ""
+  for x in nums:
+    floats += x.toStr + " "
+  let tenth: f32 = 0.1
+  floats += tenth.toStr + "\n"
+  floats say
+  let yes = true
+  let wide: u64 = 18446744073709551615
+  let both = yes.toStr + " " + wide.toStr + "\n"
+  both say
+  let lines = {s: "ab\ncd\r\ne"} splitLines
+  let joined = {parts: lines, sep: "|"} joinStr
+  let shown = joined + "\n"
+  shown say
+  var n = lines.len
+  let c = {s: "hey", index: 1} charAt
+  n += c.ord
+  if {s: "hello", ch: "l"} containsChar:
+    n += 1
+  let b = {t: "A", index: 0} byteAt
+  n += b ^int
+  let r = {t: "2.5"} parseFloat
+  if r.ok:
+    if r.value == 2.5:
+      n += 1
+  let bad = {t: "2.5 "} parseFloat
+  if not bad.ok:
+    n += 1
+  let raw: Seq[u8] = [79, 75, 10]
+  let made = {bytes: raw} fromBytes
+  made say
+  for i in 0 .. 3000:
+    let t = "row " + i.toStr + "." + "z"
+    if t.len < 7:
+      return 1
+  return n - 100

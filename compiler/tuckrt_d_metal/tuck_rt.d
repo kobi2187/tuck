@@ -1298,3 +1298,166 @@ void tuckStrAppend(ref string s, string t)
     foreach (i; 0 .. t.length) m[n + i] = t[i];
     s = cast(string) m;
 }
+
+// --- std/str (twin of tuckrt_d's, in tuckrt_c's words: no Phobos here) ------------
+
+private extern (C) nothrow @nogc
+{
+    int snprintf(char* s, size_t n, const(char)* fmt, ...);
+    double strtod(const(char)* s, char** end);
+    int atoi(const(char)* s);
+}
+
+private string textOf(scope const(char)[] s) { return tuckStrOwned(cast(string) s); }
+
+string tuckIntText(bool neg, ulong u)
+{
+    char[24] buf = void;
+    size_t i = buf.length;
+    do { buf[--i] = cast(char)('0' + u % 10); u /= 10; } while (u > 0);
+    if (neg) buf[--i] = '-';
+    return textOf(buf[i .. $]);
+}
+
+/// One rule on every backend (A67): the fewest digits that read back as the
+/// same number, laid out as Python's `repr` lays them out.
+string tuckFloatText(double x, bool single)
+{
+    if (x != x) return textOf("nan");
+    if (x == double.infinity) return textOf("inf");
+    if (x == -double.infinity) return textOf("-inf");
+    immutable neg = x < 0 || (x == 0 && 1 / x < 0);
+    if (x == 0) return textOf(neg ? "-0.0" : "0.0");
+    char[64] buf = 0;
+    foreach (p; 0 .. 18)
+    {
+        snprintf(buf.ptr, buf.length, "%.*e", cast(int) p, x);
+        immutable back = strtod(buf.ptr, null);
+        if (single ? cast(float) back == cast(float) x : back == x) break;
+    }
+    char[32] d = void;
+    char[64] o = void;
+    int n = 0, len = 0;
+    size_t c = 0;
+    for (; buf[c] != 0 && buf[c] != 'e'; c++) if (buf[c] >= '0' && buf[c] <= '9') d[n++] = buf[c];
+    immutable int e = buf[c] != 0 ? atoi(buf.ptr + c + 1) : 0;
+    while (n > 1 && d[n - 1] == '0') n--;
+    void put(char ch) { o[len++] = ch; }
+    if (neg) put('-');
+    if (e >= -4 && e < 16)
+    {
+        if (e >= 0)
+        {
+            foreach (i; 0 .. e + 1) put(i < n ? d[i] : '0');
+            put('.');
+            if (n <= e + 1) put('0');
+            foreach (i; e + 1 .. n) put(d[i]);
+        }
+        else
+        {
+            put('0'); put('.');
+            foreach (i; 0 .. -e - 1) put('0');
+            foreach (i; 0 .. n) put(d[i]);
+        }
+    }
+    else
+    {
+        put(d[0]);
+        if (n > 1) put('.');
+        foreach (i; 1 .. n) put(d[i]);
+        put('e'); put(e < 0 ? '-' : '+');
+        immutable a = e < 0 ? -e : e;
+        if (a >= 100) put(cast(char)('0' + a / 100));
+        put(cast(char)('0' + a / 10 % 10)); put(cast(char)('0' + a % 10));
+    }
+    return textOf(o[0 .. len]);
+}
+
+string toStr(T)(T value)
+{
+    static if (is(T == enum))
+    {
+        static foreach (m; __traits(allMembers, T))
+            if (value == __traits(getMember, T, m)) return textOf(m);
+        return textOf("?");
+    }
+    else static if (is(T == bool)) return textOf(value ? "true" : "false");
+    else static if (is(T == double)) return tuckFloatText(value, false);
+    else static if (is(T == float)) return tuckFloatText(value, true);
+    else static if (is(T : const(char)[])) return textOf(value);
+    else static if (is(T : long) || is(T : ulong))
+        return tuckIntText(value < 0, value < 0 ? -cast(ulong) value : cast(ulong) value);
+    else static assert(false, "no text for a " ~ T.stringof ~ " on a board");
+}
+
+ptrdiff_t byteCount(string t) { return cast(ptrdiff_t) t.length; }
+string fromBytes(ubyte[] bytes) { return textOf(cast(const(char)[]) bytes); }
+
+ubyte byteAt(string t, ptrdiff_t index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+{
+    tuckSeqBounds(index, cast(ptrdiff_t) t.length, "byteAt", file, line);
+    return cast(ubyte) t[cast(size_t) index];
+}
+
+string charAt(string s, ptrdiff_t index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+{
+    tuckSeqBounds(index, cast(ptrdiff_t) s.length, "charAt", file, line);
+    return textOf(s[cast(size_t) index .. cast(size_t) index + 1]);
+}
+
+int ord(string ch, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+{
+    tuckSeqBounds(0, cast(ptrdiff_t) ch.length, "ord", file, line);
+    return cast(int) ch[0];
+}
+
+bool containsChar(string s, string ch)
+{
+    for (size_t i = 0; i + ch.length <= s.length; i++) if (s[i .. i + ch.length] == ch) return true;
+    return false;
+}
+
+/// A line ends at \n, \r or \r\n; a last one with no end still counts.
+string[] splitLines(string s)
+{
+    string[] r;
+    size_t from = 0;
+    for (size_t i = 0; i < s.length; i++)
+    {
+        if (s[i] != '\n' && s[i] != '\r') continue;
+        tuckPush(r, textOf(s[from .. i]));
+        if (s[i] == '\r' && i + 1 < s.length && s[i + 1] == '\n') i++;
+        from = i + 1;
+    }
+    if (from < s.length) tuckPush(r, textOf(s[from .. $]));
+    return r;
+}
+
+string joinStr(string[] parts, string sep)
+{
+    size_t n = parts.length > 1 ? sep.length * (parts.length - 1) : 0;
+    foreach (p; parts) n += p.length;
+    if (n == 0) return "";
+    auto o = seqAlloc!char(n);
+    size_t at = 0;
+    foreach (i, p; parts)
+    {
+        if (i > 0) foreach (c; sep) o[at++] = c;
+        foreach (c; p) o[at++] = c;
+    }
+    return cast(string) o[0 .. n];
+}
+
+/// The whole text must be the number; blanks around it are not.
+TuckResult!double parseFloat(string t)
+{
+    if (t.length == 0) return tnone!double();
+    foreach (c; t) if (c == ' ' || (c >= '\t' && c <= '\r') || c == 'x' || c == 'X' || c == 'p' || c == 'P')
+        return tnone!double();
+    auto z = tuckCat(t, "\0");
+    char* end;
+    immutable v = strtod(z.ptr, &end);
+    immutable whole = end == z.ptr + t.length;
+    tuckDrop(z);
+    return whole ? tok(cast(double) v) : tnone!double();
+}

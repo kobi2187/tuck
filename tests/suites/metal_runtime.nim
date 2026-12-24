@@ -200,6 +200,9 @@ fn main() -> int:
             board = "lm3s6965evb")
   t.metal("values that own storage are freed, copied and kept on a board",
           "owned_values", "owned-values", 7, @["qemu exit: 7"], board = "lm3s6965evb")
+  t.metal("A363: std/str works on a board, and its texts are freed", "text", "text", 72,
+          @["n=5 -42", "1.5 100.0 1e+21 0.00012 -2.25 0.1", "true 18446744073709551615",
+            "ab|cd|e", "qemu exit: 72"], board = "lm3s6965evb")
   # #313: D gave `int` 64 bits here, and the same program another answer.
   t.metal("A362: `int` has 32 bits on a board, `i64` 64", "word_int", "word-int", 37,
           @["qemu exit: 37"], board = "lm3s6965evb")
