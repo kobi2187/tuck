@@ -764,6 +764,21 @@ proc pickFastCC(): string =
   if findExe("clang") != "" and getEnv("TUCK_CC") != "gcc": " --cc:clang --threads:on "
   else: " --threads:on "
 
+proc dmdFastLinker(): string =
+  ## LLD where it is installed: with the system's linker, a quarter of a default
+  ## D build is linking. (Nim and Odin gain 2% from it, so they keep theirs.)
+  if hostOS == "linux" and findExe("ld.lld") != "": " -Xcc=-fuse-ld=lld" else: ""
+
+proc dCompiler(fastCode: bool): string =
+  ## The D compiler. For fast code ldmd2 (LDC, LLVM's optimiser), and for a fast
+  ## build dmd, which takes half the time; the other when it is not there.
+  ## TUCK_DC names one. ldmd2 takes dmd's command line, so the flags are one set.
+  let wanted = getEnv("TUCK_DC")
+  if wanted != "": return findExe(wanted)
+  let order = if fastCode: ["ldmd2", "dmd"] else: ["dmd", "ldmd2"]
+  for name in order:
+    if result == "": result = findExe(name)
+
 proc reportBuild(binPath: string, buildMs: float): string =
   ## Every backend reports the same two numbers after a successful build, so
   ## `--nim` vs `--odin` is a fair comparison rather than a vibe.
@@ -2803,13 +2818,9 @@ when isMainModule:
           else:
             echo "built ", odinBin, "  ", reportBuild(odinBin, odMs)
       of bkDlang:
-        # ldmd2 (LDC, an LLVM backend) when installed, else dmd; TUCK_DC names
-        # one. Same flags: ldmd2 is dmd's command line over LLVM's optimiser.
-        let dcWanted = getEnv("TUCK_DC")
+        # A library stays with LDC, whose link line below keeps it self-contained.
         let dmdExe = if android != aaNone: findExe("ldmd2")   # LDC: the only Android D
-                     elif dcWanted != "": findExe(dcWanted)
-                     elif findExe("ldmd2") != "": findExe("ldmd2")
-                     else: findExe("dmd")
+                     else: dCompiler(fastCode = wantRelease or libBuild)
         if board.name != "":
           var implDirs: seq[string]
           for lm in prog:
@@ -2838,7 +2849,9 @@ when isMainModule:
           # -inline: dmd inlines nothing across modules without it, and every
           # `xs[i]` is a call into tuck_rt.d (benches/game, SCORES.md).
           let dOpt = (if wantRelease: " -O -release -inline" else: "") &
-                     (if "--native" in opts and wantRelease: " -mcpu=native" else: "")
+                     (if "--native" in opts and wantRelease: " -mcpu=native" else: "") &
+                     (if wantRelease or libBuild or not extractFilename(dmdExe).startsWith("dmd"): ""
+                      else: dmdFastLinker())
           # Objects built from vendored C sources ride on the command line:
           # dmd's pragma(lib) is for SYSTEM libraries and would turn a path
           # into a -l<path> the linker cannot resolve.
