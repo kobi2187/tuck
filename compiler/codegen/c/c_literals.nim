@@ -252,7 +252,7 @@ proc genCQualified*(ctx: var CCodegenCtx, e: Expr): string =
   let home = if e.qualModule != NoModule: e.qualModule else: ctx.module.id
   let f = if e.modulePath.len == 0: ctx.lookupFn(e.qualName) else: ctx.lookupIn(home, e.qualName)
   if f.d != nil: return ctx.fnRef(f, ctx.typeAt(e))
-  let d = if home in ctx.prog.modAt: ctx.prog.mods[ctx.prog.modAt[home]].findDecl(dkConst, e.qualName)
+  let d = if home in ctx.prog.modAt: ctx.moduleAt(home).findDecl(dkConst, e.qualName)
           else: nil
   if d != nil: return ctx.constText(d, home)
   cUnsupported("the name '" & e.qualName & "'", e)
@@ -273,6 +273,7 @@ proc isPlace*(ctx: CCodegenCtx, e: Expr): bool =
   of exkField: not ctx.res.hasCall(e) and e.receiver != nil and ctx.isPlace(e.receiver)
   of exkBracket: ctx.isPlace(e.brReceiver)
   of exkIfacePayload: ctx.isPlace(e.tagSubject)
+  of exkSlabCell, exkShareRef, exkBufferRef: true
   else: false
 
 proc addressOf*(ctx: var CCodegenCtx, e: Expr): string =

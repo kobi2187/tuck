@@ -80,11 +80,11 @@ proc genCompare(ctx: var CCodegenCtx, e: Expr): string =
   "(" & l & " " & cBinOp(e.binOp) & " " & r & ")"
 
 proc genDivision(ctx: var CCodegenCtx, e: Expr): string =
-  ## `/i` and `%` on integers stop on a zero divisor; on floats `/` is C's.
+  ## `/i` and `%` on integers stop on a zero divisor; on floats they are C's.
   let s = ctx.shapeFor(e)
   let (l, r) = ctx.both(e)
   if s.kind != skInt or e.binOp == boDivFloat:
-    if e.binOp == boMod: cUnsupported("`%` on floats", e)
+    if e.binOp == boMod: return "((" & s.c & ")tk_fmod(" & l & ", " & r & "))"
     return "(" & l & " / " & r & ")"
   let shown = ctx.res.typeFor(e).name
   let name = if shown in IntegerNames: shown else: s.key

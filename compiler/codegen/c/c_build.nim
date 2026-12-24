@@ -29,7 +29,7 @@ proc cBuildCommand*(p: CFile, src, bin: string,
     # Tuck defines what C leaves open: a value may be read through another
     # type's pointer (a Seq's elements), and signed arithmetic wraps where the
     # type says so.
-    result.add " -O2 -fno-strict-aliasing -fwrapv"
+    result.add " -O2 -DTUCK_RELEASE -fno-strict-aliasing -fwrapv"
     if native: result.add " -march=native"
   elif not cc.extractFilename.startsWith("tcc"): result.add " -O0 -fwrapv"
   if noInvariants: result.add " -DTUCK_NO_INVARIANTS"
@@ -37,6 +37,7 @@ proc cBuildCommand*(p: CFile, src, bin: string,
   result.add " -I" & quoteShell(dir) & " -o " & quoteShell(bin) & " " & quoteShell(src) &
     " " & quoteShell(dir / "tuck_rt.c")
   if p.usesSys: result.add " " & quoteShell(dir / "tuck_sys.c")
+  if p.usesStore: result.add " " & quoteShell(dir / "tuck_store.c")
   for s in p.sources: result.add " " & quoteShell(s)
   for lib in p.libs: result.add " " & quoteShell("-l" & lib)
   result.add " -lm"

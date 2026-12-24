@@ -6,7 +6,8 @@
 import std/[options, sets, strutils, tables]
 import ../../[ast, ast_query, call_args, codegen_common, lowering, record_shape,
               resolution, twin_calls, twin_shape]
-import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops
+import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops,
+       ./c_registry, ./c_hardware
 
 proc callArgs*(ctx: CCodegenCtx, e: Expr): seq[Expr] =
   ## The arguments in the callee's parameter order.
@@ -184,7 +185,7 @@ proc calleeOf(ctx: CCodegenCtx, e: Expr): FnEntry =
 proc providersOf(ctx: var CCodegenCtx, f: FnEntry, types: seq[Type]): Table[string, string] =
   ## The fns a group bound promises and the callee's own module cannot name
   ## (A34): found here, by the type of the argument, and part of the instance.
-  let home = ctx.prog.mods[ctx.prog.modAt[f.home]]
+  let home = ctx.moduleAt(f.home)
   for need in providerNeeds(home, ctx.realModules, f.d):
     if need.paramIdx >= types.len or types[need.paramIdx] == nil or
        types[need.paramIdx].kind != tkNamed: continue
@@ -310,6 +311,8 @@ proc genCCall*(ctx: var CCodegenCtx, e: Expr): string =
   result = ctx.asConversion(e)
   if result != "": return
   if name == "echo": return ctx.genEcho(e)
+  result = ctx.asRaise(e, name)
+  if result != "": return
   if not ctx.isValueCallee(e, name): cUnsupported("the call of '" & name & "'", e)
   result = ctx.genValueCall(e)
 
@@ -408,12 +411,14 @@ proc genLen(ctx: var CCodegenCtx, e: Expr): string =
   let s = ctx.shapeFor(e.receiver)
   if s.kind == skArray: $s.count else: "(" & ctx.genCExpr(e.receiver) & ").len"
 
-proc refuseHardware(ctx: CCodegenCtx, e: Expr) =
-  if e.receiver == nil: return
+proc asDeclaredField(ctx: var CCodegenCtx, e: Expr): string =
+  ## A field of something declared, not of a value: a register, a buffer. ""
+  ## for any other.
+  if e.receiver == nil: return ""
   case e.receiver.kind
   of exkActorRef: cUnsupported("actors", e)
-  of exkRegisterRef, exkBufferRef: cUnsupported("memory-mapped registers and buffers", e)
-  else: discard
+  of exkRegisterRef: ctx.genCRegisterRead(e)
+  else: ctx.asBufferField(e)
 
 proc genCField*(ctx: var CCodegenCtx, e: Expr): string =
   ## A `.name`: a resolved call, a status, a length, a variant, or a field.
@@ -422,7 +427,8 @@ proc genCField*(ctx: var CCodegenCtx, e: Expr): string =
   if isResultStatusTest(e): return ctx.statusTest(e)
   if isLenOnSized(ctx.res, e): return ctx.genLen(e)
   if ctx.res.hasCall(e): return ctx.genCExpr(ctx.res.call(e))
-  ctx.refuseHardware(e)
+  result = ctx.asDeclaredField(e)
+  if result != "": return
   if e.receiver != nil and e.receiver.kind == exkVar and
      e.receiver.name notin ctx.locals:
     result = ctx.genVariant(e.receiver.name, e.fieldName, e.dotArg)

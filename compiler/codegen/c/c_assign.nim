@@ -4,7 +4,7 @@
 # overwrite of a value that owns something; appends in place; the moved twin.
 import std/[tables, sets, strutils]
 import ../../[ast, ast_query, codegen_common, resolution, twin_calls]
-import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals
+import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_hardware
 
 proc declaredShape(ctx: var CCodegenCtx, e: Expr): Shape =
   ## A new local's type: the stated one, else its value's, else its name's.
@@ -39,8 +39,9 @@ proc genStore(ctx: var CCodegenCtx, e: Expr) =
 
 proc genCAssign*(ctx: var CCodegenCtx, e: Expr) =
   if e.target.kind == exkField and e.target.receiver != nil and
-     e.target.receiver.kind in {exkRegisterRef, exkBufferRef, exkActorRef}:
-    cUnsupported("a write to a register, a buffer or an actor", e)
+     e.target.receiver.kind == exkRegisterRef:
+    ctx.genCRegisterWrite(e)
+    return
   if not ctx.isNewLocal(e):
     ctx.genStore(e)
     return

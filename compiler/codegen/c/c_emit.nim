@@ -8,7 +8,7 @@ import ./c_expr, ./c_fns
 
 type CFile* = object
   text*: string
-  usesSys*: bool
+  usesSys*, usesStore*: bool
   libs*, sources*: seq[string]   ## what the link line needs
 
 proc addFn(p: CProgram, home: ModuleId, d: Decl, name: string, refSelf = false) =
@@ -34,6 +34,12 @@ proc addExterns(p: CProgram, home: ModuleId, d: Decl) =
       p.addType(home, mem)
       p.externTypes.incl mem.name
 
+proc addPlain(p: CProgram, home: ModuleId, members: seq[Decl], skipSelf = false) =
+  ## Fns declared inside something else, called by their own names.
+  for mem in members:
+    if mem != nil and mem.kind == dkFn and not (skipSelf and takesSelf(mem)):
+      p.addFn(home, mem, mem.name)
+
 proc indexDecl(p: CProgram, res: Resolution, home: ModuleId, d: Decl) =
   case d.kind
   of dkFn: p.addFn(home, d, d.name)
@@ -42,32 +48,26 @@ proc indexDecl(p: CProgram, res: Resolution, home: ModuleId, d: Decl) =
     if d.origin == NoModule: p.addMembers(res, home, d)
   of dkType:
     p.addType(home, d)
-    for mem in d.typeMembers:
-      if mem != nil and mem.kind == dkFn and d.origin == NoModule: p.addFn(home, mem, mem.name)
+    if d.origin == NoModule: p.addPlain(home, d.typeMembers)
   of dkInterface, dkFnSig: p.addType(home, d)
   of dkExtern: p.addExterns(home, d)
   of dkMixin, dkPending:
-    for mem in d.mixinMembers:
-      if mem != nil and mem.kind == dkFn and (d.kind == dkPending or not takesSelf(mem)):
-        p.addFn(home, mem, mem.name)
+    p.addPlain(home, d.mixinMembers, skipSelf = d.kind == dkMixin)
   of dkTask, dkActor, dkPool, dkSlab, dkArena, dkRegistry, dkRegister, dkBuffer,
      dkBind, dkDevice, dkSystem, dkFulfils, dkExpr, dkConst, dkStaticAssert,
-     dkErrors, dkImport, dkSelect, dkSatisfies, dkGroup, dkWhen, dkPublic,
-     dkResources: discard
+     dkErrors, dkImport, dkSelect, dkSatisfies, dkGroup, dkWhen, dkPublic: discard
+  of dkResources:
+    for k in d.resKinds: p.refTypes.incl resourceHandleName(k.name)
 
 proc refuseDecl(d: Decl) =
   ## What the entry module declares and this backend cannot run yet.
   case d.kind
   of dkTask: cUnsupported("tasks")
   of dkActor, dkSelect: cUnsupported("actors")
-  of dkPool: cUnsupported("pools")
-  of dkSlab, dkArena: cUnsupported("slabs and arenas")
-  of dkRegistry: cUnsupported("registries")
-  of dkRegister, dkBuffer, dkBind: cUnsupported("the hardware layer")
-  of dkResources: cUnsupported("resources")
   of dkType, dkObject, dkFn, dkMixin, dkExtern, dkPending, dkFnSig, dkDevice,
      dkSystem, dkFulfils, dkExpr, dkConst, dkStaticAssert, dkErrors, dkImport,
-     dkSatisfies, dkInterface, dkGroup, dkWhen, dkPublic: discard
+     dkSatisfies, dkInterface, dkGroup, dkWhen, dkPublic, dkPool, dkSlab,
+     dkArena, dkRegistry, dkRegister, dkBuffer, dkBind, dkResources: discard
 
 proc newProgram(res: Resolution, mods: seq[LoadedModule], base: string): CProgram =
   result = CProgram(entry: mods[^1].id)
@@ -112,10 +112,10 @@ proc genMain(ctx: var CCodegenCtx, m: Module, mains: string, handler: bool): str
   result.add ctx.prog.inits & "  tk_leak_mark();\n" & mains
   let call = if mainFn == nil: "" else: ctx.requestFn(ctx.lookupIn(ctx.prog.entry, mainFn.name),
                                                       initTable[string, Type]()) & "()"
-  if mainFn != nil and mainFn.returnsValue:
-    result.add "  return tk_leak_check((int)" & call & ");\n}\n"
-  else:
-    result.add (if call == "": "" else: "  " & call & ";\n") & "  return tk_leak_check(0);\n}\n"
+  let answers = mainFn != nil and mainFn.returnsValue
+  if answers: result.add "  int rc = (int)" & call & ";\n"
+  elif call != "": result.add "  " & call & ";\n"
+  result.add ctx.storesAtExit(m) & "  return tk_leak_check(" & (if answers: "rc" else: "0") & ");\n}\n"
 
 proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: string): CFile =
   ## The program whose modules are `mods`, dependencies first, the entry last.
@@ -130,13 +130,16 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
       ctx.errPolicy = d.policyName
       handler = ctx.genCErrHandler(d) or handler
   if res.programErrPolicy != "": ctx.errPolicy = res.programErrPolicy
+  for d in m.decls(dkResources): ctx.genCResourceTables(d)
   let mains = ctx.genMains(m)
   ctx.enter(p.entry)
   ctx.askForEntry(m)
   ctx.work()
   let entry = ctx.genMain(m, mains, handler)
   result.usesSys = p.usesSys
+  result.usesStore = p.usesStore
   for lib in p.libs: result.libs.add lib
   for src in p.sources: result.sources.add src
-  result.text = "/* " & base & ", written by the Tuck compiler. */\n#include \"tuck_rt.h\"\n\n" &
-    p.types & "\n" & p.protos & "\n" & p.helpers & "\n" & p.bodies & entry
+  result.text = "/* " & base & ", written by the Tuck compiler. */\n#include \"tuck_rt.h\"\n" &
+    (if p.usesStore: "#include \"tuck_store.h\"\n" else: "") & "\n" &
+    p.types & "\n" & p.globals & "\n" & p.protos & "\n" & p.helpers & "\n" & p.bodies & entry

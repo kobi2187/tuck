@@ -153,7 +153,8 @@ proc examples(t: var T) =
   t.src "fn main() -> int:\n  return 0\n"
   const runs = """24-stdlib:0 31-fnsig-callback:42 33-ffi-zlib:0 35-ffi-struct:0
 36-ffi-enum-callback:0 37-ffi-handle:0 38-division:0 39-if-match-expr:0
-40-saturating:0 41-tostr-concat:0 44-recursive-tree:0 43-literal-payload:40"""
+40-saturating:0 41-tostr-concat:0 44-recursive-tree:0 43-literal-payload:40
+13-arena-mem:55 25-pools:4 47-resource-registry:17 48-slab-references:0"""
   for w in runs.splitWhitespace:
     let (base, code) = (w.split(':')[0], w.split(':')[1].parseInt)
     t.cScript "example " & base & " runs", absolutePath("./tuck") & " b " &

@@ -104,7 +104,7 @@ proc signature*(ctx: var CCodegenCtx, f: FnEntry, cname: string, byRef: bool): s
 proc movedParamOf*(ctx: CCodegenCtx, f: FnEntry): string =
   ## The container a fn's twin takes destructively, or "" when it has none.
   if f.refSelf or f.name != f.d.name or f.d.isExtern or f.d.isPending: ""
-  else: movedFnParam(ctx.res, ctx.prog.mods[ctx.prog.modAt[f.home]], f.d)
+  else: movedFnParam(ctx.res, ctx.moduleAt(f.home), f.d)
 
 proc asForeign(ctx: var CCodegenCtx, f: FnEntry): string =
   ## A fn a C header declares: a prototype of our own, and the linker's to find.

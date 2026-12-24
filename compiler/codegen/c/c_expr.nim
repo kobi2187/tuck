@@ -7,8 +7,10 @@
 import std/[sets, strutils]
 import ../../[ast, ast_query, codegen_common, resolution]
 import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops,
-       ./c_calls, ./c_stmts, ./c_assign, ./c_control, ./c_match
-export c_ctx, c_types, c_helpers, c_instances, c_literals, c_ops, c_calls, c_stmts
+       ./c_calls, ./c_stmts, ./c_assign, ./c_control, ./c_match,
+       ./c_store, ./c_registry, ./c_hardware
+export c_ctx, c_types, c_helpers, c_instances, c_literals, c_ops, c_calls, c_stmts,
+       c_store
 
 proc genWrapOk(ctx: var CCodegenCtx, e: Expr): string =
   ## A plain value into a `T?` place (lowering_optional).
@@ -72,14 +74,22 @@ proc cExprDispatch(ctx: var CCodegenCtx, e: Expr): string =
   of exkIs: raiseAssert "`is` is a match once checked (variant_is)"
   of exkRestart: ""                 # lowered before checking (system_super)
   of exkActorRef, exkSend, exkSelect: cUnsupported("actors", e)
-  of exkCritical, exkRegisterRef, exkBufferRef, exkHandover, exkEnter,
-     exkShareRef, exkStateIs: cUnsupported("the hardware layer", e)
-  of exkRegistryRef, exkLatestIs: cUnsupported("registries", e)
-  of exkPoolRef, exkPoolOp: cUnsupported("pools", e)
-  of exkSlabRef, exkSlabOp, exkSlabCell, exkArenaRef, exkArenaReset:
-    cUnsupported("slabs and arenas", e)
-  of exkMixinRef: e.refName
-  of exkFinish, exkAcquire: cUnsupported("resources", e)
+  of exkCritical, exkArenaReset:
+    ctx.cStmtDispatch(e)
+    ""
+  of exkBufferRef: ctx.genCBuffer(e)
+  of exkHandover: ctx.genCHandover()
+  of exkEnter: ctx.genCEnter(e)
+  of exkShareRef: ctx.genCShare(e)
+  of exkStateIs: ctx.genCStateIs(e)
+  of exkLatestIs: ctx.genCLatestIs(e)
+  of exkPoolOp: ctx.genCPoolOp(e)
+  of exkSlabOp: ctx.genCSlabOp(e)
+  of exkSlabCell: ctx.genCSlabCell(e)
+  of exkFinish: ctx.genCFinish(e)
+  of exkAcquire: ctx.genCAcquire(e)
+  of exkMixinRef, exkRegisterRef, exkRegistryRef, exkPoolRef, exkSlabRef,
+     exkArenaRef: e.refName
 
 proc genDiscard(ctx: var CCodegenCtx, e: Expr) =
   if e.discardVal == nil: return
@@ -116,18 +126,20 @@ proc cStmtDispatch(ctx: var CCodegenCtx, s: Expr) =
   of exkValidate:
     ctx.line(ctx.requestValidator(ctx.res.typeFor(s.validated).name) & "(" &
              ctx.genCExpr(s.validated) & ");")
-  of exkBlock:
+  of exkArenaReset: ctx.genCArenaReset(s)
+  of exkBlock, exkCritical:
+    # `critical:` guards against interrupts and other threads that write what
+    # it touches; on a host one thread runs the whole program.
     ctx.line("{")
-    ctx.genCScope(s)
+    ctx.genCScope(if s.kind == exkBlock: s else: s.criticalBody)
     ctx.line("}")
   of exkLit, exkVar, exkField, exkQualified, exkStruct, exkList, exkFill,
      exkBracket, exkBracketAssign, exkCall, exkCombinator, exkBinary, exkUnary,
      exkCast, exkCopy, exkIfaceCall, exkIfaceIs, exkIfacePayload, exkWrapOk,
      exkAbsent, exkOrdinal, exkImport, exkChain, exkIs, exkRestart,
-     exkActorRef, exkSend, exkSelect, exkCritical, exkRegisterRef,
-     exkBufferRef, exkHandover, exkEnter, exkShareRef, exkStateIs,
+     exkActorRef, exkSend, exkSelect, exkRegisterRef, exkBufferRef, exkHandover, exkEnter, exkShareRef, exkStateIs,
      exkRegistryRef, exkLatestIs, exkPoolRef, exkPoolOp, exkSlabRef,
-     exkSlabOp, exkSlabCell, exkArenaRef, exkArenaReset, exkMixinRef,
+     exkSlabOp, exkSlabCell, exkArenaRef, exkMixinRef,
      exkFinish, exkAcquire:
     ctx.genValue(s)
 

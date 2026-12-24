@@ -62,7 +62,7 @@ type
 
   CProgram* = ref object
     ## What every module's emission shares.
-    types*, protos*, helpers*, bodies*, inits*: string
+    types*, globals*, protos*, helpers*, bodies*, inits*: string
     done*: HashSet[string]          ## names already written or asked for
     jobs*: seq[Job]
     mods*: seq[Module]              ## fixed once emission starts
@@ -74,7 +74,8 @@ type
     fns*: Table[(ModuleId, string), FnEntry]
     entry*: ModuleId
     modDirs*: Table[ModuleId, string]    ## where each module's file is
-    usesSys*: bool                  ## tuck_sys.c is part of the program
+    usesSys*, usesStore*: bool      ## tuck_sys.c, tuck_store.c are part of it
+    refTypes*: HashSet[string]      ## the resource kinds' handle types
     libs*, sources*: OrderedSet[string]  ## what the link needs
 
   CCodegenCtx* = object
@@ -118,6 +119,13 @@ proc cUnsupported*(construct: string, e: Expr = nil) {.noreturn.} =
   ## code is the one outcome that is never allowed.
   let at = if e == nil or e.span.line == 0: "" else: " (line " & $e.span.line & ")"
   quit("tuck: C backend does not yet support " & construct & at, 1)
+
+proc firstTime*(ctx: CCodegenCtx, name: string): bool =
+  not ctx.prog.done.containsOrIncl(name)
+
+template once*(ctx: var CCodegenCtx, name: string, body: untyped) =
+  ## `body` the first time the program asks for `name`.
+  if ctx.firstTime(name): body
 
 proc line*(ctx: var CCodegenCtx, text: string) =
   ## One line at the current indent.
@@ -169,6 +177,9 @@ proc module*(ctx: CCodegenCtx): lent Module =
   ## The module whose names are being read. A pointer, because a Module is a
   ## value and changing module per fn would copy its declarations each time.
   ctx.at[]
+
+proc moduleAt*(ctx: CCodegenCtx, id: ModuleId): lent Module =
+  ctx.prog.mods[ctx.prog.modAt[id]]
 
 proc enter*(ctx: var CCodegenCtx, id: ModuleId) =
   ctx.at = addr ctx.prog.mods[ctx.prog.modAt[id]]

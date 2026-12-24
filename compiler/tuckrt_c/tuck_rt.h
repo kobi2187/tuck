@@ -224,6 +224,7 @@ TK_DIVU(u32, uint32_t)
 TK_DIVU(u64, uint64_t)
 
 /* std/math, std/bits, std/hash */
+double tk_fmod(double a, double b);
 double tk_sqrt(double v);
 double tk_pow(double b, double e);
 double tk_sin(double v);

@@ -54,8 +54,12 @@ const PrimAlias = {"int": "i64", "usize": "u64", "float": "f64",
   ## Two Tuck names for one C type. `usize` is 64 bits on the hosts this
   ## backend serves.
 
+const RefType = "tk_ref"
+  ## What every reference into declared storage is (tuck_store.h): a slab's, an
+  ## arena's, a pool's handle, a resource's.
+
 const PrimNames = toHashSet(["i8", "i16", "i32", "i64", "u8", "u16", "u32",
-  "u64", "f32", "f64", "bool", "str", "void", "Buf", "cstring"])
+  "u64", "f32", "f64", "bool", "str", "void", "Buf", "cstring", RefType])
 
 proc primOf*(name: string): string =
   ## The builtin type `name` means, or "".
@@ -80,7 +84,7 @@ proc constDecl*(ctx: CCodegenCtx, name: string): (Decl, ModuleId) =
   let own = ctx.module.findDecl(dkConst, name)
   if own != nil: return (own, ctx.module.id)
   let home = constOrigin(ctx.module, ctx.realModules, name)
-  if home != NoModule: return (ctx.prog.mods[ctx.prog.modAt[home]].findDecl(dkConst, name), home)
+  if home != NoModule: return (ctx.moduleAt(home).findDecl(dkConst, name), home)
 
 proc arrayCount(ctx: var CCodegenCtx, t: Type): string =
   ## An Array's size: a number, a const's, or a type parameter's.
@@ -93,6 +97,10 @@ proc arrayCount(ctx: var CCodegenCtx, t: Type): string =
     cUnsupported("an Array sized by '" & t.name & "'")
   d.constVal.litValue
 
+proc isRefType(ctx: CCodegenCtx, name: string): bool =
+  ## A reference type the checker made for a slab, a pool or a resource kind.
+  slabOfRefType(name) != nil or poolOfHandleType(name) != nil or name in ctx.prog.refTypes
+
 proc canonNamed(ctx: var CCodegenCtx, t: Type): Type =
   if t.name in ctx.subst: return ctx.subst[t.name]
   if t.name.startsWith(NamedTypeParamPrefix):
@@ -102,7 +110,7 @@ proc canonNamed(ctx: var CCodegenCtx, t: Type): Type =
   if prim != "": return named(prim)
   if t.name == PendingName: return named("void")
   let d = ctx.prog.typeDecls.getOrDefault(t.name)
-  if d == nil: return t
+  if d == nil: return if ctx.isRefType(t.name): named(RefType) else: t
   if d.kind == dkFnSig:
     var ps: seq[Type]
     for p in d.sigParams: ps.add p.typ
@@ -122,6 +130,7 @@ proc canonApp(ctx: var CCodegenCtx, t: Type): Type =
   else: discard
   let sig = fnSigInstance(ctx.module, t)
   if sig != nil: return ctx.canon(sig)
+  if arenaOfRefType(t) != nil: return named(RefType)
   result = Type(kind: tkApp, base: named(base))
   for a in t.args: result.args.add ctx.canon(a)
 
@@ -298,6 +307,11 @@ proc namedShape(ctx: var CCodegenCtx, s: Shape, t: Type) =
   of "void": s.kind = skVoid; s.c = "void"
   of "Buf": s.kind = skRaw; s.c = "uint8_t *"
   of "cstring": s.kind = skRaw; s.c = "const char *"
+  of RefType:
+    ctx.prog.usesStore = true
+    s.kind = skRecord; s.c = RefType
+    for name in ["slot", "gen"]:
+      s.fields.add ShapeField(name: name, c: name, typ: named("u32"))
   else:
     let d = ctx.prog.typeDecls.getOrDefault(t.name)
     if d == nil: cUnsupported("the type '" & t.name & "'")

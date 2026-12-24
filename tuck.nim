@@ -2424,7 +2424,7 @@ when isMainModule:
       writeFile(cPath, cProgram.text)
       echo "wrote ", cPath
       vEnd(psEmitting, t0)
-      for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c"]:
+      for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c", "tuck_store.h", "tuck_store.c"]:
         copyFile(getAppDir() / "compiler" / "tuckrt_c" / f, outDir / f)
     let m = prog[^1].m
     if cmd in ["build", "b"]:

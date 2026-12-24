@@ -274,6 +274,7 @@ bool tk_parse_float(tk_str s, double *out) {
 }
 
 /* --- numbers ------------------------------------------------------------ */
+double tk_fmod(double a, double b) { return fmod(a, b); }
 double tk_sqrt(double v) { return sqrt(v); }
 double tk_pow(double b, double e) { return pow(b, e); }
 double tk_sin(double v) { return sin(v); }
