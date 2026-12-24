@@ -92,7 +92,7 @@ type
     ## Module level, not local to the driver's argument parser where it used
     ## to be: it is a fact about the compiler, and three modules now need to
     ## name it.
-    bkNim, bkOdin, bkDlang
+    bkNim, bkOdin, bkDlang, bkC
 
   BackendTree* = object
     ## One backend's private copy of the program, ready to emit.
@@ -109,6 +109,7 @@ proc name*(b: Backend): string =
   of bkNim: "nim"
   of bkOdin: "odin"
   of bkDlang: "d"
+  of bkC: "c"
 
 proc rebasedImplModule(module, srcDir, outDir: string): string =
   ## Rewrite one `impl: <backend> "..."` module string from source-relative

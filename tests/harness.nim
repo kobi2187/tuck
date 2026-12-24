@@ -943,6 +943,25 @@ proc stageOdinPkg*(dir, odinSrc: string) =
 # because dmd is absent would hide a real Odin failure. The pass message says
 # which backends actually ran, so a green line cannot be misread as three.
 
+const CNotYet = "C backend does not yet support"
+  ## What `--c` says of a construct it has no code for (c_ctx.cUnsupported).
+
+proc cLeg(t: var T, run: bool, tracked = false): int =
+  ## `tuck b --c` on the current snippet and, with `run`, the program: one work
+  ## item, since a TinyCC build costs less than a process slot. `tracked` counts
+  ## every block; one never freed exits 90.
+  let dir = t.curDir / (if tracked: "ctracked" else: "c")
+  let go = if run: "exec timeout 10 " & dir / "t_c" else: "true"
+  let extra = if tracked: "TUCK_C_EXTRA=-DTUCK_TRACK " else: ""
+  t.needCmdAfter(@["sh", "-c", extra & tuckExe & " b " & t.curDir / "t.tuck" & " --c -o:" & dir &
+                   " --root:" & t.root & " > " & dir & ".log 2>&1 || { rc=$?; cat " & dir &
+                   ".log; exit $rc; }; " & go],
+                 t.need(vCheck), proc (dir: string) = discard, dir, verb = vRun)
+
+proc cRefused(t: var T, idx: int): bool =
+  ## Did the C backend say it cannot do this one yet? Then it is no leg.
+  CNotYet in t.resultOf(idx)[1]
+
 proc runsOdin*(t: var T, name: string, want: int) =
   ## Build the current snippet's Odin and run it, asserting the exit code. For a
   ## behaviour only Odin can get wrong (a backend-specific runtime path), where
@@ -1009,12 +1028,14 @@ proc hostRuns*(t: var T, name: string, code: int, pattern = "") =
                            e, proc (dir: string) = discard, dir)
     dR = t.needCmdAfter(@["timeout", "10", dir / "prog"], b,
                         proc (dir: string) = discard, dir, verb = vRun)
+  let cR = t.cLeg(run = true)
   if t.phase == pCollect: return
   if t.wasSkipped(nimR): t.skip name; return
 
   var ran: seq[string]
-  for (label, idx) in [("nim", nimR), ("odin", odinR), ("d", dR)]:
+  for (label, idx) in [("nim", nimR), ("odin", odinR), ("d", dR), ("c", cR)]:
     if idx < 0 or t.skippedCmd(idx): continue
+    if label == "c" and t.cRefused(idx): continue
     let (rc, output) = t.resultOf(idx)
     if rc != code:
       t.no name, label & " exited " & $rc & ", wanted " & $code &
@@ -1034,6 +1055,7 @@ proc odinTracked*(t: var T, name: string, code: int) =
   ## and run, asserting the program still answers `code`. A leak or a bad
   ## free exits 90 instead, and the report names each leak's site.
   ##
+  ## C frees by hand too, and runs the same way where it has code for it.
   ## Odin is the backend that frees by hand, so it is the one where an
   ## ownership decision can be wrong at run time; Nim and D have ARC and a
   ## collector. `hostRuns` cannot see a leak (the answer is right), and
@@ -1051,12 +1073,17 @@ proc odinTracked*(t: var T, name: string, code: int) =
                          e, proc (dir: string) = stageOdinPkg(dir, src), proj)
   let r = t.needCmdAfter(@["timeout", "10", proj / "prog"], b,
                          proc (dir: string) = discard, proj, verb = vRun)
+  let c = t.cLeg(run = true, tracked = true)
   if t.phase != pReport: return
   if t.skippedCmd(r):
     t.skip name
     return
   let (rc, output) = t.resultOf(r)
-  if rc == code: t.ok name & "  [odin, tracked]"
+  let withC = not t.cRefused(c)
+  let (crc, cout) = t.resultOf(c)
+  if rc == code and withC and crc != code:
+    t.no name, "c exited " & $crc & ", wanted " & $code & ": " & tailLines(cout, 3)
+  elif rc == code: t.ok name & (if withC: "  [odin, c, tracked]" else: "  [odin, tracked]")
   else:
     t.no name, "exited " & $rc & ", wanted " & $code &
                (if output.strip == "": " (NO OUTPUT)"
@@ -1158,6 +1185,7 @@ proc hostBuilds*(t: var T, name: string) =
     dB = t.needCmdAfter(@[dmdExe, "-i", "-I" & dir, dir / "t.d",
                           dir / "minicoro.a", "-of=" & dir / "prog"],
                         e, proc (dir: string) = discard, dir)
+  let cB = t.cLeg(run = false)
   if t.phase == pCollect: return
   if t.wasSkipped(nimB): t.skip name; return
 
@@ -1167,9 +1195,10 @@ proc hostBuilds*(t: var T, name: string) =
                tailLines(t.item(nimB).output, 2)
     return
   ran.add "nim"
-  for (label, idx) in [("odin", odinB), ("d", dB)]:
+  for (label, idx) in [("odin", odinB), ("d", dB), ("c", cB)]:
     if idx < 0: continue
     if t.skippedCmd(idx): continue
+    if label == "c" and t.cRefused(idx): continue
     let (rc, output) = t.resultOf(idx)
     if rc != 0:
       # The rc is in the message on purpose. A host compiler that REJECTS a

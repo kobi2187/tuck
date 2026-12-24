@@ -1,0 +1,168 @@
+## The C backend (`--c`, compiler/codegen/c/).
+##
+## Most of what it is held to is not here: every `hostRuns`, `hostBuilds` and
+## `odinTracked` in the tree has a C leg (harness.cLeg), which drops out only
+## where the backend says it has no code for a construct yet. This suite holds
+## what is C's own: the refusals, C's traps (evaluation order, `break` inside a
+## `switch`, trigraphs, octal), the C compilers it is meant for, the examples.
+import std/[os, strutils]
+import ../harness
+
+proc cScript(t: var T, name, script: string, want = 0, says = "") =
+  ## Run `script` in the snippet's folder: its exit code, and what it prints.
+  let r = t.needCmd(@["sh", "-c", "cd " & t.curDir & " && " & script], verb = vBuild)
+  if t.phase == pCollect: return
+  if t.skippedCmd(r): t.skip name; return
+  let (rc, output) = t.resultOf(r)
+  if rc != want: t.no name, "exit " & $rc & ", want " & $want & ": " & output.strip
+  elif says notin output: t.no name, "does not say `" & says & "`: " & output.strip
+  else: t.ok name
+
+proc tuckC(t: T, flags = "", dir = "o"): string =
+  absolutePath("./tuck") & " b t.tuck --c -o:" & dir & " --root:" & t.root & " " & flags &
+    " > log 2>&1 || { cat log; exit 99; }; "
+
+proc refuses(t: var T, name, construct, code: string) =
+  t.src code
+  t.cScript name, absolutePath("./tuck") & " c t.tuck --c -o:o --root:" & t.root, 1,
+            "C backend does not yet support " & construct
+
+proc refusals(t: var T) =
+  t.refuses "an actor is refused by name", "actors", """
+actor Counter:
+  n: int = 0
+
+  on bump():
+    n += 1
+
+fn main() -> int:
+  Counter send bump
+  return 0
+"""
+  t.refuses "a task is refused by name", "tasks", """
+task work({n: int}) -> int [io]:
+  n echo
+  return n
+
+fn main() -> int:
+  return 0
+"""
+  t.src "fn main() -> int:\n  return 0\n"
+  t.cScript "two targets at once are refused", absolutePath("./tuck") &
+            " c t.tuck --c --dlang -o:o", 1, "mutually exclusive"
+  t.cScript "a shared library is refused", absolutePath("./tuck") &
+            " b t.tuck --c --lib -o:o", 1, "--c builds a program for this machine only"
+
+proc languageTraps(t: var T) =
+  t.src """
+fn say({n: int}) -> int [io]:
+  n echo
+  return n
+
+fn sum3({a: int, b: int, c: int}) -> int:
+  return a + b * 10 + c * 100
+
+fn main() -> int [io]:
+  let s = {a: 1 say, b: 2 say, c: 3 say} sum3
+  let xs = [4 say, 5 say]
+  if (6 say) + (7 say) != 13: return 1
+  return s - 300 + xs.len
+"""
+  t.hostRuns "arguments, items and operands run left to right", 23, "1\\n2\\n3\\n4\\n5\\n6\\n7"
+
+  t.src """
+import str
+
+fn main() -> int [io]:
+  let s = "a??=b\07" + "7\\\"\t|"
+  s echo
+  if 010 != 10: return 1
+  return s.len
+"""
+  t.hostRuns "text and numbers mean what Tuck says, not what C would", 12, "a\\?\\?=b"
+
+  t.src """
+fn half({n: int}) -> int:
+  return n /i 2
+
+fn main() -> int:
+  var n = 40
+  var turns = 0
+  for n > 0 and ({n: n} half) > 2:
+    n = {n: n} half
+    turns = turns + 1
+  let big = if n > 100: 1 elif n > 4: 2 else: 3
+  return turns * 10 + big
+"""
+  t.hostRuns "a loop's test and an if's value", 32
+
+proc compilers(t: var T) =
+  t.src """
+import seq
+import fs
+import sys
+
+type Shape:
+  | Dot
+  | Disc({r: f64})
+  | Named({text: str})
+
+fn area({s: Shape}) -> f64:
+  match s:
+    Dot: return 0.0
+    Disc: return s.r * s.r * 3.0
+    Named: return 1.0
+
+fn main() -> int [io]:
+  var all: Seq[Shape] = []
+  let disc = {r: 2.0} Shape.Disc
+  let named = {text: "x" + "y"} Shape.Named
+  all = {items: all, value: disc} push
+  all = {items: all, value: named} push
+  all = {items: all, value: Shape.Dot} push
+  var total = 0.0
+  for s in all:
+    total = total + ({s: s} area)
+  let w = {path: "cc_out.txt", content: "hello"} writeFile
+  if not w.ok: return 1
+  let r = {path: "cc_out.txt"} readFile
+  if r.ok:
+    if r.value.content != "hello": return 2
+  let gone = {path: "cc_out.txt"} removeFile
+  if not gone.ok: return 3
+  let missing = {path: "cc_out.txt"} readFile
+  if missing.ok: return 4
+  if ({line: "exit 3"} runCommand) != 3: return 5
+  return total ~int
+"""
+  for cc in ["tcc", "gcc", "clang"]:
+    let label = cc & " builds it and it answers the same"
+    if findExe(cc) == "":
+      if t.phase != pCollect: t.skip label & " (no " & cc & ")"
+      continue
+    t.cScript label, "export TUCK_CC=" & cc & "; " & t.tuckC("", cc) & cc & "/t_c", 13
+    if cc == "tcc": continue
+    t.cScript "..." & cc & " --release too", "export TUCK_CC=" & cc & "; " &
+              t.tuckC("--release --max-fn-lines:0 --max-complexity:0", cc & "r") & cc & "r/t_c", 13
+  t.cScript "nothing it made is left at exit", "export TUCK_C_EXTRA=-DTUCK_TRACK; " &
+            t.tuckC("", "tr") & "tr/t_c", 13
+
+proc examples(t: var T) =
+  ## The examples whose constructs it has code for, with the exit codes
+  ## d_backend runs them for.
+  t.src "fn main() -> int:\n  return 0\n"
+  const runs = """24-stdlib:0 31-fnsig-callback:42 33-ffi-zlib:0 35-ffi-struct:0
+36-ffi-enum-callback:0 37-ffi-handle:0 38-division:0 39-if-match-expr:0
+40-saturating:0 41-tostr-concat:0 44-recursive-tree:0 43-literal-payload:40"""
+  for w in runs.splitWhitespace:
+    let (base, code) = (w.split(':')[0], w.split(':')[1].parseInt)
+    t.cScript "example " & base & " runs", absolutePath("./tuck") & " b " &
+      absolutePath("examples" / base & ".tuck") & " --c -o:" & base & " > " & base &
+      ".log 2>&1 || { cat " & base & ".log; exit 99; }; " & base & "/*_c", code
+
+proc run*(t: var T) =
+  t.refusals()
+  t.languageTraps()
+  t.compilers()
+  t.examples()
+  t.finish()

@@ -15,6 +15,7 @@ import arith_fits
 import auto_alias
 import bare_variant
 import by_ref
+import c_backend
 import cli_smoke
 import complexity
 import containers_bench
@@ -126,6 +127,7 @@ let registry: seq[Entry] = @[
   ("auto_alias",          SuiteProc(auto_alias.run),          false),
   ("bare_variant",        SuiteProc(bare_variant.run),        true),
   ("by_ref",              SuiteProc(by_ref.run),              false),
+  ("c_backend",           SuiteProc(c_backend.run),           false),
   ("cli_smoke",           SuiteProc(cli_smoke.run),           false),
   ("complexity",          SuiteProc(complexity.run),          true),
   ("containers_bench",    SuiteProc(containers_bench.run),    false),

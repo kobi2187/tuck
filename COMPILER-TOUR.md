@@ -399,6 +399,25 @@ import the ctx; the dispatch imports the concerns. `genDecl` works the same
 way, and D adds a `genDStmt` hook, because a D statement `match` and its arms'
 bodies recurse into each other.
 
+### The C backend (`--c`)
+
+`compiler/codegen/c/` prints one C99 file for the whole program: the fastest
+build there is (TinyCC, tens of milliseconds), and `clang -O2` for `--release`.
+C has no generics, no overloads and no inferred types, so it differs in three
+ways from its twins:
+
+- **Every type is closed first.** `c_types.typeAt` answers an expression's type
+  with the generic's bindings filled in, and `shapeFor` its layout; each distinct
+  one gets one C struct, and one copy, drop and compare helper when used.
+- **A generic fn is written once per set of types** it is called with, from a job
+  list (`c_instances`).
+- **Expressions may print statements first.** C leaves the order of arguments
+  open, so what must run earlier is named above the line (`temp`).
+
+It has no actors, tasks, slabs, pools or registers yet. `cUnsupported` refuses
+such a program with the construct's name. Every `hostRuns` in the suite also runs
+on C where the program is one it can print.
+
 ### The decision-table trick
 
 `compiler/lowering_decisions.nim` has a nice optimization worth reading. It runs

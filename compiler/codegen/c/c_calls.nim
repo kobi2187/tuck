@@ -1,0 +1,433 @@
+# compiler/codegen/c/c_calls.nim
+#
+# Calls and construction: records, sum variants, combinators, conversions, the
+# runtime's own fns, member calls, generic instances and their providers, the
+# moved twin, interface values, and field reads.
+import std/[options, sets, strutils, tables]
+import ../../[ast, ast_query, call_args, codegen_common, lowering, record_shape,
+              resolution, twin_calls, twin_shape]
+import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops
+
+proc callArgs*(ctx: CCodegenCtx, e: Expr): seq[Expr] =
+  ## The arguments in the callee's parameter order.
+  if e.isPayloadCall: payloadArgs(ctx.res, ctx.module, e) else: e.args
+
+# --- construction ------------------------------------------------------------------
+
+proc validated*(ctx: var CCodegenCtx, typeName: string, s: Shape, value: string): string =
+  ## A value of an invariant-carrying type is checked where it is made.
+  if not ctx.hasInvariants(typeName): return value
+  result = ctx.temp(s, value)
+  ctx.line(ctx.requestValidator(typeName) & "(" & result & ");")
+
+proc genVariant*(ctx: var CCodegenCtx, typeName, variant: string, payload: Expr): string =
+  ## `{payload} Sum.Variant`, or "" when `typeName` is no sum with that variant.
+  let d = ctx.prog.typeDecls.getOrDefault(typeName)
+  if d == nil or d.kind != dkType: return ""
+  let s = ctx.shapeOf(Type(kind: tkNamed, name: typeName))
+  if s.kind notin {skEnum, skSum}: return ""
+  for v in s.variants:
+    if v.name != variant: continue
+    if v.payload == nil or payload == nil: return ctx.tagValue(s, v.tag)
+    return "(" & s.c & "){.kind = " & v.tag & ", .u = {." & v.member & " = " &
+      ctx.genFields(v.payload, payload.fields) & "}}"
+  ""
+
+proc asVariantCall(ctx: var CCodegenCtx, e: Expr): string =
+  let c = e.callee
+  if c == nil or c.kind != exkField or c.receiver == nil or c.receiver.kind != exkVar: return ""
+  let payload = if e.args.len == 1 and e.args[0].kind == exkStruct: e.args[0] else: nil
+  ctx.genVariant(c.receiver.name, c.fieldName, payload)
+
+proc genSaturating(s: Shape, arg: string, signed: bool): string =
+  ## Constructing a `[saturating]` type clamps, tested on a wider value: from
+  ## an int64 for every type but the two that are as wide.
+  let wide = if signed: "(int64_t)(" & arg & ")" else: "tk_sat_wide(" & arg & ")"
+  case s.key
+  of "i64": wide
+  of "u64": (if signed: "tk_sat_low(" & arg & ")" else: arg)
+  else: "tk_" & s.key & "_S(" & wide & ")"
+
+proc namedType(ctx: var CCodegenCtx, e: Expr): Type =
+  ## The type a callee names, nil when it names none.
+  if e.callee.kind != exkVar or e.callee.name in ctx.locals: return nil
+  let d = ctx.prog.typeDecls.getOrDefault(e.callee.name)
+  if d == nil:
+    if primOf(e.callee.name) == "": return nil
+  elif d.kind == dkType and d.generics.len > 0: return ctx.res.typeFor(e)
+  elif d.kind notin {dkType, dkObject}: return nil
+  Type(kind: tkNamed, name: e.callee.name)
+
+proc converted(ctx: var CCodegenCtx, e: Expr, s: Shape): string =
+  ## `{value: n} T`: the one value, as a `T`.
+  let args = ctx.callArgs(e)
+  if args.len != 1: cUnsupported("the conversion to '" & e.callee.name & "'", e)
+  let v = ctx.genCExpr(args[0])
+  let d = ctx.prog.typeDecls.getOrDefault(e.callee.name)
+  if d != nil and declSaturatingType(d) != nil: 
+    genSaturating(s, v, ctx.shapeFor(args[0]).signed or args[0].kind == exkLit)
+  elif s.kind in {skInt, skFloat, skBool, skRaw, skEnum}: "((" & s.c & ")" & v & ")"
+  else: v
+
+proc asConversion(ctx: var CCodegenCtx, e: Expr): string =
+  ## `{value: n} u16`, `{value: n} Celsius`, `{fields} Point`: a callee that
+  ## names a type. "" when it names none.
+  let t = ctx.namedType(e)
+  if t == nil: return ""
+  let s = ctx.shapeOf(t)
+  if s.kind == skRecord and e.args.len == 1 and e.args[0].kind == exkStruct:
+    ctx.validated(e.callee.name, s, ctx.genFields(s, e.args[0].fields))
+  else: ctx.converted(e, s)
+
+proc genCCombinator*(ctx: var CCodegenCtx, e: Expr): string =
+  ## `bake` / `with` / `alias` / `merge`, from the shape record_shape decides.
+  let shape = shapeOf(ctx.module, ctx.res, e)
+  if shape.ctor == ckPassThrough: return ctx.genCExpr(shape.receivers[0])
+  let s = if shape.ctor == ckStructural:
+            ctx.shapeOf(Type(kind: tkRecord, fields: shape.declFields))
+          else: ctx.shapeOf(Type(kind: tkNamed, name: shape.typeName))
+  var recv: Table[NodeId, string]
+  for r in shape.receivers:
+    let v = ctx.genCExpr(r)
+    recv[r.id] = if ctx.isPlace(r): v else: ctx.temp(ctx.shapeFor(r), v)
+  var parts: seq[string]
+  for f in shape.fields:
+    let v = case f.src
+            of vsExpr: ctx.genCExpr(f.value)
+            of vsProject: recv[f.fromExpr.id] & "." & cName(f.fromField)
+    parts.add "." & cName(f.name) & " = " & v
+  result = "(" & s.c & "){" & parts.join(", ") & "}"
+  if shape.invariantsOwed: result = ctx.validated(shape.typeName, s, result)
+
+# --- the runtime's own fns -----------------------------------------------------------
+
+proc genSetAt*(ctx: var CCodegenCtx, s: Shape, recv, index, value: string): string =
+  ## `xs[i] = v`. The element it replaces is the container's, so it is dropped.
+  let e = ctx.elemShape(s)
+  if not ctx.owns(e): return ctx.indexText(s, recv, index, "setAt") & " = " & value
+  let v = ctx.temp(e, value)
+  let at = ctx.fresh()
+  ctx.line(e.c & " *" & at & " = &" & ctx.indexText(s, recv, index, "setAt") & ";")
+  ctx.line(ctx.dropStmt(e, "*" & at))
+  "*" & at & " = " & v
+
+proc holdIndices(ctx: var CCodegenCtx, place: Expr): seq[NodeId] =
+  ## A store's outer indices, `g[a][b] = v`: each is worked out here, before
+  ## the inner one and the value, and the place's text reads the results.
+  ## A literal or a local reads the same later. Answers what it held.
+  if place == nil: return
+  case place.kind
+  of exkField: return ctx.holdIndices(place.receiver)
+  of exkBracket:
+    if not ctx.res.hasCall(place): return
+    let args = ctx.callArgs(ctx.res.call(place))
+    result = ctx.holdIndices(args[0])
+    let i = args[1]
+    if i.kind == exkLit or i.kind == exkVar and i.name in ctx.locals: return
+    let s = ctx.shapeFor(i)
+    ctx.heldIndex[i.id] = ctx.temp(s, ctx.genCExpr(i))
+    result.add i.id
+  else: return
+
+proc genIndexCall(ctx: var CCodegenCtx, e: Expr, name: string): string =
+  ## What `xs[i]` and `xs[i] = v` were resolved to.
+  let args = ctx.callArgs(e)
+  let s = ctx.shapeFor(args[0])
+  if name in ["tuckAt", "tuckArrayAt"]:
+    if args[1].id in ctx.heldIndex:
+      return ctx.indexText(s, ctx.genCExpr(args[0]), ctx.heldIndex[args[1].id])
+    let v = ctx.genOperands(args, @[])
+    return ctx.indexText(s, v[0], v[1])
+  # The container is changed in place, so it is never copied aside.
+  let index = ctx.shapeFor(args[1])
+  let held = ctx.holdIndices(args[0])
+  let v = ctx.genOperands(args[1 .. 2], @[index, ctx.elemShape(s)])
+  result = ctx.genSetAt(s, ctx.genCExpr(args[0]), v[0], v[1])
+  for id in held: ctx.heldIndex.del id
+
+proc genEcho(ctx: var CCodegenCtx, e: Expr): string =
+  ## The builtin debug print.
+  for a in ctx.callArgs(e):
+    let s = ctx.shapeFor(a)
+    let t = ctx.temp(ctx.shapeOf(Type(kind: tkNamed, name: "str")),
+                     ctx.valueText(s, ctx.genCExpr(a)))
+    ctx.line("tk_print(" & t & ");")
+    ctx.line("tk_str_drop(&" & t & ");")
+  "tk_print_line(TK_LIT(\"\"))"
+
+proc genSizeOf(ctx: var CCodegenCtx, e: Expr, name: string): string =
+  let a = e.args[0]
+  let s = if a.kind == exkVar and a.name notin ctx.locals:
+            ctx.shapeOf(Type(kind: tkNamed, name: a.name))
+          else: ctx.shapeFor(a)
+  if name == "sizeof": "((int64_t)sizeof(" & s.c & "))"
+  else: "((int64_t)offsetof(struct { char c; " & s.c & " v; }, v))"
+
+# --- plain calls -----------------------------------------------------------------------
+
+proc calleeName(e: Expr): string =
+  if e.callee == nil: return ""
+  case e.callee.kind
+  of exkVar: e.callee.name
+  of exkQualified: e.callee.qualName
+  else: ""
+
+proc calleeOf(ctx: CCodegenCtx, e: Expr): FnEntry =
+  ## The fn a call reaches: an object's member, `mod::fn`, or a bare name.
+  let member = memberCallee(ctx.res, ctx.module, e)
+  if member != "":
+    return ctx.lookupIn(memberCalleeModule(ctx.res, ctx.module, e), member)
+  if e.callee != nil and e.callee.kind == exkQualified and e.callee.modulePath.len > 0:
+    return ctx.lookupIn(e.callee.qualModule, e.callee.qualName)
+  ctx.lookupFn(calleeName(e))
+
+proc providersOf(ctx: var CCodegenCtx, f: FnEntry, types: seq[Type]): Table[string, string] =
+  ## The fns a group bound promises and the callee's own module cannot name
+  ## (A34): found here, by the type of the argument, and part of the instance.
+  let home = ctx.prog.mods[ctx.prog.modAt[f.home]]
+  for need in providerNeeds(home, ctx.realModules, f.d):
+    if need.paramIdx >= types.len or types[need.paramIdx] == nil or
+       types[need.paramIdx].kind != tkNamed: continue
+    let t = types[need.paramIdx]
+    let (m, name) = providerFor(ctx.module, ctx.realModules, need, t.name)
+    if name != "":
+      result[need.req] = ctx.requestFn(ctx.lookupIn(m, name), initTable[string, Type]())
+    elif need.req in ctx.providers: result[need.req] = ctx.providers[need.req]
+
+proc genArgs(ctx: var CCodegenCtx, f: FnEntry, args: seq[Expr],
+             binds: Table[string, Type], byRef: bool): seq[string] =
+  ## Each argument as its parameter's type; one passed by address is a place.
+  var want: seq[Shape]
+  var values: seq[Expr]
+  var refs: HashSet[int]
+  for i, a in args:
+    if i < f.d.fnParams.len:
+      let name = f.d.fnParams[i].name
+      if (f.refSelf and name == "self") or (byRef and name in f.d.refParams):
+        refs.incl i
+        continue
+      ctx.inModule(f.home, binds): want.add ctx.shapeOf(f.d.fnParams[i].typ)
+    else: want.add ctx.shapeFor(a)
+    values.add a
+  let texts = ctx.genOperands(values, want)
+  var next = 0
+  for i, a in args:
+    if i in refs: result.add ctx.addressOf(a)
+    else:
+      result.add texts[next]
+      inc next
+
+proc chainedFields(ctx: var CCodegenCtx, e: Expr, f: FnEntry): Option[seq[string]] =
+  ## A call's record handed straight on (`x parse select`): the fields that
+  ## feed `f`, when its params are not that record itself.
+  if e.args.len != 1 or e.args[0].kind != exkCall or f.d.fnParams.len == 0 or
+     f.d.fnGenerics.len > 0: return none(seq[string])
+  let s = ctx.shapeFor(e.args[0])
+  if s.kind != skRecord: return none(seq[string])
+  var picked: seq[string]
+  for i, p in f.d.fnParams:
+    if ctx.shapeOf(p.typ).key == s.key: return none(seq[string])
+    let name = fieldFor(ctx.res, e, i, p.name)
+    for field in s.fields:
+      if field.name == name: picked.add name
+  if picked.len == f.d.fnParams.len: some(picked) else: none(seq[string])
+
+proc explodedArg(ctx: var CCodegenCtx, e: Expr, f: FnEntry): Option[seq[string]] =
+  ## A record standing for its payload: its fields, in param order.
+  var fields = recordArgFields(ctx.res, ctx.module, e)
+  if fields.isNone: fields = ctx.chainedFields(e, f)
+  if fields.isNone: return none(seq[string])
+  var recv = ctx.genCExpr(e.args[0])
+  if e.args[0].kind != exkVar: recv = ctx.temp(ctx.shapeFor(e.args[0]), recv)
+  var parts: seq[string]
+  for f in fields.get: parts.add recv & "." & cName(f)
+  some(parts)
+
+proc argTypes(ctx: var CCodegenCtx, e: Expr, args: seq[Expr]): seq[Type] =
+  ## The arguments' closed types, a payload variable's fields for its own.
+  let fields = recordArgFields(ctx.res, ctx.module, e)
+  if fields.isNone:
+    for a in args: result.add ctx.typeAt(a)
+    return
+  let s = ctx.shapeFor(e.args[0])
+  for name in fields.get:
+    for f in s.fields:
+      if f.name == name: result.add f.typ
+
+proc genFnCall(ctx: var CCodegenCtx, e: Expr, f: FnEntry): string =
+  let args = ctx.callArgs(e)
+  var types: seq[Type]
+  if f.d.fnGenerics.len > 0: types = ctx.argTypes(e, args)
+  let binds = if f.d.fnGenerics.len == 0: initTable[string, Type]()
+              else: ctx.bindingsOf(f.d, types, ctx.typeAt(e), ctx.res.callTypeArgsFor(e))
+  let providers = if types.len == 0: initTable[string, string]()
+                  else: ctx.providersOf(f, types)
+  let twin = callsTwin(e)
+  let exploded = ctx.explodedArg(e, f)
+  let texts = if exploded.isSome: exploded.get
+              else: ctx.genArgs(f, args, binds, twin or ctx.movedParamOf(f) == "")
+  ctx.requestFn(f, binds, providers, twin) & "(" & texts.join(", ") & ")"
+
+proc genValueCall(ctx: var CCodegenCtx, e: Expr): string =
+  ## A call through a value: a param, a local or a field of fn type.
+  let t = ctx.typeAt(e.callee)
+  var want: seq[Shape]
+  if t != nil and t.kind == tkFunc:
+    for p in t.params: want.add ctx.shapeOf(p)
+  let f = ctx.genCExpr(e.callee)
+  f & "(" & ctx.genOperands(ctx.callArgs(e), want).join(", ") & ")"
+
+proc refuseConcurrency(ctx: CCodegenCtx, e: Expr) =
+  ## Actors and tasks are this backend's second stage.
+  if actorMemberRt(e) != "" or actorMemberCallee(ctx.res, e) != "":
+    cUnsupported("actors", e)
+  if taskCallee(ctx.res, ctx.module, e) != nil: cUnsupported("tasks", e)
+
+proc asIntrinsic(ctx: var CCodegenCtx, e: Expr, name: string): string =
+  ## A callee the emitter itself answers for, or "".
+  case name
+  of "tuckAt", "tuckSetAt", "tuckArrayAt", "tuckArraySetAt": ctx.genIndexCall(e, name)
+  of "sizeof", "alignof": ctx.genSizeOf(e, name)
+  else:
+    if name notin ctx.providers: ""
+    else: ctx.providers[name] & "(" & ctx.genOperands(ctx.callArgs(e), @[]).join(", ") & ")"
+
+proc isValueCallee(ctx: var CCodegenCtx, e: Expr, name: string): bool =
+  ## Does the callee hold a fn, rather than name one nothing here declares?
+  if e.callee.kind == exkQualified: return ctx.typeAt(e.callee) != nil
+  name == "" or name in ctx.locals or ctx.res.isOwnerField(e.callee) or
+    ctx.res.hasCall(e.callee)
+
+proc genCCall*(ctx: var CCodegenCtx, e: Expr): string =
+  ctx.refuseConcurrency(e)
+  let name = calleeName(e)
+  result = ctx.asVariantCall(e)
+  if result == "": result = ctx.asIntrinsic(e, name)
+  if result != "": return
+  if name notin ctx.locals or memberCallee(ctx.res, ctx.module, e) != "":
+    let f = ctx.calleeOf(e)
+    if f.d != nil: return ctx.genFnCall(e, f)
+  result = ctx.asConversion(e)
+  if result != "": return
+  if name == "echo": return ctx.genEcho(e)
+  if not ctx.isValueCallee(e, name): cUnsupported("the call of '" & name & "'", e)
+  result = ctx.genValueCall(e)
+
+# --- interface values ------------------------------------------------------------------
+
+proc satisfier(s: Shape, obj: string): ShapeVariant =
+  for v in s.variants:
+    if v.name == obj: return v
+  cUnsupported("the satisfier '" & obj & "'")
+
+proc ifacePayload*(ctx: var CCodegenCtx, e: Expr): string =
+  let v = ctx.shapeFor(e.tagSubject).satisfier(e.tagObject)
+  "(" & ctx.genCExpr(e.tagSubject) & ").u." & v.member
+
+proc ifaceIs*(ctx: var CCodegenCtx, e: Expr): string =
+  let s = ctx.shapeOf(Type(kind: tkNamed, name: e.tagIface))
+  "((" & ctx.genCExpr(e.tagSubject) & ").kind == " & s.satisfier(e.tagObject).tag & ")"
+
+proc genIfaceWrap*(ctx: var CCodegenCtx, e: Expr, w: tuple[objName, iface: string]): string =
+  ## A concrete object entering an interface's place is copied into it.
+  let (iface, obj) = resolveWrapNames(ctx.module, w.iface, w.objName)
+  let inner = case e.kind
+              of exkCall: ctx.genCCall(e)
+              of exkIfacePayload: ctx.ifacePayload(e)
+              else: ctx.genCVar(e)
+  let s = ctx.shapeOf(Type(kind: tkNamed, name: iface))
+  let v = s.satisfier(obj)
+  "(" & s.c & "){.kind = " & v.tag & ", .u = {." & v.member & " = " & inner & "}}"
+
+proc genDispatchArm(ctx: var CCodegenCtx, arm: DispatchArm, v: ShapeVariant, recv, into: string) =
+  let bound = cName(arm.bindName)
+  ctx.line("case " & v.tag & ": {")
+  ctx.nested:
+    ctx.define(arm.bindName, v.payload.typ)
+    ctx.line(v.payload.c & " " & bound & " = " & recv & "->u." & v.member & ";")
+    let call = ctx.genCExpr(arm.call)
+    ctx.line((if into == "": "" else: into & " = ") & call & ";")
+    if arm.writesBack: ctx.line(recv & "->u." & v.member & " = " & bound & ";")
+    ctx.line("break;")
+  ctx.line("}")
+
+proc genCIfaceCall*(ctx: var CCodegenCtx, e: Expr): string =
+  ## A call through an interface value: a switch on which object it holds.
+  let s = ctx.shapeOf(Type(kind: tkNamed, name: e.dispatchIface))
+  let recv = ctx.fresh()
+  let address = ctx.addressOf(e.dispatchRecv)
+  ctx.line(s.c & " *" & recv & " = " & address & ";")
+  let ret = ctx.canon(ctx.res.typeFor(e))
+  if not ret.isVoid:
+    result = ctx.fresh()
+    ctx.line(ctx.cType(ret) & " " & result & " = " & ctx.shapeOf(ret).zero & ";")
+  ctx.line("switch (" & recv & "->kind) {")
+  for arm in e.dispatchArms: ctx.genDispatchArm(arm, s.satisfier(arm.satisfier), recv, result)
+  ctx.line("default: break;")
+  ctx.line("}")
+
+# --- field reads --------------------------------------------------------------------------
+
+proc sharedAccess(ctx: var CCodegenCtx, s: Shape, e: Expr, owners: seq[string]): string =
+  ## A field several variants share, as a place: the live one's.
+  let name = "sharedˑ" & s.key & "ˑ" & e.fieldName & "ˑ" & owners[0]
+  var typ: Type
+  var cases = ""
+  for v in s.variants:
+    if v.name notin owners: continue
+    for f in v.payload.fields:
+      if f.name == e.fieldName:
+        typ = f.typ
+        cases.add "  case " & v.tag & ": return &v->u." & v.member & "." & f.c & ";\n"
+  if name notin ctx.prog.done:
+    ctx.prog.done.incl name
+    let sig = "static " & ctx.cType(typ) & " *" & name & "(" & s.c & " *v)"
+    ctx.prog.protos.add sig & ";\n"
+    ctx.prog.helpers.add sig & " {\n  switch (v->kind) {\n" & cases &
+      "  default: break;\n  }\n  tk_unreachable();\n}\n"
+  "(*" & name & "(" & ctx.addressOf(e.receiver) & "))"
+
+proc sumField(ctx: var CCodegenCtx, e: Expr): string =
+  ## `v.field` on a sum that carries data: the live variant's.
+  let t = ctx.typeAt(e.receiver)
+  if t == nil or t.kind != tkNamed: return ""
+  let s = ctx.shapeOf(t)
+  if s.kind != skSum: return ""
+  let recv = ctx.genCExpr(e.receiver)
+  let f = sumFieldRead(ctx.res, ctx.module, e, ctx.matchNarrowed.getOrDefault(recv))
+  if f.accessor != "": return ctx.sharedAccess(s, e, ctx.res.payloadOwnersOf(e))
+  for v in s.variants:
+    if v.name == f.owner: return "(" & recv & ").u." & v.member & "." & cName(e.fieldName)
+  ""
+
+proc statusTest(ctx: var CCodegenCtx, e: Expr): string =
+  "((" & ctx.genCExpr(e.receiver) & ").status == " &
+    [scOk: "TK_OK", scNone: "TK_ABSENT", scErr: "TK_ERR"][statusAsked(e)] & ")"
+
+proc genLen(ctx: var CCodegenCtx, e: Expr): string =
+  let s = ctx.shapeFor(e.receiver)
+  if s.kind == skArray: $s.count else: "(" & ctx.genCExpr(e.receiver) & ").len"
+
+proc refuseHardware(ctx: CCodegenCtx, e: Expr) =
+  if e.receiver == nil: return
+  case e.receiver.kind
+  of exkActorRef: cUnsupported("actors", e)
+  of exkRegisterRef, exkBufferRef: cUnsupported("memory-mapped registers and buffers", e)
+  else: discard
+
+proc genCField*(ctx: var CCodegenCtx, e: Expr): string =
+  ## A `.name`: a resolved call, a status, a length, a variant, or a field.
+  if isInputField(e, ctx.currentParams): return cName(e.fieldName)
+  if isErrorDotRef(e): return errCodeText(e.fieldName)
+  if isResultStatusTest(e): return ctx.statusTest(e)
+  if isLenOnSized(ctx.res, e): return ctx.genLen(e)
+  if ctx.res.hasCall(e): return ctx.genCExpr(ctx.res.call(e))
+  ctx.refuseHardware(e)
+  if e.receiver != nil and e.receiver.kind == exkVar and
+     e.receiver.name notin ctx.locals:
+    result = ctx.genVariant(e.receiver.name, e.fieldName, e.dotArg)
+    if result != "": return
+  result = ctx.sumField(e)
+  if result != "": return
+  let recv = ctx.genCExpr(e.receiver)
+  result = (if ctx.isPlace(e.receiver): recv else: "(" & recv & ")") & "." & cName(e.fieldName)

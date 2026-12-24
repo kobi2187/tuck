@@ -2,8 +2,9 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Tuck is a systems language that transpiles to **Nim**, **Odin** and **D**. The
-compiler itself is written in Nim. Three backends, one checked AST.
+Tuck is a systems language that transpiles to **Nim**, **Odin** and **D**, and,
+in part so far, to **C99** (`--c`). The compiler itself is written in Nim. One
+checked AST behind every backend.
 
 ## Read first
 
@@ -77,7 +78,7 @@ reason the modes exist.
 ./tuck l  file.tuck        # lex     — dump tokens
 ./tuck p  file.tuck        # parse   — dump the tree (--ast for JSON)
 ./tuck ch file.tuck        # check   — types + effects, no output
-./tuck c  file.tuck        # compile — emit one target: Nim, --odin, or --dlang
+./tuck c  file.tuck        # compile — emit one target: Nim, --odin, --dlang or --c
 ./tuck b  file.tuck        # build   — emit and link a binary
 ./tuck explain TK-TY15     # what a diagnostic means, and how to fix it
 ./tuck protocol file.tuck  # what the state machines allow (--write:F / --check:F for CI)
@@ -251,9 +252,13 @@ compiler/          parser -> rewrite -> typecheck -> semantics -> lowering -> co
   codegen/nim/     the Nim backend, one module per concern (nim_expr, nim_calls,
   codegen/odin/      nim_fns, ...); odin_* and d_* use the same names, so a
   codegen/d/         construct's three emitters are twins (COMPILER-TOUR Stage 8)
+  codegen/c/       the C99 backend: one file per program, one C type and one
+                     instance per closed type (c_types, c_instances). No
+                     actors, tasks or hardware yet: cUnsupported names them
   codegen_common   what the backends share: queries, never syntax
   tuckrt/          the Odin runtime
   tuckrt_d/        the D runtime (the Nim one is compiler/tuck_*.nim)
+  tuckrt_c/        the C runtime (tuck_sys.c: files and processes, linked if used)
 std/               the standard library, in Tuck
 tests/suites/      one .nim per suite; harness.nim holds the assertions
 tools/             cyc.nim (complexity), emit_examples.sh, svd2tuck/ (SVD -> registers)

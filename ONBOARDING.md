@@ -83,8 +83,8 @@ Running the compiler:
 
 ```sh
 ./tuck ch  f.tuck            # check only (types + effects)
-./tuck c   f.tuck [--odin|--dlang]   # emit source for one backend
-./tuck b   f.tuck [--odin|--dlang]   # emit and build a binary next to the file
+./tuck c   f.tuck [--odin|--dlang|--c]   # emit source for one backend
+./tuck b   f.tuck [--odin|--dlang|--c]   # emit and build a binary next to the file
 ./tuck p   f.tuck --ast      # the parse tree – first stop when a construct acts odd
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules
 ```

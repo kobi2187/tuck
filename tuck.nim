@@ -75,6 +75,7 @@ import compiler/codegen/nim/nim_emit  # emitNim: genDecl/genExpr sit below this 
 import compiler/codegen/odin/odin_emit  # emitOdin/emitOdinModule: same reasoning
                                     # as nim_emit above, for the Odin
                                     # backend.
+import compiler/codegen/c/[c_emit, c_build]
 import compiler/codegen/d/d_emit  # emitD/emitDModule: same reasoning as
                                 # nim_emit above, for the D backend.
 import compiler/ast_serializer
@@ -136,15 +137,17 @@ Parse, then run the effect checker and type checker, then print a
 PENDING report (stub functions still unimplemented) and a size
 report. Prints "OK" if everything checks out; otherwise the first
 type or effect error with file:line:col.""",
-  "compile": """tuck compile file.tuck [--odin | --dlang] [-o:DIR] [options]
-tuck c file.tuck [--odin | --dlang] [-o:DIR] [options]
+  "compile": """tuck compile file.tuck [--odin | --dlang | --c] [-o:DIR] [options]
+tuck c file.tuck [--odin | --dlang | --c] [-o:DIR] [options]
 
 Check, then transpile to source for ONE backend: Nim by default, or
---odin, or --dlang (these two are mutually exclusive — pick one per
+--odin, or --dlang, or --c (mutually exclusive — pick one per
 run). Writes beside the source file, or into -o:DIR if given.
 
   --odin       target Odin instead of Nim
   --dlang      target D instead of Nim
+  --c          target C99 instead of Nim: one file for the whole program.
+               No actors, tasks, slabs or registers yet; it says so
   -o:DIR       output directory
   --root:DIR   import search base (for std/ and sibling modules)
   --target:NAME  select which `when TARGET == "NAME":` blocks compile in
@@ -163,11 +166,11 @@ run). Writes beside the source file, or into -o:DIR if given.
 
 See `tuck help build` for the flags shared with build, or run
 `tuck` with no arguments for the full option reference.""",
-  "build": """tuck build file.tuck [--odin | --dlang] [-o:DIR] [options]
-tuck b file.tuck [--odin | --dlang] [-o:DIR] [options]
+  "build": """tuck build file.tuck [--odin | --dlang | --c] [-o:DIR] [options]
+tuck b file.tuck [--odin | --dlang | --c] [-o:DIR] [options]
 
 Everything `tuck compile` does, then invokes the backend's own
-compiler (nim c / odin build / dmd) to link a runnable binary.
+compiler (nim c / odin build / dmd / tcc) to link a runnable binary.
 fn main runs when the binary starts.
 
 Takes every `tuck compile` flag, plus:
@@ -204,7 +207,7 @@ did without running the whole build.
               trees that do not serialize to JSON)
 
 `lowering` and `emitting` pick a backend the same way `compile`
-does: Nim by default, or --odin, or --dlang.""",
+does: Nim by default, or --odin, --dlang or --c.""",
   "describe": """tuck describe file.tuck
 
 Print the file's types and fns as INI-style text: record fields, sum
@@ -460,7 +463,7 @@ commands:
   lex, l        tokenize and print the token stream
   parse, p      parse; prints OK or the first syntax error
   check, ch     parse + effect check + type check + pending report
-  compile, c    check + transpile — one target: Nim, or --odin, or --dlang
+  compile, c    check + transpile — one target: Nim, --odin, --dlang or --c
   build, b      compile + nim c to a binary (fn main runs at start)
   sim           build for a simulated board + run under QEMU (embedded loop)
   timing        static report: critical-section nesting + worst-case stack
@@ -477,8 +480,11 @@ options:
   --ast         (parse) dump the AST as JSON to stdout
   --odin        (compile/build) target Odin instead of Nim
   --dlang       (compile/build) target D instead of Nim
-                (--odin and --dlang are mutually exclusive; Nim is the
-                default target when neither is given)
+  --c           (compile/build) target C99 instead of Nim: the fastest
+                build (TinyCC, else clang or gcc; --release: clang -O2).
+                Not yet: actors, tasks, slabs, pools, registers
+                (--odin, --dlang and --c are mutually exclusive; Nim is
+                the default target when none is given)
   -o:DIR        (compile/build) output directory (default: next to source)
   --root:DIR    import search base for std/ and sibling modules (any command);
                 lets imports resolve regardless of cwd or binary location
@@ -1572,6 +1578,7 @@ when isMainModule:
   # numbers in DWARF so a fault decodes to the line that caused it.
   var board: BoardConf
   var metalCObjs: seq[string]   ## `extern ... lib: "x.c"` objects a board build links
+  var cProgram: CFile        # --c: what the link line needs beside the file itself
   for o in opts:
     if o.startsWith("--board:"): board = loadBoard(o["--board:".len .. ^1])
   if board.name != "" or "--freestanding" in opts:
@@ -1614,9 +1621,10 @@ when isMainModule:
     case o
     of "--odin": backend = bkOdin; inc backendFlagCount
     of "--dlang": backend = bkDlang; inc backendFlagCount
+    of "--c": backend = bkC; inc backendFlagCount
     else: discard
   if backendFlagCount > 1:
-    die("tuck: --odin and --dlang are mutually exclusive — one target per build")
+    die("tuck: --odin, --dlang and --c are mutually exclusive — one target per build")
   # Assertions that a tree carries what the next pipeline stage needs
   # (compiler/pipeline.nim). ON BY DEFAULT, for the reason the optimization
   # passes below are: an invariant checked only when asked is an invariant
@@ -2120,6 +2128,7 @@ when isMainModule:
                     for lm in bProg[0 ..< bProg.high]:
                       echo emitDModule(lm.name, lm.m, semLayer, bReal)
                     echo emitD(bProg[^1].m, semLayer, bReal, dumpBase)
+                  of bkC: echo emitC(bProg, semLayer, bReal, dumpBase).text
     else:
       die("tuck: no such stage: '" & stageStr & "' (lex, parse, load, " &
           "inject-types, resolve-refs, typecheck, verify-effects, mangle, " &
@@ -2400,6 +2409,23 @@ when isMainModule:
         writeFile(outDir / "tuck_logtag.d", tuckLogTagModule(base.replace("-", "_")))
         writeFile(outDir / "ldc-android.conf", ldcAndroidConf(dAndroid))
       else: copyFile(ensureMinicoro(), outDir / "minicoro.a")
+    of bkC:
+      # The whole program is one C file: C has no modules, and a C compiler
+      # drops nothing across files.
+      if libBuild or metalBuild or kernelBuildTarget != ktNone or androidTargetOf(opts) != aaNone:
+        die("tuck: --c builds a program for this machine only, so far")
+      let cTree = prepare(prog, bkC, semLayer, outDir)
+      if verifyStages:
+        assertChainsLowered(cTree.modules)
+        assertTreeIds("c lowering", cTree.modules)
+      let t0 = vBegin(psEmitting)
+      let cPath = outDir / (base & ".c")
+      cProgram = emitC(cTree.mods, semLayer, cTree.real, base)
+      writeFile(cPath, cProgram.text)
+      echo "wrote ", cPath
+      vEnd(psEmitting, t0)
+      for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c"]:
+        copyFile(getAppDir() / "compiler" / "tuckrt_c" / f, outDir / f)
     let m = prog[^1].m
     if cmd in ["build", "b"]:
       # entry point: `fn main` runs when the binary starts. No main =
@@ -2951,6 +2977,15 @@ when isMainModule:
             die("tuck: dmd compilation failed")
           else:
             echo "built ", dBin, "  ", reportBuild(dBin, dMs)
+      of bkC:
+        let cBin = outDir / (binBase & "_c")
+        let cT0 = epochTime()
+        let cmd = cBuildCommand(cProgram, outDir / (base & ".c"), cBin,
+                                release = wantRelease, native = "--native" in opts,
+                                noInvariants = noInvariants)
+        if cmd == "": die("tuck: no C compiler (tcc, clang, gcc or cc) on PATH")
+        if execShellCmd(cmd) != 0: die("tuck: C compilation failed")
+        echo "built ", cBin, "  ", reportBuild(cBin, (epochTime() - cT0) * 1000)
     echo "OK (", elapsedMs(t0), ")"
   else:
     usage()

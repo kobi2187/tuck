@@ -1,0 +1,353 @@
+/* The Tuck runtime for the C backend: the half that is compiled once.
+ * tuck_rt.h says what each of these is for; the texts, the exit codes and the
+ * algorithms are the other backends' (tuck_rt.nim, tuck_rt.odin, tuck_rt.d),
+ * so a program says and answers the same on all of them. */
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE 1
+#include "tuck_rt.h"
+#include <errno.h>
+#include <inttypes.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+/* --- stopping ----------------------------------------------------------- */
+static TK_COLD void stop(void) {
+  fflush(stderr);
+  exit(1);
+}
+/* What the program printed goes out before the reason it stopped. */
+void tk_out_of_bounds(int64_t index, int64_t len, const char *op) {
+  fflush(stdout);
+  fprintf(stderr, "%s: index %" PRId64 " out of bounds for seq of length %" PRId64 "\n", op, index, len);
+  stop();
+}
+void tk_overflow(const char *type, const char *op) {
+  fflush(stdout);
+  fprintf(stderr, "Arithmetic overflow on %s: %s\n", type, op);
+  stop();
+}
+void tk_div_zero(const char *type, const char *op) {
+  fflush(stdout);
+  fprintf(stderr, "Division by zero on %s: %s\n", type, op);
+  stop();
+}
+void tk_invariant_failed(const char *cond, const char *type) {
+  fflush(stdout);
+  fprintf(stderr, "Invariant violated on %s: %s\n", type, cond);
+  stop();
+}
+void tk_depth_exceeded(const char *name, int64_t limit) {
+  fflush(stdout);
+  fprintf(stderr, "Recursion depth exceeded in %s: limit %" PRId64 "\n", name, limit);
+  stop();
+}
+void tk_unreachable(void) {
+  fflush(stdout);
+  fputs("tuck: reached a place the checker proved unreachable\n", stderr);
+  stop();
+}
+void (*tk_unhandled_hook)(uint32_t code, tk_str site);
+void tk_report_unhandled(uint32_t code, tk_str site) {
+  fflush(stdout);
+  fprintf(stderr, "TUCK UNHANDLED: error %" PRIu32 " at %.*s\n", code, (int)site.len, site.p);
+}
+void tk_route_unhandled(uint32_t code, tk_str site) {
+  if (tk_unhandled_hook) tk_unhandled_hook(code, site);
+  else tk_report_unhandled(code, site);
+}
+void tk_pending(tk_str name, bool route, bool stops) {
+  fflush(stdout);
+  fprintf(stderr, "TUCK PENDING: %.*s invoked (not implemented)\n", (int)name.len, name.p);
+  if (route) tk_route_unhandled(0x29C502AAu /* NotImplemented */, name);
+  if (stops) {
+    fprintf(stderr, "TUCK PENDING: stopped at %.*s\n", (int)name.len, name.p);
+    stop();
+  }
+}
+
+/* --- memory ------------------------------------------------------------- */
+/* -DTUCK_TRACK: count the blocks, and exit 90 when one was never freed. */
+#ifdef TUCK_TRACK
+static int64_t blocks;
+#define COUNT(n) (blocks += (n))
+#else
+#define COUNT(n) ((void)0)
+#endif
+static void *need(void *p) {
+  if (p) return p;
+  fflush(stdout);
+  fputs("tuck: out of memory\n", stderr);
+  stop();
+  return 0;
+}
+void *tk_alloc(size_t n) {
+  COUNT(1);
+  return need(malloc(n ? n : 1));
+}
+void tk_free(void *p) {
+  COUNT(-1);
+  free(p);
+}
+void tk_leak_mark(void) {      /* what the consts hold is not a leak */
+#ifdef TUCK_TRACK
+  blocks = 0;
+#endif
+}
+int tk_leak_check(int rc) {
+#ifdef TUCK_TRACK
+  if (blocks != 0) {
+    fflush(stdout);
+    fprintf(stderr, "TUCK-ALLOC: %" PRId64 " blocks never freed\n", blocks);
+    return 90;
+  }
+#endif
+  return rc;
+}
+bool tk_same_bytes(const void *a, const void *b, size_t n) { return n == 0 || memcmp(a, b, n) == 0; }
+
+void tk_seq_room(tk_seq *s, int64_t extra, size_t elem) {
+  if (extra <= 0 || s->cap - s->len >= extra) return;
+  int64_t cap = s->cap < 4 ? 4 : s->cap * 2;
+  if (cap < s->len + extra) cap = s->len + extra;
+  if ((uint64_t)cap > SIZE_MAX / elem) need(0);
+  if (s->cap) {
+    s->p = need(realloc(s->p, (size_t)cap * elem));
+  } else {                       /* not its own bytes: they stay where they are */
+    void *p = tk_alloc((size_t)cap * elem);
+    if (s->len) memcpy(p, s->p, (size_t)s->len * elem);
+    s->p = p;
+  }
+  s->cap = cap;
+}
+void tk_seq_append(tk_seq *s, tk_seq more, size_t elem) {
+  tk_seq_room(s, more.len, elem);
+  if (more.len) memcpy((char *)s->p + (size_t)s->len * elem, more.p, (size_t)more.len * elem);
+  s->len += more.len;
+  if (more.cap) tk_free(more.p);
+}
+tk_seq tk_seq_of(const void *items, int64_t n, size_t elem) {
+  tk_seq r = {0, n, n};
+  if (n == 0) return r;
+  r.p = tk_alloc((size_t)n * elem);
+  memcpy(r.p, items, (size_t)n * elem);
+  return r;
+}
+tk_seq tk_seq_dup(tk_seq s, size_t elem) { return tk_seq_of(s.p, s.len, elem); }
+
+/* --- str ---------------------------------------------------------------- */
+static tk_str fresh(int64_t n) {
+  tk_str r = {0, n, n};
+  if (n) r.p = tk_alloc((size_t)n);
+  return r;
+}
+static tk_str text_of(const char *p, size_t n) {
+  tk_str r = fresh((int64_t)n);
+  if (n) memcpy(r.p, p, n);
+  return r;
+}
+tk_str tk_str_copy(tk_str s) { return text_of(s.p, (size_t)s.len); }
+tk_str tk_str_cat(tk_str a, tk_str b) {
+  tk_str r = fresh(a.len + b.len);
+  if (a.len) memcpy(r.p, a.p, (size_t)a.len);
+  if (b.len) memcpy(r.p + a.len, b.p, (size_t)b.len);
+  return r;
+}
+void tk_str_append(tk_str *s, tk_str t) {
+  if (t.len == 0) return;
+  int64_t n = s->len + t.len;
+  if (n > s->cap) {
+    int64_t cap = s->cap * 2 > n ? s->cap * 2 : n < 16 ? 16 : n;
+    char *p = tk_alloc((size_t)cap);    /* `t` may be part of `s`: not realloc */
+    if (s->len) memcpy(p, s->p, (size_t)s->len);
+    memcpy(p + s->len, t.p, (size_t)t.len);
+    if (s->cap) tk_free(s->p);
+    s->p = p;
+    s->cap = cap;
+  } else {
+    memmove(s->p + s->len, t.p, (size_t)t.len);
+  }
+  s->len = n;
+}
+int tk_str_cmp(tk_str a, tk_str b) {
+  int64_t n = a.len < b.len ? a.len : b.len;
+  int c = n ? memcmp(a.p, b.p, (size_t)n) : 0;
+  return c ? c : (a.len > b.len) - (a.len < b.len);
+}
+static tk_str digits(bool neg, uint64_t u) {
+  char buf[24];
+  size_t i = sizeof buf;
+  do { buf[--i] = (char)('0' + u % 10); u /= 10; } while (u);
+  if (neg) buf[--i] = '-';
+  return text_of(buf + i, sizeof buf - i);
+}
+tk_str tk_int_text(int64_t v) { return digits(v < 0, v < 0 ? 0 - (uint64_t)v : (uint64_t)v); }
+tk_str tk_uint_text(uint64_t v) { return digits(false, v); }
+tk_str tk_bool_text(bool v) { return v ? text_of("true", 4) : text_of("false", 5); }
+/* One rule on every backend (A67): the fewest digits that read back as the
+ * same number, laid out as Python's `repr` lays them out. */
+tk_str tk_float_text(double x, bool single) {
+  if (isnan(x)) return text_of("nan", 3);
+  if (isinf(x)) return x > 0 ? text_of("inf", 3) : text_of("-inf", 4);
+  bool neg = signbit(x) != 0;
+  if (x == 0) return neg ? text_of("-0.0", 4) : text_of("0.0", 3);
+  char buf[64], d[32], out[64];
+  for (int p = 0; p < 18; p++) {
+    snprintf(buf, sizeof buf, "%.*e", p, x);
+    double back = strtod(buf, 0);
+    if (single ? (float)back == (float)x : back == x) break;
+  }
+  int n = 0, o = 0;
+  const char *c = buf;
+  if (*c == '-') c++;
+  for (; *c && *c != 'e'; c++)
+    if (*c >= '0' && *c <= '9') d[n++] = *c;
+  int e = *c ? atoi(c + 1) : 0;
+  while (n > 1 && d[n - 1] == '0') n--;
+  if (neg) out[o++] = '-';
+  if (e >= -4 && e < 16) {
+    if (e >= 0) {
+      for (int i = 0; i <= e; i++) out[o++] = i < n ? d[i] : '0';
+      out[o++] = '.';
+      if (n <= e + 1) out[o++] = '0';
+      for (int i = e + 1; i < n; i++) out[o++] = d[i];
+    } else {
+      out[o++] = '0';
+      out[o++] = '.';
+      for (int i = 0; i < -e - 1; i++) out[o++] = '0';
+      for (int i = 0; i < n; i++) out[o++] = d[i];
+    }
+  } else {
+    out[o++] = d[0];
+    if (n > 1) out[o++] = '.';
+    for (int i = 1; i < n; i++) out[o++] = d[i];
+    o += snprintf(out + o, sizeof out - (size_t)o, "e%c%02d", e < 0 ? '-' : '+', e < 0 ? -e : e);
+  }
+  return text_of(out, (size_t)o);
+}
+tk_str tk_char_at(tk_str s, int64_t i) { return text_of(s.p + tk_index(i, s.len, "charAt"), 1); }
+bool tk_contains(tk_str s, tk_str part) {
+  for (int64_t i = 0; i + part.len <= s.len; i++)
+    if (tk_same_bytes(s.p + i, part.p, (size_t)part.len)) return true;
+  return false;
+}
+int64_t tk_ord(tk_str s) { return (uint8_t)s.p[tk_index(0, s.len, "ord")]; }
+/* A line ends at \n, \r or \r\n; a last one with no end still counts. */
+tk_seq tk_split_lines(tk_str s) {
+  tk_seq r = {0, 0, 0};
+  int64_t from = 0;
+  for (int64_t i = 0; i <= s.len; i++) {
+    bool end = i == s.len;
+    if (end ? from == s.len : s.p[i] != '\n' && s.p[i] != '\r') continue;
+    tk_seq_room(&r, 1, sizeof(tk_str));
+    ((tk_str *)r.p)[r.len++] = text_of(s.p + from, (size_t)(i - from));
+    if (!end && s.p[i] == '\r' && i + 1 < s.len && s.p[i + 1] == '\n') i++;
+    from = i + 1;
+  }
+  return r;
+}
+tk_str tk_join(tk_seq parts, tk_str sep) {
+  const tk_str *p = parts.p;
+  int64_t n = parts.len > 1 ? sep.len * (parts.len - 1) : 0;
+  for (int64_t i = 0; i < parts.len; i++) n += p[i].len;
+  tk_str r = fresh(n);
+  char *at = r.p;
+  for (int64_t i = 0; i < parts.len; i++) {
+    if (i && sep.len) { memcpy(at, sep.p, (size_t)sep.len); at += sep.len; }
+    if (p[i].len) { memcpy(at, p[i].p, (size_t)p[i].len); at += p[i].len; }
+  }
+  return r;
+}
+tk_str tk_from_bytes(tk_seq b) { return text_of(b.p, (size_t)b.len); }
+/* The whole text must be the number; blanks around it are not. */
+bool tk_parse_float(tk_str s, double *out) {
+  char buf[64], *z = s.len < (int64_t)sizeof buf ? buf : tk_alloc((size_t)s.len + 1), *end;
+  if (s.len) memcpy(z, s.p, (size_t)s.len);
+  z[s.len] = 0;
+  double v = strtod(z, &end);
+  bool good = s.len > 0 && end == z + s.len && !strchr(" \t\n\r\v\f", z[0]) && !strpbrk(z, "xXpP");
+  if (z != buf) tk_free(z);
+  if (good) *out = v;
+  return good;
+}
+
+/* --- numbers ------------------------------------------------------------ */
+double tk_sqrt(double v) { return sqrt(v); }
+double tk_pow(double b, double e) { return pow(b, e); }
+double tk_sin(double v) { return sin(v); }
+double tk_cos(double v) { return cos(v); }
+double tk_ln(double v) { return log(v); }
+int64_t tk_popcount(uint64_t a) { int64_t n = 0; for (; a; a &= a - 1) n++; return n; }
+int64_t tk_clz(uint64_t a) { int64_t n = 64; for (; a; a >>= 1) n--; return n; }
+int64_t tk_ctz(uint64_t a) { int64_t n = 0; if (!a) return 64; for (; !(a & 1); a >>= 1) n++; return n; }
+uint64_t tk_bswap(uint64_t a) { uint64_t r = 0; for (int i = 0; i < 8; i++) { r = r << 8 | (a & 255); a >>= 8; } return r; }
+uint64_t tk_hash(tk_str s) {
+  uint64_t h = 14695981039346656037ULL;
+  for (int64_t i = 0; i < s.len; i++) h = (h ^ (uint8_t)s.p[i]) * 1099511628211ULL;
+  return h;
+}
+uint64_t tk_mix(uint64_t x) {
+  uint64_t z = x + 0x9e3779b97f4a7c15ULL;
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+  return z ^ (z >> 31);
+}
+
+/* --- the system --------------------------------------------------------- */
+void tk_print(tk_str s) { if (s.len) fwrite(s.p, 1, (size_t)s.len, stdout); fflush(stdout); }
+void tk_print_line(tk_str s) { if (s.len) fwrite(s.p, 1, (size_t)s.len, stdout); putchar('\n'); }
+void tk_print_error(tk_str s) { if (s.len) fwrite(s.p, 1, (size_t)s.len, stderr); fputc('\n', stderr); }
+bool tk_read_line(tk_str *out) {
+  tk_str r = {0, 0, 0};
+  int c, any = 0;
+  while ((c = getchar()) != EOF) {
+    char b = (char)c;
+    any = 1;
+    if (b == '\n') break;
+    tk_str one = {&b, 1, 0};
+    tk_str_append(&r, one);
+  }
+  while (r.len && r.p[r.len - 1] == '\r') r.len--;
+  *out = r;
+  return any;
+}
+void tk_exit(int64_t code) { fflush(stdout); exit((int)code); }
+static int args_n;
+static char **args;
+void tk_set_args(int argc, char **argv) { args_n = argc; args = argv; }
+int64_t tk_arg_count(void) { return args_n > 0 ? args_n - 1 : 0; }
+tk_str tk_arg_at(int64_t i) {
+  if (i < 0 || i >= args_n) return text_of("", 0);
+  return text_of(args[i], strlen(args[i]));
+}
+bool tk_get_env(tk_str name, tk_str *out) {
+  char *z = tk_alloc((size_t)name.len + 1);
+  if (name.len) memcpy(z, name.p, (size_t)name.len);
+  z[name.len] = 0;
+  const char *v = getenv(z);
+  tk_free(z);
+  if (!v) return false;
+  *out = text_of(v, strlen(v));
+  return true;
+}
+static uint64_t clock_ns(clockid_t which) {
+  struct timespec t;
+  clock_gettime(which, &t);
+  return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+uint64_t tk_now_ms(void) { return clock_ns(CLOCK_REALTIME) / 1000000u; }
+uint64_t tk_mono_ns(void) { return clock_ns(CLOCK_MONOTONIC); }
+void tk_sleep_ms(uint32_t ms) {
+  struct timespec t = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
+  fflush(stdout);
+  while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+}
+uint64_t tk_os_seed(void) {
+  uint64_t v = 0;
+  FILE *f = fopen("/dev/urandom", "rb");
+  if (!f || fread(&v, sizeof v, 1, f) != 1) v = tk_mix(tk_mono_ns() ^ tk_now_ms());
+  if (f) fclose(f);
+  return v;
+}
