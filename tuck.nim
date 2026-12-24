@@ -65,6 +65,7 @@ import compiler/codegen_common  # nimEntryStem: the ENTRY module's file stem
 import compiler/shape_pool
                                  # needs the same shadowing check an import
                                  # already gets — see the outName fix below
+import compiler/codegen/nim/nim_os    # osDefine: leaves the unused OS half of the runtime out
 import compiler/codegen/nim/nim_emit  # emitNim: genDecl/genExpr sit below this in
                               # the import order, so tuck.nim reaches the
                               # Nim backend's entry point from here, not
@@ -2741,7 +2742,16 @@ when isMainModule:
                   copyFile(src, dst)
               let cSrc = binNim.parentDir() / mem.externLib
               if cSrc notin kernelCSources: kernelCSources.add cSrc
-        let nimCmd = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & nimFlags & asyncFlags &
+        # The modules this program is made of, as emitted; one with a body of its
+        # own in Nim (`impl: nim`) may use the runtime in ways not seen here.
+        var emittedNim = @[binNim]
+        for lm in prog:
+          if lm.m.id != m.id: emittedNim.add outDir / (nameOf(lm.id) & ".nim")
+          for d in lm.m.decls:
+            if d != nil and d.kind == dkExtern and
+               d.mixinMembers.anyIt(it.kind == dkFn and it.externImpl.len > 0):
+              emittedNim.add ""
+        let nimCmd = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & nimFlags & asyncFlags & osDefine(emittedNim) &
                      systemSlotFlags &
                      nimDefinesFor(actorPolicy) & invFlag &
                      speedFlags &

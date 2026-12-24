@@ -30,9 +30,9 @@
 ## (Nim's stack-walker corrupts the switched coroutine stack otherwise.)
 ## No --path is needed anymore: the engine is vendored in ./tuck_coro.
 
-import std/nativesockets
+from std/posix import SocketHandle
 import std/locks
-import std/monotimes
+import ./tuck_clock
 import ./tuck_coro
 import ./tuck_sl   # stackless frames (#216): their parking statements run here
 import std/tables
@@ -161,12 +161,12 @@ proc tuckLendUntil(fd: int, events: cshort, timeoutMs: int): bool =
   ## Run the scheduler until `fd` has `events` (true) or `timeoutMs` passes
   ## (false; a negative timeout never passes).
   if gLoop == nil: gLoop = newEventLoop()
-  let start = getMonoTime()
+  let start = tuckMonoNs()
   var p = tuckposix.TPollfd(fd: cint(fd), events: events)
   while true:
     p.revents = 0
     if tuckposix.poll(addr p, 1, 0) > 0: return true
-    let spent = int((getMonoTime().ticks - start.ticks) div 1_000_000)
+    let spent = int((tuckMonoNs() - start) div 1_000_000)
     if timeoutMs >= 0 and spent >= timeoutMs: return false
     # A stackless frame cannot lend the thread: the frames that would make
     # this fd ready are queued behind it. Parking a frame on an fd is #216
@@ -732,10 +732,6 @@ const TuckActorsSingle* = defined(tuckActorsSingle)
 const TuckTestParkDelayMs* {.intdefine.} = 0
   ## See the test hook in actorMain. Never set in a real build.
 
-when TuckTestParkDelayMs > 0:
-  import std/os except sleep
-  from std/os import sleep
-
 const TuckActorsBatch* = defined(tuckActorsBatch)
   ## `--actors:batch`. Thread-per-actor as usual, but a `send` writes into a
   ## batch owned by the SENDING thread and the whole batch is handed over at
@@ -1058,7 +1054,7 @@ proc unwatchOthers(home: ptr ActorSlot, names: openArray[string]) =
     if i >= 0: s.watchers.del(i)
   release(gSlotsLock)
 
-proc nowNs(): int64 {.inline.} = getMonoTime().ticks
+proc nowNs(): int64 {.inline.} = tuckMonoNs()
 
 proc answerProbe(slot: ptr ActorSlot) {.inline.} =
   ## Reply to a pending ping, on the actor's own thread, at a message
@@ -1151,7 +1147,7 @@ proc actorMain(slot: ptr ActorSlot) {.thread.} =
     # a few instructions wide in a real build. A race you cannot make fail
     # on demand is a fix nobody can review.
     when TuckTestParkDelayMs > 0:
-      sleep(TuckTestParkDelayMs)
+      discard tuckposix.usleep(Useconds(TuckTestParkDelayMs * 1000))
     # About to stop making progress, so hand over anything this actor staged
     # for OTHER actors first. Without this a handler that sends and then goes
     # quiet holds its messages until the program next happens to run it, and

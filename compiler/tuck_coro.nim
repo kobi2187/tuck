@@ -15,11 +15,8 @@
 ## Upstream: github.com/kobi2187/arsenal — keep edits minimal so this stays
 ## diffable against it.
 
-import std/nativesockets
-import std/options
-import std/os
-import std/selectors
-import std/sets
+from std/posix import SocketHandle
+import ./tuck_poll
 import std/tables
 import ./tuck_mem
 import ./tuck_say   # tuckSay: stderr, logcat on Android, the console on metal
@@ -50,7 +47,9 @@ import ./tuck_sl   # stackless frames are ready work too (#216)
 # Compile minicoro (header-only, needs MINICORO_IMPL defined once)
 # =============================================================================
 
-const minicoroPath = currentSourcePath().parentDir() / "vendor" / "minicoro"
+const minicoroPath = block:
+  let here = currentSourcePath()
+  here[0 ..< here.len - "tuck_coro.nim".len] & "vendor/minicoro"
 
 # Create a C file that includes minicoro.h with MINICORO_IMPL
 # This is the standard way to use header-only libraries

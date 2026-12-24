@@ -14,7 +14,7 @@ when defined(freestanding):
   proc tuckFlushStaged*() = discard
   proc tuckFlushDueStaged*() = discard
   proc tuckAwaitRoom*(handle: pointer, actor: string) = discard
-import std/strutils
+from std/parseutils import nil
 import std/tables as stdtables
 import std/math as stdmath
 
@@ -44,6 +44,9 @@ proc cSnprintf(buf: cstring, n: csize_t, frmt: cstring): cint
 proc cStrtod(s: cstring, rest: ptr cstring): cdouble
   {.importc: "strtod", header: "<stdlib.h>".}
 
+proc tuckZeros(n: int): string =
+  for _ in 1 .. n: result.add '0'
+
 proc tuckFloatLayout(neg: bool, digitsIn: string, exp: int): string =
   ## Shortest digits `d1d2...` meaning d1.d2... x 10^exp, laid out.
   var digits = digitsIn
@@ -53,11 +56,11 @@ proc tuckFloatLayout(neg: bool, digitsIn: string, exp: int): string =
   if exp >= -4 and exp < 16:
     if exp >= 0:
       if n <= exp + 1:
-        body = digits & repeat('0', exp + 1 - n) & ".0"
+        body = digits & tuckZeros(exp + 1 - n) & ".0"
       else:
         body = digits[0 .. exp] & "." & digits[exp + 1 .. ^1]
     else:
-      body = "0." & repeat('0', -exp - 1) & digits
+      body = "0." & tuckZeros(-exp - 1) & digits
   else:
     body = digits[0 .. 0]
     if n > 1: body.add("." & digits[1 .. ^1])
@@ -85,7 +88,7 @@ proc tuckSplitE(text: string): tuple[digits: string, exp: int] =
   while i < text.len and text[i] != 'e':
     if text[i] != '.': result.digits.add(text[i])
     inc i
-  result.exp = parseInt(text[i + 1 .. ^1])
+  discard parseutils.parseInt(text, result.exp, i + 1)
 
 proc tuckFloatText*(x: float64, single: bool): string =
   ## The text of a float (see above). `single`: the value is an f32, whose
@@ -174,11 +177,19 @@ proc charAt*(s: string, index: int): string =
 
 proc containsChar*(s: string, ch: string): bool =
   ## Does `s` contain the substring `ch`?
-  strutils.contains(s, ch)
+  if ch.len == 0: return true
+  for i in 0 .. s.len - ch.len:
+    if s[i] == ch[0] and equalMem(unsafeAddr s[i], unsafeAddr ch[0], ch.len): return true
 
 proc splitLines*(s: string): seq[string] =
   ## `s` split at line breaks (`\n`, `\r\n`), without the breaks.
-  strutils.splitLines(s)
+  var start, i = 0
+  while i <= s.len:
+    if i == s.len or s[i] in {'\r', '\n'}:
+      tuckPush(result, s[start ..< i])
+      if i < s.len and s[i] == '\r' and i + 1 < s.len and s[i + 1] == '\n': inc i
+      start = i + 1
+    inc i
 
 proc ord*(ch: string): int =
   ## The byte value of a string's first character. An empty string is an
@@ -285,7 +296,12 @@ proc byteAt*(s: string, index: int): uint8 =
 
 proc joinStr*(parts: seq[string], sep: string): string =
   ## One pass, one allocation path — `acc = acc & part` in a loop is O(n^2).
-  parts.join(sep)
+  var size = sep.len * max(parts.len - 1, 0)
+  for p in parts: size += p.len
+  result = newStringOfCap(size)
+  for i in 0 ..< parts.len:
+    if i > 0: result.add sep
+    result.add parts[i]
 
 proc push*[T](items: seq[T], value: T): seq[T] =
   ## `items` with `value` appended, as a NEW seq: the caller's seq is
@@ -588,8 +604,9 @@ proc tnone*[T](): TuckResult[T] {.inline.} =
 proc parseFloat*(s: string): TuckResult[float] =
   ## Absent, not an error: "that text is not a number" is a question with a
   ## legitimate no, which is what `?T` is for.
-  try: tok(strutils.parseFloat(s))
-  except ValueError: tnone[float]()
+  var value: float
+  if s.len > 0 and parseutils.parseFloat(s, value) == s.len: tok(value)
+  else: tnone[float]()
 
 proc tfwd*[T](status: TuckStatus, err: uint32): TuckResult[T] {.inline.} =
   ## `?` propagation: forward failure OR absence unchanged (status-preserving)
@@ -1287,8 +1304,7 @@ proc shutdownResources*(t: var ResourceTable) =
 
 import std/atomics
 when not defined(freestanding):
-  import std/monotimes
-  import std/times
+  import ./tuck_clock
 when not defined(freestanding):
   import ./tuck_async   # batch staging registers its flush hook there; the
                       # stdlib externs below import it again for their own
