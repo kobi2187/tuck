@@ -153,6 +153,9 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | Every `findDecl`/`findFn` read its module from the top | A337 | an index per module, renewed when `ast.declsChanged` says so (`-d:checkIndex` compares the two); `scaling` |
 | An `elif` chain of 600 or a sum of 1000 terms crashed a debug compiler, and each `elif` was printed one level further in on Nim and Odin | A338 | `deep_stack` raises the stack limit; `genIf` prints the chain flat; `scaling` |
 | `--dlang` under stackless printed its jumps in an order that changed from run to run | A339 | `stages.jumps` keeps insertion order |
+| GitHub #307 `--stdlib:DIR` read DIR itself where the modules are in `DIR/modules` | A340 | `selectStdlib` looks in `modules/` first |
+| GitHub #309 a `break` in a match arm left only the `switch` on Odin and D, and the loop went on | A341 | `codegen_common.labelledLoop`: the loop takes a label those breaks name |
+| GitHub #310 `010` did not build on D, which reads it as octal | A342 | `decimalText` drops the zeros |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

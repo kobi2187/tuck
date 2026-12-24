@@ -1288,3 +1288,31 @@ proc sumTagSuffix*(m: Module, t: Type): string =
   ## What reads the TAG of a value of type `t` where it is a struct: `.kind`
   ## for a sum that carries data on Nim and D, nothing for an enum or a bool.
   if payloadSumTypeName(m, t) != "": ".kind" else: ""
+
+# --- leaving a loop from inside a match ----------------------------------------------
+
+proc collectSwitchBreaks(e: Expr, inMatch: bool, found: var seq[Expr]) =
+  if e == nil or e.kind in {exkFor, exkWhile}: return   # an inner loop has its own
+  if e.kind == exkBreak:
+    if inMatch: found.add e
+    return
+  for c in e.children: collectSwitchBreaks(c, inMatch or e.kind == exkMatch, found)
+
+proc switchBreaks*(body: Expr): seq[Expr] =
+  ## The `break`s of the loop around `body` that sit inside a `match`. Where a
+  ## match prints as a `switch` (Odin, D) a bare `break` there leaves only the
+  ## switch, so the loop takes a label and these name it (#309).
+  collectSwitchBreaks(body, false, result)
+
+proc labelledLoop*(jumps: var Table[pointer, string], labels: var int, body: Expr): string =
+  ## `LABEL: ` for the head of the loop around `body`, or "". Its breaks go
+  ## into `jumps`, which the emitter prints in place of a bare `break`. Asked
+  ## once per printed copy of the loop: a label is used once in a fn.
+  for b in switchBreaks(body):
+    let key = cast[pointer](b)
+    # A stackless stage's own jump out of the loop stays (#216).
+    if key in jumps and not jumps[key].startsWith("break "): continue
+    if result == "":
+      inc labels
+      result = "tuckLoop" & $labels & ": "
+    jumps[key] = "break " & result[0 .. ^3]

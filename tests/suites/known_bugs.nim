@@ -14322,4 +14322,57 @@ fn f({r: R}) -> int:
   t.quietly: t.badCheck "A331: a record pattern is refused", "TK-TY55"
   t.bugFixed "A331: a record pattern is refused"
 
+  # A340 (#307): `--stdlib:DIR` over a folder that keeps its modules under `modules/`
+  # read DIR itself, found the wrong `time` or none, and blamed the program.
+  block:
+    let i = t.needCmd(@["./tuck", "ch", "stdlib-project/modules/sys/time/clock.tuck",
+                        "--stdlib:stdlib-project"])
+    if t.phase != pCollect:
+      let (rc, output) = t.resultOf(i)
+      t.quietly:
+        if rc == 0: t.ok "A340: --stdlib over a folder with modules/"
+        else: t.no "A340: --stdlib over a folder with modules/", output
+      t.bugFixed "A340: --stdlib over a folder with modules/"
+
+  # A341 (#309): Odin and D print a match as a `switch`, and a bare `break` in an
+  # arm left only that; the loop went on.
+  t.src """
+fn main() -> int:
+  var turns = 0
+  var i = 0
+  for i < 10:
+    i = i + 1
+    match i:
+      2: continue
+      5: break
+      _: turns = turns + 1
+    turns = turns + 10
+  for a in 0 ..< 4:
+    for b in [1, 2, 3]:
+      match b:
+        2:
+          if a == 1: break
+          turns = turns + 1
+        _: turns = turns + 100
+    match a:
+      2: break
+      _: turns = turns + 1000
+  loop:
+    match i:
+      9: break
+      _: i = i + 1
+  return (turns - 2500) + i
+"""
+  t.quietly: t.hostRuns "A341: a break in a match arm leaves the loop", 46
+  t.bugFixed "A341: a break in a match arm leaves the loop"
+
+  # A342 (#310): D reads a leading zero as octal, and no longer accepts one.
+  t.src """
+fn main() -> int:
+  let a: u8 = 007
+  return 010 + 00 + (a ~int)
+"""
+  t.quietly: t.hostRuns "A342: a number with a leading zero", 17
+  t.bugFixed "A342: a number with a leading zero"
+
   t.finish()
