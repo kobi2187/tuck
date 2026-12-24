@@ -23,7 +23,7 @@
 #
 # THE HOOKS. genCExpr and genCStmt forward to proc variables c_expr.nim fills
 # in when it is loaded, as in the other backends' *_ctx.nim.
-import std/[tables, sets, strutils]
+import std/[json, tables, sets, strutils]
 import ../../[ast, resolution, codegen_common, stages]
 
 type
@@ -80,6 +80,7 @@ type
     fns*: Table[(ModuleId, string), FnEntry]
     entry*: ModuleId
     modDirs*: Table[ModuleId, string]    ## where each module's file is
+    lib*: JsonNode                  ## the `--lib` interface, nil for a program
     usesSys*, usesStore*, usesNet*, usesTask*: bool   ## which runtime files it needs
     frames*: Table[string, CFrame]  ## by C name
     refTypes*: HashSet[string]      ## the resource kinds' handle types

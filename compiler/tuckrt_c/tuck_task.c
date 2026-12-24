@@ -487,5 +487,7 @@ void tk_drain_actors(void) {
 
 void tk_task_init(void) {
   tk_wait_hook = wait_here;
+#ifndef TUCK_TRACK                 // the count of blocks is one thread's
   tk_offload_hook = offload;
+#endif
 }

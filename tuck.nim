@@ -482,7 +482,8 @@ options:
   --dlang       (compile/build) target D instead of Nim
   --c           (compile/build) target C99 instead of Nim: the fastest
                 build (TinyCC, else clang or gcc; --release: clang -O2).
-                Actors run on main's thread. Not yet: boards, --lib
+                Actors run on main's thread. Not yet: boards,
+                kernel and Android targets
                 (--odin, --dlang and --c are mutually exclusive; Nim is
                 the default target when none is given)
   -o:DIR        (compile/build) output directory (default: next to source)
@@ -2416,15 +2417,17 @@ when isMainModule:
     of bkC:
       # The whole program is one C file: C has no modules, and a C compiler
       # drops nothing across files.
-      if libBuild or metalBuild or kernelBuildTarget != ktNone or androidTargetOf(opts) != aaNone:
-        die("tuck: --c builds a program for this machine only, so far")
+      if metalBuild or kernelBuildTarget != ktNone or androidTargetOf(opts) != aaNone:
+        die("tuck: --c builds for this machine only, so far")
       let cTree = prepare(prog, bkC, semLayer, outDir)
       if verifyStages:
         assertChainsLowered(cTree.modules)
         assertTreeIds("c lowering", cTree.modules)
       let t0 = vBegin(psEmitting)
       let cPath = outDir / (base & ".c")
-      cProgram = emitC(cTree.mods, semLayer, cTree.real, base)
+      cProgram = emitC(cTree.mods, semLayer, cTree.real, base, libReport,
+                       proc (n: string): string = mangleName(n, nkFn))
+      if libBuild: writeFile(outDir / "exports.map", libExportsMap(libReport["module"].getStr))
       writeFile(cPath, cProgram.text)
       echo "wrote ", cPath
       vEnd(psEmitting, t0)
@@ -2985,11 +2988,13 @@ when isMainModule:
           else:
             echo "built ", dBin, "  ", reportBuild(dBin, dMs)
       of bkC:
-        let cBin = outDir / (binBase & "_c")
+        let cBin = if libBuild: outDir / libFileName(libReport["module"].getStr)
+                   else: outDir / (binBase & "_c")
         let cT0 = epochTime()
         let cmd = cBuildCommand(cProgram, outDir / (base & ".c"), cBin,
                                 release = wantRelease, native = "--native" in opts,
-                                noInvariants = noInvariants)
+                                noInvariants = noInvariants,
+                                exports = (if libBuild: outDir / "exports.map" else: ""))
         if cmd == "": die("tuck: no C compiler (tcc, clang, gcc or cc) on PATH")
         if execShellCmd(cmd) != 0: die("tuck: C compilation failed")
         echo "built ", cBin, "  ", reportBuild(cBin, (epochTime() - cT0) * 1000)

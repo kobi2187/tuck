@@ -538,7 +538,10 @@ JNI glue are unchanged; only the library's own entry differs:
   into C; `_init` runs `rt_init` (the runtime's constructor turns the
   collector off). Built `-shared`; under LDC with its runtime linked
   statically, so the library needs no D install.
-- Both: a host import has no runtime forwarder in a `--lib` build
+- **C** (`compiler/codegen/c/c_lib.nim`): wrappers in the one emitted file,
+  built `-shared` with hidden visibility by gcc or clang. For this machine
+  only so far: no Android target, and no tasks or actors in the library.
+- Odin and D: a host import has no runtime forwarder in a `--lib` build
   (`codegen_common.libHostImports`); the entry defines it over its slot.
 - **Android, Odin:** `-target:linux_arm64|linux_amd64 -subtarget:android`,
   `ODIN_ANDROID_NDK` pointing at the NDK. Odin compiles to objects and the

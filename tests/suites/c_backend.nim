@@ -41,8 +41,22 @@ fn main() -> int [io]:
   t.src "fn main() -> int:\n  return 0\n"
   t.cScript "two targets at once are refused", absolutePath("./tuck") &
             " c t.tuck --c --dlang -o:o", 1, "mutually exclusive"
-  t.cScript "a shared library is refused", absolutePath("./tuck") &
-            " b t.tuck --c --lib -o:o", 1, "--c builds a program for this machine only"
+  t.cScript "a kernel module is refused", absolutePath("./tuck") &
+            " b t.tuck --c --target:linux-kmod -o:o", 1, "--c builds for this machine only"
+  t.src """
+public:
+  start
+
+task work({n: int}) -> int [io]:
+  n echo
+  return n
+
+fn start() [io]:
+  {n: 3} work
+"""
+  t.cScript "tasks in a library are refused by name", absolutePath("./tuck") &
+            " b t.tuck --c --lib -o:o --root:" & t.root, 1,
+            "C backend does not yet support tasks and actors in a library"
 
 proc languageTraps(t: var T) =
   t.src """

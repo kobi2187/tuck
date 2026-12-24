@@ -53,7 +53,10 @@ fn ask({id: int}) -> str [io]:
 proc backendMissing(b: LibBackend, abi: AndroidAbi): string =
   ## Why `b` cannot build for `abi` here, or "". D on Android is LDC's
   ## alone, with LDC's runtime built for the ABI (android_target).
-  if b.label == "D": androidDMissing(abi) else: b.missing
+  case b.label
+  of "D": androidDMissing(abi)
+  of "C": "--c has no Android target yet"
+  else: b.missing
 
 proc strayStderr(pattern: string, allowed: openArray[string],
                  writes: openArray[string]): seq[string] =

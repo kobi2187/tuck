@@ -430,7 +430,12 @@ ways from its twins:
   `epoll`, and a file read runs on a worker thread. So C is always
   `--concurrency:stackless --actors:single`, and refuses the other modes.
 
-It has no boards or libraries (`--lib`) yet. `cUnsupported` refuses what it has
+- **A library is C on both sides.** `--lib` appends `c_lib`'s wrappers over the
+  same interface report as the other backends' (`lib_target.nim`). gcc or clang
+  builds it, since TinyCC cannot hide a symbol.
+
+It has no boards, kernel modules or Android targets yet, and no tasks or actors
+in a library. `cUnsupported` refuses what it has
 no code for with the construct's name. Every `hostRuns` in the suite also runs
 on C where the program is one it can print.
 

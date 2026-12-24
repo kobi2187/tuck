@@ -35,7 +35,8 @@
 # called is a panic naming the fn.
 #
 # The Nim backend's; the Odin and D twins (DESIGN.md step 9) are
-# compiler/lib_odin.nim and compiler/lib_d.nim, over the same report and ABI.
+# compiler/lib_odin.nim and compiler/lib_d.nim, and C's is
+# compiler/codegen/c/c_lib.nim, over the same report and ABI.
 import std/[json, strutils]
 
 proc nimType(spelled: string): string =

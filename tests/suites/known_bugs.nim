@@ -14501,4 +14501,29 @@ fn main() -> int [io]:
   t.quietly: t.odinTracked "A345: the result of a task nobody awaits is freed", 13
   t.bugFixed "A345: the result of a task nobody awaits is freed"
 
+  # A346: a loop that fills a Seq reserves its room once and pushes without
+  # asking. Cut into stages, a task's loop lost the `reserve` and kept the
+  # pushes: on D they wrote past the block.
+  t.src """
+import str
+import time
+import seq
+
+task tick({n: int}) -> int [io]:
+  var parts: Seq[str] = []
+  for i in 0 ..< n:
+    let t = "t" + i.toStr
+    parts = {items: parts, value: t} push
+    {ms: 1} time::sleepMs
+  return parts.len
+
+fn main() -> int [io]:
+  for i in 0 ..< 8:
+    {n: 30} tick
+  let b = {n: 10} tick
+  return b
+"""
+  t.quietly: t.hostRuns "A346: a task's loop that pushes and waits asks for room", 10
+  t.bugFixed "A346: a task's loop that pushes and waits asks for room"
+
   t.finish()

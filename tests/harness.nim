@@ -874,7 +874,7 @@ type LibBackend* = tuple
   missing: string      ## why it cannot run here, "" when it can
 
 proc libBackends*(): seq[LibBackend] =
-  ## The three backends a `--lib` build runs on (docs/android/DESIGN.md
+  ## The backends a `--lib` build runs on (docs/android/DESIGN.md
   ## step 9), each with the directory of its compiler, so a suite runs one
   ## script per backend and `tuck` finds the same compiler the harness did.
   result.add (label: "Nim", flag: "", pathDir: "", missing: "")
@@ -886,6 +886,7 @@ proc libBackends*(): seq[LibBackend] =
   result.add (label: "D", flag: "--dlang",
               pathDir: (if dc == "": "" else: dc.parentDir),
               missing: (if dc == "": "no ldmd2 or dmd" else: ""))
+  result.add (label: "C", flag: "--c", pathDir: "", missing: "")
 
 proc skipBackend*(t: var T, b: LibBackend, name: string) =
   ## A backend that cannot run here: SKIP, except Odin under

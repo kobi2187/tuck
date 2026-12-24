@@ -2,9 +2,9 @@
 #
 # The whole program as one C file: index what every module declares, ask for
 # the entry module's fns, then write bodies until nothing asks for another.
-import std/[os, sets, strutils, tables]
+import std/[json, os, sets, strutils, tables]
 import ../../[ast, ast_query, codegen_common, concurrency, modules, resolution]
-import ./c_bodies, ./c_expr, ./c_fns, ./c_frames
+import ./c_bodies, ./c_lib, ./c_expr, ./c_fns, ./c_frames
 
 type CFile* = object
   text*: string
@@ -122,15 +122,19 @@ proc settled(ctx: var CCodegenCtx, m: Module): string =
   if programHasTasks(m, ctx.realModules): result.add "  tk_run_frames();\n  tk_run_tasks();\n"
   if programRunsActors(m, ctx.realModules): result.add "  tk_drain_actors();\n"
 
+proc starting(ctx: CCodegenCtx, handler: bool): string =
+  ## What runs before any code of the program's.
+  if handler: result.add "  tk_unhandled_hook = " & UnhandledHandlerName & ";\n"
+  if ctx.prog.usesTask: result.add "  tk_task_init();\n"
+  result.add ctx.prog.inits
+
 proc genMain(ctx: var CCodegenCtx, m: Module, mains, boot: string, handler: bool): string =
   ## C's `main`: the consts, the actors, the top-level statements, `fn main`,
   ## whose value is the exit status.
   let mainFn = mainDecl(m)
   if mainFn == nil and mains == "": return ""
-  result = "int main(int argc, char **argv) {\n  tk_set_args(argc, argv);\n"
-  if handler: result.add "  tk_unhandled_hook = " & UnhandledHandlerName & ";\n"
-  if ctx.prog.usesTask: result.add "  tk_task_init();\n"
-  result.add ctx.prog.inits & "  tk_leak_mark();\n" & boot & mains
+  result = "int main(int argc, char **argv) {\n  tk_set_args(argc, argv);\n" &
+    ctx.starting(handler) & "  tk_leak_mark();\n" & boot & mains
   let call = if mainFn == nil: "" else: ctx.requestFn(ctx.lookupIn(ctx.prog.entry, mainFn.name),
                                                       initTable[string, Type]()) & "()"
   let answers = mainFn != nil and mainFn.returnsValue
@@ -138,21 +142,42 @@ proc genMain(ctx: var CCodegenCtx, m: Module, mains, boot: string, handler: bool
   elif call != "": result.add "  " & call & ";\n"
   result.add ctx.settled(m) & ctx.storesAtExit(m) & ctx.actorsAtExit() & "  return tk_leak_check(" & (if answers: "rc" else: "0") & ");\n}\n"
 
-proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: string): CFile =
+proc noMangling(name: string): string = name
+
+proc refuseModes(m: Module, real: ModuleMap, lib: bool) =
+  ## Ways of running tasks and actors C has no code for.
+  let tasks = programHasTasks(m, real)
+  if tasks and concurrencyMode == cmStackful: cUnsupported("tasks under --concurrency:stackful")
+  if lib and (tasks or programRunsActors(m, real)): cUnsupported("tasks and actors in a library")
+
+proc errorPolicy(ctx: var CCodegenCtx, m: Module): bool =
+  ## Reads the `errors` block; answers whether it has a handler.
+  for d in m.decls(dkErrors):
+    ctx.errPolicy = d.policyName
+    result = ctx.genCErrHandler(d) or result
+  if ctx.res.programErrPolicy != "": ctx.errPolicy = ctx.res.programErrPolicy
+
+proc fileText(p: CProgram, base, entry: string): string =
+  ## The parts in the order C needs them.
+  result = "/* " & base & ", written by the Tuck compiler. */\n#include \"tuck_rt.h\"\n"
+  if p.usesStore: result.add "#include \"tuck_store.h\"\n"
+  if p.usesTask: result.add "#include \"tuck_task.h\"\n"
+  for part in [p.types, p.globals, p.protos, p.helpers]: result.add "\n" & part
+  result.add "\n" & p.bodies & entry
+
+proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: string,
+            lib: JsonNode = nil, mangledOf: proc (name: string): string = noMangling): CFile =
   ## The program whose modules are `mods`, dependencies first, the entry last.
-  if concurrencyMode == cmStackful and programHasTasks(mods[^1].m, real):
-    cUnsupported("tasks under --concurrency:stackful")
+  ## With `lib`, its interface report: the library that offers it (`--lib`).
+  refuseModes(mods[^1].m, real, lib != nil)
   resetShapes()
   let p = newProgram(res, mods, base)
+  p.lib = lib
   var ctx = CCodegenCtx(res: res, prog: p, realModules: real)
   ctx.enter(p.entry)
+  ctx.startLib()
   template m: untyped = p.mods[^1]
-  var handler = false
-  for d in m.decls:
-    if d != nil and d.kind == dkErrors:
-      ctx.errPolicy = d.policyName
-      handler = ctx.genCErrHandler(d) or handler
-  if res.programErrPolicy != "": ctx.errPolicy = res.programErrPolicy
+  let handler = ctx.errorPolicy(m)
   for d in m.decls(dkResources): ctx.genCResourceTables(d)
   ctx.addActorMembers()
   let mains = ctx.genMains(m)
@@ -160,8 +185,10 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   ctx.askForEntry(m)
   ctx.startBody(Job(fn: FnEntry(home: p.entry)))
   let boot = ctx.genActorsBoot()
+  let offered = ctx.genCLib(mangledOf)
   ctx.work()
-  let entry = ctx.genMain(m, mains, boot, handler)
+  let entry = if lib != nil: offered & ctx.genLibInit(ctx.starting(handler) & mains)
+              else: ctx.genMain(m, mains, boot, handler)
   result.usesSys = p.usesSys
   result.usesStore = p.usesStore
   result.usesNet = p.usesNet
@@ -169,7 +196,4 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   for lib in p.libs: result.libs.add lib
   for src in p.sources: result.sources.add src
   for src in p.shims: result.shims.add src
-  result.text = "/* " & base & ", written by the Tuck compiler. */\n#include \"tuck_rt.h\"\n" &
-    (if p.usesStore: "#include \"tuck_store.h\"\n" else: "") &
-    (if p.usesTask: "#include \"tuck_task.h\"\n" else: "") & "\n" &
-    p.types & "\n" & p.globals & "\n" & p.protos & "\n" & p.helpers & "\n" & p.bodies & entry
+  result.text = p.fileText(base, entry)

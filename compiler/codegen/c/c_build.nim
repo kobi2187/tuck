@@ -43,11 +43,14 @@ proc foreignFiles(p: CFile, dir: string): string =
       if lib notin libs: libs.add lib
   for lib in libs: result.add " " & quoteShell("-l" & lib)
 
-proc cBuildCommand*(p: CFile, src, bin: string,
-                    release, native, noInvariants: bool): string =
+proc cBuildCommand*(p: CFile, src, bin: string, release, native, noInvariants: bool,
+                    exports = ""): string =
   ## `TUCK_C_EXTRA`: flags appended verbatim (`-DTUCK_TRACK` makes the program
   ## report what it never freed, exit code 90).
-  let cc = cCompiler(release)
+  ## `exports`: a version script, for a shared library that shows only what it
+  ## names. TinyCC can hide nothing, and two Tuck libraries in one process
+  ## would then share a runtime, so a library is never its.
+  let cc = cCompiler(release or exports != "")
   if cc == "": return ""
   let dir = src.parentDir
   result = quoteShell(cc) & " -w"          # emitted code: nothing to warn about
@@ -58,6 +61,8 @@ proc cBuildCommand*(p: CFile, src, bin: string,
     result.add " -O2 -DTUCK_RELEASE -fno-strict-aliasing -fwrapv"
     if native: result.add " -march=native"
   elif not cc.extractFilename.startsWith("tcc"): result.add " -O0 -fwrapv"
+  if exports != "":
+    result.add " -shared -fPIC -fvisibility=hidden -Wl,--version-script=" & quoteShell(exports)
   if noInvariants: result.add " -DTUCK_NO_INVARIANTS"
   result.add " " & getEnv("TUCK_C_EXTRA")   # before the files: tcc reads in order
   result.add " -I" & quoteShell(dir) & " -o " & quoteShell(bin) & " " & quoteShell(src)

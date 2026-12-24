@@ -88,7 +88,7 @@ reason the modes exist.
 ./tuck h2tuck x.h --lib:L -o:x.tuck  # a C header as Tuck externs (clang), docs/android/
 ./tuck b f.tuck --lib      # a shared library, lib<module>.so, whose C fns are public:
 ./tuck b f.tuck --lib --target:android-arm64   # ...for Android, by the NDK (docs/android/)
-./tuck b f.tuck --lib --odin                   # ...on Odin (or --dlang; on Android D needs LDC)
+./tuck b f.tuck --lib --odin                   # ...on Odin (or --c, or --dlang; on Android D needs LDC)
 ./tuck droid doctor --for:android   # what an Android build lacks, and the fix
 ./tuck droid new myapp              # an Android project: Gradle envelope + starter .tuck
 ./tuck droid myapp.tuck --run       # ...its libs, Kotlin, APK; install, start, logcat

@@ -635,7 +635,16 @@ proc loopBody(sp: var Splitter, k: int, s: Expr) =
   sp.open.setLen depth
   discard sp.loopStack.pop()
 
+proc unfill(loop: Expr) =
+  ## A loop that waits is cut into stages, and the `reserve` its emitter prints
+  ## above it goes with it: its pushes ask for room like any other.
+  if loop.kind != exkFor or loop.fillTargets.len == 0: return
+  loop.fillTargets = @[]
+  for s in loop.body.stmts:
+    if s != nil and s.kind == exkAppend: s.appendFilled = false
+
 proc loopStmt(sp: var Splitter, cur: var int, s: Expr) =
+  s.unfill()
   let kind = sp.loopKind(s)
   if kind != lkWhile:
     sp.emitYields(cur, sp.yieldCount(s.iterable))

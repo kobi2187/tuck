@@ -6,7 +6,7 @@
 # extern not listed here is refused by name.
 import std/[sets, strutils, tables]
 import ../../[ast, codegen_common, name_prefix]
-import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops
+import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops, ./c_lib
 
 const Direct = {
   # str
@@ -173,6 +173,13 @@ proc externText(ctx: var CCodegenCtx, name: string, b: ExternBody): string =
 proc genCExtern*(ctx: var CCodegenCtx, f: FnEntry, cname: string) =
   ## The C fn for one binding of a runtime extern.
   let name = if f.d.externEmit != "": f.d.externEmit else: f.d.name
+  let host = ctx.hostImport(f.d.name.writtenSpelling)
+  if host != nil:
+    var ps: seq[string]
+    for p in f.d.fnParams: ps.add cName(p.name)
+    ctx.prog.helpers.add "static " & ctx.signature(f, cname, false) & " {\n" &
+      ctx.hostBody(host, ps) & "}\n"
+    return
   if name in InSys: ctx.prog.usesSys = true
   if name in InNet: ctx.prog.usesNet = true
   if name in InTask: ctx.prog.usesTask = true

@@ -159,6 +159,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | `xs[i] == a + b` never freed the text on Odin and C: an element read counted as an effect, and nothing after one is lifted | A343 | `ownership_write.pure` accepts `readsElement` |
 | A message's text and containers leaked on Odin and C: a send hands its payload over (rule T), and no handler freed it | A344 | `Decl.ownsMessage`, asked by `ownership_elab.consumesWhy`; the Odin send no longer copies what the sender gave away, and frees what `on_full: drop` drops |
 | the result of a task nobody awaits was never freed on Odin | A345 | `tuckSlFinish` in `tuck_sl.odin` |
+| A task's loop that pushes and waits wrote past its Seq on D: cut into stages it lost the `reserve` and kept the unchecked pushes | A346 | `stages.unfill` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |
