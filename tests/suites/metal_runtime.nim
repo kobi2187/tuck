@@ -193,10 +193,13 @@ fn main() -> int:
   # pins the same numbers): until 2026-11-24 a chunked slab took a 64 KiB
   # chunk from the 2 KB frame heap and the slab and arena programs panicked.
   for (ex, rc) in [("48-slab-references", 0), ("13-arena-mem", 55),
-                   ("25-pools", 4)]:
+                   ("25-pools", 4), ("44-recursive-tree", 0),
+                   ("49-chat-door", 22)]:
     t.metal("examples/" & ex & " runs on a board, exit " & $rc,
             "../../examples/" & ex, "ex-" & ex, rc, @["qemu exit: " & $rc],
             board = "lm3s6965evb")
+  t.metal("values that own storage are freed, copied and kept on a board",
+          "owned_values", "owned-values", 7, @["qemu exit: 7"], board = "lm3s6965evb")
   t.metal("a stale pool handle panics on metal, naming the pool check",
           "pool_stale", "pool-stale", 1,
           @["PANIC: TUCK POOL: read of slot 0, which nobody holds"],

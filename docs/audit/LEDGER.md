@@ -168,6 +168,13 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | An awaited signal (`sys::watchSignal`) ended a program that has an actor, or whose task had read a file: the runtime's other threads did not block it (#317) | A352 | `codegen_common.awaitsSignals`; `startedDeaf`, `createDeaf`, `startDeaf`, `start_deaf` |
 | A program's fn called `alive`, `pingUs` or `waitUntil` was called in place of the actors' own member (#315) | A353 | `name_prefix.actorBuiltin` |
 | Under `--actors:batch` a message a task sent while main waited stayed staged on main's thread, and the program hung (#318) | A354 | `aboutToSleep` in the three runtimes; `tests/stackless/late_batch.tuck` |
+| With `--debug-lines` on Nim, so on every board, a `defer` ran where it stood: a value that owns storage was freed before its next use, and a `defer:` of the program ran at once (#314) | A355 | `genStmtCode` in `nim_stmts.nim` never wraps an `exkDefer` |
+| On a board D freed no value that owns storage, and a copy shared what it held: a loop that built lists ran out of heap, and changing a copied list of records changed the original | A356 | `tuckDrop`, `tuckReplace`, `tuckCopy` in `tuckrt_d_metal/tuck_rt.d`; `tests/metal/owned_values.tuck` |
+| An owned copy of a string literal did not build for a board on Odin and D | A357 | `tuckStrOwned` in both metal runtimes; `examples/49-chat-door.tuck` |
+| With `import seq`, `.len` was accepted on any type, and the target's compiler refused the program (#312) | A358 | `failIfNoLength` in `typecheck.nim` |
+| An argument copied for a call was copied once more for every list its record holds, and the first copies leaked (#308) | A359 | `resetMoves` in `ownership_write.nim` leaves a copied read alone |
+| An `if` or `match` used as a value leaked what its branches built on the way, and a local that one branch moved (#321) | A360 | `cond_statements.nim` writes it as the statement it stands for; `exkEmpty` |
+| On D every message leaked a copy of its payload: the call site copied it, and the send fn again | A361 | `genDSend` in `d_actors.nim` hands it on; `dTracked` in the harness |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

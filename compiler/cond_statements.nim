@@ -13,13 +13,20 @@
 #   else: if cond: ...
 #   var t = ready; if t: t = {n: i} mk == "y"; if t: ...
 #
-# Only where the condition builds an owned value; every other prints as it was
-# written. Run first of the ownership passes, on every body.
+# An `if` or `match` used as a value is the same: what a branch builds on the
+# way is never named, and a local one branch moves is emptied after either
+# (#321). It becomes the statement, each branch storing its value:
+#
+#   let s = if c: k else: p + "." + k
+#   var s = <empty>; if c: s = k; else: s = p + "." + k
+#
+# Only where the condition or a branch builds an owned value; every other
+# prints as it was written. Run first of the ownership passes, on every body.
 
 import ast, ast_ops, ast_query
 import resolution
 import ownership_rules, ownership_elab
-import cell_changes
+import cell_changes, eval_order
 from twin_calls import markBuilt
 
 var condCount: int
@@ -96,6 +103,101 @@ proc flagged(res: Resolution, m: Module, s: Expr): seq[Expr] =
   result.add res.made Expr(span: e.span, kind: exkIf, cond: goesOn,
     thenBranch: res.blockOf(res.flagged(m, again) & @[again]))
 
+proc isChoice(e: Expr): bool =
+  ## An `if` or a `match` used as a value, no arm of it a block.
+  if e == nil: return false
+  if e.kind == exkIf: return e.isValueIf
+  if e.kind != exkMatch: return false
+  for arm in e.arms:
+    if arm.body == nil or arm.body.kind in {exkBlock, exkReturn}: return false
+  true
+
+proc choices(e: Expr): seq[Expr] =
+  if e.kind == exkIf: return @[e.thenBranch, e.elseBranch]
+  for arm in e.arms: result.add arm.body
+
+proc needsStatement(res: Resolution, m: Module, e: Expr): bool =
+  ## Does a branch of the value `e` build something to free, or hand a local on?
+  if not e.isChoice: return false
+  for b in e.choices:
+    if b.isChoice:
+      if res.needsStatement(m, b): return true
+    elif b.kind != exkLit and (res.owning(m, res.typeFor(b)) or res.builds(m, b)):
+      return true
+
+proc valueSet(s: Expr): Expr =
+  ## The value an assignment stores or a `return` gives, or nil.
+  if s.kind == exkAssign: s.assignVal elif s.kind == exkReturn: s.returnVal else: nil
+
+proc storeInto(res: Resolution, s, v: Expr): Expr =
+  ## A branch of `s`: the statement `s` is, of the value `v` alone.
+  if v.kind == exkRaise: return res.blockOf(@[v])
+  let one = if s.kind == exkReturn: Expr(span: v.span, kind: exkReturn, returnVal: v)
+            else: Expr(span: v.span, kind: exkAssign, target: res.freshCopy(s.target),
+                       assignVal: v)
+  if s.kind == exkAssign: res.setType(one.target, res.typeFor(s.target))
+  res.blockOf(@[res.made one])
+
+proc asStatement(res: Resolution, m: Module, s: Expr): seq[Expr] =
+  ## `s`, whose value is an `if` or `match` with an owned value in a branch,
+  ## as the statement form; `s` itself otherwise.
+  let v = s.valueSet
+  if v == nil or not res.needsStatement(m, v) or
+     s.kind == exkAssign and s.target.kind notin {exkVar, exkField}: return @[s]
+  var form = Expr(span: v.span, kind: v.kind)
+  if v.kind == exkIf:
+    form.cond = v.cond
+    form.thenBranch = res.storeInto(s, v.thenBranch)
+    form.elseBranch = res.storeInto(s, v.elseBranch)
+  else:
+    form[] = v[]
+    for arm in form.arms.mitems: arm.body = res.storeInto(s, arm.body)
+  if s.kind == exkAssign and s.isDecl:
+    let t = if s.declType != nil: s.declType
+            elif res.typeFor(s.target) != nil: res.typeFor(s.target)
+            else: res.typeFor(v)
+    s.assignVal = res.made(Expr(span: v.span, kind: exkEmpty, emptyType: t), t)
+    s.isMutable = true
+    result.add s
+  result.add res.made form
+
+proc valueRoot(s: Expr): Expr =
+  ## The expression statement `s` evaluates once, before any body of its own.
+  case s.kind
+  of exkIf: s.cond
+  of exkMatch: s.subject
+  of exkFor: s.iterable
+  of exkWhile, exkBlock, exkSelect, exkDefer, exkCritical: nil
+  else: s
+
+proc holds(res: Resolution, outer, n: Expr): bool =
+  for x in outer.printed(res):
+    if x == n: return true
+
+proc unseenEarly(res: Resolution, m: Module, n: Expr, around: seq[Expr]): bool =
+  ## Can `n` be evaluated before the rest of its statement and nobody tell? It
+  ## has no effect, nothing else in the statement but what takes it as an
+  ## operand has one, and it is reached whatever a condition decides.
+  if res.hasEffect(m, n): return false
+  for x in around:
+    if x == n or res.holds(n, x): continue
+    if (if res.holds(x, n): x.conditional else: res.hasEffect(m, x)): return false
+  true
+
+proc choicesAhead(res: Resolution, m: Module, s: Expr): seq[Expr] =
+  ## An `if` or `match` value deeper in `s` (`{s: if c: k else: a + b} size`),
+  ## bound ahead of it, where it can become a statement.
+  let root = s.valueRoot
+  if root == nil: return
+  var found, around: seq[Expr]
+  for n in root.printed(res):
+    if n != root and n != s.valueSet and res.needsStatement(m, n): found.add n
+  if found.len == 0: return
+  for n in root.printed(res):
+    if n.conditional or res.hasEffect(m, n): around.add n
+  for n in found:
+    if res.unseenEarly(m, n, around): result.add res.bindHere(n)
+
 proc splitLoop(res: Resolution, m: Module, loop: Expr) =
   ## The condition of a `for <cond>:` becomes the body's first statement.
   let c = loop.whileCond
@@ -149,5 +251,6 @@ proc splitConditions*(res: Resolution, m: Module) =
       var stmts: seq[Expr]
       for s in b.stmts:
         stmts.add res.flagged(m, s)
-        stmts.add s
+        for c in res.choicesAhead(m, s): stmts.add res.asStatement(m, c)
+        stmts.add res.asStatement(m, s)
       b.stmts = stmts

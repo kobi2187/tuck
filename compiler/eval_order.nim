@@ -91,6 +91,10 @@ proc hasEffect(o: Order, e: Expr): bool =
     if n.kind in {exkSend, exkPoolOp, exkSlabOp}: return true
     if n.kind == exkCall and o.changesSomething(n): return true
 
+proc hasEffect*(res: Resolution, m: Module, e: Expr): bool =
+  ## Can evaluating `e` be seen: by a later read, or from outside?
+  Order(res: res, m: m).hasEffect(e)
+
 proc affects(o: Order, by, read: Expr): bool =
   ## May evaluating `by`, which has an effect, change what `read` reads?
   if overlap(o.res.changedBy(o.m, by), o.res.cellsRead(read)): return true

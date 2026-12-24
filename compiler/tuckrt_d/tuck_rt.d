@@ -125,6 +125,9 @@ T[] tuckSeqOf(T, size_t N)(auto ref T[N] a) {
     return a[].dup;
 }
 
+/// A `str`'s own bytes: a literal's new owner frees them (rule G).
+string tuckStrOwned(string s) { return s.idup; }
+
 /// `.dup` of a Seq of plain values, into the arena when small.
 T[] tuckDupSeq(T)(const(T)[] v) {
     if (v.length && v.length * T.sizeof <= 1048576) {

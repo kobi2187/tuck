@@ -132,8 +132,8 @@ struct tuckˑtypeˑMqttSession {
 }
 
 void tuckˑfnˑmain() {
-    tuckˑtypeˑConfig tuckˑvˑconfig = tuckˑtypeˑConfig(url: ("https://example.com").idup);
-    tuckˑtypeˑFeed tuckˑvˑfeed = tuckˑtypeˑFeed(title: ("Deep Dive").idup);
+    tuckˑtypeˑConfig tuckˑvˑconfig = tuckˑtypeˑConfig(url: rt.tuckStrOwned("https://example.com"));
+    tuckˑtypeˑFeed tuckˑvˑfeed = tuckˑtypeˑFeed(title: rt.tuckStrOwned("Deep Dive"));
     tuckˑtypeˑPlayerState tuckˑvˑp = tuckˑtypeˑPlayerState(kind: tuckˑtypeˑPlayerStateKind.Ready, tuckˑvariantˑready: tuckˑtypeˑPlayerState_Ready(config: tuckˑvˑconfig, feed: tuckˑvˑfeed));
     scope(exit) rt.tuckDrop(tuckˑvˑp);
     tuckˑtypeˑMqttSession tuckˑvˑfresh = tuckˑtypeˑMqttSession(tuckˑtypeˑMqttSessionKind.Disconnected);

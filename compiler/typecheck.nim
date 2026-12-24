@@ -726,6 +726,16 @@ proc failIfArgMismatched(tc: var TypeChecker, sig: FnSig, recvT: Type, e: Expr) 
 
 proc recordMemberCall(tc: var TypeChecker, e: Expr, recvT: Type)
 
+proc failIfNoLength(tc: TypeChecker, callee: Decl, given: Type, span: Span) =
+  ## std/seq's `len` takes any `T`, since it answers for a `str` as well as a
+  ## `Seq`; what has no length is refused here, as `x.len` is without the
+  ## import (#312).
+  if callee == nil or callee.externEmit != "getLength": return
+  let t = tc.resolve(given)
+  if not (isFlexible(t) or seqElem(t) != nil or isFixedArray(t) or
+          (t.kind == tkNamed and t.name in ["str", "string"])):
+    fail(dcTyNoField, "no field 'len' on type " & typeName(given), span)
+
 proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   ## Postfix application in a fn BODY: `5.ms`, `n.toStr`. `x doSth` and
   ## `{value: x} doSth` are the same call — a bare receiver wraps into the
@@ -765,6 +775,7 @@ proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   tc.failIfArgMismatched(sig, recvT, e)
   # Stamp a real call node so codegen emits `toStr(n)`, not `n.toStr`.
   let callee = Expr(span: e.span, kind: exkVar, name: e.fieldName)
+  tc.failIfNoLength(tc.namedFnDecl(e.fieldName, callee), recvT, e.span)
   # Nothing to disambiguate downstream: a member emits QUALIFIED on all three
   # backends (resolution.memberProcName), so it cannot collide with a
   # top-level fn of the same name. What is left is telling the AUTHOR, for
@@ -4671,6 +4682,7 @@ proc asDeclaredCall(tc: var TypeChecker, e: Expr, calleeName: string): Type =
     if not bindings.hasKey(g):
       fail("Type Error: cannot infer generic parameter '" & g & "' of call to '" &
            calleeName & "'", e.span)
+  for given in bindings.values: tc.failIfNoLength(calleeDecl, given, e.span)
   substType(ret, bindings)
 
 proc viaTransitionChain(e: Expr): bool =
@@ -7130,6 +7142,7 @@ proc synthesizeKind(tc: var TypeChecker, e: Expr): Type =
   of exkCopy:
     # Built after the checker (ownership_nodes): a copy is its value's type.
     semLayer.typeFor(e.copied)
+  of exkEmpty: e.emptyType    # built by cond_statements
   of exkDrop, exkReset:
     # Built after the checker (ownership_nodes, _write): a statement.
     tc.namedType("void", e.span)

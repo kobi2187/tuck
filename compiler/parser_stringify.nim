@@ -210,6 +210,7 @@ proc toString*(e: Expr): string =
   of exkWrapOk:
     # Lowering-built: a plain value stored into a `?T` place.
     return "some(" & e.optValue.toString() & ")"
+  of exkEmpty: return "empty"
   of exkAbsent:
     return "none"
   of exkAcquire:

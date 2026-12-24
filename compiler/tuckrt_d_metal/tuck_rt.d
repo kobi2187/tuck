@@ -170,11 +170,26 @@ T[N] tuckFill(T, size_t N)(T v)
     return r;
 }
 
-// Nothing on a board owns storage a drop must free: frames go back to their
-// block and a value of a plain type owns none.
-void tuckDrop(T)(ref T v) {}
+/// A drop (rule D), as in tuckrt_d: free what `v` owns, deeply, and leave it
+/// empty. A block this runtime did not make (a literal, a slice) stays.
+void tuckDrop(T)(ref T v)
+{
+    import std.traits : isDynamicArray, isStaticArray, hasIndirections;
+    static if (__traits(hasMember, T, "tuckFree")) v.tuckFree();
+    else static if (isDynamicArray!T)
+    {
+        alias E = typeof(v[0]);
+        static if (hasIndirections!E && !is(E == immutable))
+            foreach (ref x; v) tuckDrop(x);
+        seqFree(v.ptr);
+        v = null;
+    }
+    else static if (isStaticArray!T) { foreach (ref x; v) tuckDrop(x); }
+    else static if (is(T == struct)) { foreach (ref f; v.tupleof) tuckDrop(f); }
+}
 
-void tuckReplace(T)(ref T place, T value) { place = value; }
+/// An overwrite: the new value is built, then the old one dropped (rule D).
+void tuckReplace(T)(ref T place, T value) { tuckDrop(place); place = value; }
 
 // --- checked arithmetic (twin of the hosted tuckArith) -------------------------
 
@@ -1162,9 +1177,19 @@ private T* seqAlloc(T)(size_t cap)
 
 private SeqHead* seqHeadOf(T)(T* p)
 {
-    if (p is null) return null;
+    // A block's elements start on 8 bytes; a slice of a str may start anywhere,
+    // and a board traps on an unaligned read.
+    if (p is null || (cast(size_t) p & 7) != 0) return null;
     auto h = (cast(SeqHead*) p) - 1;
     return h.magic == seqMagic ? h : null;
+}
+
+private void seqFree(T)(T* p)
+{
+    auto h = seqHeadOf(p);
+    if (h is null) return;
+    h.magic = 0;
+    free(h);
 }
 
 /// A Seq built from its elements.
@@ -1174,6 +1199,10 @@ T[] tuckSeqOf(T, size_t N)(auto ref T[N] a)
     foreach (i; 0 .. N) p[i] = a[i];
     return p[0 .. N];
 }
+
+/// A `str`'s own bytes, in a block of its own (tuckrt_d's twin; druntime's
+/// `idup` is not there under -betterC).
+string tuckStrOwned(string s) { return cast(string) tuckDupSeq!char(s); }
 
 /// A Seq of plain values, copied.
 T[] tuckDupSeq(T)(const(T)[] v)
@@ -1222,14 +1251,28 @@ void tuckPushFilled(T)(ref T[] xs, T v)
     xs[$ - 1] = v;
 }
 
-/// A copy that shares no block with `v` (a Seq's elements are plain on a board).
+/// A copy that shares no storage with `v` (rule G), as in tuckrt_d.
 T tuckCopy(T)(T v)
 {
-    static if (is(T == E[], E) && !is(E == immutable))
+    import std.traits : isDynamicArray, isStaticArray;
+    static if (__traits(hasMember, T, "tuckDup")) return v.tuckDup();
+    else static if (isDynamicArray!T)
     {
-        auto p = seqAlloc!E(v.length < 4 ? 4 : v.length);
-        foreach (i; 0 .. v.length) p[i] = v[i];
-        return p[0 .. v.length];
+        alias E = typeof(v[0]);
+        static if (is(E == immutable)) return tuckStrOwned(v);
+        else
+        {
+            auto p = seqAlloc!E(v.length < 4 ? 4 : v.length);
+            foreach (i, ref x; v) p[i] = tuckCopy(x);
+            return p[0 .. v.length];
+        }
+    }
+    else static if (isStaticArray!T || is(T == struct))
+    {
+        T r = v;
+        static if (isStaticArray!T) foreach (i; 0 .. T.length) r[i] = tuckCopy(v[i]);
+        else foreach (i, _; v.tupleof) r.tupleof[i] = tuckCopy(v.tupleof[i]);
+        return r;
     }
     else return v;
 }

@@ -88,6 +88,13 @@ tuckFatalAt :: proc "contextless" (loc: runtime.Source_Code_Location, msg: strin
 	tuckFatal(msg, "\n  at ", loc.file_path, ":", string(lineBuf[n:]))
 }
 
+// A heap copy of a str its new owner frees (tuckrt's twin).
+tuckStrOwned :: proc(s: string) -> string {
+	b := make([]u8, len(s))
+	copy(b, s)
+	return string(b)
+}
+
 tuckPoolMisuse :: proc(what: string) {
 	tuckFatal("TUCK POOL: ", what)
 }

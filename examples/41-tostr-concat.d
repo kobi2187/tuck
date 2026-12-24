@@ -22,7 +22,7 @@ void tuckˑfnˑmain() {
     string tuckˑvˑt = rt.tuckCat(tuckOwnTmp2, " more");
     scope(exit) rt.tuckDrop(tuckˑvˑt);
     tuckˑmodˑconsole.printLine(tuckˑvˑt);
-    tuckˑtypeˑJar tuckˑvˑj = tuckˑtypeˑJar(count: 7L, label: ("jam").idup);
+    tuckˑtypeˑJar tuckˑvˑj = tuckˑtypeˑJar(count: 7L, label: rt.tuckStrOwned("jam"));
     scope(exit) rt.tuckDrop(tuckˑvˑj.label);
     long tuckˑvˑc = tuckˑvˑj.count;
     string tuckOwnTmp3 = rt.tuckCat(tuckˑvˑj.label, ": ");

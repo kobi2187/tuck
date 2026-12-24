@@ -629,6 +629,7 @@ proc resetMoves(w: var Writer, d: Decl, plan: DropPlan,
   for k in keys:
     let (place, slot) = (k.split('\t')[0], k.split('\t')[1])
     for read in plan.moves.getOrDefault(k):
+      if read.kind == exkCopy: continue   # copied instead, for another slot (#308)
       let s = if pathOf(read) == place: "" else: slot
       let key = $read.id.uint32 & "\t" & s
       if key in done: continue

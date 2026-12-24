@@ -562,6 +562,9 @@ type
                     # parameter it consumes. Every backend's tree has it; the
                     # one that frees by hand (Odin) prints it, ARC (Nim) and
                     # the collector (D) do that themselves.
+    exkEmpty        # prepared only (cond_statements): the empty value of
+                    # `emptyType`, which owns nothing. What a local starts as
+                    # when the branches after it give it its value.
     exkReset        # prepared only (ownership_write): the place `resetPlace`
                     # is empty after a move on some paths (rule M), so its
                     # drop frees nothing. Printed where drops are.
@@ -828,6 +831,8 @@ type
       copied*: Expr                # the value copied; it keeps its own id, so
                                    # every fact about it stays attached
       copyKind*: CopyKind
+    of exkEmpty:
+      emptyType*: Type
     of exkReset:
       resetPlace*: Expr            # the place, or the part of one, emptied
     of exkDrop:

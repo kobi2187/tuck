@@ -745,7 +745,7 @@ proc implicitTailValue*(body: Expr): Expr =
      exkCombinator, exkActorRef, exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef, exkSlabRef, exkArenaRef,
      exkMixinRef, exkCritical, exkDefer, exkFinish, exkAcquire, exkOrdinal, exkValidate,
      exkIfaceCall, exkIfaceIs, exkLatestIs, exkStateIs, exkIs, exkShareRef, exkIfacePayload, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset, exkWrapOk,
-     exkAbsent, exkCopy:
+     exkAbsent, exkCopy, exkEmpty:
     lastS
 
 proc raisesInArm(v: Expr): bool =

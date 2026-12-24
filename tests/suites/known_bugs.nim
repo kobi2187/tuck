@@ -14654,4 +14654,299 @@ fn main() -> int [io]:
     t.quietly: t.hostRuns "A353: a fn may be called `" & name & "` beside the actors' own", 5
     t.bugFixed "A353: a fn may be called `" & name & "` beside the actors' own"
 
+  # A355 (#314): the pragma that names a statement's Tuck line is a block, and a
+  # `defer` inside it ran at the end of that block: before the value's next use.
+  t.src """
+fn main() -> int [io]:
+  defer:
+    "last" echo
+  let xs = [1, 2, 3]
+  "first" echo
+  return xs[1] + 3
+"""
+  let lined = t.needCmd(@["sh", "-c", "cd " & quoteShell(t.curDir) & " && " &
+    quoteShell(absolutePath("./tuck")) & " b t.tuck --debug-lines -o:lined --root:" &
+    quoteShell(t.root) & " > log 2>&1 && ./lined/t"], vBuild)
+  if t.phase != pCollect:
+    const name = "A355: a `defer` waits for its scope under --debug-lines"
+    if t.skippedCmd(lined): t.skip name
+    else:
+      let (rc, text) = t.resultOf(lined)
+      if rc == 5 and "first\nlast" in text: t.ok name
+      else: t.no name, "exit " & $rc & ": " & text
+
+  # A358 (#312): std/seq's `len` takes any `T`, so with the import a number or
+  # a record had a length, and the target's compiler found out.
+  for (what, call) in [("x.len", "x.len"), ("{items: x} len", "{items: x} len")]:
+    for typ in ["int", "R", "str?"]:
+      t.src "import seq\n\ntype R = {name: str, n: int}\n\nfn f({x: " & typ &
+            "}) -> int:\n  return " & call & "\n"
+      t.quietly: t.badCheck "A358: `" & what & "` of a " & typ & " is refused", "no field 'len' on type"
+      t.bugFixed "A358: `" & what & "` of a " & typ & " is refused"
+  t.src """
+import seq
+
+fn size[T]({x: T}) -> int:
+  return x.len
+
+fn main() -> int:
+  let three: Array[3, int] = [1, 2, 3]
+  let s = "ab"
+  let xs = [1]
+  return three.len + s.len * 10 + {items: xs} len * 100 - {x: s} size
+"""
+  t.quietly: t.okCheck "A358: a str, a list, an array and a `T` have one"
+  t.bugFixed "A358: a str, a list, an array and a `T` have one"
+
+  # A359 (#308): an argument copied for the call was reset for each list its
+  # record holds, and each reset made another copy of it; the first was lost.
+  t.src """
+import seq
+
+
+type Dsu:
+  parent: Seq[int]
+  rank: Seq[int]
+  sets: int
+
+type Found:
+  d: Dsu
+  root: int
+
+fn dsu({n: int}) -> Dsu:
+  var parent: Seq[int] = []
+  var rank: Seq[int] = []
+  for i in 0 .. n - 1:
+    parent = {items: parent, value: i} push
+    rank = {items: rank, value: 0} push
+  return {parent: parent, rank: rank, sets: n} Dsu
+
+fn find({d: Dsu, x: int}) -> Found:
+  var root = x
+  for d.parent[root] != root:
+    root = d.parent[root]
+  var parent = d.parent
+  var cur = x
+  for parent[cur] != root and cur != root:
+    let next = parent[cur]
+    {items: parent, index: cur, value: root} setAt
+    cur = next
+  let next: Dsu = {parent: parent, rank: d.rank, sets: d.sets} Dsu
+  return {d: next, root: root} Found
+
+fn link({d: Dsu, a: int, b: int}) -> Dsu:
+  let fa = {d: d, x: a} find
+  let fb = {d: fa.d, x: b} find
+  let ra = fa.root
+  let rb = fb.root
+  if ra == rb:
+    return fb.d
+  var parent = fb.d.parent
+  var rank = fb.d.rank
+  if rank[ra] < rank[rb]:
+    {items: parent, index: ra, value: rb} setAt
+  else:
+    {items: parent, index: rb, value: ra} setAt
+    if rank[ra] == rank[rb]:
+      {items: rank, index: ra, value: rank[ra] + 1} setAt
+  return {parent: parent, rank: rank, sets: fb.d.sets - 1} Dsu
+
+fn connected({d: Dsu, a: int, b: int}) -> bool:
+  let fa = {d: d, x: a} find
+  let fb = {d: fa.d, x: b} find
+  return fa.root == fb.root
+
+fn setCount({d: Dsu}) -> int:
+  return d.sets
+
+
+fn main() -> int:
+  let big = {n: 3} dsu
+  if {d: big} setCount != 3:
+    return 7
+  if not ({d: big, a: 0, b: 2} connected):
+    return 0
+  return 0
+"""
+  const CopiedOnce = "A359: an argument that needs a copy is copied once"
+  t.quietly: t.odinTracked CopiedOnce, 0
+  t.bugFixed CopiedOnce
+  t.quietly: t.dTracked CopiedOnce, 0
+  t.bugFixed CopiedOnce
+
+  # A360 (#321): what a branch of a value `if` or `match` built on the way was
+  # never named, and a local one branch moved was emptied after either.
+  t.src """
+type Kind:
+  | A({s: str})
+  | B({n: int})
+  | C
+
+type Row = {name: str, tags: Seq[str]}
+
+fn at({path: str, k: str}) -> int:
+  let s = if path == "": k else: path + "." + k
+  return s.len
+
+fn ret({path: str, k: str}) -> str:
+  return if path == "": k else: path + "." + k
+
+fn nested({a: int, k: str}) -> str:
+  let s = if a == 1: k + "x" + k else: if a == 2: k else: k + "." + "z" + k
+  return s
+
+fn again({a: int, k: str}) -> str:
+  var s = k + "0"
+  s = if a == 1: k + "x" + k else: s + "." + k
+  return s
+
+fn cond({p: str, k: str}) -> int:
+  let s = if p + "b" + "c" == "abc": k + "x" + k else: k
+  return s.len
+
+fn plain({p: str, c: bool}) -> int:
+  let n = if c: (p + "." + p).len else: 0
+  return n
+
+fn pick({k: Kind, d: str}) -> str:
+  let s = match k:
+    A: k.s + "-" + d
+    B: d
+    C: "none"
+  return s
+
+fn row({c: bool, a: Row, b: Row}) -> Row:
+  let r = if c: a else: b
+  return r
+
+fn both({c: bool, k: str}) -> int:
+  let s = if c: k else: "lit"
+  let t = if c: "lit" else: k
+  return s.len * 10 + t.len
+
+fn main() -> int:
+  var n = 0
+  let a = "ab"
+  let e = ""
+  for i in 0 .. 3:
+    n += {path: a, k: "cde"} at + {path: e, k: "cde"} at
+    let r = {path: a, k: "cde"} ret
+    let q = {a: i, k: a} nested
+    let w = {a: i, k: a} again
+    n += r.len + q.len + w.len + {p: "a", k: a} cond + {p: a, k: a} cond
+    n += {p: a, c: i > 1} plain
+    let ka = Kind.A {s: a}
+    let kb = Kind.B {n: 1}
+    let p1 = {k: ka, d: "dd"} pick
+    let p2 = {k: kb, d: "dd"} pick
+    n += p1.len + p2.len
+    let x: Row = {name: a + "1", tags: ["p", "q"]}
+    let y: Row = {name: "y", tags: [a]}
+    let z = {c: i == 1, a: x, b: y} row
+    n += z.tags.len + z.name.len + {c: i == 1, k: a} both
+  return n % 200
+"""
+  const ChoiceFrees = "A360: a value `if` or `match` frees what its branches build"
+  t.quietly: t.odinTracked ChoiceFrees, 98
+  t.bugFixed ChoiceFrees
+  t.quietly: t.dTracked ChoiceFrees, 98
+  t.bugFixed ChoiceFrees
+
+  t.src """
+import str
+
+fn size({s: str}) -> int:
+  return s.len
+
+fn arg({c: bool, k: str}) -> int:
+  return {s: if c: k + "-" + k else: k} size
+
+type Row = {name: str, n: int}
+
+fn field({c: bool, k: str}) -> Row:
+  return {name: if c: k + "-" + k else: k, n: 1} Row
+
+fn opt({c: bool, k: str}) -> str?:
+  let s: str? = if c: k + "-" + k else: k
+  return s
+
+fn gen[T]({c: bool, a: T, b: T}) -> T:
+  let r = if c: a else: b
+  return r
+
+task work({c: bool, k: str}) -> {v: str}:
+  let s = if c: k + "-" + k else: k
+  return {v: s}
+
+actor Keep:
+  last: str = "a"
+
+  on put({c: bool, k: str}):
+    last = if c: k + "-" + k else: k
+
+fn main() -> int [io]:
+  var n = 0
+  let k = "ab"
+  let j = k + "c"
+  for i in 0 .. 1:
+    let c = i == 1
+    n += {c: c, k: k} arg
+    let f = {c: c, k: j} field
+    n += f.name.len
+    let o = {c: c, k: k} opt
+    if o.ok:
+      n += o.value.len
+    let g = {c: c, a: k, b: j} gen
+    n += g.len
+    let w = {c: c, k: k} work
+    n += w.v.len
+    Keep send put {c: c, k: k}
+  Keep.waitUntil {pred: :done}
+  return n
+
+fn done() -> bool:
+  return Keep.last.len == 5
+"""
+  const ChoiceInPlace = "A360: ...as an argument, a field, a payload and in a task"
+  t.quietly: t.odinTracked ChoiceInPlace, 36
+  t.bugFixed ChoiceInPlace
+  t.quietly: t.dTracked ChoiceInPlace, 36
+  t.bugFixed ChoiceInPlace
+
+  # A361: D's send fn copied the payload its call site had already copied. The
+  # sender still changes only its own.
+  t.src """
+type Row = {name: str, tags: Seq[str]}
+
+actor Keep:
+  total: int = 0
+  seen: int = 0
+
+  on put({r: Row, xs: Seq[int]}):
+    total += r.name.len + r.tags.len * 10 + xs[0] * 100
+    seen += 1
+
+fn done() -> bool:
+  return Keep.seen == 3
+
+fn main() -> int [io]:
+  let k = "ab"
+  var xs = [1, 2]
+  var r: Row = {name: k, tags: ["p", k]}
+  for i in 0 .. 2:
+    Keep send put {r: r, xs: xs}
+    xs[0] = 5
+    r.name = "abcd"
+    r.tags = [k]
+    xs[0] = 1
+    r.name = k + "c"
+  Keep.waitUntil {pred: :done}
+  return Keep.total - 300
+"""
+  const SentOnce = "A361: a sent list is copied once, and is not the sender's"
+  t.quietly: t.odinTracked SentOnce, 48
+  t.bugFixed SentOnce
+  t.quietly: t.dTracked SentOnce, 48
+  t.bugFixed SentOnce
+
   t.finish()

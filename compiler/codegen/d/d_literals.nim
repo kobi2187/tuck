@@ -173,12 +173,7 @@ proc genDCopy*(ctx: var DCodegenCtx, e: Expr): string =
   case e.copyKind
   of cpSeq: "rt.tuckDupSeq(" & valStr & ")"
   of cpDeep: "rt.tuckCopy(" & valStr & ")"
-  of cpStatic:                             # a str's own bytes, to drop
-    # In a stackless stage (#216) a bare field inside `with (*tuckF)` must
-    # not be parenthesised: D resolves `(x).idup` as a static member access
-    # ("requires an instance"), while `x.idup` finds the field.
-    if ctx.frameVar != "" and e.copied.kind == exkVar: valStr & ".idup"
-    else: "(" & valStr & ").idup"
+  of cpStatic: "rt.tuckStrOwned(" & valStr & ")"   # a str's own bytes, to drop
 
 proc genDFill*(ctx: var DCodegenCtx, e: Expr): string =
   ## `[v; N]` (R8): `rt.tuckFill`, whose `T[N] r = v` is D's block

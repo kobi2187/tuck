@@ -93,23 +93,14 @@ proc genDSendHelper*(ctx: var DCodegenCtx, d: Decl,
   # "cannot implicitly convert expression `n` of type `long` to `tuck_Level`".
   # Nim has always emitted this by name; now D does too.
   #
-  # A CONTAINER PAYLOAD IS COPIED IN. `T[]` assignment copies the slice
-  # header, so `Msg(xs: xs)` handed the actor the sender's own buffer: the
-  # sender's next write landed in the actor's mailbox, breaking value
-  # semantics and actor isolation at once, and under `--actors:thread` that
-  # is two OS threads on one buffer with no synchronisation. EV-13.
-  #
-  # Copied here rather than at each send site because this function is the
-  # one place every send goes through — and where a future move, which is
-  # what a send really is, would replace the copy.
+  # THE PAYLOAD ARRIVES OWNED. A send's payload is a sink (rule T), so each
+  # call site hands over a value it built, or a copy (EV-13: the sender's own
+  # buffer never reaches the mailbox). Copying again here leaked that one.
   var params: seq[string]
   var ctorArgs = TagField & ": " & d.name & "MsgKind." & msgVariantName(h.name)
-  var copies = ""
   for p in h.params:
     params.add(ctx.dType(p.typ) & " " & p.name)
     ctorArgs.add(", " & p.name & ": " & p.name)
-    if ctx.res.owning(ctx.module, p.typ):
-      copies.add("    " & p.name & " = rt.tuckCopy(" & p.name & ");\n")
   let sep = if params.len > 0: ", " else: ""
   # The enqueue is the actor's `on_full` (R6): wait for room (the default),
   # stop the program, or drop — the bare enqueue every send used to be.
@@ -123,7 +114,7 @@ proc genDSendHelper*(ctx: var DCodegenCtx, d: Decl,
                actorSlotName(d.name) & ", " & actor & ")"
     of ofAssert: "rt.sendAsserting(" & box & ", " & msg & ", " & actor & ")"
   "void send" & h.name.capitalize() & "_" & d.name & "(ref " & d.name &
-    " self" & sep & params.join(", ") & ") {\n" & copies &
+    " self" & sep & params.join(", ") & ") {\n" &
     "    " & enqueue & ";\n" &
     # An urgent send is handed over at once, batch or not (`flushNow`).
     (if urgentSend(d, h.name): "    rt.flushNow(" & box & ");\n" else: "") &

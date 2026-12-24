@@ -449,6 +449,7 @@ proc ownType(ctx: var CCodegenCtx, e: Expr): Type =
   case e.kind
   of exkWrapOk, exkAbsent: app("!?", ctx.canon(e.optInner))
   of exkCopy: ctx.typeAt(e.copied)
+  of exkEmpty: ctx.canon(e.emptyType)
   of exkBufferRef: ctx.bufferType(e)
   of exkField: ctx.fieldType(e)
   of exkVar: ctx.localType(e)

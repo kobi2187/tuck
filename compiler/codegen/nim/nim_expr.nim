@@ -161,6 +161,7 @@ proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
     # constructor, not `tok[T](v)`, for the bracket ambiguity genReturn notes.
     "TuckResult[" & genType(e.optInner) & "](status: tsOk, value: " &
       ctx.genExpr(e.optValue) & ")"
+  of exkEmpty: "default(" & genType(e.emptyType) & ")"
   of exkAbsent: "TuckResult[" & genType(e.optInner) & "](status: tsAbsent)"
   of exkPoolOp: ctx.genPoolOp(e)
   of exkSlabOp: ctx.genSlabOp(e)

@@ -159,6 +159,7 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
     # A plain value into a `?T` place (lowering_optional), instantiated
     # explicitly so a literal takes T rather than its own default type.
     "rt.tok!(" & ctx.dType(e.optInner) & ")(" & ctx.genDExpr(e.optValue) & ")"
+  of exkEmpty: "(" & ctx.dType(e.emptyType) & ").init"
   of exkAbsent: "rt.tnone!(" & ctx.dType(e.optInner) & ")()"
   of exkPoolOp: ctx.genDPoolOp(e)
   of exkSlabOp: ctx.genDSlabOp(e)

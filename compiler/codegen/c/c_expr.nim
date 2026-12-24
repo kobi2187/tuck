@@ -58,6 +58,7 @@ proc cExprDispatch(ctx: var CCodegenCtx, e: Expr): string =
   of exkIfaceIs: ctx.ifaceIs(e)
   of exkIfacePayload: ctx.ifacePayload(e)
   of exkWrapOk: ctx.genWrapOk(e)
+  of exkEmpty: "(" & ctx.shapeOf(e.emptyType).c & "){0}"
   of exkAbsent: "(" & ctx.shapeFor(e).c & "){.status = TK_ABSENT}"
   of exkOrdinal: ctx.genOrdinal(e)
   of exkBlock:
@@ -136,7 +137,7 @@ proc cStmtDispatch(ctx: var CCodegenCtx, s: Expr) =
   of exkLit, exkVar, exkField, exkQualified, exkStruct, exkList, exkFill,
      exkBracket, exkBracketAssign, exkCall, exkCombinator, exkBinary, exkUnary,
      exkCast, exkCopy, exkIfaceCall, exkIfaceIs, exkIfacePayload, exkWrapOk,
-     exkAbsent, exkOrdinal, exkImport, exkChain, exkIs, exkRestart,
+     exkAbsent, exkEmpty, exkOrdinal, exkImport, exkChain, exkIs, exkRestart,
      exkActorRef, exkRegisterRef, exkBufferRef, exkHandover, exkEnter, exkShareRef, exkStateIs,
      exkRegistryRef, exkLatestIs, exkPoolRef, exkPoolOp, exkSlabRef,
      exkSlabOp, exkSlabCell, exkArenaRef, exkMixinRef,

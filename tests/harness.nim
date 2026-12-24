@@ -1094,6 +1094,26 @@ proc odinTracked*(t: var T, name: string, code: int) =
                (if output.strip == "": " (NO OUTPUT)"
                 else: ": " & tailLines(output, 3))
 
+proc dTracked*(t: var T, name: string, code: int) =
+  ## Build on D with its leak check compiled in (`-version=tuckTrack`) and run,
+  ## asserting the program answers `code`. Bytes never freed exit 90. It does
+  ## not see blocks of the runtime's small-block arena.
+  let dmd = findDmd()
+  if dmd.len == 0:
+    if t.phase == pReport: t.skip name
+    return
+  let dir = t.curDir / "dtracked"
+  let r = t.needCmdAfter(@["sh", "-c", "PATH=" & dmd.parentDir & ":$PATH; export PATH; TUCK_DMD_EXTRA=-version=tuckTrack " & tuckExe & " b " &
+                   t.curDir / "t.tuck" & " --dlang -o:" & dir & " --root:" & t.root & " > " & dir &
+                   ".log 2>&1 || { rc=$?; cat " & dir & ".log; exit $rc; }; exec timeout 10 " &
+                   dir / "t_d"],
+                 t.need(vCheck), proc (dir: string) = discard, dir, verb = vRun)
+  if t.phase != pReport: return
+  if t.skippedCmd(r): t.skip name; return
+  let (rc, output) = t.resultOf(r)
+  if rc == code: t.ok name & "  [d, tracked]"
+  else: t.no name, "exited " & $rc & ", wanted " & $code & ": " & tailLines(output, 3)
+
 proc hostPeakRss*(t: var T, name: string, budgetKB: int) =
   ## Build and run on EVERY available backend, asserting each exits 0 and
   ## stays under a memory budget.

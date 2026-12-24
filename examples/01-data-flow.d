@@ -38,7 +38,7 @@ void tuckˑfnˑplayTrack(T0, T1, T2)(T0 p0, T1 p1, T2 p2) {
 
 
 void tuckˑfnˑmain() {
-    tuckˑmodˑshapes_01_data_flow.TRec_url_timeout!(string, tuckˑmodˑtime.tuckˑtypeˑMilliseconds) tuckˑvˑrequest = tuckˑmodˑshapes_01_data_flow.TRec_url_timeout!(string, tuckˑmodˑtime.tuckˑtypeˑMilliseconds)(url: ("example.com").idup, timeout: tuckˑmodˑtime.tuckˑfnˑms(cast(uint)5));
+    tuckˑmodˑshapes_01_data_flow.TRec_url_timeout!(string, tuckˑmodˑtime.tuckˑtypeˑMilliseconds) tuckˑvˑrequest = tuckˑmodˑshapes_01_data_flow.TRec_url_timeout!(string, tuckˑmodˑtime.tuckˑtypeˑMilliseconds)(url: rt.tuckStrOwned("example.com"), timeout: tuckˑmodˑtime.tuckˑfnˑms(cast(uint)5));
     scope(exit) rt.tuckDrop(tuckˑvˑrequest.url);
     tuckˑmodˑshapes_01_data_flow.TRec_hasNew_episodes_metadata!(bool, long, string) tuckOwnTmp1 = tuckˑfnˑfetch(tuckˑvˑrequest.url);
     scope(exit) rt.tuckDrop(tuckOwnTmp1.metadata);
@@ -50,7 +50,7 @@ void tuckˑfnˑmain() {
     } else {
         tuckˑfnˑlog(tuckˑvˑfeed.metadata);
     }
-    tuckˑmodˑshapes_01_data_flow.TRec_trackId_title_durationMs!(long, string, long) tuckˑvˑexternalTrack = tuckˑmodˑshapes_01_data_flow.TRec_trackId_title_durationMs!(long, string, long)(trackId: 101L, title: ("Deep Dive").idup, durationMs: 212000L);
+    tuckˑmodˑshapes_01_data_flow.TRec_trackId_title_durationMs!(long, string, long) tuckˑvˑexternalTrack = tuckˑmodˑshapes_01_data_flow.TRec_trackId_title_durationMs!(long, string, long)(trackId: 101L, title: rt.tuckStrOwned("Deep Dive"), durationMs: 212000L);
     tuckˑmodˑshapes_01_data_flow.TRec_id_name_length!(long, string, long) tuckˑvˑnormalizedTrack = tuckˑmodˑshapes_01_data_flow.TRec_id_name_length!(long, string, long)(id: tuckˑvˑexternalTrack.trackId, name: tuckˑvˑexternalTrack.title, length: tuckˑvˑexternalTrack.durationMs);
     scope(exit) rt.tuckDrop(tuckˑvˑnormalizedTrack.name);
     tuckˑfnˑplayTrack(tuckˑvˑnormalizedTrack.id, tuckˑvˑnormalizedTrack.name, tuckˑvˑnormalizedTrack.length);
