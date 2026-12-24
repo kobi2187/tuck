@@ -14,7 +14,8 @@ type tuckˑactorˑSinkState* = object
   hits*: int
   mailbox*: Mailbox[tuckˑactorˑSinkMsg, 8]
 
-var tuckˑactorˑSinkStorage* = tuckˑactorˑSinkState(hits: 0)
+var tuckˑactorˑSinkStorage*: tuckˑactorˑSinkState
+tuckˑactorˑSinkStorage.hits = 0
 let tuckˑactorˑSinkSingleton* = addr tuckˑactorˑSinkStorage
 
 proc handleMsg*(self: tuckˑactorˑSink, msg: tuckˑactorˑSinkMsg) =

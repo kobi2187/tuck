@@ -9,28 +9,24 @@ tuckˑtypeˑHz :: distinct u32
 tuckˑtypeˑMilliseconds :: distinct u32
 
 tuckˑregistryˑSystemEventsKind :: enum { PlaybackStarted, PlaybackStopped, HardwareError }
-tuckˑregistryˑSystemEvents :: struct {
-	tuckTag: tuckˑregistryˑSystemEventsKind,
-	code: u8,
-}
 
-latesttuckˑregistryˑSystemEvents: tuckˑregistryˑSystemEvents
+latesttuckˑregistryˑSystemEvents: tuckˑregistryˑSystemEventsKind
 latestRaisedtuckˑregistryˑSystemEvents: bool
 
 raise_tuckˑregistryˑSystemEvents_PlaybackStarted :: proc() {
-	latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents{tuckTag = .PlaybackStarted}
+	latesttuckˑregistryˑSystemEvents = .PlaybackStarted
 	latestRaisedtuckˑregistryˑSystemEvents = true
 	tuckˑfnˑSystemEvents_PlaybackStarted()
 }
 
 raise_tuckˑregistryˑSystemEvents_PlaybackStopped :: proc() {
-	latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents{tuckTag = .PlaybackStopped}
+	latesttuckˑregistryˑSystemEvents = .PlaybackStopped
 	latestRaisedtuckˑregistryˑSystemEvents = true
 	tuckˑfnˑSystemEvents_PlaybackStopped()
 }
 
 raise_tuckˑregistryˑSystemEvents_HardwareError :: proc(code: u8) {
-	latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents{tuckTag = .HardwareError, code = code}
+	latesttuckˑregistryˑSystemEvents = .HardwareError
 	latestRaisedtuckˑregistryˑSystemEvents = true
 	tuckˑfnˑSystemEvents_HardwareError(code)
 }

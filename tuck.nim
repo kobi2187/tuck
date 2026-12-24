@@ -1309,6 +1309,8 @@ proc checkProgram(path: string, needBodies = false,
     # copies types by name.
     try:
       qualifyCollidingTypes(result)
+    except RenameError as err:
+      die(err.msg)
     except SemanticError as err:
       dieSemanticError(path, err)
     hoistSatisfierData(result)   # a satisfier the interface's module cannot see (A27)

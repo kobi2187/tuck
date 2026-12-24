@@ -184,6 +184,12 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | In `return f(v) + g(v)`, `f` was given `v` to free and `g` read it (#323) | A368 | `deadAfter` in `ownership_write.nim` |
 | Nim lost a copy of each message, awaited result, returned unnamed record and checked record; a result awaited into a variable leaked the old one on Nim, Odin and D (#324) | A369 | `byBits`, `genValidated` in `nim_calls.nim`; `enqueue`, `tuckSlFinish`; `awaitsInto`, `copyInstead` in `ownership_write.nim` |
 | Under stackful, a task that moved or wrote its own parameter did not build on Odin (#325) | A360 | `shadowWritten` in `odin_fns.nim` |
+| Nim took minutes to build an actor with a large mailbox (#297) | A370 | storage declared without a value, fields assigned: `nim_actors.nim` |
+| The tracked builds listed an imported actor's state as leaks (#298) | A371 | `programActors` in `codegen_common.nim`; `actorFieldReleases` in `odin_emit.nim`, `d_emit.nim` |
+| A type could not be renamed at its import (#203) | A372 | `typeRenames` in `import_renames.nim`; `Names`, `refuseOldName` in `type_identity.nim` |
+| A record literal in a send, a task call or a raise did not build on Nim, Odin and D (#326) | A373 | `recordArg`, `settleMessagePayload`, `raiseArgs` in `lowering.nim` |
+| A send's fields (Odin, D) and a raise's (Nim, Odin, D) were passed in the order written (#327) | A374 | as A373 |
+| A raise kept its payload as the registry's latest: a leak per raise on Nim, freed texts on Odin and D (#328) | A375 | `latestSet` in the three `*_registry.nim` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

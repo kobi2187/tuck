@@ -6,20 +6,16 @@ proc tuckˑfnˑAppEvents_SensorFailure*(port: uint8, reason: string): void
 proc tuckˑfnˑAppEvents_LowMemory*(remaining: uint32): void
 
 type tuckˑregistryˑAppEventsKind* = enum SensorFailure, LowMemory
-type tuckˑregistryˑAppEvents* = ref object
-  tuckTag*: tuckˑregistryˑAppEventsKind
-  port*: uint8
-  reason*: string
-  remaining*: uint32
 
-var latesttuckˑregistryˑAppEvents*: tuckˑregistryˑAppEvents
+var latesttuckˑregistryˑAppEvents*: tuckˑregistryˑAppEventsKind
+var latestRaisedtuckˑregistryˑAppEvents*: bool
 
 proc raise_tuckˑregistryˑAppEvents_SensorFailure*(port: uint8, reason: string) =
-  latesttuckˑregistryˑAppEvents = tuckˑregistryˑAppEvents(tuckTag: SensorFailure, port: port, reason: reason)
+  (latesttuckˑregistryˑAppEvents, latestRaisedtuckˑregistryˑAppEvents) = (tuckˑregistryˑAppEventsKind.SensorFailure, true)
   tuckˑfnˑAppEvents_SensorFailure(port, reason)
 
 proc raise_tuckˑregistryˑAppEvents_LowMemory*(remaining: uint32) =
-  latesttuckˑregistryˑAppEvents = tuckˑregistryˑAppEvents(tuckTag: LowMemory, remaining: remaining)
+  (latesttuckˑregistryˑAppEvents, latestRaisedtuckˑregistryˑAppEvents) = (tuckˑregistryˑAppEventsKind.LowMemory, true)
   tuckˑfnˑAppEvents_LowMemory(remaining)
 
 

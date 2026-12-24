@@ -16,7 +16,9 @@ type tuckˑactorˑAccumulatorState* = object
   done*: bool
   mailbox*: Mailbox[tuckˑactorˑAccumulatorMsg, 64]
 
-var tuckˑactorˑAccumulatorStorage* = tuckˑactorˑAccumulatorState(total: 0, done: false)
+var tuckˑactorˑAccumulatorStorage*: tuckˑactorˑAccumulatorState
+tuckˑactorˑAccumulatorStorage.total = 0
+tuckˑactorˑAccumulatorStorage.done = false
 let tuckˑactorˑAccumulatorSingleton* = addr tuckˑactorˑAccumulatorStorage
 
 proc handleMsg*(self: tuckˑactorˑAccumulator, msg: tuckˑactorˑAccumulatorMsg) =

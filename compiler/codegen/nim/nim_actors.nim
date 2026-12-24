@@ -164,14 +164,18 @@ proc genActor*(ctx: var CodegenCtx, d: Decl): string =
   let msgTypes = genMsgTypes(handlers, msgEnumName, msgTypeName)
   let stateStr = genActorState(ctx, d, msgTypeName, queueSize)
   let dispatchStr = genActorDispatch(ctx, d, msgTypeName, handlers)
-  # Field initialisers (#87) go into the construction itself.
-  var inits: seq[string]
-  for f in d.actorFields:
-    if f.default != nil: inits.add(f.name & ": " & ctx.genExpr(f.default))
+  # Field initialisers (#87) are assigned one by one: as one construction, Nim
+  # writes out every mailbox slot's zero value, minutes of it for a queue of
+  # 100,000 (#297), and all of it goes into the binary.
   let storage = actorStorageName(d.name)
-  let singletonStr = "var " & storage & "* = " & actorStateName(d.name) & "(" &
-                     inits.join(", ") & ")\n" &
-                     "let " & singleton & "* = addr " & storage & "\n"
+  var singletonStr = "var " & storage & "*: " & actorStateName(d.name) & "\n"
+  for f in d.actorFields:
+    if f.default != nil:
+      let field = storage & "." & f.name
+      let value = ctx.genExpr(f.default)
+      singletonStr.add(field & " = " & (if ctx.res.owning(ctx.module, f.typ):
+        "tuckBits[typeof(" & field & ")](" & value & ")" else: value) & "\n")
+  singletonStr.add("let " & singleton & "* = addr " & storage & "\n")
   let drainStr = genActorDrain(drainName, singleton, actorHasUrgent(d))
   var memberStr = ""
   for m in actorMemberFns(d): memberStr.add ctx.genActorMemberFn(m, d.name) & "\n"

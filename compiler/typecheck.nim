@@ -6920,14 +6920,7 @@ proc sendHandlerParams(tc: TypeChecker, actorDecl: Decl, handler: string,
          "an actor has no shutdown, it lives as long as the program",
          actorDecl.span)
   failIfSendToMember(actorDecl, handler)
-  for h in actorDecl.handlers:
-    if found: break
-    if h != nil and h.kind == dkFn and h.name == handler:
-      found = true; return h.fnParams
-    elif h != nil and h.kind == dkSelect:
-      for arm in h.selectArms:
-        if arm.source == handler:
-          found = true; return arm.binding
+  found = actorDecl.findHandlerParams(handler, result)
 
 proc sendPayloadFields(tc: var TypeChecker, e: Expr): seq[FieldInit] =
   ## The payload's fields, typed. A send payload must be a struct literal.

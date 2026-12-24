@@ -9,28 +9,23 @@ alias tuckˑtypeˑMilliseconds = uint;
 
 enum tuckˑregistryˑSystemEventsKind { PlaybackStarted, PlaybackStopped, HardwareError }
 
-struct tuckˑregistryˑSystemEvents {
-    tuckˑregistryˑSystemEventsKind tuckTag;
-    ubyte code;
-}
-
-__gshared tuckˑregistryˑSystemEvents latesttuckˑregistryˑSystemEvents;
+__gshared tuckˑregistryˑSystemEventsKind latesttuckˑregistryˑSystemEvents;
 __gshared bool latestRaisedtuckˑregistryˑSystemEvents;
 
 void raise_tuckˑregistryˑSystemEvents_PlaybackStarted() {
-    latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents(tuckˑregistryˑSystemEventsKind.PlaybackStarted);
+    latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEventsKind.PlaybackStarted;
     latestRaisedtuckˑregistryˑSystemEvents = true;
     tuckˑfnˑSystemEvents_PlaybackStarted();
 }
 
 void raise_tuckˑregistryˑSystemEvents_PlaybackStopped() {
-    latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents(tuckˑregistryˑSystemEventsKind.PlaybackStopped);
+    latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEventsKind.PlaybackStopped;
     latestRaisedtuckˑregistryˑSystemEvents = true;
     tuckˑfnˑSystemEvents_PlaybackStopped();
 }
 
 void raise_tuckˑregistryˑSystemEvents_HardwareError(ubyte code) {
-    latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents(tuckˑregistryˑSystemEventsKind.HardwareError, code: code);
+    latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEventsKind.HardwareError;
     latestRaisedtuckˑregistryˑSystemEvents = true;
     tuckˑfnˑSystemEvents_HardwareError(code);
 }

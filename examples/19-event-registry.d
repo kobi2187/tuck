@@ -4,24 +4,17 @@ import rt = tuck_rt;
 
 enum tuckˑregistryˑAppEventsKind { SensorFailure, LowMemory }
 
-struct tuckˑregistryˑAppEvents {
-    tuckˑregistryˑAppEventsKind tuckTag;
-    ubyte port;
-    string reason;
-    uint remaining;
-}
-
-__gshared tuckˑregistryˑAppEvents latesttuckˑregistryˑAppEvents;
+__gshared tuckˑregistryˑAppEventsKind latesttuckˑregistryˑAppEvents;
 __gshared bool latestRaisedtuckˑregistryˑAppEvents;
 
 void raise_tuckˑregistryˑAppEvents_SensorFailure(ubyte port, string reason) {
-    latesttuckˑregistryˑAppEvents = tuckˑregistryˑAppEvents(tuckˑregistryˑAppEventsKind.SensorFailure, port: port, reason: reason);
+    latesttuckˑregistryˑAppEvents = tuckˑregistryˑAppEventsKind.SensorFailure;
     latestRaisedtuckˑregistryˑAppEvents = true;
     tuckˑfnˑAppEvents_SensorFailure(port, reason);
 }
 
 void raise_tuckˑregistryˑAppEvents_LowMemory(uint remaining) {
-    latesttuckˑregistryˑAppEvents = tuckˑregistryˑAppEvents(tuckˑregistryˑAppEventsKind.LowMemory, remaining: remaining);
+    latesttuckˑregistryˑAppEvents = tuckˑregistryˑAppEventsKind.LowMemory;
     latestRaisedtuckˑregistryˑAppEvents = true;
     tuckˑfnˑAppEvents_LowMemory(remaining);
 }

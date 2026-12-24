@@ -46,8 +46,8 @@ proc odinExprDispatch(ctx: var OdinCodegenCtx, e: Expr): string =
     let reg = e.latestReg.refName
     let pre = ctx.pkgQualifier(declOrigin(ctx.module, ctx.realModules, reg,
                                           {dkRegistry}))
-    "(" & pre & latestRaisedName(reg) & " && " & pre & "latest" & reg & "." &
-      TagField & " == ." & e.latestEvent & ")"
+    "(" & pre & latestRaisedName(reg) & " && " & pre & "latest" & reg &
+      " == ." & e.latestEvent & ")"
   of exkField: ctx.genFieldAccess(e, ind)
   of exkQualified: genQualified(ctx, e)
   of exkCall: ctx.genOdinCall(e)

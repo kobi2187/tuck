@@ -89,8 +89,8 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
     let reg = e.latestReg.refName
     let pre = ctx.pkgQualifierD(declOrigin(ctx.module, ctx.realModules, reg,
                                            {dkRegistry}))
-    "(" & pre & latestRaisedName(reg) & " && " & pre & "latest" & reg & "." &
-      TagField & " == " & pre & reg & "Kind." & e.latestEvent & ")"
+    "(" & pre & latestRaisedName(reg) & " && " & pre & "latest" & reg &
+      " == " & pre & reg & "Kind." & e.latestEvent & ")"
   of exkField: ctx.genDField(e)
   of exkQualified: ctx.genDQualified(e)
   of exkStruct: ctx.genDStructLit(e)

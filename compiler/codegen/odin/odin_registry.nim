@@ -3,26 +3,15 @@
 # Event registries: the event struct, handler calls (local and foreign),
 # raising, the metal queue and its drain, and the registry itself.
 
-import std/[strutils, sets, tables]
+import std/[strutils, sequtils, tables]
 import ../../[ast, resolution, ast_query, codegen_common]
 import ./odin_ctx, ./odin_expr
 
-proc registryEventStruct*(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
-  ## The event enum and the flat struct carrying every variant's fields,
-  ## deduped by name.
-  var variants: seq[string]
-  var fields: seq[string]
-  var seen = initHashSet[string]()
-  for v in d.variants:
-    variants.add(v.name)
-    for f in v.fields:
-      if f.name in seen: continue
-      seen.incl(f.name)
-      fields.add(ind & "\t" & f.name & ": " & ctx.odinType(f.typ) & ",")
-  let fieldsBody = if fields.len > 0: fields.join("\n") & "\n" else: ""
-  ind & d.name & "Kind :: enum { " & variants.join(", ") & " }\n" &
-    ind & d.name & " :: struct {\n" &
-    ind & "\t" & TagField & ": " & d.name & "Kind,\n" & fieldsBody & ind & "}\n"
+proc latestSet(d: Decl, v: VariantDef, ind: string): string =
+  ## Which event was raised last. Not its payload: nothing can read that, and
+  ## its texts are the raiser's (#328).
+  ind & "latest" & d.name & " = ." & v.name & "\n" &
+    ind & latestRaisedName(d.name) & " = true\n"
 
 proc registryHandlerCalls*(ctx: OdinCodegenCtx, d: Decl, v: VariantDef,
                           ind: string): string =
@@ -135,14 +124,9 @@ proc metalDrainPartOdin(ctx: var OdinCodegenCtx, d: Decl, v: VariantDef, q: int,
   result.add ind & "\t\trt.tuckCriticalExit(tuckCs)\n" &
              ind & "\t\t_ = tuckItem\n" &
              ind & "\t\tif tuckGot {\n" & ind & "\t\t\tresult = true\n"
-  var assigns: seq[string]
   for f in v.fields:
     result.add ind & "\t\t\t" & f.name & " := tuckItem." & f.name & "\n"
-    assigns.add f.name & " = " & f.name
-  let assignStr = if assigns.len > 0: ", " & assigns.join(", ") else: ""
-  result.add ind & "\t\t\tlatest" & d.name & " = " & d.name & "{" & TagField & " = ." &
-             v.name & assignStr & "}\n" &
-             ind & "\t\t\t" & latestRaisedName(d.name) & " = true\n" &
+  result.add latestSet(d, v, ind & "\t\t\t") &
              ctx.registryHandlerCalls(d, v, ind & "\t\t") & ind & "\t\t}\n" & ind & "\t}\n"
 
 proc registryRaiseProc*(ctx: var OdinCodegenCtx, d: Decl, v: VariantDef,
@@ -150,15 +134,9 @@ proc registryRaiseProc*(ctx: var OdinCodegenCtx, d: Decl, v: VariantDef,
   ## `raise_<Registry>_<Event>` — record the event as latest, then run its
   ## handlers.
   var params: seq[string]
-  var assigns: seq[string]
-  for f in v.fields:
-    params.add(f.name & ": " & ctx.odinType(f.typ))
-    assigns.add(f.name & " = " & f.name)
-  let assignStr = if assigns.len > 0: ", " & assigns.join(", ") else: ""
+  for f in v.fields: params.add(f.name & ": " & ctx.odinType(f.typ))
   ind & raiseProcName(d.name, v.name) & " :: proc(" & params.join(", ") &
-    ") {\n" & ind & "\tlatest" & d.name & " = " & d.name & "{" & TagField & " = ." &
-    v.name & assignStr & "}\n" & ind & "\t" & latestRaisedName(d.name) &
-    " = true\n" & ctx.registryHandlerCalls(d, v, ind) &
+    ") {\n" & latestSet(d, v, ind & "\t") & ctx.registryHandlerCalls(d, v, ind) &
     ind & "}\n\n"
 
 proc genRegistry*(ctx: var OdinCodegenCtx, d: Decl): string =
@@ -168,8 +146,8 @@ proc genRegistry*(ctx: var OdinCodegenCtx, d: Decl): string =
   ## Odin resolves package-level declaration order lazily, so the raise procs
   ## may call handlers declared after them — no forward decls needed.
   let ind = "  ".repeat(ctx.indent)
-  result = ctx.registryEventStruct(d, ind) & "\n"
-  result.add(ind & "latest" & d.name & ": " & d.name & "\n")
+  result = ind & d.name & "Kind :: enum { " & d.variants.mapIt(it.name).join(", ") & " }\n\n"
+  result.add(ind & "latest" & d.name & ": " & d.name & "Kind\n")
   result.add(ind & latestRaisedName(d.name) & ": bool\n\n")
   result.add(ctx.foreignHandlerLists(d, ind))
   var stores, drain, raises: string

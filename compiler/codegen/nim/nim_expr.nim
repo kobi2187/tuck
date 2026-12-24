@@ -82,9 +82,9 @@ proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
     e.refName
   of exkIs: raiseAssert "`is` is a match once checked (variant_is)"
   of exkLatestIs:
-    # The slot is a ref, nil until the first raise (spec Part 10's query).
-    let slot = "latest" & e.latestReg.refName
-    "(" & slot & " != nil and " & slot & "." & TagField & " == " &
+    # False until the first raise (spec Part 10's query).
+    let reg = e.latestReg.refName
+    "(" & latestRaisedName(reg) & " and latest" & reg & " == " & reg & "Kind." &
       e.latestEvent & ")"
   of exkField:
     let read = ctx.genFieldAccess(e, ind)

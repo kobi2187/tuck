@@ -1016,6 +1016,25 @@ proc programHasTasks*(m: Module, real: ModuleMap): bool =
     for d in other.decls:
       if d != nil and d.kind == dkTask: return true
 
+proc findHandlerParams*(actorDecl: Decl, handler: string, params: var seq[Param]): bool =
+  ## The params of the message `handler`: an `on <name>` block's, OR an
+  ## `on select` message arm's (spec §9.3). False when there is none.
+  for h in actorDecl.handlers:
+    if h != nil and h.kind == dkFn and h.name == handler:
+      params = h.fnParams
+      return true
+    elif h != nil and h.kind == dkSelect:
+      for arm in h.selectArms:
+        if arm.source == handler:
+          params = arm.binding
+          return true
+
+proc sendOrTaskPayload*(e: Expr): Expr =
+  ## The payload of a send, or the one argument of a call.
+  if e.kind == exkSend: e.sendPayload
+  elif e.kind == exkCall and e.args.len == 1: e.args[0]
+  else: nil
+
 proc taskCallee*(res: Resolution, m: Module, call: Expr): Decl =
   ## The TASK a call spawns, or nil. By the call's edge first: a task an
   ## import declares is no name of this module, and every backend asked

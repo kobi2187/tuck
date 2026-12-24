@@ -140,11 +140,10 @@ proc actorFieldReleases(ctx: DCodegenCtx, m: Module): string =
   ## tuckTrack`, the way the slabs are: an actor is a daemon whose state lives
   ## until exit by design, and reported as a leak it hides the program's real
   ## ones. A `str` field that holds a literal is left alone by the free.
-  for d in m.decls(dkActor):
-    if isImportedCopy(d): continue
+  for (home, d) in programActors(m, ctx.realModules):
     for f in d.actorFields:
-      if ctx.res.owning(m, f.typ):
-        result.add "        rt.tuckDrop(" & actorSingletonName(d.name) & "." &
+      if ctx.res.owning(home, f.typ):
+        result.add "        rt.tuckDrop(" & ctx.pkgQualifierD(home.id) & actorSingletonName(d.name) & "." &
                    f.name & ");\n"
   if result.len > 0: result = "    version (tuckTrack) {\n" & result & "    }\n"
 

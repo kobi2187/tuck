@@ -15,7 +15,8 @@ type tuckˑactorˑCounterState* = object
   total*: int
   mailbox*: Mailbox[tuckˑactorˑCounterMsg, 128]
 
-var tuckˑactorˑCounterStorage* = tuckˑactorˑCounterState(total: 0)
+var tuckˑactorˑCounterStorage*: tuckˑactorˑCounterState
+tuckˑactorˑCounterStorage.total = 0
 let tuckˑactorˑCounterSingleton* = addr tuckˑactorˑCounterStorage
 
 proc handleMsg*(self: tuckˑactorˑCounter, msg: tuckˑactorˑCounterMsg) =

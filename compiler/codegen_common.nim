@@ -453,6 +453,15 @@ proc programRunsActors*(m: Module, real: ModuleMap): bool =
   ## Does any module of the program, this one included, run an actor?
   hasRunningActors(m) or actorBootModules(m, real).len > 0
 
+iterator programActors*(m: Module, real: ModuleMap): (Module, Decl) =
+  ## Every actor of the program, with the module that declares it: `m`'s
+  ## first, then the other modules' (#298).
+  for d in m.decls(dkActor):
+    if not isImportedCopy(d): yield (m, d)
+  for id in actorBootModules(m, real):
+    for d in real[id].decls(dkActor):
+      if not isImportedCopy(d): yield (real[id], d)
+
 proc callsExtern(res: Resolution, m: Module, name: string): bool =
   for body in m.bodies:
     for e in body.nodes:

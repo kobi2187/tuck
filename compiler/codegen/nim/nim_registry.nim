@@ -3,7 +3,7 @@
 # Event registries: raising an event (queued or direct), the drain that
 # delivers queued events to their handlers, and the registry itself.
 
-import std/[strutils, sets, tables]
+import std/[strutils, sequtils, tables]
 import ../../[ast, resolution, ast_query, codegen_common]
 import ./nim_type, ./nim_ctx, ./nim_expr
 
@@ -130,31 +130,13 @@ proc genRegistryDrain(d: Decl, parts: seq[string]): string =
      "  {.cast(gcsafe).}:\n" & parts.join("").indent(2)).indent(2) & "\n\n"
 
 proc genRegistry*(ctx: var CodegenCtx, d: Decl): string =
-  ## An event registry as Nim: a kind enum, a ref-object event holding every
-  ## variant's fields, the `latest<Name>` global, and one raise proc per event
-  ## that fills it and calls every handler registered for that event.
-  let msgEnumName = d.name & "Kind"
-  var enumVariants: seq[string]
-  var fieldsStr: seq[string]
-  var seenFields = initHashSet[string]()
-  for v in d.variants:
-    enumVariants.add(v.name)
-    for f in v.fields:
-      if f.name notin seenFields:
-        seenFields.incl(f.name)
-        fieldsStr.add("  " & f.name & "*: " & genType(f.typ))
-
-  let enumStr = "type " & msgEnumName & "* = enum " & enumVariants.join(", ") & "\n"
-  let fieldsBody = if fieldsStr.len > 0: fieldsStr.join("\n") else: ""
-  # TWO spaces, matching the payload fields built above. This line used to
-  # indent `kind*` by four while every payload field used two, which nim
-  # rejects outright ("invalid indentation") — so ANY registry whose event
-  # carries a payload emitted Nim that could not compile. Invisible because
-  # no registry example has an `fn main`, making `tuck build` a library
-  # build that never hands the output to nim.
-  let typeStr = "type " & d.name & "* = ref object\n  " & TagField &
-                "*: " & msgEnumName & "\n" & fieldsBody & "\n"
-  let globalVarStr = "var latest" & d.name & "*: " & d.name & "\n\n"
+  ## An event registry as Nim: a kind enum, which event was raised last, and one
+  ## raise proc per event that calls every handler registered for it.
+  let kinds = "type " & d.name & "Kind* = enum " & d.variants.mapIt(it.name).join(", ") & "\n\n"
+  # Which event was raised last. Not its payload: nothing can read that, and
+  # it was a record allocated, and lost, at every raise (#328).
+  let latest = "var latest" & d.name & "*: " & d.name & "Kind\n" &
+               "var " & latestRaisedName(d.name) & "*: bool\n\n"
 
   # NO forward declarations for the handlers HERE. A handler is an ordinary
   # top-level fn and the file's own forward-declaration block already
@@ -166,17 +148,11 @@ proc genRegistry*(ctx: var CodegenCtx, d: Decl): string =
   var drainParts: seq[string]
   var stores, queuedRaises: string   # metal delivery: stores, then drain, then raises
   for v in d.variants:
-    var params: seq[string]
-    var assignParts: seq[string]
-    for f in v.fields:
-      params.add(f.name & ": " & genType(f.typ))
-      assignParts.add(f.name & ": " & f.name)
-    let paramStr = params.join(", ")
-    let assignStr = if assignParts.len > 0: ", " & assignParts.join(", ") else: ""
+    let paramStr = v.fields.mapIt(it.name & ": " & genType(it.typ)).join(", ")
 
     let handlerInvokes = ctx.handlerInvokes(d, v, paramStr, raiseProcsStr)
-    let latestSet = "latest" & d.name & " = " & d.name & "(" & TagField & ": " &
-                    v.name & assignStr & ")"
+    let latestSet = "(latest" & d.name & ", " & latestRaisedName(d.name) & ") = (" &
+                    d.name & "Kind." & v.name & ", true)"
     if v.delivery == edNone:
       raiseProcsStr.add("proc " & raiseProcName(d.name, v.name) & "*(" & paramStr &
                         ") =\n  " & latestSet & "\n" & handlerInvokes & "\n\n")
@@ -189,4 +165,4 @@ proc genRegistry*(ctx: var CodegenCtx, d: Decl): string =
 
   if drainParts.len > 0:
     raiseProcsStr.add stores & genRegistryDrain(d, drainParts) & queuedRaises
-  return enumStr & typeStr & "\n" & globalVarStr & raiseProcsStr
+  return kinds & latest & raiseProcsStr

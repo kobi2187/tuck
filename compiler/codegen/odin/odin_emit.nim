@@ -219,11 +219,10 @@ proc actorFieldReleases(ctx: OdinCodegenCtx, m: Module): string =
   ## shard of world_server "leaked" its three Seqs). A text no code replaces
   ## stays: it is the literal it was declared with, and freeing that is a bad
   ## free (ownership_write.ownInitials copies every other).
-  for d in m.decls(dkActor):
-    if isImportedCopy(d): continue
-    let owner = actorSingletonName(d.name)
+  for (home, d) in programActors(m, ctx.realModules):
+    let owner = ctx.pkgQualifier(home.id) & actorSingletonName(d.name)
     for f in d.actorFields:
-      if ctx.res.owning(m, f.typ) and (f.default == nil or f.default.kind != exkLit):
+      if ctx.res.owning(home, f.typ) and (f.default == nil or f.default.kind != exkLit):
         result.add "		rt.tuckDrop(" & owner & "." & f.name & ")\n"
 
 proc exitLines(ctx: OdinCodegenCtx, m: Module, tracks: bool): string =

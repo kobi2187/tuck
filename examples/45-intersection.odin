@@ -42,23 +42,18 @@ tuckˑregisterˑDETECT_IN_EW_LOOP_get :: proc() -> bool {
 }
 
 tuckˑregistryˑIntersectionKind :: enum { PhaseChanged, Preempted }
-tuckˑregistryˑIntersection :: struct {
-	tuckTag: tuckˑregistryˑIntersectionKind,
-	to: u8,
-	source: u8,
-}
 
-latesttuckˑregistryˑIntersection: tuckˑregistryˑIntersection
+latesttuckˑregistryˑIntersection: tuckˑregistryˑIntersectionKind
 latestRaisedtuckˑregistryˑIntersection: bool
 
 raise_tuckˑregistryˑIntersection_PhaseChanged :: proc(to: u8) {
-	latesttuckˑregistryˑIntersection = tuckˑregistryˑIntersection{tuckTag = .PhaseChanged, to = to}
+	latesttuckˑregistryˑIntersection = .PhaseChanged
 	latestRaisedtuckˑregistryˑIntersection = true
 	tuckˑfnˑIntersection_PhaseChanged(to)
 }
 
 raise_tuckˑregistryˑIntersection_Preempted :: proc(source: u8) {
-	latesttuckˑregistryˑIntersection = tuckˑregistryˑIntersection{tuckTag = .Preempted, source = source}
+	latesttuckˑregistryˑIntersection = .Preempted
 	latestRaisedtuckˑregistryˑIntersection = true
 	tuckˑfnˑIntersection_Preempted(source)
 }

@@ -71,22 +71,20 @@ proc validate*(self: tuckˑtypeˑVolume) =
     if not ((self.level <= 100'u8)): tuckInvariantFailed("level <= 100", "Volume")
 
 type tuckˑregistryˑSystemEventsKind* = enum PlaybackStarted, PlaybackStopped, HardwareError
-type tuckˑregistryˑSystemEvents* = ref object
-  tuckTag*: tuckˑregistryˑSystemEventsKind
-  code*: uint8
 
-var latesttuckˑregistryˑSystemEvents*: tuckˑregistryˑSystemEvents
+var latesttuckˑregistryˑSystemEvents*: tuckˑregistryˑSystemEventsKind
+var latestRaisedtuckˑregistryˑSystemEvents*: bool
 
 proc raise_tuckˑregistryˑSystemEvents_PlaybackStarted*() =
-  latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents(tuckTag: PlaybackStarted)
+  (latesttuckˑregistryˑSystemEvents, latestRaisedtuckˑregistryˑSystemEvents) = (tuckˑregistryˑSystemEventsKind.PlaybackStarted, true)
   tuckˑfnˑSystemEvents_PlaybackStarted()
 
 proc raise_tuckˑregistryˑSystemEvents_PlaybackStopped*() =
-  latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents(tuckTag: PlaybackStopped)
+  (latesttuckˑregistryˑSystemEvents, latestRaisedtuckˑregistryˑSystemEvents) = (tuckˑregistryˑSystemEventsKind.PlaybackStopped, true)
   tuckˑfnˑSystemEvents_PlaybackStopped()
 
 proc raise_tuckˑregistryˑSystemEvents_HardwareError*(code: uint8) =
-  latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents(tuckTag: HardwareError, code: code)
+  (latesttuckˑregistryˑSystemEvents, latestRaisedtuckˑregistryˑSystemEvents) = (tuckˑregistryˑSystemEventsKind.HardwareError, true)
   tuckˑfnˑSystemEvents_HardwareError(code)
 
 
@@ -146,7 +144,9 @@ type tuckˑactorˑDecoderState* = object
   vol*: tuckˑtypeˑVolume
   mailbox*: Mailbox[tuckˑactorˑDecoderMsg, 8]
 
-var tuckˑactorˑDecoderStorage* = tuckˑactorˑDecoderState(state: tuckˑtypeˑPlayerState(kind: Idle), vol: (let tuckInv1 = tuckˑtypeˑVolume(level: 80'u8); validate(tuckInv1); tuckInv1))
+var tuckˑactorˑDecoderStorage*: tuckˑactorˑDecoderState
+tuckˑactorˑDecoderStorage.state = tuckˑtypeˑPlayerState(kind: Idle)
+tuckˑactorˑDecoderStorage.vol = (let tuckInv1 = tuckˑtypeˑVolume(level: 80'u8); validate(tuckInv1); tuckInv1)
 let tuckˑactorˑDecoderSingleton* = addr tuckˑactorˑDecoderStorage
 
 proc handleMsg*(self: tuckˑactorˑDecoder, msg: tuckˑactorˑDecoderMsg) =

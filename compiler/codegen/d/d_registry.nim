@@ -3,26 +3,15 @@
 # Event registries: the event struct, handler calls, raising, the metal
 # queue and its drain, and the registry itself.
 
-import std/[strutils, sets, tables]
+import std/[strutils, sequtils, tables]
 import ../../[ast, resolution, ast_query, codegen_common]
 import ./d_ctx, ./d_expr
 
-proc dRegistryEventStruct*(ctx: var DCodegenCtx, d: Decl): string =
-  ## The event enum and the flat struct carrying every variant's fields,
-  ## deduped by name.
-  var variants: seq[string]
-  var fields: seq[string]
-  var seen = initHashSet[string]()
-  for v in d.variants:
-    variants.add(v.name)
-    for f in v.fields:
-      if f.name in seen: continue
-      seen.incl(f.name)
-      fields.add("    " & ctx.dType(f.typ) & " " & f.name & ";")
-  let fieldsBody = if fields.len > 0: fields.join("\n") & "\n" else: ""
-  "enum " & d.name & "Kind { " & variants.join(", ") & " }\n\n" &
-    "struct " & d.name & " {\n    " & d.name & "Kind " & TagField & ";\n" &
-    fieldsBody & "}\n"
+proc latestSet(d: Decl, v: VariantDef, ind: string): string =
+  ## Which event was raised last. Not its payload: nothing can read that, and
+  ## its texts are the raiser's (#328).
+  ind & "latest" & d.name & " = " & d.name & "Kind." & v.name & ";\n" &
+    ind & latestRaisedName(d.name) & " = true;\n"
 
 proc dRegistryHandlerCalls*(ctx: DCodegenCtx, d: Decl,
                            v: VariantDef): string =
@@ -114,13 +103,9 @@ proc metalDrainPartD(ctx: var DCodegenCtx, d: Decl, v: VariantDef, q: int): stri
                "            tuckGot = true;\n        }\n"
   of edNone: discard
   result.add "        rt.tuckCriticalExit(tuckCs);\n        if (tuckGot) {\n            did = true;\n"
-  var assigns: seq[string]
   for f in v.fields:
     result.add "            auto " & f.name & " = tuckItem." & f.name & ";\n"
-    assigns.add f.name & ": " & f.name
-  let assignStr = if assigns.len > 0: ", " & assigns.join(", ") else: ""
-  result.add "            latest" & d.name & " = " & d.name & "(" & d.name & "Kind." & v.name &
-             assignStr & ");\n            " & latestRaisedName(d.name) & " = true;\n" &
+  result.add latestSet(d, v, "            ") &
              ctx.dRegistryHandlerCalls(d, v).indent(8) & "        }\n    }\n"
 
 proc dRegistryRaiseProc*(ctx: var DCodegenCtx, d: Decl,
@@ -130,15 +115,9 @@ proc dRegistryRaiseProc*(ctx: var DCodegenCtx, d: Decl,
   ## a call to this, so codegen never learns registries exist at the call
   ## site.
   var params: seq[string]
-  var assigns: seq[string]
-  for f in v.fields:
-    params.add(ctx.dType(f.typ) & " " & f.name)
-    assigns.add(f.name & ": " & f.name)
-  let assignStr = if assigns.len > 0: ", " & assigns.join(", ") else: ""
+  for f in v.fields: params.add(ctx.dType(f.typ) & " " & f.name)
   "void " & raiseProcName(d.name, v.name) & "(" & params.join(", ") &
-    ") {\n    latest" & d.name & " = " & d.name & "(" & d.name & "Kind." &
-    v.name & assignStr & ");\n    " & latestRaisedName(d.name) &
-    " = true;\n" & ctx.dRegistryHandlerCalls(d, v) & "}\n\n"
+    ") {\n" & latestSet(d, v, "    ") & ctx.dRegistryHandlerCalls(d, v) & "}\n\n"
 
 proc genDRegistry*(ctx: var DCodegenCtx, d: Decl): string =
   ## An event registry (spec Part 10): the event type, the latest-event
@@ -146,8 +125,8 @@ proc genDRegistry*(ctx: var DCodegenCtx, d: Decl): string =
   ##
   ## D resolves module-level declarations lazily like Odin, so a raise proc
   ## may call a handler declared after it — no forward declarations needed.
-  result = ctx.dRegistryEventStruct(d) & "\n"
-  result.add("__gshared " & d.name & " latest" & d.name & ";\n")
+  result = "enum " & d.name & "Kind { " & d.variants.mapIt(it.name).join(", ") & " }\n\n"
+  result.add("__gshared " & d.name & "Kind latest" & d.name & ";\n")
   result.add("__gshared bool " & latestRaisedName(d.name) & ";\n\n")
   # Handlers in other modules are handed to this registry as references: one
   # list per event, which the raise proc walks after its own module's.

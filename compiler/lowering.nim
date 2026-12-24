@@ -29,6 +29,7 @@
 # exploding payloads that were already exploded. The passes here are written to
 # be idempotent where practical, but the deep copy is what actually guarantees
 # it.
+import std/sequtils
 import ast
 import resolution
 import ast_query
@@ -99,7 +100,34 @@ proc getFieldsForType*(res: Resolution, m: Module, t: Type): seq[FieldDef] =
 
 proc lowerExpr(res: Resolution, e: Expr, m: Module)
 
-proc flattenRegistryRaise(e: Expr) =
+proc recordArg(res: Resolution, m: Module, a: Expr, t: Type): Expr
+
+proc eventFields(res: Resolution, registry, event: string): seq[FieldDef] =
+  for d in res.registryNames.values:
+    if d.name != registry: continue
+    for v in d.variants:
+      if v.name == event: return v.fields
+
+proc raiseArgs(res: Resolution, m: Module, payload: Expr, declared: seq[FieldDef]): seq[Expr] =
+  for p in declared:
+    for f in payload.fields:
+      if f.name == p.name: result.add res.recordArg(m, f.value, p.typ)
+
+proc raiseParts(e: Expr): tuple[field, event: Expr, payload: seq[Expr]] =
+  ## The `Registry.raise` access, the event and the payload of a raise, in
+  ## either of the two shapes below; nil for any other call.
+  let c = e.callee
+  if c == nil: return
+  if c.kind == exkCall and c.callee != nil and c.callee.kind == exkVar and
+     c.args.len == 1:
+    result = (c.args[0], c.callee, e.args)
+  elif c.kind == exkVar and e.args.len == 1:
+    result = (e.args[0], c, @[])
+  let f = result.field
+  if f == nil or f.kind != exkField or f.fieldName != "raise" or
+     f.receiver == nil or f.receiver.kind != exkRegistryRef: result.field = nil
+
+proc flattenRegistryRaise(res: Resolution, m: Module, e: Expr) =
   ## `Registry.raise Event` — Tuck's ordinary postfix-call grammar applied
   ## twice over, and the two arities parse to two DIFFERENT shapes:
   ##
@@ -115,6 +143,10 @@ proc flattenRegistryRaise(e: Expr) =
   ##                 exkCall: outer.args = [payload struct], outer.callee =
   ##                 an exkCall whose OWN callee = Event and args = [the
   ##                 `.raise` field access].
+  ##
+  ## A payload's fields are the arguments, in the order the event declares
+  ## them, as a fn's are: handed on as written, `raise Low {b: 2, a: 1}` gave
+  ## `a` the 2 on Nim, Odin and D (#327).
   ##
   ## Both flatten to a plain call to `raise_Registry_Event` — which every
   ## backend already generates (nim_registry.genRegistry,
@@ -133,27 +165,15 @@ proc flattenRegistryRaise(e: Expr) =
   ## `Registry.raise` as its one argument
   ## ("PlaybackStarted(tuck_SystemEvents.raise)"). Confirmed by dumping
   ## the real AST (`tuck p --ast`) for both shapes side by side.
-  var fieldNode, eventNameNode: Expr = nil
-  var payloadArgs: seq[Expr] = @[]
-  if e.callee != nil and e.callee.kind == exkCall and
-     e.callee.callee != nil and e.callee.callee.kind == exkVar and
-     e.callee.args.len == 1 and e.callee.args[0].kind == exkField:
-    fieldNode = e.callee.args[0]
-    eventNameNode = e.callee.callee
-    payloadArgs = e.args
-  elif e.callee != nil and e.callee.kind == exkVar and
-       e.args.len == 1 and e.args[0].kind == exkField:
-    fieldNode = e.args[0]
-    eventNameNode = e.callee
-  else:
-    return
-  if fieldNode.receiver == nil or fieldNode.receiver.kind != exkRegistryRef:
-    return
-  if fieldNode.fieldName != "raise": return
+  let (fieldNode, eventNameNode, payloadArgs) = raiseParts(e)
+  if fieldNode == nil: return
+  let registry = fieldNode.receiver.refName
   e.callee = Expr(span: e.span, kind: exkVar,
-                  name: raiseProcName(fieldNode.receiver.refName,
-                                      eventNameNode.name))
+                  name: raiseProcName(registry, eventNameNode.name))
   e.args = payloadArgs
+  if payloadArgs.len == 1 and payloadArgs[0].kind == exkStruct:
+    e.args = res.raiseArgs(m, payloadArgs[0], res.eventFields(registry, eventNameNode.name))
+    e.argsExploded = true
 
 proc memberParams(res: Resolution, e, inner: Expr): seq[string] =
   ## The member fn's parameter names, in order, as the checker recorded them:
@@ -213,22 +233,55 @@ proc declaredFields(m: Module, name: string): seq[FieldDef] =
   let o = m.findDecl(dkObject, name)
   if o != nil: return composedFields(m, o)
 
+proc constructRecordFields(res: Resolution, m: Module, e: Expr)
+
+proc recordArg(res: Resolution, m: Module, a: Expr, t: Type): Expr =
+  ## `a`, given for a place of type `t`: a record literal for a named record
+  ## or object is that type's construction, to any depth.
+  if a == nil or a.kind != exkStruct or t == nil or t.kind != tkNamed or
+     not isRecordType(m, t.name): return a
+  result = res.namedConstruction(a, t)
+  res.constructRecordFields(m, result)
+
+proc constructFieldsOf(res: Resolution, m: Module, lit: Expr,
+                       declared: seq[(string, Type)]) =
+  ## In the literal `lit`, each field declared as a named record and given a
+  ## record literal gets that type's construction, to any depth.
+  for i in 0 ..< lit.fields.len:
+    for (name, t) in declared:
+      if name == lit.fields[i].name:
+        lit.fields[i].value = res.recordArg(m, lit.fields[i].value, t)
+
 proc constructRecordFields(res: Resolution, m: Module, e: Expr) =
   ## Inside a construction — `{point: {x: 1, y: 2}, w: 3} Thing` — each field
   ## given a record literal for a named record type is that type's
   ## construction too, to any depth. The case TK-PA13's own message calls
   ## fine; it built on no backend, for the reason constructRecordArgs gives.
   if not isRecordConstruction(m, e): return
-  let fields = declaredFields(m, e.callee.name)
-  for i in 0 ..< e.args[0].fields.len:
-    let v = e.args[0].fields[i].value
-    if v == nil or v.kind != exkStruct: continue
-    for f in fields:
-      if f.name == e.args[0].fields[i].name and f.typ != nil and
-         f.typ.kind == tkNamed and isRecordType(m, f.typ.name):
-        let ctor = res.namedConstruction(v, f.typ)
-        e.args[0].fields[i].value = ctor
-        res.constructRecordFields(m, ctor)
+  res.constructFieldsOf(m, e.args[0], declaredFields(m, e.callee.name).mapIt((it.name, it.typ)))
+
+proc settleMessagePayload(res: Resolution, m: Module, e: Expr) =
+  ## The payload of a send and of a task's call stays a payload; a fn's is
+  ## arguments by now. Its fields go in the order they are declared: Odin and
+  ## D pass them by position, so `send put {b: 2, a: 1}` gave `a` the 2
+  ## (#327). And a record literal in one is its type's construction, as an
+  ## argument's is (#326).
+  let lit = e.sendOrTaskPayload
+  if lit == nil or lit.kind != exkStruct: return
+  var params: seq[Param]
+  if e.kind == exkSend:
+    let d = m.findDecl(dkActor, e.sendActor)
+    if d == nil or not d.findHandlerParams(e.sendHandler, params): return
+  else:
+    let d = res.taskCallee(m, e)
+    if d == nil: return
+    params = d.fnParams
+  var ordered: seq[FieldInit]
+  for p in params:
+    for f in lit.fields:
+      if f.name == p.name: ordered.add f
+  if ordered.len == params.len: lit.fields = ordered
+  res.constructFieldsOf(m, lit, params.mapIt((it.name, it.typ)))
 
 proc namedConstruction(res: Resolution, a: Expr, t: Type): Expr =
   ## `{...}` as `{...} T`.
@@ -247,13 +300,7 @@ proc constructRecordArgs(res: Resolution, m: Module, e: Expr) =
   if callee == nil: callee = memberCallDecl(res, m, e)
   if callee == nil or callee.kind != dkFn: return
   for i in 0 ..< min(e.args.len, callee.fnParams.len):
-    let a = e.args[i]
-    let pt = callee.fnParams[i].typ
-    if a == nil or a.kind != exkStruct or pt == nil or pt.kind != tkNamed or
-       not isRecordType(m, pt.name):
-      continue
-    e.args[i] = res.namedConstruction(a, pt)
-    res.constructRecordFields(m, e.args[i])
+    e.args[i] = res.recordArg(m, e.args[i], callee.fnParams[i].typ)
 
 proc explodePayload(res: Resolution, m: Module, e: Expr) =
   ## `{a: 1, b: 2} f` -> `f(1, 2)`. One arg per declared param, in order.
@@ -340,7 +387,7 @@ proc lowerExpr(res: Resolution, e: Expr, m: Module) =
   # shape the OUTER call needed to recognize by the time control returns.
   # Found exactly this way: emitted `raise_X_Y()(42)`, a call ALREADY
   # flattened (empty parens) wrapped in a second, unflattened application.
-  if e.kind == exkCall: flattenRegistryRaise(e)
+  if e.kind == exkCall: flattenRegistryRaise(res, m, e)
 
   for c in e.children: lowerExpr(res, c, m)
 
@@ -348,6 +395,9 @@ proc lowerExpr(res: Resolution, e: Expr, m: Module) =
     flattenMemberCallPayload(res, e, m)
     explodePayload(res, m, e)
     res.constructRecordFields(m, e)
+    res.settleMessagePayload(m, e)
+  elif e.kind == exkSend:
+    res.settleMessagePayload(m, e)
   elif e.kind == exkIf:
     blockVoidIf(res, e)
 

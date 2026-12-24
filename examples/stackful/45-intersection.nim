@@ -93,19 +93,16 @@ proc tuckˑregisterˑDETECT_IN_EW_LOOP_get*(): bool {.inline.} =
   (tuck_rt.tuckVolatileLoad(tuckˑregisterˑDETECT_IN) and (1'u32 shl tuckˑregisterˑDETECT_IN_EW_LOOP_SHIFT)) != 0
 
 type tuckˑregistryˑIntersectionKind* = enum PhaseChanged, Preempted
-type tuckˑregistryˑIntersection* = ref object
-  tuckTag*: tuckˑregistryˑIntersectionKind
-  to*: uint8
-  source*: uint8
 
-var latesttuckˑregistryˑIntersection*: tuckˑregistryˑIntersection
+var latesttuckˑregistryˑIntersection*: tuckˑregistryˑIntersectionKind
+var latestRaisedtuckˑregistryˑIntersection*: bool
 
 proc raise_tuckˑregistryˑIntersection_PhaseChanged*(to: uint8) =
-  latesttuckˑregistryˑIntersection = tuckˑregistryˑIntersection(tuckTag: PhaseChanged, to: to)
+  (latesttuckˑregistryˑIntersection, latestRaisedtuckˑregistryˑIntersection) = (tuckˑregistryˑIntersectionKind.PhaseChanged, true)
   tuckˑfnˑIntersection_PhaseChanged(to)
 
 proc raise_tuckˑregistryˑIntersection_Preempted*(source: uint8) =
-  latesttuckˑregistryˑIntersection = tuckˑregistryˑIntersection(tuckTag: Preempted, source: source)
+  (latesttuckˑregistryˑIntersection, latestRaisedtuckˑregistryˑIntersection) = (tuckˑregistryˑIntersectionKind.Preempted, true)
   tuckˑfnˑIntersection_Preempted(source)
 
 
@@ -149,7 +146,9 @@ type tuckˑactorˑSignalsState* = object
   cycles*: int
   mailbox*: Mailbox[tuckˑactorˑSignalsMsg, 8]
 
-var tuckˑactorˑSignalsStorage* = tuckˑactorˑSignalsState(phase: tuckˑtypeˑPhase.NorthSouth, cycles: 0)
+var tuckˑactorˑSignalsStorage*: tuckˑactorˑSignalsState
+tuckˑactorˑSignalsStorage.phase = tuckˑtypeˑPhase.NorthSouth
+tuckˑactorˑSignalsStorage.cycles = 0
 let tuckˑactorˑSignalsSingleton* = addr tuckˑactorˑSignalsStorage
 
 proc handleMsg*(self: tuckˑactorˑSignals, msg: tuckˑactorˑSignalsMsg) =

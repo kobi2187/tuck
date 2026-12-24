@@ -15146,4 +15146,194 @@ fn main() -> int [io]:
   t.quietly: t.hostPeakRss("A369: messages, awaited results and returned records do not accumulate", 32768)
   t.bugFixed "A369: messages, awaited results and returned records do not accumulate"
 
+  # A370 (#297): an actor's storage was one Nim construction, whose zero value
+  # Nim wrote out for every mailbox slot: world_server took over four minutes.
+  t.src """
+type Slice = {a: int, b: int, c: int, d: int, name: str}
+
+actor Keep [queue: 131072]:
+  got: int = 1
+  last: Slice = {a: 1, b: 2, c: 3, d: 4, name: "x"}
+
+  on put({s: Slice}):
+    got += s.a
+    last = s
+
+fn done() -> bool:
+  return Keep.got == 42
+
+fn main() -> int [io]:
+  Keep send put {s: {a: 41, b: 0, c: 0, d: 0, name: "y"}}
+  Keep.waitUntil {pred: :done}
+  return Keep.got
+"""
+  t.hostRuns "A370: an actor with a large mailbox builds and starts from its initial values", 42
+  t.emits "A370: ...its storage is declared without a value",
+          r"var tuckˑactorˑKeepStorage\*: tuckˑactorˑKeepState\n"
+
+  # A371 (#298): at exit the tracked build handed back this module's actors'
+  # fields only, and listed an imported one's as leaks.
+  t.src """
+import logmod
+
+fn main() -> int [io]:
+  let k = "a"
+  for i in 0 .. 2:
+    Log send put {s: k + "b"}
+  Log.waitUntil {pred: :full}
+  return Log.n
+"""
+  t.addFile "logmod.tuck", """
+import seq
+
+actor Log:
+  rows: Seq[str] = []
+  n: int = 0
+
+  on put({s: str}):
+    rows = {items: rows, value: s} push
+    n += 1
+
+fn full() -> bool:
+  return Log.n == 3
+"""
+  const ImportedActor = "A371: an imported actor's state is no leak at exit"
+  t.quietly: t.odinTracked ImportedActor, 3
+  t.bugFixed ImportedActor
+  t.quietly: t.dTracked ImportedActor, 3
+  t.bugFixed ImportedActor
+
+  # A373 (#326): a record literal inside a send's, a task's or a raise's payload
+  # was printed as an unnamed record, which no handler takes.
+  t.src """
+type In = {x: int, s: str}
+
+type Slice = {a: int, i: In}
+
+task work({s: Slice, n: int}) -> int:
+  return s.a + s.i.x + n
+
+actor Keep:
+  got: int = 0
+
+  on put({s: Slice, k: int}):
+    got += s.a + s.i.x + k
+
+fn done() -> bool:
+  return Keep.got > 0
+
+fn main() -> int [io]:
+  let r = {s: {a: 10, i: {x: 1, s: "q"}}, n: 2} work
+  Keep send put {k: 5, s: {i: {x: 4, s: "z"}, a: 20}}
+  Keep.waitUntil {pred: :done}
+  return r + Keep.got
+"""
+  const MessageRecord = "A373: a record literal in a send and in a task call is of the declared type"
+  t.quietly: t.hostRuns MessageRecord, 42
+  t.bugFixed MessageRecord
+  t.quietly: t.odinTracked MessageRecord, 42
+  t.bugFixed MessageRecord
+  t.quietly: t.dTracked MessageRecord, 42
+  t.bugFixed MessageRecord
+  t.src """
+type Slice = {a: int, s: str}
+
+registry Ev:
+  | Low({a: int, b: int, s: Slice})
+
+actor Keep:
+  got: int = 0
+
+  on add({n: int}):
+    got += n
+
+on Ev.Low({a: int, b: int, s: Slice}) [io]:
+  Keep send add {n: a * 10 + b + s.a}
+
+fn done() -> bool:
+  return Keep.got > 0
+
+fn main() -> int [io]:
+  Ev.raise Low {b: 2, s: {a: 30, s: "x"}, a: 1}
+  Keep.waitUntil {pred: :done}
+  return Keep.got
+"""
+  const RaiseRecord = "A373: ...and in a raise, with the fields in any order"
+  t.quietly: t.hostRuns RaiseRecord, 42
+  t.bugFixed RaiseRecord
+  t.quietly: t.odinTracked RaiseRecord, 42
+  t.bugFixed RaiseRecord
+  t.quietly: t.dTracked RaiseRecord, 42
+  t.bugFixed RaiseRecord
+
+  # A374 (#327): a send's and a raise's fields were passed as written.
+  t.src """
+actor Keep:
+  got: int = 0
+
+  on put({a: int, b: int}):
+    got += a * 10 + b
+
+fn done() -> bool:
+  return Keep.got > 0
+
+fn main() -> int [io]:
+  Keep send put {b: 2, a: 1}
+  Keep.waitUntil {pred: :done}
+  return Keep.got
+"""
+  const SendOrder = "A374: `send put {b: 2, a: 1}` gives each field its own value"
+  t.quietly: t.hostRuns SendOrder, 12
+  t.bugFixed SendOrder
+  t.quietly: t.odinTracked SendOrder, 12
+  t.bugFixed SendOrder
+  t.quietly: t.dTracked SendOrder, 12
+  t.bugFixed SendOrder
+
+  # A375 (#328): a raise kept its whole payload as the latest, one record for
+  # all events, though only which event it was can be asked.
+  t.src """
+import str
+
+registry Ev:
+  | Low({s: str, k: str})
+  | High({k: int})
+
+actor Keep:
+  got: int = 0
+
+  on add({n: int}):
+    got += n
+
+on Ev.Low({s: str, k: str}) [io]:
+  Keep send add {n: s.len * 10 + k.len}
+
+on Ev.High({k: int}) [io]:
+  Keep send add {n: k}
+
+fn done() -> bool:
+  return Keep.got > 90
+
+fn main() -> int [io]:
+  if Ev.latest is Low:
+    return 2
+  let k = "ab" + "c"
+  for i in 0 .. 1:
+    Ev.raise Low {s: k + "d", k: k}
+  let was = Ev.latest is Low
+  Ev.raise High {k: 5}
+  Keep.waitUntil {pred: :done}
+  if was and Ev.latest is High:
+    return Keep.got + k.len
+  return 1
+"""
+  const LatestKind = "A375: two events may give one field name two types, and a raise keeps no payload"
+  t.quietly: t.hostRuns LatestKind, 94
+  t.bugFixed LatestKind
+  t.quietly: t.odinTracked LatestKind, 94
+  t.bugFixed LatestKind
+  t.quietly: t.dTracked LatestKind, 94
+  t.bugFixed LatestKind
+  t.emits "A375: ...only the event is kept", r"var latesttuckˑregistryˑEv\*: tuckˑregistryˑEvKind\n"
+
   t.finish()

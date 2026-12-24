@@ -20,7 +20,7 @@
 # Only names that DO collide are touched: a program in which every type name is
 # declared once is left exactly as it was written.
 import tables, sets, strutils
-import ast, ast_ops, ast_query, modules, typecheck_util, diagnostics, semantics
+import ast, ast_ops, ast_query, modules, typecheck_util, diagnostics, semantics, import_renames
 
 const Nominal = {dkType, dkObject, dkFnSig, dkGroup, dkInterface, dkActor,
                  dkMixin, dkPool, dkSlab, dkArena, dkRegister}
@@ -37,6 +37,14 @@ const Nominal = {dkType, dkObject, dkFnSig, dkGroup, dkInterface, dkActor,
   ## singleton of its own module (M20). A `registry` is NOT here: its name is
   ## unique across the program (ruled 2026-11-22, TK-RG07), so two of one
   ## name are refused rather than told apart.
+
+type Names = object
+  ## How `lm` reads a type name.
+  colliding: HashSet[string]   ## declared by more than one module
+  renames: Renames             ## `import m {Box -> B}`: `B` -> (m, Box) (#203)
+
+proc `in`(name: string, names: Names): bool = name in names.colliding
+proc `notin`(name: string, names: Names): bool = name notin names.colliding
 
 type View = object
   ## What a bare type name means in one module.
@@ -66,9 +74,11 @@ proc providesType(lm: LoadedModule, name: string): bool =
 proc viewOf(lm: LoadedModule, byName: Table[string, LoadedModule],
             name: string): View =
   if lm.declaresType(name): return View(owner: lm.name)
-  for imp in importsOf(lm.m):
-    if imp in byName and byName[imp].providesType(name):
-      result.owners.add imp
+  for imp in lm.m.decls(dkImport):
+    # Renamed at the import: the old name is not this module's (#203).
+    if imp.name in byName and name notin renamedFrom(imp) and
+       byName[imp.name].providesType(name) and imp.name notin result.owners:
+      result.owners.add imp.name
   if result.owners.len == 1: result.owner = result.owners[0]
 
 proc failAmbiguous(lm: LoadedModule, name: string, owners: seq[string], sp: Span) =
@@ -90,12 +100,29 @@ proc reaches(lm: LoadedModule, byName: Table[string, LoadedModule],
   q == lm.name and lm.declaresType(name) or
     q in byName and q in importsOf(lm.m) and byName[q].providesType(name)
 
+proc refuseOldName(lm: LoadedModule, byName: Table[string, LoadedModule],
+                   name: string, sp: Span) =
+  ## A bare `Box` where `import m {Box -> B}` took it away and nothing else
+  ## provides it. Said here: the type is still in the program by that name.
+  for imp in lm.m.decls(dkImport):
+    if name in renamedFrom(imp) and imp.name in byName and
+       byName[imp.name].providesType(name):
+      let v = lm.viewOf(byName, name)
+      if v.owner == "" and v.owners.len == 0:
+        refuseRename(lm.path, "'" & name & "' is renamed where " & imp.name &
+                     " is imported. Fix: write the new name, or `" & imp.name &
+                     "::" & name & "`", sp)
+
 proc qualifyType(lm: LoadedModule, byName: Table[string, LoadedModule],
-                 names: HashSet[string], t: Type) =
+                 names: Names, t: Type) =
   ## Every colliding name under `t` becomes the qualified name it means.
   if t == nil: return
   for c in t.children: qualifyType(lm, byName, names, c)
   if t.kind != tkNamed: return
+  if t.qualifier.len == 0:
+    if t.name in names.renames: (t.qualifier, t.name) = (@[names.renames[t.name].module],
+                                                         names.renames[t.name].name)
+    else: lm.refuseOldName(byName, t.name, t.span)
   if t.name notin names:
     # `a::Entry` where only `a` declares it: the plain name (M24).
     if t.qualifier.len == 1 and lm.reaches(byName, t.qualifier[0], t.name):
@@ -114,12 +141,15 @@ proc qualifyType(lm: LoadedModule, byName: Table[string, LoadedModule],
   elif v.owners.len > 1: failAmbiguous(lm, t.name, v.owners, t.span)
 
 proc qualifyName(lm: LoadedModule, byName: Table[string, LoadedModule],
-                 names: HashSet[string], name: var string, sp: Span) =
+                 names: Names, name: var string, sp: Span) =
   ## A type named by a bare STRING rather than a Type node: the interfaces an
   ## object `satisfies`, the object a type-test arm names. Same reading as a
   ## Type's (qualifyType); a string is the one other place a name is kept.
   # Written `mod::Name` (`states: a::DbState`): read as a Type would be.
-  let parts = name.rsplit("::", 1)
+  var parts = name.rsplit("::", 1)
+  if parts.len == 1:
+    if name in names.renames: parts = @[names.renames[name].module, names.renames[name].name]
+    else: lm.refuseOldName(byName, name, sp)
   let bare = parts[^1]
   if bare notin names:
     # Qualified though only one module declares it: the plain name, when
@@ -134,12 +164,15 @@ proc qualifyName(lm: LoadedModule, byName: Table[string, LoadedModule],
   name = t.name
 
 proc qualifiedRef(lm: LoadedModule, byName: Table[string, LoadedModule],
-                  names: HashSet[string], e: Expr): Expr =
+                  names: Names, e: Expr): Expr =
   ## A type name in an expression — a construction's callee or the receiver of
   ## `Type.Variant` — made the qualified name it means: a bare name is renamed
   ## in place; a written `mod::Name` comes back as the node to put in its
   ## place (nil otherwise).
   if e == nil: return nil
+  if e.kind == exkVar and e.name in names.renames:
+    let to = names.renames[e.name]
+    return lm.qualifiedRef(byName, names, qualified(e, to))
   if e.kind == exkQualified and e.modulePath.len == 1:
     let q = e.modulePath[0]
     if lm.reaches(byName, q, e.qualName):
@@ -149,14 +182,16 @@ proc qualifiedRef(lm: LoadedModule, byName: Table[string, LoadedModule],
       let name = if e.qualName in names: q & "::" & e.qualName else: e.qualName
       return Expr(id: e.id, span: e.span, kind: exkVar, name: name)
     return nil
-  if e.kind != exkVar or e.name notin names: return nil
+  if e.kind != exkVar: return nil
+  lm.refuseOldName(byName, e.name, e.span)
+  if e.name notin names: return nil
   let v = viewOf(lm, byName, e.name)
   if v.owner != "": e.name = v.owner & "::" & e.name
   elif v.owners.len > 1: failAmbiguous(lm, e.name, v.owners, e.span)
   nil
 
 proc qualifyExprs(lm: LoadedModule, byName: Table[string, LoadedModule],
-                  names: HashSet[string], body: Expr) =
+                  names: Names, body: Expr) =
   ## The places an expression names a type: a callee, a receiver, and the
   ## types a binding, a cast and a send state.
   for n in body.nodes:
@@ -175,7 +210,7 @@ proc qualifyExprs(lm: LoadedModule, byName: Table[string, LoadedModule],
     for t in n.writtenTypes: qualifyType(lm, byName, names, t)
 
 proc qualifyStrings(lm: LoadedModule, byName: Table[string, LoadedModule],
-                    names: HashSet[string], d: Decl) =
+                    names: Names, d: Decl) =
   if d.kind == dkObject:
     for n in d.satisfies.mitems: lm.qualifyName(byName, names, n, d.span)
   elif d.kind == dkSatisfies:
@@ -187,7 +222,7 @@ proc qualifyStrings(lm: LoadedModule, byName: Table[string, LoadedModule],
       lm.qualifyName(byName, names, k.statesType, k.statesSpan)
 
 proc qualifyReferences(lm: LoadedModule, byName: Table[string, LoadedModule],
-                       names: HashSet[string]) =
+                       names: Names) =
   ## Every type reference in `lm`, in its declarations and its bodies.
   for d in lm.m.allDecls:
     lm.qualifyStrings(byName, names, d)
@@ -217,7 +252,8 @@ proc qualifyCollidingTypes*(prog: var seq[LoadedModule]) =
   let names = collidingTypeNames(prog)
   var byName = initTable[string, LoadedModule]()
   for lm in prog: byName[lm.name] = lm
-  for lm in prog: qualifyReferences(lm, byName, names)
+  for lm in prog:
+    qualifyReferences(lm, byName, Names(colliding: names, renames: lm.typeRenames(byName)))
   # The declarations last: every reference above was resolved by the names
   # as written.
   for lm in prog: qualifyDeclarations(lm, names)
