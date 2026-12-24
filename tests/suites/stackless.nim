@@ -151,8 +151,7 @@ proc actorModes(t: var T, others: seq[Backend]) =
         t.same("--actors:batch: Nim stackless matches stackful: " & p.extractFilename,
                reference, t.buildRun("stackless", bNim, flags))
       for b in others:
-        # C has frames only, and no batches.
-        if b == bC and mode == "batch": continue
+        # C has frames only.
         for cm in (if b == bC: @["stackless"] else: @["stackful", "stackless"]):
           t.same("--actors:" & mode & ": " & b.label & " " & cm &
                  " matches Nim: " & p.extractFilename,

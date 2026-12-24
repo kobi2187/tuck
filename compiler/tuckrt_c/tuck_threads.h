@@ -93,8 +93,103 @@ int64_t tk_box_take(tk_box *box, void **batch, size_t size) {
   if (h == &me->bell) ring_all(); else if (h) ring(h);
   return n;
 }
+/* `a` has mail: under its lock. True: it is to be rung. */
+static bool mailed(tk_actor *a) {
+  bool first_one = !a->mail;
+  a->mail = true;
+  if (a->idle) {
+    a->idle = false;
+    __atomic_add_fetch(&busy, 1, __ATOMIC_SEQ_CST);
+  }
+  return first_one && a->drain;
+}
+/* No room in `a`'s mailbox: whoever makes some rings this thread. Under its lock. */
+static void hungry(tk_actor *a) {
+  if (!a->hungry) a->hungry = my_bell;
+  else if (a->hungry != my_bell) a->hungry = &a->bell;   /* several: all */
+}
+
+#ifdef TUCK_BATCH
+/* --- runs of messages (TUCK_BATCH) -----------------------------------------------
+ * One per thread and mailbox. A run reserves its room when it opens, so it always
+ * fits when it is handed over, and order is kept per sender. */
+enum { SENDS_PER_SWEEP = 200 };
+typedef struct run {
+  struct run *next;
+  tk_actor *to;
+  tk_box *box;
+  size_t size;
+  int64_t n, room;                    /* room 0: not open */
+  uint64_t opened;
+  _Alignas(max_align_t) char msgs[];
+} run;
+OWN run *runs;
+OWN int sends;
+
+static bool hand_over(run *r) {
+  if (!r->n) return false;
+  pthread_mutex_lock(&r->to->lock);
+  int c = r->box->cur;
+  memcpy((char *)r->box->buf[c] + (size_t)r->box->fill[c] * r->size, r->msgs, (size_t)r->n * r->size);
+  r->box->fill[c] += r->n;
+  r->box->reserved -= r->room;
+  bool rung = mailed(r->to);
+  pthread_mutex_unlock(&r->to->lock);
+  r->n = r->room = 0;
+  if (rung) ring(&r->to->bell);
+  return true;
+}
+static void hand_over_all(void) { for (run *r = runs; r; r = r->next) hand_over(r); }
+/* A run is old whether or not anyone still sends to its actor. */
+static void hand_over_old(void) {
+  if (TUCK_BATCH_TIMEOUT_MS == 0) return;
+  uint64_t now = tk_mono_ns();
+  for (run *r = runs; r; r = r->next)
+    if (r->n && now - r->opened >= (uint64_t)TUCK_BATCH_TIMEOUT_MS * 1000000u) hand_over(r);
+}
+static int64_t run_length(tk_box *box) {
+  return TUCK_BATCH_COUNT > 0 && TUCK_BATCH_COUNT < box->cap ? TUCK_BATCH_COUNT : box->cap;
+}
+static run *run_for(tk_actor *a, tk_box *box, size_t size) {
+  for (run *r = runs; r; r = r->next) if (r->box == box) return r;
+  run *r = calloc(1, sizeof *r + (size_t)run_length(box) * size);
+  if (!r) die(70, "tuck: out of memory");
+  r->to = a;
+  r->box = box;
+  r->size = size;
+  r->next = runs;
+  return runs = r;
+}
+static bool open_run(run *r, bool will_wait) {
+  tk_box *b = r->box;
+  pthread_mutex_lock(&r->to->lock);
+  int64_t free = b->cap - b->fill[b->cur] - b->reserved, most = run_length(b);
+  r->room = free < most ? free : most;
+  b->reserved += r->room;
+  if (!r->room && will_wait) hungry(r->to);
+  pthread_mutex_unlock(&r->to->lock);
+  if (r->room) r->opened = tk_mono_ns();
+  return r->room != 0;
+}
+static bool keep(tk_actor *a, tk_box *box, const void *msg, size_t size, bool will_wait) {
+  run *r = run_for(a, box, size);
+  if (!r->n && !open_run(r, will_wait)) return false;
+  memcpy(r->msgs + (size_t)r->n++ * size, msg, size);
+  if (r->n == r->room) hand_over(r);
+  if (++sends >= SENDS_PER_SWEEP) { sends = 0; hand_over_old(); }
+  return true;
+}
+static void forget_runs(void) {       /* at the thread's end: all handed over */
+  for (run *r = runs, *next; r; r = next) { next = r->next; free(r); }
+  runs = 0;
+}
+#else
+static void forget_runs(void) {}
+#endif
+
 /* Nothing left to do here, unless mail came meanwhile. */
 static void rest(tk_actor *a) {
+  hand_over_all();                    /* so an actor at rest holds no message */
   pthread_mutex_lock(&a->lock);
   bool now = !a->mail && !a->idle && !waiting;
   if (now) a->idle = true;
@@ -113,7 +208,7 @@ static void *actor_main(void *arg) {
     }
     if (turn()) continue;             /* the tasks its handlers started */
     rest(a);
-    if (__atomic_load_n(&a->leaving, __ATOMIC_ACQUIRE)) return 0;
+    if (__atomic_load_n(&a->leaving, __ATOMIC_ACQUIRE)) { forget_runs(); return 0; }
     react(INT32_MAX);
   }
 }
@@ -132,26 +227,26 @@ void tk_actor_start(tk_actor *a, bool (*drain)(void), bool pure) {
   actors = a;
   if (!start_deaf(&a->thread, actor_main, a)) die(70, "tuck: an actor's thread could not be started");
 }
+static bool post(tk_actor *a, tk_box *box, const void *msg, size_t size, bool will_wait) {
+  bool rung = false;
+  pthread_mutex_lock(&a->lock);
+  bool taken = put(box, msg, size);
+  if (taken) rung = mailed(a);
+  else if (will_wait) hungry(a);
+  pthread_mutex_unlock(&a->lock);
+  if (rung) ring(&a->bell);
+  return taken;
+}
 /* False: the message was not taken (`on_full: drop`). */
-bool tk_send(tk_actor *a, tk_box *box, const void *msg, size_t size, int on_full, const char *label) {
+bool tk_send(tk_actor *a, tk_box *box, const void *msg, size_t size, int how, const char *label) {
+  int on_full = how & ~TK_NOW;
+  bool will_wait = on_full == TK_WAIT && a->drain;
   for (;;) {
-    pthread_mutex_lock(&a->lock);
-    bool taken = put(box, msg, size), first_one = taken && !a->mail;
-    if (taken) {
-      a->mail = true;
-      if (a->idle) {
-        a->idle = false;
-        __atomic_add_fetch(&busy, 1, __ATOMIC_SEQ_CST);
-      }
-    } else if (on_full == TK_WAIT && a->drain) {
-      if (!a->hungry) a->hungry = my_bell;
-      else if (a->hungry != my_bell) a->hungry = &a->bell;   /* several: all */
-    }
-    pthread_mutex_unlock(&a->lock);
-    if (taken) {
-      if (first_one && a->drain) ring(&a->bell);
-      return true;
-    }
+#ifdef TUCK_BATCH
+    if (how & TK_NOW ? post(a, box, msg, size, will_wait) : keep(a, box, msg, size, will_wait)) return true;
+#else
+    if (post(a, box, msg, size, will_wait)) return true;
+#endif
     if (on_full == TK_DROP) return false;
     if (on_full == TK_ASSERT) full(label, asserted);
     if (!a->drain) full(label, never_started);
@@ -164,6 +259,7 @@ static bool at_hand(tk_actor *a) { return me == a || !a->drain || ended; }
 
 void tk_ask_of(tk_actor *a, tk_ask *q) {
   if (at_hand(a)) { q->run(q); return; }
+  hand_over_all();                    /* a reader's own sends come first */
   q->from = my_bell;
   q->done = 0;
   q->next = __atomic_load_n(&a->asks, __ATOMIC_RELAXED);
@@ -175,6 +271,7 @@ void tk_wait_until(bool (*pred)(void)) { while (!pred()) give_way(-1); }
 void tk_wait_on(tk_actor *a, bool (*pred)(void), bool wide) {
   struct waiting w = {pred, my_bell, 0, 0};
   if (at_hand(a)) { tk_wait_until(pred); return; }
+  hand_over_all();
   if (wide) {
     __atomic_add_fetch(&a->wide, 1, __ATOMIC_SEQ_CST);
     __atomic_add_fetch(&wide_waits, 1, __ATOMIC_SEQ_CST);
@@ -211,6 +308,7 @@ int64_t tk_ping_ns(tk_actor *a, int64_t within_ms) {
 void tk_drain_actors(void) {
   for (;;) {
     if (turn()) continue;
+    hand_over_all();
     if (!others_busy()) break;
     react(INT32_MAX);
   }
@@ -219,5 +317,6 @@ void tk_drain_actors(void) {
     ring(&a->bell);
   }
   for (tk_actor *a = actors; a; a = a->next) pthread_join(a->thread, 0);
+  forget_runs();
   ended = true;
 }

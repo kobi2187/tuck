@@ -35,12 +35,12 @@ fn main() -> int [io]:
   t.cScript "a coroutine per task is refused", absolutePath("./tuck") &
             " c t.tuck --c --concurrency:stackful -o:o --root:" & t.root, 1,
             "C backend does not yet support tasks under --concurrency:stackful"
-  t.cScript "batched sends are refused when asked for", absolutePath("./tuck") &
-            " c t.tuck --c --actors:batch -o:o --root:" & t.root, 1,
-            "does not yet support --actors:batch"
   t.cScript "a thread per actor in a library is refused", absolutePath("./tuck") &
             " b t.tuck --c --lib --actors:thread -o:o --root:" & t.root, 1,
             "does not yet support --actors:thread"
+  t.cScript "...and with batched sends", absolutePath("./tuck") &
+            " b t.tuck --c --lib --actors:batch -o:o --root:" & t.root, 1,
+            "does not yet support --actors:batch"
   # An actor in a long handler: main goes on, and a ping says it is busy. Under
   # `single` the handler would run inside the ping. Nothing is left unfreed.
   t.src """

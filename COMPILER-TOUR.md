@@ -434,7 +434,8 @@ ways from its twins:
   changes what another waits for (mail, room, an answer, a condition) rings its one
   bell. It is not C's default, as it is elsewhere, because TinyCC has no
   thread-local variables: such a program is built by clang or gcc. `--actors:batch`
-  is refused.
+  (`TUCK_BATCH`) adds a run of messages per thread and mailbox, handed over whole:
+  when it is full or old, and in `hand_over_all` wherever a thread may sleep.
 
 - **A library is C on both sides.** `--lib` appends `c_lib`'s wrappers over the
   same interface report as the other backends' (`lib_target.nim`). gcc or clang

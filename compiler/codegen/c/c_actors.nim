@@ -4,13 +4,14 @@
 # the scheduler knows it by, a C fn per handler, one that empties the mailbox,
 # and one per message that puts it there. Every actor runs on main's thread
 # (`--actors:single`, what C does unless told otherwise), so a read of a field
-# from outside is a plain read; or on its own (`--actors:thread`), and then a
+# from outside is a plain read; or on its own (`--actors:thread`, and `batch`,
+# where the runtime sends in runs: the text is the same), and then a
 # word is read as it is and anything larger is asked for (tuck_task.h).
 import std/[sets, strutils, tables]
 import ../../[ast, ast_query, actor_mode, codegen_common, concurrency, resolution]
 import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops, ./c_registry, ./c_store
 
-proc actorThreads*(): bool = actorPolicy.mode == amThread and not bareBuild()
+proc actorThreads*(): bool = actorPolicy.mode != amSingle and not bareBuild()
 
 type Actor = object
   d: Decl
@@ -116,7 +117,8 @@ proc genSender(ctx: var CCodegenCtx, a: Actor, i: int, h: ActorMsgHandler) =
     if ctx.owns(s): drops.add " " & ctx.dropStmt(s, cName(p.name))
   let sig = "static void " & a.sendName(h) & "(" & (if params.len == 0: "void" else: params.join(", ")) & ")"
   let full = [ofWait: "TK_WAIT", ofDrop: "TK_DROP", ofAssert: "TK_ASSERT"][actorOnFull(a.d)]
-  let put = "tk_send(&" & a.slot & ", &" & a.box(a.isUrgent(h)) & ", &m, sizeof m, " & full & ", " &
+  let now = if a.isUrgent(h): " | TK_NOW" else: ""
+  let put = "tk_send(&" & a.slot & ", &" & a.box(a.isUrgent(h)) & ", &m, sizeof m, " & full & now & ", " &
             cString(actorLabel(a.d, a.d.name)) & ")"
   ctx.prog.protos.add sig & ";\n"
   ctx.prog.bodies.add sig & " {\n  " & a.message & " m = {.kind = " & $i &

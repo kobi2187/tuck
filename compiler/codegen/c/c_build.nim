@@ -4,6 +4,7 @@
 # build is one TinyCC run, which takes milliseconds; `--release` is clang's
 # (or gcc's) optimiser.
 import std/[os, strutils]
+import ../../actor_mode
 import ./c_emit
 
 proc firstOnPath(names: openArray[string]): string =
@@ -48,6 +49,14 @@ proc foreignFiles(p: CFile, dir: string): string =
       if lib notin libs: libs.add lib
   for lib in libs: result.add " " & quoteShell("-l" & lib)
 
+proc actorDefines(p: CFile): string =
+  ## What tuck_task.c is told of `--actors:thread` and `--actors:batch`.
+  if not p.threads: return ""
+  result = " -DTUCK_THREADS"
+  if actorPolicy.mode == amBatch:
+    result.add " -DTUCK_BATCH -DTUCK_BATCH_COUNT=" & $actorPolicy.batchCount &
+      " -DTUCK_BATCH_TIMEOUT_MS=" & $actorPolicy.batchTimeoutMs
+
 proc cBuildCommand*(p: CFile, src, bin: string, release, native, noInvariants: bool,
                     exports = "", compiler = ""): string =
   ## `TUCK_C_EXTRA`: flags appended verbatim (`-DTUCK_TRACK` makes the program
@@ -70,7 +79,7 @@ proc cBuildCommand*(p: CFile, src, bin: string, release, native, noInvariants: b
   if exports != "":
     result.add " -shared -fPIC -fvisibility=hidden -Wl,--version-script=" & quoteShell(exports)
   if exports != "" and p.usesTask: result.add " -DTUCK_LIB"
-  if p.threads: result.add " -DTUCK_THREADS"
+  result.add actorDefines(p)
   if noInvariants: result.add " -DTUCK_NO_INVARIANTS"
   result.add " " & getEnv("TUCK_C_EXTRA")   # before the files: tcc reads in order
   result.add " -I" & quoteShell(dir) & " -o " & quoteShell(bin) & " " & quoteShell(src)

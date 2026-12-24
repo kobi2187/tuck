@@ -13,6 +13,9 @@
  * share a mailbox, under its actor's lock, and a word of what is asked of an
  * actor. Whoever changes something another thread waits for rings that thread's
  * bell, and every wait is one loop: look, and sleep until the bell.
+ * With TUCK_BATCH as well (`--actors:batch`) a thread keeps the messages it sends
+ * in a run per mailbox, and one lock and one ring hand over the whole run: when
+ * it is full, when it is old, and whenever the thread is about to sleep.
  *
  * IN A LIBRARY (TUCK_LIB) any thread of the app's may call in. One lock is held
  * wherever Tuck code runs, so what is above stays true: it is given up only
@@ -80,6 +83,7 @@ typedef struct {
   void *buf[2];                    /* senders fill one, the actor empties the other; */
   int64_t fill[2], cap;            /* on a board a ring, and the message it handles */
   int cur;
+  int64_t reserved;                /* TUCK_BATCH: room the open runs hold */
 } tk_box;
 #ifdef TUCK_THREADS
 #include <pthread.h>
@@ -121,7 +125,8 @@ typedef struct tk_actor {
   struct tk_actor *next;
 } tk_actor;
 #endif
-enum { TK_WAIT, TK_ASSERT, TK_DROP };   /* a full mailbox: `on_full` */
+enum { TK_WAIT, TK_ASSERT, TK_DROP,     /* a full mailbox: `on_full` */
+       TK_NOW = 4 };                    /* and an urgent message: never kept in a run */
 
 void tk_actor_start(tk_actor *a, bool (*drain)(void), bool pure);
 bool tk_send(tk_actor *a, tk_box *box, const void *msg, size_t size, int on_full, const char *label);

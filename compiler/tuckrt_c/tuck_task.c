@@ -420,6 +420,11 @@ static bool park(int fd, bool write, int64_t ms) {
   return w.ready;
 }
 /* Wait up to `ms` for something to happen, and wake whoever waited for it. */
+#ifdef TUCK_BATCH
+static void hand_over_all(void);
+#else
+static void hand_over_all(void) {}
+#endif
 static void react(int64_t ms) {
   event got[64];
   int n = 0;
@@ -430,6 +435,7 @@ static void react(int64_t ms) {
   }
   if (epfd < 0) epfd = epoll_create1(EPOLL_CLOEXEC);
   if (ms > INT32_MAX) ms = INT32_MAX;
+  if (ms != 0) hand_over_all();       /* what is waited for may depend on it */
 #ifdef TUCK_THREADS
   if (ms != 0 && awaited(ms)) ms = 0;
   n = epoll_wait(epfd, (struct epoll_event *)got, 64, (int)ms);
@@ -574,6 +580,7 @@ static bool lend(int fd, bool write, int64_t ms) {
     }
     bool alone = !first && !ready_cos.head && !idle_cos.head && !waiting;
     struct pollfd p = {fd, write ? POLLOUT : POLLIN, 0};
+    if (alone) hand_over_all();
     if (poll(&p, 1, alone ? (int)(left > INT32_MAX ? INT32_MAX : left) : 0) > 0) return true;
     if (left == 0) return false;
     if (!alone && !turn()) react(1);
@@ -626,7 +633,7 @@ static void offload(void (*fn)(void *), void *arg) {
     return;
   }
 #endif
-  if (!running || !serving() || pipe(done) != 0) { fn(arg); return; }
+  if (!running || !serving() || pipe(done) != 0) { hand_over_all(); fn(arg); return; }
   r.done = done[1];
   if (write(requests[1], &r, sizeof r) != (ssize_t)sizeof r) fn(arg);
   else {
