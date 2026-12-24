@@ -261,8 +261,8 @@ proc reportTimes(ts: seq[T]) =
   if timesPath != "":
     writeFile(timesPath, all.mapIt(&"{it.ms}\t{it.suite}\t{it.name}\n").join)
   if total < 1000: return
-  echo "\n--- slowest tests ---"
-  for (ms, suite, name) in all[0 ..< min(20, all.len)].filterIt(it.ms >= 100):
+  echo "\n--- the 10 slowest tests ---"
+  for (ms, suite, name) in all[0 ..< min(10, all.len)].filterIt(it.ms >= 100):
     echo &"  {ms.float / 1000:>6.1f}s  {suite}: {name}"
   echo "--- slowest suites (share of all test time) ---"
   for (ms, count, suite) in bySuite[0 ..< min(12, bySuite.len)]:
