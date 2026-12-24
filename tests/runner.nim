@@ -50,7 +50,7 @@
 ##   tests/run --jobs:N         pool bound; nproc by default, Odin builds
 ##                              further capped by memory (issue #31)
 
-import std/[os, osproc, strutils, strformat, times, monotimes, streams, sequtils,
+import std/[algorithm, os, osproc, strutils, strformat, times, monotimes, streams, sequtils,
             tables, strtabs]
 import harness
 import suites/all
@@ -165,12 +165,13 @@ proc runPool(items: var seq[WorkItem], argvOf: proc (i: int): seq[string],
       items[items[i].dep].rc != 0
 
   proc finish(items: var seq[WorkItem], idx, rc: int, output: string,
-              pending: var int) =
+              pending: var int, ms = 0) =
     ## Records item `idx`'s exit code and output, marks it done, and counts it
     ## off the pending total.
     items[idx].rc = rc
     items[idx].output = output
     items[idx].done = true
+    items[idx].ms = ms
     pending.dec
 
   var next = 0      # scan start: items are launched roughly in order
@@ -222,12 +223,13 @@ proc runPool(items: var seq[WorkItem], argvOf: proc (i: int): seq[string],
         k.inc
         continue
       let output = try: readFile(outFile(r.slot)) except IOError: ""
+      let ms = int((getMonoTime() - r.t0).inMilliseconds)
       if profile != nil:
-        profile.writeLine $(getMonoTime() - r.t0).inMilliseconds & "\t" &
+        profile.writeLine $ms & "\t" &
                           $rc & "\t" & argvOf(r.idx).join(" ")
         profile.flushFile()
       r.p.close()
-      finish(items, r.idx, rc, output, pending)
+      finish(items, r.idx, rc, output, pending, ms)
       running.delete(k)
       reapedAny = true
     if not reapedAny: sleep(2)
@@ -238,6 +240,33 @@ proc runPool(items: var seq[WorkItem], argvOf: proc (i: int): seq[string],
 var totalSkipped* = 0
   ## Assertions the mode excluded, summed across suites — reported at the end
   ## so a `--check` green is never mistaken for a full green.
+
+var timesPath = ""
+  ## `--times:FILE`: every assertion's cost, slowest first, as `ms TAB suite TAB name`.
+
+proc reportTimes(ts: seq[T]) =
+  ## The assertions and the suites that cost the most (harness.settle). Costs
+  ## add up to more than the clock shows: the pool runs several at once.
+  var all: seq[tuple[ms: int, suite, name: string]]
+  var bySuite: seq[tuple[ms, count: int, suite: string]]
+  for t in ts:
+    var sum = 0
+    for (name, ms) in t.times:
+      all.add (ms, t.name, name)
+      sum += ms
+    bySuite.add (sum, t.times.len, t.name)
+  all.sort(Descending)
+  bySuite.sort(Descending)
+  let total = max(1, foldl(bySuite, a + b.ms, 0))
+  if timesPath != "":
+    writeFile(timesPath, all.mapIt(&"{it.ms}\t{it.suite}\t{it.name}\n").join)
+  if total < 1000: return
+  echo "\n--- slowest tests ---"
+  for (ms, suite, name) in all[0 ..< min(20, all.len)].filterIt(it.ms >= 100):
+    echo &"  {ms.float / 1000:>6.1f}s  {suite}: {name}"
+  echo "--- slowest suites (share of all test time) ---"
+  for (ms, count, suite) in bySuite[0 ..< min(12, bySuite.len)]:
+    echo &"  {ms.float / 1000:>6.1f}s  {ms * 100 div total:>3}%  {suite} ({count} tests)"
 
 proc runSuites(names: seq[string], jobs: int, bless: bool, root: string): int =
   ## Collect pass over every suite, one pool, then the report pass.
@@ -304,6 +333,7 @@ proc runSuites(names: seq[string], jobs: int, bless: bool, root: string): int =
     if profile != nil and ms > 500: echo &"  report {ts[si].name}: {ms} ms"
     if ts[si].failed > 0: failures.inc
     totalSkipped += ts[si].skipped
+  reportTimes(ts)
   failures
 
 proc secs(t0: MonoTime): string =
@@ -369,6 +399,7 @@ when isMainModule:
       modeName = "full"       # TUCK_REQUIRE_ODIN in the suite that owns them.
     elif a == "--bless": bless = true
     elif a == "--quiet": quietPasses = true
+    elif a.startsWith("--times:"): timesPath = a[8 .. ^1]
     elif a.startsWith("--jobs:"): jobs = parseInt(a[7 .. ^1])
     elif a.startsWith("--"): quit "unknown flag: " & a
     else: want.add a
