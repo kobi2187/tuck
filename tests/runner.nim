@@ -278,7 +278,7 @@ proc runSuites(names: seq[string], jobs: int, bless: bool, root: string): int =
   let tc = getMonoTime()
   for n in names:
     var t = T(name: n, phase: pCollect, dir: scratch / n, bless: bless,
-              root: root)
+              root: root, began: getMonoTime())
     createDir(t.dir)
     let t1 = getMonoTime()
     suiteBody(n)(t)

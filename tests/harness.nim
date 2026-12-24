@@ -84,6 +84,7 @@ type
     times*: seq[tuple[name: string, ms: int]]  ## each assertion's cost (settle)
     charged: HashSet[int]       ## work items already in some assertion's cost
     owed: int                   ## ms of the items the next assertion is charged
+    began*: MonoTime            ## when the suite's body first started
     since: MonoTime             ## when the last assertion was reported
 
   SuiteProc* = proc (t: var T) {.nimcall.}
@@ -132,6 +133,7 @@ proc settle(t: var T, name: string): string =
   ## Records what `name` cost: the commands run for it, and the time since the
   ## assertion before it, which is what it did itself (`sh`, a directory walk).
   ## The text for its line, "" when it is too little to matter.
+  if t.since == default(MonoTime): t.since = t.began   # reported while collecting
   let ms = t.owed + int((getMonoTime() - t.since).inMilliseconds)
   t.owed = 0
   t.since = getMonoTime()
