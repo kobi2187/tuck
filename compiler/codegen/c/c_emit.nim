@@ -128,7 +128,7 @@ proc starting(ctx: CCodegenCtx, handler: bool): string =
   ## What runs before any code of the program's.
   if handler: result.add "  tk_unhandled_hook = " & UnhandledHandlerName & ";\n"
   if ctx.prog.usesTask: result.add "  tk_task_init();\n"
-  if ctx.prog.awaitsSignals and ctx.prog.usesTask and actorThreads():
+  if ctx.prog.awaitsSignals and ctx.prog.usesTask:
     result.add "  tk_signals_awaited = true;\n"
   result.add ctx.prog.inits
 

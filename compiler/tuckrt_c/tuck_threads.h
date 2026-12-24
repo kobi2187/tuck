@@ -5,7 +5,6 @@ static tk_actor *actors;              /* all of them, before main's first line *
 OWN tk_actor *me;                     /* null: main's thread */
 static int wide_waits;
 static bool ended;
-bool tk_signals_awaited;
 
 struct waiting {                      /* on the stack of who waits */
   bool (*pred)(void);
@@ -125,19 +124,13 @@ static void tk_threads_init(void) {
   hear(&main_bell);
 }
 void tk_actor_start(tk_actor *a, bool (*drain)(void), bool pure) {
-  sigset_t all, had;
   (void)pure;                         /* its thread's stack serves it either way */
   a->drain = drain;
   a->idle = true;
   bell_new(&a->bell);
   a->next = actors;
   actors = a;
-  /* A signal that is awaited must be blocked on every thread. */
-  sigfillset(&all);
-  if (tk_signals_awaited) pthread_sigmask(SIG_SETMASK, &all, &had);
-  if (pthread_create(&a->thread, 0, actor_main, a) != 0)
-    die(70, "tuck: an actor's thread could not be started");
-  if (tk_signals_awaited) pthread_sigmask(SIG_SETMASK, &had, 0);
+  if (!start_deaf(&a->thread, actor_main, a)) die(70, "tuck: an actor's thread could not be started");
 }
 /* False: the message was not taken (`on_full: drop`). */
 bool tk_send(tk_actor *a, tk_box *box, const void *msg, size_t size, int on_full, const char *label) {

@@ -80,7 +80,8 @@ proc dBootSequence*(ctx: DCodegenCtx, m: Module, real: ModuleMap, hasTasks: bool
   let bootMods = actorBootModules(m, real)
   for p in bootMods: daemons.add("    " & ctx.pkgQualifierD(p) & ActorsBootProc & "();\n")
   if not hasTasks and daemons.len == 0: return ""
-  "    rt.tuckAsyncInit();\n" & daemons.join("")
+  (if ctx.res.awaitsSignals(m, real): "    rt." & AwaitSignalsProc & "();\n" else: "") &
+    "    rt.tuckAsyncInit();\n" & daemons.join("")
 
 proc moduleImports(ctx: DCodegenCtx): seq[string] =
   ## One import per module the file reached through (`pkgQualifierD` records

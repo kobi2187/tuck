@@ -453,6 +453,24 @@ proc programRunsActors*(m: Module, real: ModuleMap): bool =
   ## Does any module of the program, this one included, run an actor?
   hasRunningActors(m) or actorBootModules(m, real).len > 0
 
+proc callsExtern(res: Resolution, m: Module, name: string): bool =
+  for body in m.bodies:
+    for e in body.nodes:
+      let d = res.calleeDecl(m, e)
+      if d != nil and d.isExtern and name in [d.name, d.externEmit]: return true
+
+proc awaitsSignals*(res: Resolution, m: Module, real: ModuleMap): bool =
+  ## Does the program take signals as values (`sys::watchSignal`)? The kernel
+  ## gives a signal to any thread that does not block it, and there it ends the
+  ## process: so in such a program every thread the runtime starts blocks them
+  ## all (A352). In another they do not, because a child process inherits it.
+  result = res.callsExtern(m, "watchSignal")
+  for id, other in real:
+    if result: return
+    result = other.id != m.id and res.callsExtern(other, "watchSignal")
+
+const AwaitSignalsProc* = "tuckAwaitSignals"
+
 proc actorSlotName*(actorType: string): string =
   ## The runtime handle for an actor's thread, named <type>Slot. `Actor.waitUntil`
   ## names the actor at the call site and the emitted call hands the predicate
@@ -501,9 +519,9 @@ proc errNameFor*(module: Module, moduleName, enumName, variant: string): string 
 # prints. One table, so the three backends cannot disagree about which member
 # calls reach the actor's slot.
 const ActorMembers* = {
-  "waitUntil": "tuckWaitOn",
-  "pingUs": "tuckPingUs",
-  "alive": "tuckAlive",
+  actorBuiltin("waitUntil"): "tuckWaitOn",
+  actorBuiltin("pingUs"): "tuckPingUs",
+  actorBuiltin("alive"): "tuckAlive",
   AskField: "tuckAsk"}.toTable
 
 proc actorMemberRt*(e: Expr): string =

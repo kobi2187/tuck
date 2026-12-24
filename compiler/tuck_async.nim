@@ -267,12 +267,36 @@ proc blockingWorker() {.thread.} =
     discard write(req.doneFd, addr b, 1)
     discard close(req.doneFd)
 
+var signalsAwaited: bool
+
+proc tuckAwaitSignals*() =
+  ## The program takes signals as values (`sys::watchSignal`): emitted at the
+  ## top of its entry, before any thread is started.
+  signalsAwaited = true
+
+template startedDeaf(start: untyped) =
+  ## Run `start`, which starts a thread. The kernel gives a signal to any
+  ## thread that does not block it, and there it would end the process: so in
+  ## such a program the thread blocks them (A352), all but those a fault raises.
+  ## It inherits the mask.
+  if not signalsAwaited: start
+  else:
+    var all, had: tuckposix.Sigset
+    discard tuckposix.sigemptyset(all)
+    for n in 1.cint .. 31.cint:
+      if n notin [tuckposix.SIGSEGV, tuckposix.SIGBUS, tuckposix.SIGFPE, tuckposix.SIGILL,
+                  tuckposix.SIGTRAP, tuckposix.SIGABRT]:
+        discard tuckposix.sigaddset(all, n)
+    discard tuckposix.pthread_sigmask(tuckposix.SIG_BLOCK, all, had)
+    start
+    discard tuckposix.pthread_sigmask(tuckposix.SIG_SETMASK, had, all)
+
 proc ensureBlockingThread() =
   ## Start the worker on first use. A program that never blocks never pays for
   ## a thread.
   if gBlockingStarted: return
   discard pipe(gReqPipe)
-  createThread(gBlockingThread, blockingWorker)
+  startedDeaf: createThread(gBlockingThread, blockingWorker)
   gBlockingStarted = true
 
 proc tuckSubmitBlocking*(fn: BlockingFn, arg: pointer) =
@@ -1234,7 +1258,7 @@ proc tuckStartActor*(drain: DrainProc, name = ""): pointer {.discardable.} =
     acquire(gSlotsLock)
     tuckPush(gActorSlots, slot)
     release(gSlotsLock)
-    createThread(slot.thr, actorMain, slot)
+    startedDeaf: createThread(slot.thr, actorMain, slot)
   cast[pointer](slot)
 
 var gFrameActor {.threadvar.}: ptr ActorSlot

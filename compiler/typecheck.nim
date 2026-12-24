@@ -149,6 +149,7 @@
 # MEASURE, DO NOT GUESS: time each phase in isolation against a generated
 # program, re-parsing between mutating phases so the work is real.
 # ---------------------------------------------------------------------------
+import name_prefix
 import ast, semantics, lowering, tables, strutils, sets, options, algorithm, sequtils
 import resolution
 import ast_query
@@ -1649,6 +1650,13 @@ proc asStorageOp(tc: var TypeChecker, e: Expr): Type =
   elif e.receiver.kind == exkArenaRef: tc.asArenaOp(e)
   else: nil
 
+proc staticCallee(e: Expr): string =
+  ## What `Owner.member` is lowered to a call of: an actor's built-in member
+  ## has a name no fn of the program's can have (#315).
+  if e.receiver.kind == exkActorRef and e.fieldName in ActorWaits:
+    actorBuiltin(e.fieldName)
+  else: e.fieldName
+
 proc asStaticMemberCall(tc: var TypeChecker, e: Expr): Type =
   ## `Pool.acquire` / `Pool.release {v}` (spec 7.2) — a STATIC member call on a
   ## singleton type, the way `StaticClass.method` reads elsewhere. The receiver
@@ -1690,7 +1698,7 @@ proc asStaticMemberCall(tc: var TypeChecker, e: Expr): Type =
   let args = if extra != nil: @[e.receiver, extra] else: @[e.receiver]
   setCall(semLayer, e, Expr(span: e.span, kind: exkCall, args: args,
                             callee: Expr(span: e.span, kind: exkVar,
-                                         name: e.fieldName)))
+                                         name: staticCallee(e))))
   sig.ret
 
 proc genericFnSigSig(tc: TypeChecker, name: string, args: seq[Type],

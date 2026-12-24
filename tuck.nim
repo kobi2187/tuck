@@ -2563,6 +2563,7 @@ when isMainModule:
           let asyncImp = relativePath(getAppDir() / "compiler" / "tuck_async", outDir).replace('\\', '/')
           writeFile(mainNim, "import \"" & asyncImp & "\"\n" & readFile(mainNim))
           asyncInit = "  tuckAsyncInit()\n"
+          if semLayer.awaitsSignals(m, realModules): asyncInit = "  " & AwaitSignalsProc & "()\n" & asyncInit
           # `registerActor<Name>` lives in the actor's module, so the entry
           # names that module even when only another module imports it (A18).
           var viaMid = ""

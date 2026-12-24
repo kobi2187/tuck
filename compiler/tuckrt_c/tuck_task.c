@@ -8,8 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
-#ifdef TUCK_THREADS
 #include <signal.h>
+#ifdef TUCK_THREADS
 #include <sys/eventfd.h>
 #endif
 #include <unistd.h>
@@ -29,6 +29,21 @@ TK_COLD static void die(int code, const char *text) {
   tk_say(text);
   tk_said();
   exit(code);
+}
+
+/* A thread. The kernel gives a signal to any that does not block it, and there it
+ * ends the process: so where signals are awaited it blocks them (A352), all but
+ * those a fault raises. It inherits the mask. */
+bool tk_signals_awaited;
+static bool start_deaf(pthread_t *t, void *(*fn)(void *), void *arg) {
+  static const int faults[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP, SIGABRT};
+  sigset_t all, had;
+  sigfillset(&all);
+  for (size_t i = 0; i < sizeof faults / sizeof *faults; i++) sigdelset(&all, faults[i]);
+  if (tk_signals_awaited) pthread_sigmask(SIG_BLOCK, &all, &had);
+  bool ok = pthread_create(t, 0, fn, arg) == 0;
+  if (tk_signals_awaited) pthread_sigmask(SIG_SETMASK, &had, 0);
+  return ok;
 }
 
 /* --- helper stacks ------------------------------------------------------------ */
@@ -586,7 +601,7 @@ static bool start_serving(void) {
   pthread_t t;
   if (requests[0] >= 0) return true;
   if (pipe(requests) != 0) return false;
-  if (pthread_create(&t, 0, serve, 0) != 0) return false;
+  if (!start_deaf(&t, serve, 0)) return false;
   pthread_detach(t);
   return true;
 }
@@ -779,7 +794,7 @@ void tk_lib_start(void) {
   e.events = EPOLLIN;
   e.fd = wake_fd;
   if (epoll_ctl(epfd, EPOLL_CTL_ADD, wake_fd, (struct epoll_event *)&e) != 0 ||
-      pthread_create(&t, 0, run_forever, 0) != 0)
+      !start_deaf(&t, run_forever, 0))
     die(70, "tuck: the library's own thread could not be started");
   pthread_detach(t);
 }

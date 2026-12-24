@@ -75,8 +75,7 @@ fn main() -> int [io]:
 """
   t.cScript "--actors:thread: an actor works while main goes on", "export TUCK_C_EXTRA=-DTUCK_TRACK; " &
             t.tuckC("--actors:thread") & " o/t_c", 42, ""
-  # The kernel gives a signal to any thread that does not block it (#317: the
-  # other backends' actor threads do not).
+  # A352, with a thread per actor.
   t.src """
 import sys
 import time

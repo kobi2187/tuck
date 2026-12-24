@@ -41,6 +41,7 @@
 # waits is computed there into a frame field first. A pause inside `defer`
 # is refused by name.
 import std/[tables, sets, strutils, hashes]
+from name_prefix import ActorWaits
 import ast, ast_ops, ast_query, resolution, concurrency
 import frames   # callOf: the one answer to "which call is this node"
 from twin_calls import markBuilt
@@ -159,8 +160,6 @@ proc yieldsAt(sp: Splitter, n: Expr): bool =
   if not sp.isTask: return false
   let c = sp.callOf(n)
   c != nil and sp.res.isAsync(c)
-
-const ActorWaits = ["waitUntil", "alive", "pingUs"]
 
 proc isIoExtern(d: Decl): bool =
   d != nil and d.kind == dkFn and d.isExtern and hasIo(d.fnEffects)

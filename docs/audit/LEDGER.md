@@ -165,6 +165,8 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | An extern that only an actor's handler, a select arm or an initialiser calls was missing from `tuck iface` and `tuck mock`, so such a library did not build | A349 | `mock_surface.reach` walks every expression a declaration owns, from `everyRoot` |
 | A D library never started its actors or ran its module's statements: `_init` only started D's runtime | A350 | `tuckLibBegin`, the entry point's boot, in `d_emit.nim` |
 | A Nim stackful library crashed when a thread other than `_init`'s awaited a task: only that thread had a reactor | A351 | `threadLoop()` in `tuck_async.nim` |
+| An awaited signal (`sys::watchSignal`) ended a program that has an actor, or whose task had read a file: the runtime's other threads did not block it (#317) | A352 | `codegen_common.awaitsSignals`; `startedDeaf`, `createDeaf`, `startDeaf`, `start_deaf` |
+| A program's fn called `alive`, `pingUs` or `waitUntil` was called in place of the actors' own member (#315) | A353 | `name_prefix.actorBuiltin` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

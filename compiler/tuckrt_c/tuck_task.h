@@ -73,6 +73,7 @@ void tk_run_until(bool (*pred)(void));
 /* Waiting is tk_wait (tuck_rt.h), which this file takes over at tk_task_init:
  * only the caller waits, or main lends its thread meanwhile. */
 void tk_task_init(void);
+extern bool tk_signals_awaited;     /* the program takes signals as values */
 
 /* --- actors ----------------------------------------------------------------- */
 typedef struct {
@@ -109,7 +110,6 @@ void tk_ask_of(tk_actor *a, tk_ask *ask);
 /* Until `pred` holds: `a` tests it after each message. `wide`: it reads other
  * actors as well. */
 void tk_wait_on(tk_actor *a, bool (*pred)(void), bool wide);
-extern bool tk_signals_awaited;     /* some task takes signals as values */
 #else
 typedef struct tk_actor {
   tk_frame frame;                  /* first: an actor that never waits is a frame */

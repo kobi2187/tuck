@@ -14575,4 +14575,83 @@ fn main() -> int:
   t.quietly: t.hostRuns "A347: an actor's fn may be called `drain`", 10
   t.bugFixed "A347: an actor's fn may be called `drain`"
 
+  # A352 (#317): a signal goes to any thread that does not block it, and ends
+  # the process there. Only the thread that called `watchSignal` did: not an
+  # actor's, started before it, nor the one that reads files for tasks.
+  t.src """
+import sys
+import time
+
+actor Idle [queue: 4]:
+  n: int = 0
+
+  on add({k: int}):
+    n += k
+
+fn main() -> int [io]:
+  Idle send add {k: 1}
+  {ms: 20} time::sleepMs
+  {number: 15} sys::watchSignal
+  let r = {line: "kill -TERM $PPID"} sys::runCommand
+  let s = {timeoutMs: 1000} sys::nextSignal
+  if not s.ok:
+    return 2
+  if s.value.number == 15:
+    return 5
+  return 1
+"""
+  t.quietly: t.hostRuns "A352: an awaited signal does not end a program with an actor", 5
+  t.bugFixed "A352: an awaited signal does not end a program with an actor"
+  t.src """
+import sys
+import fs
+import time
+
+task reads({n: int}) -> {v: int} [io]:
+  let r = {path: "/etc/hostname"} fs::readFile
+  if r.ok:
+    return {v: 1}
+  return {v: 0}
+
+fn main() -> int [io]:
+  let r = {n: 1} reads
+  {number: 15} sys::watchSignal
+  let c = {line: "kill -TERM $PPID"} sys::runCommand
+  let s = {timeoutMs: 1000} sys::nextSignal
+  if not s.ok:
+    return 2
+  return r.v + 4
+"""
+  t.quietly: t.hostRuns "A352: nor one whose task has read a file", 5
+  t.bugFixed "A352: nor one whose task has read a file"
+
+  # A353 (#315): the checker rewrote `A.alive {..}` as a call of `alive`, and a
+  # fn of the program's by that name was then the one called.
+  for name in ["alive", "pingUs", "waitUntil"]:
+    t.src """
+actor A:
+  n: int = 0
+
+  on add({k: int}):
+    n += k
+
+fn NAME({withinMs: int}) -> int:
+  return withinMs + 1
+
+fn some() -> bool:
+  return A.n == 2
+
+fn main() -> int [io]:
+  A send add {k: 2}
+  A.waitUntil {pred: :some}
+  let p = A.pingUs {withinMs: 900}
+  if not p.ok:
+    return 1
+  if not A.alive {withinMs: 900}:
+    return 2
+  return {withinMs: 4} NAME
+""".replace("NAME", name)
+    t.quietly: t.hostRuns "A353: a fn may be called `" & name & "` beside the actors' own", 5
+    t.bugFixed "A353: a fn may be called `" & name & "` beside the actors' own"
+
   t.finish()

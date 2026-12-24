@@ -256,12 +256,13 @@ proc exitLines(ctx: OdinCodegenCtx, m: Module, tracks: bool): string =
     result.add("\twhen rt.TUCK_TRACK {\n" & fieldDrops & "\t}\n")
   if tracks: result.add("\trt.tuckTrackCheck()\n")
 
-proc bootLines(ctx: OdinCodegenCtx, actorNames: seq[string], hasTasks: bool,
+proc bootLines(ctx: OdinCodegenCtx, m: Module, actorNames: seq[string], hasTasks: bool,
                bootPkgs: seq[ModuleId]): string =
   ## The runtime boot the entry point runs before main: the scheduler, then
   ## this module's actors, then every other module's own (A18).
   if actorNames.len == 0 and not hasTasks and bootPkgs.len == 0: return ""
-  result = "\trt.tuckAsyncInit()\n"
+  if ctx.res.awaitsSignals(m, ctx.realModules): result = "\trt." & AwaitSignalsProc & "()\n"
+  result.add "\trt.tuckAsyncInit()\n"
   # The slot is KEPT: `Actor.waitUntil` names the actor at the call site, so
   # the emitted call needs a handle to hand the predicate to.
   for a in actorNames:
@@ -339,7 +340,7 @@ proc genEntryPoint*(ctx: OdinCodegenCtx, m: Module, body, mains: string): string
   runtimeUsers(m, actorNames, localTasks)
   let hasTasks = programHasTasks(m, ctx.realModules)
   let bootPkgs = actorBootModules(m, ctx.realModules)
-  result.add(ctx.bootLines(actorNames, hasTasks, bootPkgs))
+  result.add(ctx.bootLines(m, actorNames, hasTasks, bootPkgs))
   if mains != "": result.add(mains & "\n")
   # A value-returning `fn main` IS the process exit code (mirrors tuck.nim).
   let mainFn = mainDecl(m)
