@@ -716,7 +716,6 @@ proc needCmdAfter*(t: var T, argv: seq[string], dep: int,
     t.preps[result] = prep
   else:
     result = t.byKey[key]
-    t.charge(result)
 
 proc needCmd*(t: var T, argv: seq[string], verb = vCheck): int =
   ## Register an arbitrary command. Keyed by the command itself, since these
@@ -736,15 +735,16 @@ proc needCmd*(t: var T, argv: seq[string], verb = vCheck): int =
     t.rawCmds[result] = argv
   else:
     result = t.byKey[key]
-    t.charge(result)
 
 proc skippedCmd*(t: T, idx: int): bool =
   ## For suites driving raw commands: report SKIP rather than reading a result
   ## that was never produced.
   t.work[idx].skipped
 
-proc resultOf*(t: T, idx: int): (int, string) =
-  ## The exit code and output of a raw command registered with `needCmd`.
+proc resultOf*(t: var T, idx: int): (int, string) =
+  ## The exit code and output of a raw command registered with `needCmd`. The
+  ## read is what charges its time: a suite may register them all up front.
+  t.charge(idx)
   (t.work[idx].rc, t.work[idx].output)
 
 # --- suite lifecycle -----------------------------------------------------
