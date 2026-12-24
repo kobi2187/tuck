@@ -115,11 +115,11 @@ elif [ "${TUCK_VIRTUAL_TIME:-}" = "1" ]; then
   QEMU_EXTRA="-icount shift=auto,sleep=off"
 fi
 
-echo "=== qemu run (10s, board=$BOARD, ${QEMU_EXTRA:-realtime}) ==="
+echo "=== qemu run (${TUCK_SIM_SECONDS:-10}s, board=$BOARD, ${QEMU_EXTRA:-realtime}) ==="
 # TUCK_SIM_INPUT: bytes typed on the board's first serial port (printf %b
 # escapes, so "hello\\n"). QEMU reads them only as fast as the UART takes
 # them, so none is lost before the program enables its receive interrupt.
-printf '%b' "${TUCK_SIM_INPUT:-}" | timeout 10 qemu-system-arm -M "$MACHINE" \
+printf '%b' "${TUCK_SIM_INPUT:-}" | timeout "${TUCK_SIM_SECONDS:-10}" qemu-system-arm -M "$MACHINE" \
   $QEMU_EXTRA \
   -semihosting-config enable=on,target=native \
   -nographic -kernel "$ELF" 2>&1 | head -40
