@@ -44,6 +44,7 @@ import os, strutils, times, tables, std/json, osproc, std/sets
 import jsony
 import lexer
 import compiler/crash_decode
+import compiler/c_lines   # --debug-lines: the Tuck line of every C statement
 import compiler/board_build   # --board: board objects, picolibc, linking (all backends)
 import compiler/ast
 import compiler/parser
@@ -1476,6 +1477,7 @@ proc runPropertyTests(path: string, opts: seq[string], verifyStages: bool) =
   if bad > 0: quit(1)
 
 when isMainModule:
+  standInForCompiler()   # `nim c` runs tuck as its C compiler (c_lines)
   # `help`/`-h`/`--help` take an optional COMMAND, never a file — answered
   # before the paramCount check below, which would otherwise treat a bare
   # `tuck help` (no command) as a missing-argument error instead of a request.
@@ -2751,14 +2753,15 @@ when isMainModule:
             if d != nil and d.kind == dkExtern and
                d.mixinMembers.anyIt(it.kind == dkFn and it.externImpl.len > 0):
               emittedNim.add ""
-        let nimCmd = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & nimFlags & asyncFlags & osDefine(emittedNim) &
+        let nimOpts = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & nimFlags & asyncFlags & osDefine(emittedNim) &
                      systemSlotFlags &
                      nimDefinesFor(actorPolicy) & invFlag &
                      speedFlags &
                      (if android != aaNone: androidNimFlags(android, binBase) else: "") &
                      " --nimcache:" & quoteShell(nimCache) &
-                     " -o:" & quoteShell(binPath) & " " &
-                     quoteShell(binNim)
+                     " -o:" & quoteShell(binPath)
+        let nimCmd = (if "--debug-lines" in opts: withTuckLines(nimOpts) else: nimOpts) &
+                     " " & quoteShell(binNim)
         let nimT0 = epochTime()
         let rc = execShellCmd(nimCmd)
         let buildMs = (epochTime() - nimT0) * 1000

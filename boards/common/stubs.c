@@ -32,6 +32,19 @@ void __assert_func(const char *file, int line, const char *func, const char *exp
   tuck_fatal("assertion failed");
 }
 
+/* What Nim's runtime reports a failed allocation through. The hook tuck_rt
+   sets stops the program first (PANIC: tuck heap exhausted), so these are here for
+   the link, and keep picolibc's stdio out of it. Weak: a program's own C may
+   bring a real stderr. The kernel targets define the same (tuck_kglue.c). */
+void tuck_board_puts(const char *s);
+__attribute__((weak)) void *const stderr = 0;
+__attribute__((weak)) size_t fwrite(const void *p, size_t size, size_t n, void *stream) {
+  (void)size; (void)stream;
+  tuck_board_puts(p);
+  return n;
+}
+__attribute__((weak)) int fflush(void *stream) { (void)stream; return 0; }
+
 /* The ARM EHABI personality routines. LLVM's unwind tables (Odin and LDC
    objects) name them, and libgcc's versions pull in its whole unwinder,
    about 2.2 KB of flash. Nothing unwinds on a board: Odin and betterC D have

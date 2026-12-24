@@ -620,6 +620,11 @@ proc tuckStop*(msg: string) {.noreturn.} =
     tuckSay(msg)
     quit(1)
 
+when defined(freestanding):
+  # Nim's own message would go to a stderr that is not there.
+  system.outOfMemHook = proc () {.nimcall, gcsafe, raises: [].} =
+    tuckFatal(cstring"tuck heap exhausted")
+
 proc tuckReportUnhandled*(code: uint32, site: string) =
   ## The default `errors` handler: reports a dropped error's code and call
   ## site on stderr and lets the program continue.

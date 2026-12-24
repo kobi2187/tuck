@@ -121,6 +121,8 @@ fn main() -> int:
   t.metal "an exhausted frame heap panics instead of losing tasks",
           "panic_frame_heap", "heap", 1,
           @["PANIC: tuck frame heap exhausted"]
+  t.metal "a Seq that outgrows the heap panics instead of writing through nil",
+          "panic_heap", "seqheap", 1, @["PANIC: tuck heap exhausted"]
   t.metal "main's return value is the QEMU exit status",
           "exit_code", "exit", 3, @["qemu exit: 3"]
 

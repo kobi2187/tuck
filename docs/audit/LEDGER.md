@@ -145,6 +145,9 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | A tail `if` gave no value; `err X` in a tail `match` arm built nowhere | A329 | `implicitTailValue` judges an `if` as a `match`; `injectTailReturn` returns into the arms when one raises |
 | `is` worked only on parts and a registry's latest event | A330 | `variant_is`: `if x is V` becomes the two-arm match before its branches are typed (TK-TY54) |
 | GitHub #301, #302: a bool match naming both was incomplete; a record pattern built nowhere | A331 | literals count as covered; a record pattern is refused (TK-TY55) |
+| On a board, Nim's runtime wrote through nil when the heap was spent and ran on (Odin and D stopped) | A332 | `tuck_mem.heapAlloc` looks at what malloc gave it; `panic_heap` in metal_runtime |
+| Nim 2.4+ writes one C statement per line, so DWARF named the line after the Tuck one | A333 | `c_lines`: `--debug-lines` repeats the `#line` before each statement; `panic_bounds` in metal_runtime |
+| `tuck ch` took 24 s on the drone: the protocol check walked every helper again at every call | A334 | a helper's result is kept per state entered; device_programs checks it within 10 s |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |
