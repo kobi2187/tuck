@@ -172,7 +172,7 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
   of exkOrdinal:
     # A cast, for an enum and a bool alike: D converts both to their ordinal.
     # A sum that carries data is asked for its tag.
-    "cast(long)(" & ctx.genDExpr(e.ordinalOf) &
+    "cast(" & dPrimName("int") & ")(" & ctx.genDExpr(e.ordinalOf) &
       sumTagSuffix(ctx.module, ctx.res.typeFor(e.ordinalOf)) & ")"
   of exkValidate:
     "validate_" & ctx.res.typeFor(e.validated).name & "(" &
@@ -185,7 +185,7 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
     "rt.finishResource(" & resourceTableName(e.finishKind) & ", " &
       ctx.genDExpr(e.finishHandle) & ")"
   of exkAcquire:
-    "rt.acquireResource(" & resourceTableName(e.acquireKind) & ", cast(long)(" &
+    "rt.acquireResource(" & resourceTableName(e.acquireKind) & ", cast(" & dPrimName("int") & ")(" &
       ctx.genDExpr(e.acquireRef) & "), " & escape(acquireSite(e, ctx.moduleName)) & ")"
 
 dExprGen = dExprDispatch

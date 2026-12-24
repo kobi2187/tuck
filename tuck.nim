@@ -1592,6 +1592,7 @@ when isMainModule:
     # Odin and D build for a board too (bare-metal roadmap Phase 8): their
     # emitters write the board entry and the driver copies the metal runtime.
     metalBuild = board.name != ""
+    wordIs32 = metalBuild
     # A board build names Tuck lines in its PANICs (`--debug-lines`, which
     # the board profile turns on): Odin and D tag each generated statement.
     debugLineTags = board.name != ""

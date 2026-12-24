@@ -200,6 +200,18 @@ fn main() -> int:
             board = "lm3s6965evb")
   t.metal("values that own storage are freed, copied and kept on a board",
           "owned_values", "owned-values", 7, @["qemu exit: 7"], board = "lm3s6965evb")
+  # #313: D gave `int` 64 bits here, and the same program another answer.
+  t.metal("A362: `int` has 32 bits on a board, `i64` 64", "word_int", "word-int", 37,
+          @["qemu exit: 37"], board = "lm3s6965evb")
+  t.metal("A362: an `int` past 32 bits traps on a board", "panic_int32", "panic-int32", 1,
+          @["PANIC: arithmetic overflow"], board = "lm3s6965evb")
+  t.src "fn main() -> int:\n  let big = 5000000000\n  return 1\n"
+  let wide = t.needCmd(@["./tuck", "ch", t.curDir / "t.tuck", "--board:lm3s6965evb"])
+  if t.phase != pCollect:
+    let (rc, text) = t.resultOf(wide)
+    const name = "A362: a number too big for a board's `int` is refused"
+    if rc != 0 and "does not fit int" in text: t.ok name
+    else: t.no name, "exit " & $rc & ": " & text
   t.metal("a stale pool handle panics on metal, naming the pool check",
           "pool_stale", "pool-stale", 1,
           @["PANIC: TUCK POOL: read of slot 0, which nobody holds"],

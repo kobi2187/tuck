@@ -117,10 +117,16 @@ proc losslessConversion*(src, dst: string): bool =
   elif d.signed: d.bits > s.bits
   else: false
 
+var wordIs32* = false
+  ## Set by the driver for a board: its `int` and `usize` have 32 bits.
+
 proc fitsIn*(name: string, v: int): bool =
   ## Does the integer `v` fit the integer type `name`? A float target takes
   ## any integer the checker can fold.
-  let n = numInfo(name)
+  let n = numInfo(if not wordIs32: name
+                  elif name == "int": "i32"
+                  elif name == "usize": "u32"
+                  else: name)
   if n.isFloat: return true
   if n.signed:
     if n.bits >= 64: return true

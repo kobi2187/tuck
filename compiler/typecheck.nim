@@ -5257,6 +5257,15 @@ proc synthNone(tc: var TypeChecker, e: Expr): Type =
   semLayer.setType(e, want)
   want
 
+proc failIfPastWord(tc: TypeChecker, e: Expr, base: string) =
+  ## A literal no place gives a type is an `int`, which a board has 32 bits for.
+  if base != "int" or not wordIs32: return
+  let known = evalConstExpr(tc.module, e)
+  if known.isSome and not fitsIn("int", if tc.negatedLit: -known.get else: known.get):
+    fail(dcTyCastOutOfRange, (if tc.negatedLit: "-" else: "") & e.litValue &
+         " does not fit int, which has 32 bits on this board; give its place " &
+         "the type i64 (`let x: i64 = " & e.litValue & "`)", e.span)
+
 proc synthLit(tc: var TypeChecker, e: Expr): Type =
   ## A literal's type, taking the context's when there is one.
   ##
@@ -5287,6 +5296,7 @@ proc synthLit(tc: var TypeChecker, e: Expr): Type =
       fail(dcTyCastOutOfRange, (if tc.negatedLit: "-" else: "") & e.litValue & " does not fit " & want.name &
            "; write a type it fits, or a smaller value", e.span)
     return tc.namedType(want.name, e.span)
+  failIfPastWord(tc, e, base)
   tc.namedType(base, e.span)
 
 proc synthNullaryCall(tc: var TypeChecker, e: Expr): Type =

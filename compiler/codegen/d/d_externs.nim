@@ -1,7 +1,6 @@
 # compiler/codegen/d/d_externs.nim
 #
-# Foreign code: C bindings (metalCBinding: C `long` is 32-bit on ARM), C
-# types, forwarders to runtime and impl fns, extern and `mixin` blocks.
+# Foreign code: C bindings, C types, forwarders to runtime and impl fns, extern and `mixin` blocks.
 
 import std/[strutils, sets, tables, sequtils]
 import ../../[ast, ast_query, codegen_common]
@@ -29,31 +28,6 @@ proc dExternTodo*(mem: Decl): string =
              " needs an `impl: d \"...\"` module\n"
   ""
 
-proc metalCBinding(ctx: var DCodegenCtx, mem: Decl, cName, retStr: string): string =
-  ## On a board (32-bit ARM) a C `long` is 32 bits and D's `long` 64, which
-  ## Tuck's `int` maps to: passing one straight through shifts every argument
-  ## after it (examples/25-pools' dmaFill read its count from the wrong
-  ## register). So the C symbol is declared with C's own width under a
-  ## private name, and a wrapper with the Tuck signature converts. Nim's and
-  ## Odin's `int` are pointer-sized, so they need nothing.
-  var cParams, params, args: seq[string]
-  for prm in mem.fnParams:
-    let t = ctx.dType(prm.typ)
-    params.add t & " " & prm.name
-    if t == "long":
-      cParams.add "int " & prm.name
-      args.add "cast(int) " & prm.name
-    else:
-      cParams.add t & " " & prm.name
-      args.add prm.name
-  let cRet = if retStr == "long": "int" else: retStr
-  let inner = "tuckCˑ" & mem.name
-  let call = inner & "(" & args.join(", ") & ")"
-  "extern (C) pragma(mangle, \"" & cName & "\") " & cRet & " " & inner & "(" &
-    cParams.join(", ") & ");\n" &
-    retStr & " " & mem.name & "(" & params.join(", ") & ") { " &
-    (if retStr == "void": call & "; }" else: "return " & call & "; }") & "\n"
-
 proc genDCBinding*(ctx: var DCodegenCtx, mem: Decl): string =
   ## A real C symbol (spec: `extern [c, header: "zlib.h"]`). D declares the
   ## prototype with the C calling convention and the linker resolves it —
@@ -79,8 +53,6 @@ proc genDCBinding*(ctx: var DCodegenCtx, mem: Decl): string =
   let mangle = if cName != mem.name:
                  " pragma(mangle, \"" & cName & "\")"
                else: ""
-  if metalBuild and ("long" in params.mapIt(it.split(" ")[0]) or retStr == "long"):
-    return ctx.metalCBinding(mem, cName, retStr)
   "extern (C)" & mangle & " " & retStr & " " & mem.name & "(" &
     params.join(", ") & ");\n"
 

@@ -58,12 +58,12 @@ noreturn tuckFatalAt(string file, size_t line, scope const(char)[] msg) nothrow 
     tuckFatal(msg, "\n  at ", file, ":", d[k .. $]);
 }
 
-void tuckOutOfBounds(long index, long length, string op, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
+void tuckOutOfBounds(ptrdiff_t index, ptrdiff_t length, string op, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
 {
     tuckFatalAt(file, line, "index out of bounds");
 }
 
-void tuckSeqBounds(long index, long length, string op, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
+void tuckSeqBounds(ptrdiff_t index, ptrdiff_t length, string op, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
 {
     if (index < 0 || index >= length) tuckOutOfBounds(index, length, op, file, line);
 }
@@ -93,7 +93,7 @@ void tuckInvariantFailed(string cond, string typeName) nothrow @nogc
     tuckFatal("Invariant violated on ", typeName, ": ", cond);
 }
 
-void tuckDepthExceeded(string name, long limit) nothrow @nogc
+void tuckDepthExceeded(string name, ptrdiff_t limit) nothrow @nogc
 {
     tuckFatal("Recursion depth exceeded in ", name);
 }
@@ -278,15 +278,15 @@ ulong bitOr(ulong a, ulong b) nothrow @nogc { return a | b; }
 ulong bitXor(ulong a, ulong b) nothrow @nogc { return a ^ b; }
 ulong bitNot(ulong a) nothrow @nogc { return ~a; }
 
-long popCount(ulong a) nothrow @nogc { import core.bitop : popcnt; return popcnt(a); }
-long leadingZeros(ulong a) nothrow @nogc { import core.bitop : bsr; return a == 0 ? 64 : 63 - bsr(a); }
-long trailingZeros(ulong a) nothrow @nogc { import core.bitop : bsf; return a == 0 ? 64 : bsf(a); }
-ulong rotateLeft(ulong a, long by) nothrow @nogc
+ptrdiff_t popCount(ulong a) nothrow @nogc { import core.bitop : popcnt; return popcnt(a); }
+ptrdiff_t leadingZeros(ulong a) nothrow @nogc { import core.bitop : bsr; return a == 0 ? 64 : 63 - bsr(a); }
+ptrdiff_t trailingZeros(ulong a) nothrow @nogc { import core.bitop : bsf; return a == 0 ? 64 : bsf(a); }
+ulong rotateLeft(ulong a, ptrdiff_t by) nothrow @nogc
 {
     immutable n = cast(uint)(by & 63);
     return n == 0 ? a : (a << n) | (a >> (64 - n));
 }
-ulong rotateRight(ulong a, long by) nothrow @nogc
+ulong rotateRight(ulong a, ptrdiff_t by) nothrow @nogc
 {
     immutable n = cast(uint)(by & 63);
     return n == 0 ? a : (a >> n) | (a << (64 - n));
@@ -294,13 +294,13 @@ ulong rotateRight(ulong a, long by) nothrow @nogc
 ulong byteSwap(ulong a) nothrow @nogc { import core.bitop : bswap; return bswap(a); }
 
 /// A shift at or past the width is 0, not undefined (as hosted).
-ulong shiftLeft(ulong a, long by) nothrow @nogc
+ulong shiftLeft(ulong a, ptrdiff_t by) nothrow @nogc
 {
     if (by >= 64 || by < 0) return 0;
     return a << by;
 }
 
-ulong shiftRight(ulong a, long by) nothrow @nogc
+ulong shiftRight(ulong a, ptrdiff_t by) nothrow @nogc
 {
     if (by >= 64 || by < 0) return 0;
     return a >> by;
@@ -308,56 +308,56 @@ ulong shiftRight(ulong a, long by) nothrow @nogc
 
 // --- Seq and Array access -------------------------------------------------------
 
-ref T tuckAt(T)(T[] items, long index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+ref T tuckAt(T)(T[] items, ptrdiff_t index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(index, cast(long) items.length, "at", file, line);
+    tuckSeqBounds(index, cast(ptrdiff_t) items.length, "at", file, line);
     return items[cast(size_t) index];
 }
 
-T at(T)(T[] items, long index, string file = __FILE_FULL_PATH__, size_t line = __LINE__) { return tuckAt(items, index, file, line); }
+T at(T)(T[] items, ptrdiff_t index, string file = __FILE_FULL_PATH__, size_t line = __LINE__) { return tuckAt(items, index, file, line); }
 
-void tuckSetAt(T)(ref T[] items, long index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+void tuckSetAt(T)(ref T[] items, ptrdiff_t index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(index, cast(long) items.length, "setAt", file, line);
+    tuckSeqBounds(index, cast(ptrdiff_t) items.length, "setAt", file, line);
     items[cast(size_t) index] = value;
 }
 
-void setAt(T)(ref T[] items, long index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__) { tuckSetAt(items, index, value, file, line); }
+void setAt(T)(ref T[] items, ptrdiff_t index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__) { tuckSetAt(items, index, value, file, line); }
 
 /// std/seq's `takeOut`: the element at `index`, moved out; `none` is left.
-TuckResult!T takeOut(T)(TuckResult!T[] items, long index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+TuckResult!T takeOut(T)(TuckResult!T[] items, ptrdiff_t index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(index, cast(long) items.length, "takeOut", file, line);
+    tuckSeqBounds(index, cast(ptrdiff_t) items.length, "takeOut", file, line);
     TuckResult!T value = items[cast(size_t) index];
     items[cast(size_t) index] = tnone!T();
     return value;
 }
 
 /// std/seq's `swap`: two elements trade places; nothing is copied.
-void swap(T)(T[] items, long a, long b, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+void swap(T)(T[] items, ptrdiff_t a, ptrdiff_t b, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(a, cast(long) items.length, "swap", file, line);
-    tuckSeqBounds(b, cast(long) items.length, "swap", file, line);
+    tuckSeqBounds(a, cast(ptrdiff_t) items.length, "swap", file, line);
+    tuckSeqBounds(b, cast(ptrdiff_t) items.length, "swap", file, line);
     T t = items[cast(size_t) a];
     items[cast(size_t) a] = items[cast(size_t) b];
     items[cast(size_t) b] = t;
 }
 
-T tuckArrayAt(T, size_t N)(T[N] items, long index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+T tuckArrayAt(T, size_t N)(T[N] items, ptrdiff_t index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(index, cast(long) N, "at", file, line);
+    tuckSeqBounds(index, cast(ptrdiff_t) N, "at", file, line);
     return items[cast(size_t) index];
 }
 
-void tuckArraySetAt(T, size_t N)(ref T[N] items, long index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+void tuckArraySetAt(T, size_t N)(ref T[N] items, ptrdiff_t index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(index, cast(long) N, "setAt", file, line);
+    tuckSeqBounds(index, cast(ptrdiff_t) N, "setAt", file, line);
     items[cast(size_t) index] = value;
 }
 
-long getLength(T)(T x) { return cast(long) x.length; }
+ptrdiff_t getLength(T)(T x) { return cast(ptrdiff_t) x.length; }
 
-long count(T)(T[] items) { return cast(long) items.length; }
+ptrdiff_t count(T)(T[] items) { return cast(ptrdiff_t) items.length; }
 
 /// A new seq of `items` then `value`: nothing shared with `items`.
 T[] push(T)(T[] items, T value)
@@ -868,7 +868,7 @@ private __gshared uint[isrSlotCount] isrValue;     // core.volatile takes unsign
 private __gshared uint[isrSlotCount] isrPending;
 private __gshared uint[isrSlotCount] isrOverrun;
 
-void tuckIsrPost(long slot, long value)
+void tuckIsrPost(ptrdiff_t slot, ptrdiff_t value)
 {
     if (slot < 0 || slot >= isrSlotCount) return;
     immutable i = cast(size_t) slot;
@@ -878,7 +878,7 @@ void tuckIsrPost(long slot, long value)
     volatileStore(&isrPending[i], 1u);
 }
 
-long tuckIsrTake(long slot)
+ptrdiff_t tuckIsrTake(ptrdiff_t slot)
 {
     if (slot < 0 || slot >= isrSlotCount) return 0;
     immutable i = cast(size_t) slot;
@@ -889,7 +889,7 @@ long tuckIsrTake(long slot)
     return v;
 }
 
-long tuckIsrOverruns(long slot)
+ptrdiff_t tuckIsrOverruns(ptrdiff_t slot)
 {
     if (slot < 0 || slot >= isrSlotCount) return 0;
     return volatileLoad(&isrOverrun[cast(size_t) slot]);
@@ -993,7 +993,7 @@ struct SlabChunked(T)
     Page*[SLAB_TOP_N] top;
     uint len;
     int freeHead;
-    long live;
+    ptrdiff_t live;
 
     private enum uint cs = slabChunkShift!T;
 
@@ -1031,7 +1031,7 @@ struct SlabFixed(T, size_t N)
     SlabCell!T[N] cells;
     uint len;
     int freeHead;
-    long live;
+    ptrdiff_t live;
 
     SlabCell!T* cellAt(uint i) { return cells.ptr + i; }
     uint grow() { return len++; }
@@ -1044,7 +1044,7 @@ struct SlabSeq(T)
     size_t cap;
     uint len;
     int freeHead;
-    long live;
+    ptrdiff_t live;
 
     SlabCell!T* cellAt(uint i) { return cells + i; }
     uint grow()
@@ -1119,11 +1119,11 @@ void tuckSlabReset(S)(ref S s) { s.len = 0; s.freeHead = 0; s.live = 0; }
 
 void tuckSlabRelease(S)(ref S s) {}
 
-long tuckSlabCount(S)(ref S s) { return s.live; }
+ptrdiff_t tuckSlabCount(S)(ref S s) { return s.live; }
 
-struct ArenaBudget { long size; long used; }
+struct ArenaBudget { ptrdiff_t size; ptrdiff_t used; }
 
-TuckResult!SlabRef tuckArenaNew(T)(ref SlabChunked!T s, ref ArenaBudget b, long cost, T v)
+TuckResult!SlabRef tuckArenaNew(T)(ref SlabChunked!T s, ref ArenaBudget b, ptrdiff_t cost, T v)
 {
     if (b.used + cost > b.size) return tnone!SlabRef();
     b.used += cost;
@@ -1141,11 +1141,11 @@ void tuckLeaseRelease(uint lease) { tuck_dmb(); }
 /// The run-time shadow of each part's protocol state; zero is `start`.
 __gshared ubyte[64] tuckPartStates;
 
-void tuckPartEnter(long slot, long code) {
+void tuckPartEnter(ptrdiff_t slot, ptrdiff_t code) {
     volatileStore(&tuckPartStates[cast(size_t) slot], cast(ubyte) code);
 }
 
-bool tuckPartIs(long slot, long code) {
+bool tuckPartIs(ptrdiff_t slot, ptrdiff_t code) {
     return volatileLoad(&tuckPartStates[cast(size_t) slot]) == code;
 }
 
@@ -1240,7 +1240,7 @@ void tuckPush(T)(ref T[] xs, T v)
     xs[n] = v;
 }
 
-void tuckReserve(T)(ref T[] xs, long extra)
+void tuckReserve(T)(ref T[] xs, ptrdiff_t extra)
 {
     if (extra > 0) seqGrow(xs, xs.length + cast(size_t) extra);
 }

@@ -175,6 +175,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | An argument copied for a call was copied once more for every list its record holds, and the first copies leaked (#308) | A359 | `resetMoves` in `ownership_write.nim` leaves a copied read alone |
 | An `if` or `match` used as a value leaked what its branches built on the way, and a local that one branch moved (#321) | A360 | `cond_statements.nim` writes it as the statement it stands for; `exkEmpty` |
 | On D every message leaked a copy of its payload: the call site copied it, and the send fn again | A361 | `genDSend` in `d_actors.nim` hands it on; `dTracked` in the harness |
+| On a board D gave `int` 64 bits, and cut an `i64` for a C function to 32; a number too big for the board's `int` was found by Odin's compiler or not at all (#313) | A362 | `dPrimName` in `d_ctx.nim`; `wordIs32` in `typecheck_util.nim` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

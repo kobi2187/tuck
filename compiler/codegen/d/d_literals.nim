@@ -88,8 +88,10 @@ proc genDLitTyped*(ctx: var DCodegenCtx, e: Expr): string =
   ## convert long to ubyte" — the checked-arithmetic helper takes both
   ## operands as the same T, so the literal says which.
   let t = ctx.res.typeFor(e)
+  # On a board `int` is one of the narrow ones.
   if e.litKind == lkInt and t != nil and t.kind == tkNamed and
-     t.name in ["i8", "i16", "i32", "u8", "u16", "u32"]:
+     (t.name in ["i8", "i16", "i32", "u8", "u16", "u32"] or
+      t.name == "int" and metalBuild):
     return "cast(" & ctx.dType(t) & ")" & e.litValue
   genDLit(e)
 
