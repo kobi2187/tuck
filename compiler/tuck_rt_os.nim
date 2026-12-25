@@ -7,6 +7,7 @@
 # (codegen/nim/nim_os.nim). What a program without them needs — the console,
 # clocks, math, hashing — belongs in tuck_rt_stdlib_externs.
 import std/[os, sysrand, algorithm, osproc]
+from system/ansi_c import c_realloc
 from std/nativesockets import getHostname
 
 # --- file externs, offloaded ------------------------------------------------
@@ -320,17 +321,35 @@ proc connect*(host: string, port: int): TuckResult[tuple[fd: int]] =
         else: nekIoFailed)
   tok((fd: fd.int))
 
+type ReadBuffer = object
+  at: pointer
+  size: int
+
+var readBuffer {.threadvar.}: ReadBuffer
+
+proc roomToRead(size: int): pointer =
+  ## Where this thread reads what arrives, before it is copied out at the size
+  ## it turned out to have. One per thread, as nothing waits between the two:
+  ## a `recv` that waits holds no buffer.
+  if readBuffer.size < size:
+    readBuffer.at = c_realloc(readBuffer.at, csize_t(size))
+    if readBuffer.at == nil: raise newException(OutOfMemDefect, "recv")
+    readBuffer.size = size
+  readBuffer.at
+
+proc arrived(n: int): string =
+  ## The `n` bytes just read, in a text of their own size.
+  result = newString(n)
+  copyMem(addr result[0], readBuffer.at, n)
+
 proc recv*(fd: int, max: int): TuckResult[tuple[data: string]] =
   ## An EMPTY result means the peer closed cleanly — not an error, so callers
   ## test `.data.len == 0` rather than matching a variant.
   if max <= 0: return tok((data: ""))
-  var buf = newString(max)
   while true:
     tuckAwaitRead(fd)
-    let n = posix.recv(posix.SocketHandle(fd), addr buf[0], max, 0)
-    if n > 0:
-      tuckStrTruncate(buf, n)
-      return tok((data: tuckMove(buf)))
+    let n = posix.recv(posix.SocketHandle(fd), roomToRead(max), max, 0)
+    if n > 0: return tok((data: arrived(n)))
     if n == 0: return tok((data: ""))
     let e = osLastError().int32
     if e != posix.EAGAIN and e != posix.EWOULDBLOCK:
@@ -339,11 +358,13 @@ proc recv*(fd: int, max: int): TuckResult[tuple[data: string]] =
 proc send*(fd: int, data: string): TuckResult[tuple[sent: int]] =
   ## Sends ALL of it, suspending on write-readiness whenever the kernel buffer
   ## fills. A partial write is not surfaced: the caller asked to send a value.
+  ## A peer that has left is an error to answer, never the SIGPIPE that would
+  ## end the program (MSG_NOSIGNAL).
   if data.len == 0: return tok((sent: 0))
   var sent = 0
   while sent < data.len:
     let n = posix.send(posix.SocketHandle(fd), unsafeAddr data[sent],
-                       data.len - sent, 0)
+                       data.len - sent, posix.MSG_NOSIGNAL)
     if n > 0:
       sent += n
     else:
@@ -353,6 +374,10 @@ proc send*(fd: int, data: string): TuckResult[tuple[sent: int]] =
       else:
         return netErr[tuple[sent: int]](classifyErrno())
   tok((sent: sent))
+
+proc shutdown*(fd: int) =
+  ## Ends the conversation both ways: whoever waits to read gets no data.
+  discard posix.shutdown(posix.SocketHandle(fd), cint(posix.SHUT_RDWR))
 
 proc close*(fd: int) =
   ## Closes an fd. Errors are ignored: there is nothing a caller can do.
@@ -453,13 +478,10 @@ proc fdRead*(fd: int, max: int): tuple[data: string] =
   ## task until some are there. "" is the end of the stream (every writer has
   ## closed it).
   if max <= 0: return (data: "")
-  var buf = newString(max)
   while true:
     tuckAwaitRead(fd)
-    let n = posix.read(cint(fd), addr buf[0], max)
-    if n > 0:
-      tuckStrTruncate(buf, n)
-      return (data: tuckMove(buf))
+    let n = posix.read(cint(fd), roomToRead(max), max)
+    if n > 0: return (data: arrived(n))
     if n == 0: return (data: "")
     if posix.errno != posix.EAGAIN and posix.errno != posix.EWOULDBLOCK:
       return (data: "")
@@ -468,14 +490,11 @@ proc fdReadWithin*(fd: int, max: int, timeoutMs: int): TuckResult[tuple[data: st
   ## As fdRead, but nothing (none) when `timeoutMs` passes first. "" is still
   ## the end of the stream.
   if max <= 0: return tok((data: ""))
-  var buf = newString(max)
   while true:
     if not tuckAwaitReadOrTimeout(fd, timeoutMs):
       return tnone[tuple[data: string]]()
-    let n = posix.read(cint(fd), addr buf[0], max)
-    if n > 0:
-      tuckStrTruncate(buf, n)
-      return tok((data: tuckMove(buf)))
+    let n = posix.read(cint(fd), roomToRead(max), max)
+    if n > 0: return tok((data: arrived(n)))
     if n == 0: return tok((data: ""))
     if posix.errno != posix.EAGAIN and posix.errno != posix.EWOULDBLOCK:
       return tok((data: ""))

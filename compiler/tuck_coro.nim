@@ -793,6 +793,11 @@ proc waitForRead*(loop: EventLoop, fd: int | SocketHandle) =
   # Yield until I/O is ready
   coroYield()
 
+proc addBell*(loop: EventLoop, fd: int) =
+  ## Bytes on `fd` end the loop's sleep. No coroutine waits for them: whoever
+  ## runs the loop takes them out.
+  loop.selector.registerHandle(fd, {Event.Read}, nil)
+
 proc waitForWrite*(loop: EventLoop, fd: int | SocketHandle) =
   ## Register interest in write events and yield current coroutine.
   let currentCoro = running()

@@ -605,7 +605,10 @@ void tuckRun()
     }
 }
 
-void tuckStop() { stopped = true; }
+private __gshared bool gStopped;
+    /// `stop()` was called: tasks that still wait do not hold up the exit
+
+void tuckStop() { stopped = true; gStopped = true; }
 
 private __gshared bool signalsAwaited;
 
@@ -895,6 +898,11 @@ private struct ActorSlot
     ActorSlot*[] watchers;/// who to wake after each message, one entry per
                           /// wait; guarded by gSlotsLock
     bool watchNew;        /// one came since the last pass; gSlotsLock
+    // What its handlers started runs here too (#339), and while such a task
+    // waits, so must the actor: for the reactor, where `bell` wakes it.
+    bool napping;         /// asleep in the reactor, not on `cond`; `lock`
+    bool hasTasks;        /// some task waits, as of the last park; `lock`
+    int[2] bell;          /// a pipe, made for the first nap
     // The liveness channel (`Actor.pingUs` / `Actor.alive`). NOT a message: a
     // probe is a word in the slot, so it passes whatever waits in the mailbox
     // and runs no handler.
@@ -945,6 +953,9 @@ private enum ActorSpinMax = 4096;
 private enum ActorSpinMin = 16;
 
 private ActorSlot* gMySlot;                  /// per thread: the slot it serves
+private bool gHandling;                      /// per thread: in one of its handlers?
+    /// A task it started may wait for room in its mailbox; the handler, which
+    /// would make the room, may not.
 
 private void checkWaiters(ActorSlot* slot)
 {
@@ -993,11 +1004,20 @@ private void checkWaiters(ActorSlot* slot)
     tuckFreeBlock(cast(void*) woken.ptr);
 }
 
+/// Wake an actor whose lock the caller holds, from whichever sleep it is in.
+private void wakeHeld(ActorSlot* slot)
+{
+    slot.pending = true;
+    if (!slot.napping) { slot.cond.notify(); return; }
+    slot.napping = false;        // one ring a nap
+    ubyte b = 1;
+    write(slot.bell[1], &b, 1);
+}
+
 private void wakeActor(ActorSlot* slot)
 {
     slot.lock.lock();
-    slot.pending = true;
-    slot.cond.notify();
+    wakeHeld(slot);
     slot.lock.unlock();
 }
 
@@ -1116,18 +1136,63 @@ void tuckCheckWaiters()
     }
 }
 
+/// Handle what is in the mailbox; false when it was empty.
+private bool handleMail(ActorSlot* slot)
+{
+    gHandling = true;
+    scope (exit) gHandling = false;
+    return slot.drain();
+}
+
+/// One step of what this actor's handlers started; false when nothing can run
+/// now. The reactor gets a look in even if something always can.
+private bool runTask(ref uint steps)
+{
+    if (gLoop.waiters.length > 0 && (++steps & 63) == 0) runOnce(0);
+    if (readyCount == 0) return false;
+    stepOne();
+    return true;
+}
+
+/// Sleep until a socket or timer that a task waits for, or the bell. Called and
+/// left with the slot's lock held.
+private void napInReactor(ActorSlot* slot)
+{
+    if (slot.bell[1] == 0)
+    {
+        pipe(slot.bell);
+        epoll_event ev;
+        ev.events = EPOLLIN;
+        ev.data.fd = slot.bell[0];
+        epoll_ctl(gLoop.epfd, EPOLL_CTL_ADD, slot.bell[0], &ev);
+    }
+    slot.napping = true;
+    slot.lock.unlock();
+    runOnce(-1);
+    slot.lock.lock();
+    if (slot.napping) { slot.napping = false; return; }
+    ubyte b;
+    read(slot.bell[0], &b, 1);
+}
+
 private void actorMain(ActorSlot* slot)
 {
     tuckAsyncInit();          // this thread's own scheduler and reactor
     gMySlot = slot;
     int spinBudget = ActorSpinMin;   // each actor earns its own
+    uint steps;
     while (true)
     {
-        if (slot.drain()) continue;
+        if (handleMail(slot))
+        {
+            runTask(steps);  // a flood of mail does not starve them
+            continue;
+        }
         answerProbe(slot);   // a ping that found the actor idle or spinning
         answerAsks(slot);
         checkWaiters(slot);
         if (slot.watchNew) wakeWatchers(slot);
+        if (runTask(steps)) continue;
         // Spin for as long as spinning has been paying. A producer that is
         // still running hands over more work within nanoseconds, while a
         // park costs a futex sleep here and a wake at the next sender.
@@ -1136,7 +1201,7 @@ private void actorMain(ActorSlot* slot)
         bool gotWork = false;
         foreach (_; 0 .. spinBudget)
         {
-            if (slot.drain()) { gotWork = true; break; }
+            if (handleMail(slot)) { gotWork = true; break; }
         }
         if (gotWork)
         {
@@ -1159,10 +1224,11 @@ private void actorMain(ActorSlot* slot)
         // so the arming store is visible before any send that could follow.
         slot.lock.lock();
         slot.working = false;
+        slot.hasTasks = gLoop.waiters.length > 0;
         immutable mustPark = !slot.pending;
         if (mustPark) atomicStore(slot.parked, true);
         slot.lock.unlock();
-        if (mustPark && slot.drain())
+        if (mustPark && handleMail(slot))
         {
             atomicStore(slot.parked, false);
             slot.lock.lock();
@@ -1171,7 +1237,8 @@ private void actorMain(ActorSlot* slot)
             continue;
         }
         slot.lock.lock();
-        while (!slot.pending && !slot.retiring) slot.cond.wait();
+        if (!slot.hasTasks) while (!slot.pending && !slot.retiring) slot.cond.wait();
+        else if (!slot.pending && !slot.retiring) napInReactor(slot);
         if (slot.retiring)
         {
             slot.lock.unlock();
@@ -1222,14 +1289,7 @@ private void wakeAllParked()
 {
     if (gSlotsLock is null) return;
     gSlotsLock.lock();
-    foreach (s; gActorSlots)
-    {
-        if (!atomicLoad(s.parked)) continue;
-        s.lock.lock();
-        s.pending = true;
-        s.cond.notify();
-        s.lock.unlock();
-    }
+    foreach (s; gActorSlots) if (atomicLoad(s.parked)) wakeActor(s);
     gSlotsLock.unlock();
 }
 
@@ -1365,8 +1425,7 @@ private void waitOnThread(void* handle, bool function() pred, scope string[] rea
     watchOthers(slot, reads);
     slot.lock.lock();
     tuckPushPtr(slot.waiters, w);
-    slot.pending = true;      // evaluate ONCE IMMEDIATELY: it may already hold
-    slot.cond.notify();
+    wakeHeld(slot);           // evaluate ONCE IMMEDIATELY: it may already hold
     slot.lock.unlock();
     // From a TASK: park through the reactor — blocking the thread would freeze
     // every other task on it.
@@ -1419,7 +1478,9 @@ void tuckDrainActors()
         while (readyCount > 0) stepOne();
         return;
     }
-    while (!allActorsIdle()) {}
+    import core.time : dur;
+    for (uint looks = 0; !allActorsIdle(); ++looks)
+        if (looks > askSpins) Thread.sleep(dur!"usecs"(50));   // a task of an actor's still waits
     retireActors();
 }
 
@@ -1430,7 +1491,7 @@ private bool allActorsIdle()
     foreach (s; gActorSlots)
     {
         s.lock.lock();
-        if (s.pending || s.working) allIdle = false;
+        if (s.pending || s.working || (s.hasTasks && !gStopped)) allIdle = false;
         s.lock.unlock();
     }
     gSlotsLock.unlock();
@@ -1449,7 +1510,7 @@ private void retireActors()
     {
         s.lock.lock();
         s.retiring = true;
-        s.cond.notify();
+        wakeHeld(s);
         s.lock.unlock();
     }
     foreach (s; slots) s.thread.join();
@@ -1488,11 +1549,7 @@ void tuckNotifySend(void* handle)
         else tuckSlReady(&slot.frame);
         return;
     }
-    if (!atomicLoad(slot.parked)) return;
-    slot.lock.lock();
-    slot.pending = true;
-    slot.cond.notify();
-    slot.lock.unlock();
+    if (atomicLoad(slot.parked)) wakeActor(slot);
 }
 
 /// The send that found `actor`'s mailbox full cannot go on (R6): the actor
@@ -1518,7 +1575,7 @@ void tuckAwaitRoom(void* handle, string actor)
     static if (tuckSingle)
         immutable selfSend = (inCoroutine() && running() is slot.co) || gFrameActor is slot;
     else
-        immutable selfSend = gMySlot is slot;
+        immutable selfSend = gMySlot is slot && gHandling && !inCoroutine();
     if (selfSend)
         tuckMailboxFull(actor, "it sent to itself, and the actor that would " ~
                         "make room is the one waiting. Declare `on_full: drop` " ~
@@ -1528,6 +1585,7 @@ void tuckAwaitRoom(void* handle, string actor)
     answerWhileWaiting();
     static if (tuckLib) tuckGiveWay();
     else if (inCoroutine()) tuckYield();     // re-queues the caller first
+    else if (gMySlot is slot) handleMail(slot);   // a frame it started
     else if (readyCount > 0) stepOne();
     else static if (tuckSingle) runOnce(1);
     else Thread.yield();
@@ -1550,13 +1608,7 @@ long tuckPingNs(void* handle, long withinMs)
     immutable id = atomicOp!"+="(slot.probe, 1);
     // Wake it the way a send does: the probe may be all there is to do.
     static if (tuckSingle) tuckNotifySend(handle);
-    else
-    {
-        slot.lock.lock();
-        slot.pending = true;
-        slot.cond.notify();
-        slot.lock.unlock();
-    }
+    else wakeActor(slot);
     while (atomicLoad!(MemoryOrder.acq)(slot.ackId) < id)
     {
         if (nowNs() >= deadline) return -1;
@@ -1682,35 +1734,44 @@ private struct TuckSlWorker
     void function(void*) body;
     TuckFrameHdr* frame;
     bool done, parked;
+    TuckSlWorker* nextIdle;
 }
 
-version (TuckLib) private __gshared TuckSlWorker*[] slIdleWorkers;   // the library's, as the frames
-else private TuckSlWorker*[] slIdleWorkers;                          // thread-local, as the frames
+// The idle ones, linked through themselves: a D array that is popped and then
+// appended to is allocated again each time (it guards the elements it dropped),
+// and every wait does both.
+version (TuckLib) private __gshared TuckSlWorker* slIdleWorkers;   // the library's, as the frames
+else private TuckSlWorker* slIdleWorkers;                          // thread-local, as the frames
+
+/// Apart from `tuckSlOnStack`, as D makes room for what a delegate captures
+/// whenever the fn around it is entered: there, at every wait.
+private TuckSlWorker* newWorker()
+{
+    auto self = new TuckSlWorker;
+    self.co = newCoroutine(delegate() {
+        for (;;)
+        {
+            self.body(self.frame);
+            self.done = true;
+            if (self.parked) tuckSlReady(self.frame);   // the frame waited for this
+            self.nextIdle = slIdleWorkers;
+            slIdleWorkers = self;
+            suspend();                                  // idle until the next statement
+        }
+    });
+    return self;
+}
 
 TuckHop tuckSlOnStack(TuckFrameHdr* f, TuckStageFn next, void function(void*) body)
 {
     f.stage = next;
     TuckSlWorker* w;
-    if (slIdleWorkers.length > 0)
+    if (slIdleWorkers !is null)
     {
-        w = slIdleWorkers[$ - 1];
-        slIdleWorkers.length -= 1;
+        w = slIdleWorkers;
+        slIdleWorkers = w.nextIdle;
     }
-    else
-    {
-        w = new TuckSlWorker;
-        auto self = w;
-        w.co = newCoroutine(delegate() {
-            for (;;)
-            {
-                self.body(self.frame);
-                self.done = true;
-                if (self.parked) tuckSlReady(self.frame);   // the frame waited for this
-                slIdleWorkers ~= self;
-                suspend();                                  // idle until the next statement
-            }
-        });
-    }
+    else w = newWorker();
     w.body = body;
     w.frame = f;
     w.done = false;

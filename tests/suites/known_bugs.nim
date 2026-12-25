@@ -15518,4 +15518,443 @@ fn main() -> int:
   t.quietly: t.hostRuns "A385: a plain value into a member's optional parameter", 33
   t.bugFixed "A385: a plain value into a member's optional parameter is wrapped"
 
+  # A386 (#339): a task that an actor's handler started never ran where actors
+  # have threads: the actor slept on its mailbox and nobody ran its tasks. Here
+  # they wait on timers and send into the actor's own mailbox, full or not.
+  t.src """
+import str
+import console
+import time
+
+task report({n: int}) -> void [io]:
+  for round in 0 ..< 4:
+    if n % 3 == 0:
+      {ms: 2} sleepMs
+    Hub send done0 {n: 1}
+  Tally send add {n: n}
+
+actor Tally [queue: 2]:
+  sum: int = 0
+  adds: int = 0
+
+  on add({n: int}):
+    sum += n
+    adds += 1
+
+actor Hub [queue: 2]:
+  seen: int = 0
+  mail: int = 0
+
+  on ask({n: int}):
+    {n: n} report
+
+  on noise():
+    mail += 1
+
+  on done0({n: int}):
+    seen += n
+
+fn allIn() -> bool:
+  return Tally.adds == 100 and Hub.seen == 400
+
+fn main() -> int [io]:
+  for n in 0 ..< 100:
+    Hub send ask {n: n}
+    for k in 0 ..< 20:
+      Hub send noise {}
+  Tally.waitUntil {pred: :allIn}
+  let ok0 = Hub.seen == 400 and Hub.mail == 2000 and Tally.sum == 4950
+  {text: Hub.seen.toStr + " " + Hub.mail.toStr + " " + Tally.sum.toStr} printLine
+  if ok0:
+    return 7
+  return 1
+"""
+  t.quietly: t.hostRuns "A386: the tasks of an actor's handler run", 7, "400 2000 4950"
+  t.bugFixed "A386: a task started by an actor's handler runs"
+
+  # ...and the program waits for them at its end, as it does for main's own.
+  t.src """
+import console
+import time
+
+task later({n: int, wait: int}) -> void [io]:
+  {text: "started"} printLine
+  if wait > 0:
+    {ms: wait ~u32} sleepMs
+  {text: "ended"} printLine
+  Hub send done0 {n: n}
+
+actor Hub [queue: 8]:
+  seen: int = 0
+  asked: int = 0
+
+  on ask({wait: int}):
+    {n: 1, wait: wait} later
+    asked += 1
+
+  on done0({n: int}):
+    seen += n
+
+fn main() -> int [io]:
+  Hub send ask {wait: 0}
+  Hub send ask {wait: 5}
+  Hub send ask {wait: 200}
+  return Hub.seen * 10 + Hub.asked
+"""
+  t.hostRuns "A386: ...and finish before the program does", 0, "(ended[\\s\\S]*){3}"
+
+  # A `recv` in another task hears of a `shutdown`, where a `close` left it.
+  t.src """
+import net
+import time
+
+task reads({fd: int}) -> int [io: net]:
+  let got = {fd: fd, max: 9} recv
+  {fd: fd} close
+  if not got.ok:
+    return 3
+  return got.value.data.len
+
+task ends({fd: int}) -> void [io]:
+  {ms: 20} sleepMs              # `reads` waits by now
+  {fd: fd} shutdown
+
+fn main() -> int [io]:
+  let l = {port: 45873} listen
+  if not l.ok:
+    return 1
+  let mine = {host: "127.0.0.1", port: 45873} connect
+  let theirs = {fd: l.value.fd} accept
+  if not mine.ok:
+    return 2
+  if not theirs.ok:
+    return 2
+  {fd: theirs.value.fd} ends
+  let left = {fd: theirs.value.fd} reads
+  return 40 + left
+"""
+  t.hostRuns "std/net: `shutdown` ends a recv that waits", 40
+
+  # A peer that left makes a write fail. It ended the program (SIGPIPE).
+  t.src """
+import net
+import time
+
+fn main() -> int [io]:
+  let l = {port: 45874} listen
+  if not l.ok:
+    return 1
+  let mine = {host: "127.0.0.1", port: 45874} connect
+  let theirs = {fd: l.value.fd} accept
+  if not mine.ok:
+    return 2
+  if not theirs.ok:
+    return 2
+  {fd: mine.value.fd} close
+  var failed = 0
+  for i in 0 ..< 4:
+    let sent = {fd: theirs.value.fd, data: "anyone there?"} send
+    if not sent.ok:
+      failed += 1
+    {ms: 5} sleepMs
+  if failed > 1:
+    return 42
+  return failed
+"""
+  t.hostRuns "A387: a write to a peer that left is an error, not the end", 42
+
+  t.src """
+import time
+
+task t1() -> int [io]:
+  let a = [1, 2, 3]
+  let b = [10, 20, 30]
+  var k = 0
+  for w in a:
+    {ms: 1} sleepMs
+    k += w
+  for w in b:
+    {ms: 1} sleepMs
+    k += w
+  return k
+
+task t2({n: int}) -> int [io]:
+  let r = t1
+  return r + n
+
+fn main() -> int [io]:
+  let r = {n: 0} t2
+  return r
+"""
+  t.hostRuns "A388: two waiting loops over one name, each with its own list", 66
+
+  t.src """
+import time
+import seq
+
+type Bag:
+  items: Seq[str]
+
+fn words() -> Seq[str]:
+  return ["a" + "b", "c"]
+
+task t1() -> int [io]:
+  var b = {items: ["ab" + "c", "d"]} Bag
+  var k = 0
+  for w in b.items:
+    {ms: 1} sleepMs
+    k += w.len
+    b.items = {items: b.items, value: w} push
+  for w in words:
+    {ms: 1} sleepMs
+    k += w.len
+  for w in {items: words, value: "xyz"} push:
+    {ms: 1} sleepMs
+    k += w.len
+  return k * 9 + b.items.len
+
+fn main() -> int [io]:
+  let r = t1
+  return r
+"""
+  t.hostRuns "A388: a waiting loop walks a field, a call, a payload call", 121
+
+  t.src """
+import time
+import seq
+import str
+import console
+
+# A member that waits, called from a task: its receiver is the task's own.
+object Bag:
+  names: Seq[str]
+  n: int
+  fn go({self: Self, by: int}) -> int [io]:
+    {ms: 1} sleepMs
+    self.n = self.n + by
+    for w in self.names:
+      {ms: 1} sleepMs
+      self.n = self.n + w.len
+    return self.n
+  fn grow({self: Self}) -> void [io]:
+    let word = "x" + self.n.toStr
+    {ms: 1} sleepMs
+    self.names = {items: self.names, value: word} push
+
+fn stir({b: Bag}) -> Bag [io]:
+  var mine = b
+  mine.grow
+  let n = mine.go {by: 1}
+  mine.n = n * 2
+  return mine
+
+task t1({by: int}) -> int [io]:
+  var b = {names: ["ab" + "c"], n: 4} Bag
+  b.grow
+  let r = b.go {by: by}
+  if b.n > 5:
+    b.grow
+  let c = {b: b} stir
+  {text: r.toStr + " " + b.n.toStr + " " + b.names.len.toStr + " " + c.n.toStr + " " + c.names[3]} printLine
+  return r
+
+fn main() -> int [io]:
+  let r = {by: 3} t1
+  let s = {by: 5} t1
+  return r + s
+"""
+  t.hostRuns "A389: a task calls an object's members that wait", 26, "12 12 3 48 x12\\s+14 14 3 52 x14"
+
+  t.src """
+import time
+
+actor Desk [queue: 4]:
+  total: int = 0
+  done: bool = false
+  on add({n: int}) [io]:
+    {n: n} twice
+    done = n == 3
+  fn twice({n: int}) -> void [io]:
+    for i in 0 ..< 2:
+      {n: n} once
+  fn once({n: int}) -> void [io]:
+    {ms: 1} sleepMs
+    total = total + n
+
+fn finished() -> bool:
+  return Desk.done
+
+fn main() -> int [io]:
+  Desk send add {n: 1}
+  Desk send add {n: 2}
+  Desk send add {n: 3}
+  Desk.waitUntil {pred: :finished}
+  return Desk.total
+"""
+  t.hostRuns "A389: an actor's member fn calls one that waits", 12
+
+  t.src """
+import time
+
+task three() -> int [io]:
+  {ms: 1} sleepMs
+  return 3
+
+task both() -> int [io]:
+  let a = three
+  let b = three
+  return a * 10 + b
+
+fn main() -> int [io]:
+  let r = both
+  let s = three
+  return r + s
+"""
+  t.hostRuns "A390: a task with no arguments, bound, is awaited", 36
+
+  t.src """
+import time
+import seq
+
+task t1() -> int [io]:
+  var a: Seq[int] = []
+  var piece: Seq[int] = [1, 2, 3]
+  {ms: 1} sleepMs
+  for x in piece:
+    a = {items: a, value: x} push
+  {ms: 1} sleepMs
+  var k = 0
+  for i in 0 ..< a.len:
+    k += a[i]
+    piece[i] = k
+  {ms: 1} sleepMs
+  return k * 10 + piece[2]
+
+fn main() -> int [io]:
+  let r = t1
+  return r
+"""
+  t.hostRuns "A391: a loop in a task that fills a list, and one that indexes it", 66
+
+  # What a waiting read, and a value given as an optional, leave behind: nothing.
+  t.src """
+import net
+import fs
+import str
+import text
+
+# The KB this program holds: the second number of `statm`, in pages.
+fn held() -> int [io]:
+  let got = {path: "/proc/self/statm"} readFile
+  if not got.ok:
+    return 0
+  let parts = {t: got.value.content, at: " "} split
+  let pages = parts[1]
+  var n = 0
+  for i in 0 ..< pages.len:
+    let digit = {t: pages, index: i} byteAt
+    n = n * 10 + (digit ^int) - 48
+  return n * 4
+
+fn sizeOf({text: str, more: str?}) -> int:
+  if more.ok:
+    return text.len + more.value.len
+  return text.len
+
+fn back100() -> str:
+  let ten = "0123456789"
+  let fifty = ten + ten + ten + ten + ten
+  return fifty + fifty
+
+task answers({fd: int}) -> void [io]:
+  loop:
+    let got = {fd: fd, max: 4096} recv
+    if not got.ok:
+      break
+    if got.value.data.len == 0:
+      break
+    let sent = {fd: fd, data: got.value.data} send
+    if not sent.ok:
+      break
+  {fd: fd} close
+
+task asks({fd: int, rounds: int}) -> int [io]:
+  var heard = 0
+  for r in 0 ..< rounds:
+    let sent = {fd: fd, data: "how are you?"} send
+    if sent.ok:
+      let back = {fd: fd, max: 4096} recv
+      if back.ok:
+        heard += {text: "", more: back.value.data} sizeOf
+  return heard
+
+fn main() -> int [io]:
+  let l = {port: 45876} listen
+  if not l.ok:
+    return 1
+  let mine = {host: "127.0.0.1", port: 45876} connect
+  let theirs = {fd: l.value.fd} accept
+  if not mine.ok:
+    return 2
+  if not theirs.ok:
+    return 2
+  {fd: theirs.value.fd} answers
+  let first = {fd: mine.value.fd, rounds: 200} asks
+  let before = held
+  let then = {fd: mine.value.fd, rounds: 3000} asks
+  let grown = held - before
+  let long = back100 + back100
+  var k = 0
+  for i in 0 ..< 50000:
+    k += {text: "", more: long} sizeOf     # a plain value given as an optional
+  let wrapped = held - before - grown
+  {fd: mine.value.fd} close
+  if first != 2400 or then != 36000:
+    return 3
+  if grown > 1500:
+    return 4
+  if wrapped > 1500 or k != 10000000:
+    return 5
+  return 42
+"""
+  t.hostRuns "A392: reads and wrapped values do not grow the program", 42
+
+  # A393 (#347): a fn that waits, called by its bare name or as a field read.
+  t.src """
+import time
+
+fn rest() -> void [io]:
+  {ms: 2} sleepMs
+
+fn four() -> int [io]:
+  {ms: 2} sleepMs
+  return 4
+
+fn yes() -> bool [io]:
+  {ms: 1} sleepMs
+  return true
+
+fn half({n: int}) -> int [io]:
+  {ms: 1} sleepMs
+  return n /i 2
+
+task counts({n: int}) -> int [io]:
+  var k = n
+  rest
+  k += four
+  let more = four
+  if yes:
+    k += more
+  rest
+  let sum = four + four
+  let small = sum.half
+  sum.half discard
+  return k + sum + four + small + small.half
+
+fn main() -> int [io]:
+  let r = {n: 2} counts
+  return r
+"""
+  t.hostRuns "A393: a fn that waits, called without braces", 28
+
   t.finish()

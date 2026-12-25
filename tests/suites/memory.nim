@@ -257,7 +257,7 @@ fn main() -> int:
   return d.len + d[2]
 """
   t.emits "a for over a Seq reserves its length", r"tuckReserve\(tuckˑvˑout, len\(xs\)\)"
-  t.emitsD "...and on D", r"rt\.tuckReserve\(tuckˑvˑout, \(xs\)\.length\)"
+  t.emitsD "...and on D", r"rt\.tuckReserve\(tuckˑvˑout, xs\.length\)"
   t.emitsOdin "...and Odin", r"rt\.tuckReserve\(&tuckˑvˑout, len\(xs\)\)"
   t.hostRuns("...and the result is right", 9)
 

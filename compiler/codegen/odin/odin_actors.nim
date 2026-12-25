@@ -7,7 +7,7 @@
 import std/[strutils, sets, tables, options]
 import ../../[ast, resolution, ast_query, codegen_common, concurrency]
 from ../../ownership_elab import owning, dropsDeep
-import ./odin_ctx, ./odin_expr, ./odin_memory
+import ./odin_ctx, ./odin_expr, ./odin_memory, ./odin_fns
 
 const DefaultMailboxSize = "8"
   ## Messages an actor's ring holds unless `[queue: N]` says otherwise.
@@ -23,7 +23,7 @@ proc genOdinActorMemberFn*(ctx: var OdinCodegenCtx, m: Decl,
                   fnReturnType: m.fnReturnType, fnBody: m.fnBody,
                   fnEffects: m.fnEffects, fnDepth: m.fnDepth,
                   ownedParams: m.ownedParams)
-  ctx.genOdinDecl(copy)
+  ctx.genOdinFnDecl(copy)     # no frame form: handlers run on the actor's stack
 
 proc mailboxSize*(m: Module, d: Decl): string =
   ## The resolved NUMBER — see codegen_common.actorQueueSize.

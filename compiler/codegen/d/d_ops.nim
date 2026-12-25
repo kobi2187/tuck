@@ -39,8 +39,8 @@ proc genDBracket*(ctx: var DCodegenCtx, e: Expr): string =
     # convert to one implicitly.
     let ix = proc (i: string): string = (if metalBuild: "cast(size_t)(" & i & ")" else: i)
     if e.kind == exkBracket:
-      return "(" & ctx.genDExpr(e.brReceiver) & ").ptr[" & ix(ctx.genDExpr(e.brArgs[0])) & "]"
-    return "(" & ctx.genDExpr(e.brTarget.brReceiver) & ").ptr[" &
+      return ctx.genDOperand(e.brReceiver) & ".ptr[" & ix(ctx.genDExpr(e.brArgs[0])) & "]"
+    return ctx.genDOperand(e.brTarget.brReceiver) & ".ptr[" &
            ix(ctx.genDExpr(e.brTarget.brArgs[0])) & "] = " & ctx.genDExpr(e.brValue)
   if ctx.res.hasCall(e): ctx.genDExpr(ctx.res.call(e)) else: ""
 

@@ -1302,6 +1302,28 @@ own handlers, `on select` arms and member fns (`{n: n} addIt`, or bare
 from anywhere else is refused (`TK-AC04`), and a `send` cannot name one
 (`TK-AC05`). An `on` handler is only ever sent, never called (`TK-AC03`).
 
+**A handler that would wait starts a task instead** (#339). The actor goes on
+with its next message while the task waits for a socket or a timer, and the task
+reports back with a `send`. It runs on the actor's thread, between messages, so
+the two never touch a field at once; the program ends when it has finished, like
+any other task.
+
+```tuck
+task pushOut({fd: int, data: str}) -> void [io: net]:
+  let sent = {fd: fd, data: data} send
+  Hub send wrote {ok0: sent.ok}
+
+actor Hub [queue: 64]:
+  failed: int = 0
+
+  on heard({fd: int, data: str}):
+    {fd: fd, data: data} pushOut       # does not wait
+
+  on wrote({ok0: bool}):
+    if not ok0:
+      failed += 1
+```
+
 **Every field has an initialiser or is `T?`** (`TK-TY35`, ruled 2026-09-28,
 #85). A field is what the singleton starts with, before any message arrives;
 without one it was the host's zero, read as data. A `T?` field starts absent

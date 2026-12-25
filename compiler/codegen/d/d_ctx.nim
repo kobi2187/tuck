@@ -436,6 +436,11 @@ proc genDExpr*(ctx: var DCodegenCtx, e: Expr): string =
   ## One expression as D text: the dispatch in d_expr.nim.
   dExprGen(ctx, e)
 
+proc genDOperand*(ctx: var DCodegenCtx, e: Expr): string =
+  ## `e` as what a `.member` follows: bracketed, unless it is a name. D reads
+  ## `(xs).length` as a member of a TYPE `xs`, which fails in a frame's `with`.
+  if e.kind == exkVar: ctx.genDExpr(e) else: "(" & ctx.genDExpr(e) & ")"
+
 var dStmtGen*: proc(ctx: var DCodegenCtx, s: Expr): string {.nimcall.}
   ## The statement dispatch, installed by d_expr.nim at load.
 

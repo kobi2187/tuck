@@ -194,15 +194,20 @@ proc genTerm(ctx: var CodegenCtx, d: Decl, plan: StagePlan, t: Term): string =
 
 # --- stages ----------------------------------------------------------------------
 
-proc aliases(ctx: var CodegenCtx, d: Decl, plan: StagePlan): string =
-  ## Every param and frame field, readable by its own name in the stage, and
-  ## a split loop's element as a VIEW of its Seq (no copy, as Nim's `for`).
+proc aliases(d: Decl, plan: StagePlan): string =
+  ## Every param and frame field, readable by its own name in the stage.
   for p in d.fnParams: result.add "  template " & p.name & ": untyped = tuckF." & p.name & "\n"
   for f in plan.fields:
     if not f.isSlot: result.add "  template " & f.name & ": untyped = tuckF." & f.name & "\n"
-  for lp in plan.loops:
+
+proc elements(ctx: var CodegenCtx, plan: StagePlan, loops: seq[int], ind: string): string =
+  ## The element of each split loop the code stands in, as a VIEW of its Seq
+  ## (no copy, as Nim's `for`). Only those: two loops one after the other may
+  ## give their elements the same name.
+  for k in loops:
+    let lp = plan.loops[k]
     if lp.kind == lkSeq:
-      result.add "  template " & lp.varName & ": untyped = " &
+      result.add ind & "template " & lp.varName & ": untyped = " &
                  ctx.genExpr(lp.node.iterable) & "[tuckF." & lp.stateField & "]\n"
 
 proc takes(ctx: var CodegenCtx, plan: StagePlan, k: int): string =
@@ -221,27 +226,27 @@ proc genStageStmt(ctx: var CodegenCtx, plan: StagePlan, s: Expr): string =
 proc genDeferRun(ctx: var CodegenCtx, plan: StagePlan, k: int): string =
   ## Run defer `k` if it was armed, and disarm it.
   let body = ctx.genStmts(plan.defers[k].deferBody, "  ")   # inside the `if`
-  "  if tuckF.tuckDefer" & $k & ":\n" & body & "\n    tuckF.tuckDefer" & $k & " = false\n"
+  "  if tuckF.tuckDefer" & $k & ":\n" & ctx.elements(plan, plan.deferLoops[k], "    ") & body & "\n    tuckF.tuckDefer" & $k & " = false\n"
 
 proc genScopeExit(ctx: var CodegenCtx, d: Decl, plan: StagePlan, sc: int): string =
   ## A scope's exit: its armed `defer`s, last armed first, each disarmed.
   result = "proc " & scopeExit(d, sc) & "(tuckF: ptr " & frameType(d.name) & ") =\n" &
-           ctx.aliases(d, plan)
+           aliases(d, plan)
   for i in countdown(plan.scopeDefers[sc].high, 0):
     result.add ctx.genDeferRun(plan, plan.scopeDefers[sc][i])
 
 proc genExit(ctx: var CodegenCtx, d: Decl, plan: StagePlan): string =
   ## `tuckSlExit`: every still-armed `defer`, last armed first. The runtime
   ## calls it when the frame finishes, after its value is stored.
-  result = "proc tuckSlExit(tuckF: ptr " & frameType(d.name) & ") =\n" & ctx.aliases(d, plan)
+  result = "proc tuckSlExit(tuckF: ptr " & frameType(d.name) & ") =\n" & aliases(d, plan)
   for k in countdown(plan.defers.high, 0): result.add ctx.genDeferRun(plan, k)
   result.add "  discard\n"
 
 proc genStage(ctx: var CodegenCtx, d: Decl, plan: StagePlan, k: int): string =
   let st = plan.stages[k]
   result = "proc " & stageName(d.name, k) & "*(env: pointer): TuckHop {.nimcall.} =\n" &
-           "  let tuckF = cast[ptr " & frameType(d.name) & "](env)\n" & ctx.aliases(d, plan) &
-           ctx.takes(plan, k)
+           "  let tuckF = cast[ptr " & frameType(d.name) & "](env)\n" & aliases(d, plan) &
+           ctx.elements(plan, st.inLoops, "  ") & ctx.takes(plan, k)
   for s in st.stmts: result.add ctx.genStageStmt(plan, s)
   let last = if st.stmts.len > 0: st.stmts[^1] else: nil
   let returned = last != nil and (last.kind in {exkReturn, exkRaise} or last in plan.jumps)
@@ -264,12 +269,12 @@ proc genForwards(d: Decl, plan: StagePlan): string =
     if plan.scopeDefers[sc].len > 0:
       result.add "proc " & scopeExit(d, sc) & "(tuckF: ptr " & frameType(d.name) & ")\n"
 
-proc genIoHelper(ctx: var CodegenCtx, d: Decl, plan: StagePlan, t: Term): string =
+proc genIoHelper(ctx: var CodegenCtx, d: Decl, plan: StagePlan, st: Stage): string =
   ## A statement that may park, as a proc a worker runs with the frame as
   ## its environment (tuck_async's tuckSlOnStack).
-  "proc " & ioName(d, t.site) & "*(env: pointer) {.nimcall.} =\n" &
-    "  let tuckF = cast[ptr " & frameType(d.name) & "](env)\n" & ctx.aliases(d, plan) &
-    ctx.genStageStmt(plan, t.stmt) & "  discard\n"
+  "proc " & ioName(d, st.term.site) & "*(env: pointer) {.nimcall.} =\n" &
+    "  let tuckF = cast[ptr " & frameType(d.name) & "](env)\n" & aliases(d, plan) &
+    ctx.elements(plan, st.inLoops, "  ") & ctx.genStageStmt(plan, st.term.stmt) & "  discard\n"
 
 proc genBodies(ctx: var CodegenCtx, d: Decl, plan: StagePlan): string =
   ## The stages, the frame exit and the scope exits, each printed with the
@@ -282,7 +287,7 @@ proc genBodies(ctx: var CodegenCtx, d: Decl, plan: StagePlan): string =
     if st.term.kind == tkOnStack:
       ctx.definedVars = frameVars(d, plan)
       ctx.indent = 0
-      result.add ctx.genIoHelper(d, plan, st.term) & "\n"
+      result.add ctx.genIoHelper(d, plan, st) & "\n"
   ctx.definedVars = frameVars(d, plan)
   ctx.indent = 0
   result.add ctx.genExit(d, plan) & "\n"

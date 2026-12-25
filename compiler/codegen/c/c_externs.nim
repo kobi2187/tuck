@@ -28,7 +28,8 @@ const Direct = {
   "runCommand": "tk_run_command", "fdClose": "tk_fd_close",
   "watchSignal": "tk_watch_signal", "raiseSignal": "tk_raise_signal",
   # scheduler, net
-  "runTasksUntil": "tk_run_until", "stop": "tk_stop", "close": "tk_net_close"}.toTable
+  "runTasksUntil": "tk_run_until", "stop": "tk_stop", "close": "tk_net_close",
+  "shutdown": "tk_net_shutdown"}.toTable
   ## The externs whose types are the runtime fn's.
 
 const OneField = {
@@ -77,7 +78,8 @@ const InSys = toHashSet([
   "nextSignal", "raiseSignal", "openSource"])
   ## Those of tuck_sys.c, which is linked for them alone.
 
-const InNet = toHashSet(["listen", "accept", "connect", "recv", "send", "close"])
+const InNet = toHashSet(["listen", "accept", "connect", "recv", "send", "close",
+                      "shutdown"])
 const InTask = toHashSet(["runTasksUntil", "stop"])
 
 const Hosted = InSys + InNet + toHashSet(["readLine", "argCount", "argAt", "getEnv", "nowMs",

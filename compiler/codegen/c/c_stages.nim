@@ -130,8 +130,7 @@ proc open(ctx: var CCodegenCtx, f: Stages) =
   for p in f.d.fnParams: ctx.defineInFrame(p.name, ctx.canon(p.typ))
   for v in f.plan.fields:
     if not v.isSlot: ctx.defineInFrame(v.name, ctx.canon(v.typ))
-  for lp in f.plan.loops:
-    if lp.kind == lkSeq: ctx.defineInFrame(lp.varName, ctx.canon(lp.elemType))
+  for (name, typ) in f.plan.elements: ctx.defineInFrame(name, ctx.canon(typ))
   for node, j in f.plan.jumps:
     ctx.frameJumps[cast[pointer](node)] = f.leaving(j.leaves) & f.jump(j.target)
 

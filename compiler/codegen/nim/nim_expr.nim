@@ -159,8 +159,9 @@ proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
   of exkWrapOk:
     # A plain value into a `?T` place (lowering_optional). The object
     # constructor, not `tok[T](v)`, for the bracket ambiguity genReturn notes.
+    # The value goes in by its bits: whoever owned it still does, or gave it.
     "TuckResult[" & genType(e.optInner) & "](status: tsOk, value: " &
-      ctx.genExpr(e.optValue) & ")"
+      ctx.byBits(e.optInner, ctx.genExpr(e.optValue)) & ")"
   of exkEmpty: "default(" & genType(e.emptyType) & ")"
   of exkAbsent: "TuckResult[" & genType(e.optInner) & "](status: tsAbsent)"
   of exkPoolOp: ctx.genPoolOp(e)

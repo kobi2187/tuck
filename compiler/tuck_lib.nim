@@ -78,7 +78,7 @@ proc tuckGiveWay*(ms = -1) =
 proc runForever() {.cdecl.} =
   ## The library's thread, entered with the gate taken.
   let loop = getEventLoop()
-  loop.selector.registerHandle(tuckGateBell().int, {Event.Read}, nil)
+  loop.addBell(tuckGateBell().int)
   while true:
     if not turn(): discard loop.runOnce(-1)
     elif tuckGateCrowded() != 0:

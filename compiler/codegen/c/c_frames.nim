@@ -41,8 +41,7 @@ proc frameFields(ctx: var CCodegenCtx, d: Decl, plan: StagePlan): string =
     else:
       result.add "  tk_slot " & f.name & ";\n"
       if f.typ != nil and not ctx.canon(f.typ).isVoid: field(f.typ, slotValue(f.name))
-  for lp in plan.loops:
-    if lp.kind == lkSeq: field(lp.elemType, lp.varName)
+  for (name, typ) in plan.elements: field(typ, name)
   for k in 0 ..< plan.defers.len: result.add "  bool tuckDefer" & $k & ";\n"
 
 proc declareFrame(ctx: var CCodegenCtx, f: FnEntry, name: string) =

@@ -1373,13 +1373,29 @@ connect :: proc(host: string, port: int) -> TuckResult(NetFd) {
 	return tok(NetFd{fd = int(fd)})
 }
 
+// Where this thread reads what arrives, before it is copied out at the size it
+// turned out to have. One per thread, as nothing waits between the two: a
+// `recv` that waits holds no buffer. The thread's for good, so no leak report
+// should count it.
+@(private, thread_local)
+readBuffer: []u8
+
+@(private)
+roomToRead :: proc(size: int) -> []u8 {
+	if len(readBuffer) < size {
+		delete(readBuffer, runtime.heap_allocator())
+		readBuffer = make([]u8, size, runtime.heap_allocator())
+	}
+	return readBuffer[:size]
+}
+
 recv :: proc(fd: int, max: int) -> TuckResult(NetData) {
 	// An EMPTY result means the peer closed cleanly — not an error, so callers
 	// test `.data` for emptiness rather than matching a variant.
 	if max <= 0 do return tok(NetData{data = ""})
-	buf := make([]u8, max, context.allocator)
 	for {
 		tuckAwaitRead(fd)
+		buf := roomToRead(max)
 		n, err := linux.recv(linux.Fd(fd), buf[:], {})
 		if err == .NONE {
 			if n == 0 do return tok(NetData{data = ""})
@@ -1392,12 +1408,13 @@ recv :: proc(fd: int, max: int) -> TuckResult(NetData) {
 send :: proc(fd: int, data: string) -> TuckResult(NetSent) {
 	// Sends ALL of it, suspending on write-readiness whenever the kernel
 	// buffer fills. A partial write is not surfaced: the caller asked to send
-	// a value.
+	// a value. A peer that has left is an error to answer, never the SIGPIPE
+	// that would end the program (NOSIGNAL).
 	if len(data) == 0 do return tok(NetSent{sent = 0})
 	bytes := transmute([]u8)data
 	sent := 0
 	for sent < len(bytes) {
-		n, err := linux.send(linux.Fd(fd), bytes[sent:], {})
+		n, err := linux.send(linux.Fd(fd), bytes[sent:], {.NOSIGNAL})
 		if err == .NONE {
 			sent += n
 		} else if err == .EAGAIN {
@@ -1407,6 +1424,11 @@ send :: proc(fd: int, data: string) -> TuckResult(NetSent) {
 		}
 	}
 	return tok(NetSent{sent = sent})
+}
+
+// Ends the conversation both ways: whoever waits to read gets no data.
+shutdown :: proc(fd: int) {
+	linux.shutdown(linux.Fd(fd), .RDWR)
 }
 
 close :: proc(fd: int) {

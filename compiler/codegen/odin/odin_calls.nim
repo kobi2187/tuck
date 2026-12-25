@@ -662,10 +662,9 @@ proc genCallResolved*(ctx: var OdinCodegenCtx, e: Expr): string =
 
 proc isTaskArgsBind*(ctx: var OdinCodegenCtx, e: Expr): bool =
   ## `let r = {args} someTask` — binding a task's result awaits it (spec
-  ## §9.2), and the task takes real arguments (a nullary task call is the
-  ## OTHER case, already spawned via genOdinCall's task branch).
+  ## §9.2), with arguments or with none.
   e.kind == exkAssign and e.assignVal != nil and
-    e.assignVal.kind == exkCall and e.assignVal.args.len > 0 and
+    e.assignVal.kind == exkCall and
     taskCallee(ctx.res, ctx.module, e.assignVal) != nil
 
 proc stacklessCtor(calleeStr: string): string =

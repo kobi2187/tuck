@@ -40,8 +40,8 @@ type
     pkActorWait   ## Actor.waitUntil / .alive / .pingUs
     pkOpaque      ## an [io] call resolved only at run time (a group
                   ## requirement, a fnsig value): it may wait, unseen
-    pkHelperCall  ## a call to a GENERIC fn that may wait: no frame (its
-                  ## frame type would be generic), so it runs on a helper
+    pkHelperCall  ## a call to a fn that may wait and has no frame (see
+                  ## `runsOnHelper`): it runs on a helper
 
   PauseSite* = object
     kind*: PauseKind
@@ -65,6 +65,7 @@ type
     label: string
     role: FrameRole
     line: int
+    ofObject: bool          ## a member of an object, not of an actor
 
   Frame* = object
     label*: string
@@ -89,8 +90,8 @@ type
                                    ## wait only on mailboxes (sends, actor
                                    ## waits): under stackless and
                                    ## --actors:single they run as frames
-    helperIds*: HashSet[NodeId] ## generic fns that may wait: never frames;
-                                ## a call to one runs on a helper stack
+    helperIds*: HashSet[NodeId] ## fns that may wait and have no frame: a
+                                ## call to one runs on a helper stack
     frameIds*: HashSet[NodeId] ## the frame decls (tasks and fns), by id:
                                ## what codegen reads under stackless
 
@@ -130,13 +131,13 @@ proc collectActor(a: var Analysis, lm: LoadedModule, d: Decl) =
     if h.kind == dkFn and h.fnBody != nil: a.collectMember(lm, d, h)
     elif h.kind == dkSelect: a.collectArms(lm, d, h)
 
-proc collectFn(a: var Analysis, lm: LoadedModule, d: Decl) =
+proc collectFn(a: var Analysis, lm: LoadedModule, d: Decl, ofObject = false) =
   if d.kind == dkTask:
     a.addBody BodyRef(decl: d, body: d.fnBody, module: lm.name, m: lm.m,
                       label: d.name, role: frTask, line: d.span.line)
   elif not d.isExtern and not d.isPending and d.fnBody != nil:
     a.addBody BodyRef(decl: d, body: d.fnBody, module: lm.name, m: lm.m,
-                      label: d.name, role: frFn, line: d.span.line)
+                      label: d.name, role: frFn, line: d.span.line, ofObject: ofObject)
 
 proc isOwnActor(d: Decl): bool =
   d != nil and d.kind == dkActor and not d.isImportedCopy
@@ -144,8 +145,12 @@ proc isOwnActor(d: Decl): bool =
 proc collectModule(a: var Analysis, lm: LoadedModule) =
   for d in lm.m.decls:
     if d.isOwnActor: a.collectActor(lm, d)
-  for d in lm.m.allFnsAndTasks:
-    if not d.isImportedCopy and not a.byDecl.hasKey(d): a.collectFn(lm, d)
+  for d in lm.m.decls:
+    if d == nil or d.isImportedCopy or d.kind == dkActor: continue
+    if d.kind in {dkFn, dkTask}: a.collectFn(lm, d)
+    else:
+      for mem in d.members:
+        if mem.kind == dkFn: a.collectFn(lm, mem, ofObject = true)
 
 proc collect(a: var Analysis, prog: seq[LoadedModule]) =
   for lm in prog: a.collectModule(lm)
@@ -190,6 +195,13 @@ proc taskCallSite(a: Analysis, i: int, c: Expr): seq[PauseSite] =
 
 proc isGeneric(d: Decl): bool = d != nil and d.kind == dkFn and d.fnGenerics.len > 0
 
+proc runsOnHelper(a: Analysis, d: Decl): bool =
+  ## Has this fn no frame of its own, should it wait? A generic one's frame
+  ## type would be generic; an object member's `self` is a place in its
+  ## caller, which a frame would have to point into. Each runs whole, on a
+  ## helper stack, where `self` is lent as it is anywhere else.
+  d.isGeneric or (d != nil and a.byDecl.hasKey(d) and a.bodies[a.byDecl[d]].ofObject)
+
 proc isUnseen*(d: Decl): bool =
   ## Is what this call runs invisible here? Nothing resolved, or a
   ## declaration with no body that is no extern: an interface or group
@@ -209,7 +221,7 @@ proc callSite(a: Analysis, i: int, c: Expr, callee: Decl): seq[PauseSite] =
     # Any [io] call in one may wait; the fn runs whole on a helper anyway.
     result.add site(pkOpaque, c, name)
   elif a.calleeBodyPauses(callee):
-    result.add site((if callee.isGeneric: pkHelperCall else: pkFrameCall), c, name)
+    result.add site((if a.runsOnHelper(callee): pkHelperCall else: pkFrameCall), c, name)
   elif callee.isIoExtern: result.add site(pkExtern, c, name)
   elif callee.isUnseen and a.res.isAsync(c): result.add site(pkOpaque, c, name)
 
@@ -313,7 +325,7 @@ proc waitsOnStack(a: Analysis, i: int, c: Expr, callee: Decl): bool =
   ## Does this call, in a task or frame fn, wait inside the runtime (and so
   ## borrow a helper stack)?
   callee.isIoExtern or (callee.isUnseen and a.res.isAsync(c)) or
-    (callee.isGeneric and a.calleeBodyPauses(callee))
+    (a.runsOnHelper(callee) and a.calleeBodyPauses(callee))
 
 proc stackSites(a: Analysis, i: int): seq[string] =
   let b = a.bodies[i]
@@ -360,7 +372,7 @@ proc isNativeIo(a: Analysis, i: int): bool =
 proc place(a: Analysis, plan: var FramePlan, i: int) =
   ## File one reachable body under frames, native handlers or native [io].
   let b = a.bodies[i]
-  if b.decl.isGeneric and a.pauses.getOrDefault(i):
+  if a.runsOnHelper(b.decl) and a.pauses.getOrDefault(i):
     plan.helperIds.incl b.decl.id
     plan.helpers.add b.label
   elif b.role == frTask or a.pauses.getOrDefault(i):

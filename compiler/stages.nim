@@ -61,7 +61,8 @@ type
 
   LoopKind* = enum
     lkRange   ## `for i in a .. b` / `a ..< b`: counter + end in the frame
-    lkSeq     ## `for x in xs`, xs a named Seq: an index; x views xs[index]
+    lkSeq     ## `for x in xs`, xs a named Seq (any other is given a name
+              ## in the frame first): an index; x views xs[index]
     lkWhile   ## `for cond:` / `loop:`: re-test at the head stage
 
   Loop* = object
@@ -96,6 +97,8 @@ type
   Stage* = object
     stmts*: seq[Expr]
     term*: Term
+    inLoops*: seq[int]      ## the split loops this stage runs inside of,
+                            ## outermost first: whose elements it may name
 
   FrameField* = object
     name*: string
@@ -109,6 +112,7 @@ type
                             ## so each is ARMED by a flag in the frame
                             ## (`tuckDeferK`) and run at its scope's real
                             ## exit: a branch's jump out, or the frame's end.
+    deferLoops*: seq[seq[int]] ## per defer: the split loops it stands in
     fields*: seq[FrameField] ## the locals that live in the frame (params not included)
     scopeDefers*: seq[seq[int]] ## per scope id: the defers it arms, in order
     subs*: seq[Decl]        ## the callee frames embedded in this one (one
@@ -177,6 +181,10 @@ proc dispatchMayWait(sp: Splitter, n: Expr): bool =
     if d == nil or hasIo(d.fnEffects): return true
   false
 
+proc isActorWait(n: Expr): bool =
+  n.kind == exkField and n.receiver != nil and n.receiver.kind == exkActorRef and
+    n.fieldName in ActorWaits
+
 proc parksAt(sp: Splitter, n: Expr): bool =
   ## Does this node wait inside the runtime's own code (phase 4)? An [io]
   ## extern (an fd, a timer, an offloaded file read), `on select`, a send
@@ -184,13 +192,13 @@ proc parksAt(sp: Splitter, n: Expr): bool =
   ## on a helper stack: the frame has none to park on.
   case n.kind
   of exkSelect, exkSend: true
-  of exkField: n.receiver != nil and n.receiver.kind == exkActorRef and n.fieldName in ActorWaits
   of exkIfaceCall: sp.dispatchMayWait(n)
   else:
-    let c = sp.callOf(n)
+    if isActorWait(n): return true
+    let c = sp.callOf(n)     # a member's call may be written `x.m`, a field
     if c == nil: return false
     let callee = calleeDecl(sp.res, sp.m, c)
-    # an [io] extern; a generic fn that may wait (no frame of its own); or an
+    # an [io] extern; a fn that may wait and has no frame of its own; or an
     # [io] call resolved only at run time — a group requirement, a fnsig
     # value — whose waiting nothing here can see
     callee.isIoExtern or (callee != nil and callee.id.isSet and callee.id in helperDecls) or
@@ -228,8 +236,11 @@ proc yieldCount(sp: Splitter, e: Expr): int =
 
 # --- stages and fields -----------------------------------------------------------
 
+proc openLoops(sp: Splitter): seq[int] =
+  for l in sp.loopStack: result.add l.loop
+
 proc newStage(sp: var Splitter): int =
-  sp.plan.stages.add Stage(term: Term(kind: tkFall))
+  sp.plan.stages.add Stage(term: Term(kind: tkFall), inLoops: sp.openLoops)
   sp.plan.stages.high
 
 proc fail(sp: var Splitter, n: Expr, what: string) =
@@ -586,8 +597,20 @@ proc loopKind(sp: var Splitter, s: Expr): LoopKind =
     sp.fail(s, "a destructuring `for` whose body pauses")
   let it = s.iterable
   if it.kind == exkBinary and it.binOp in {boRangeIncl, boRangeExcl}: return lkRange
-  if it.kind != exkVar: sp.fail(s, "a `for` over a computed sequence whose body pauses")
   lkSeq
+
+iterator elements*(plan: StagePlan): tuple[name: string, typ: Type] =
+  ## The loops' element variables, for a backend that keeps each in the
+  ## frame: one per name, as two loops one after the other share theirs.
+  var seen: HashSet[string]
+  for lp in plan.loops:
+    if lp.kind == lkSeq and not seen.containsOrIncl(lp.varName):
+      yield (lp.varName, lp.elemType)
+
+proc checkElement(sp: var Splitter, s: Expr, name: string, t: Type) =
+  for (other, typ) in sp.plan.elements:
+    if other == name and typeName(typ) != typeName(t):
+      sp.fail(s, "two loops over '" & name & "' with different types")
 
 proc loopState(sp: var Splitter, s: Expr, kind: LoopKind, k: int): Loop =
   result = Loop(kind: kind, node: s)
@@ -603,6 +626,7 @@ proc loopState(sp: var Splitter, s: Expr, kind: LoopKind, k: int): Loop =
     result.varName = s.iter.name
     result.stateField = "tuckIdx" & $k
     result.elemType = seqElem(sp.res.typeFor(s.iterable))
+    sp.checkElement(s, result.varName, result.elemType)
     sp.addField(s, result.stateField, intType())
   of lkWhile: discard
 
@@ -624,6 +648,7 @@ proc loopBody(sp: var Splitter, k: int, s: Expr) =
   ## The body: a scope of its own, entered at `body`, ending in the step.
   let depth = sp.open.len
   sp.loopStack.add (k, depth)
+  sp.plan.stages[sp.plan.loops[k].body].inLoops = sp.openLoops
   var cur = sp.plan.loops[k].body
   discard sp.openScope()
   let body = if s.kind == exkWhile: s.whileBody else: s.body
@@ -642,15 +667,27 @@ proc unfill(loop: Expr) =
   for s in loop.body.stmts:
     if s != nil and s.kind == exkAppend: s.appendFilled = false
 
+proc nameIterable(sp: var Splitter, cur: int, s: Expr) =
+  ## `for x in rec.items`, `for x in f y`: what is walked is evaluated once,
+  ## into the frame, as a loop that is not cut evaluates it once.
+  let t = sp.res.typeFor(s.iterable)
+  let name = sp.newTemp(s, t)
+  sp.plan.stages[cur].stmts.add sp.setTo(name, t, s.iterable)
+  s.iterable = sp.temp(name, t, s.span)
+
+proc beforeWalk(sp: var Splitter, cur: var int, s: Expr, kind: LoopKind) =
+  ## What a loop evaluates once, ahead of its first turn.
+  sp.emitYields(cur, sp.yieldCount(s.iterable))
+  if s.iterable.kind == exkBinary:
+    sp.hoistCuts(cur, s.iterable.left)       # a range's ends, once
+    sp.hoistCuts(cur, s.iterable.right)
+  if sp.parksIn(s.iterable): sp.fail(s, "a loop range that waits")
+  if kind == lkSeq and s.iterable.kind != exkVar: sp.nameIterable(cur, s)
+
 proc loopStmt(sp: var Splitter, cur: var int, s: Expr) =
   s.unfill()
   let kind = sp.loopKind(s)
-  if kind != lkWhile:
-    sp.emitYields(cur, sp.yieldCount(s.iterable))
-    if s.iterable.kind == exkBinary:
-      sp.hoistCuts(cur, s.iterable.left)       # a range's ends, once
-      sp.hoistCuts(cur, s.iterable.right)
-    if sp.parksIn(s.iterable): sp.fail(s, "a loop range that waits")
+  if kind != lkWhile: sp.beforeWalk(cur, s, kind)
   let k = sp.plan.loops.len
   sp.plan.loops.add sp.loopState(s, kind, k)
   sp.plan.loops[k].head = sp.newStage()
@@ -672,6 +709,7 @@ proc deferStmt(sp: var Splitter, cur: int, s: Expr) =
   if sp.pausesIn(s.deferBody): sp.fail(s, "a pause inside a `defer`")
   if sp.open.len > 0: sp.plan.scopeDefers[sp.open[^1]].add sp.plan.defers.len
   sp.plan.defers.add s
+  sp.plan.deferLoops.add sp.openLoops
   sp.plan.stages[cur].stmts.add s
 
 proc branchesPause(sp: Splitter, s: Expr): bool =

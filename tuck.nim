@@ -59,6 +59,7 @@ import compiler/cell_changes  # what may change in a slab while a value is lent 
 import compiler/slab_owner  # who may touch a slab (TK-AC08/09), after typecheck
 import compiler/actor_watch  # the other actors a waitUntil predicate reads (#221)
 import compiler/ssa_liveness
+import compiler/bare_calls
 import compiler/ssa_query, compiler/ssa_cache, compiler/ssa_ir
 import compiler/complexity
 import compiler/typecheck
@@ -993,7 +994,9 @@ proc checkOrDie(path: string, loaded: var seq[LoadedModule],
   # The slabs the checker made for arenas (one per element type) join their
   # arena's module now, before anything that walks declarations: liveness,
   # ownership, mangling and the emitters all find them as declared slabs.
-  for lm in loaded.mitems: placeArenaSlabs(lm.m)
+  for lm in loaded.mitems:
+    placeArenaSlabs(lm.m)
+    callBareNames(semLayer, lm.m)
   # Last-use facts, whole-program and ONCE. After typecheck because that
   # resets the semantic layer (same constraint the effect pass below has);
   # before the per-backend deepCopies because the answer is about the

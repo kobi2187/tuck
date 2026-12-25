@@ -61,8 +61,7 @@ proc genFrameType(ctx: var DCodegenCtx, d: Decl, plan: StagePlan): string =
     let t = if f.isSlot: "rt.TuckSlot!(" & (if f.typ == nil: "bool" else: ctx.dType(f.typ)) & ")"
             else: ctx.dType(f.typ)
     result.add "    " & t & " " & f.name & ";\n"
-  for lp in plan.loops:
-    if lp.kind == lkSeq: result.add "    " & ctx.dType(lp.elemType) & " " & lp.varName & ";\n"
+  for (name, typ) in plan.elements: result.add "    " & ctx.dType(typ) & " " & name & ";\n"
   for k in 0 ..< plan.defers.len: result.add "    bool tuckDefer" & $k & ";\n"
   if plan.subs.len > 0: result.add "    TuckUˑ" & d.name & " tuckSub;\n"
   result.add "}\n"

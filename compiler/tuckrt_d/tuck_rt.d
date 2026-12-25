@@ -2232,10 +2232,10 @@ R fdRead(R)(long fd, long max)
     import core.stdc.errno : errno, EAGAIN, EWOULDBLOCK;
     R r;
     if (max <= 0) { r.data = ""; return r; }
-    auto buf = new char[cast(size_t) max];
     for (;;)
     {
         tuckAwaitRead(fd);
+        auto buf = roomToRead(cast(size_t) max);
         auto n = read(cast(int) fd, buf.ptr, buf.length);
         if (n > 0) { r.data = buf[0 .. n].idup; return r; }
         if (n == 0) { r.data = ""; return r; }
@@ -2250,10 +2250,10 @@ R fdReadWithin(R)(long fd, long max, long timeoutMs)
     import core.stdc.errno : errno, EAGAIN, EWOULDBLOCK;
     alias P = typeof(R.value);
     if (max <= 0) return tok(tuckRec!(P, "data")(""));
-    auto buf = new char[cast(size_t) max];
     for (;;)
     {
         if (!tuckAwaitReadOrTimeout(fd, timeoutMs)) return tnone!P();
+        auto buf = roomToRead(cast(size_t) max);
         auto n = read(cast(int) fd, buf.ptr, buf.length);
         if (n > 0) return tok(tuckRec!(P, "data")(buf[0 .. n].idup));
         if (n == 0) return tok(tuckRec!(P, "data")(""));
@@ -2591,12 +2591,14 @@ R accept(R)(long fd)
 /// write-readiness. Only dotted-quad hosts: a hostname needs DNS, which blocks.
 R connect(R)(string host, long port)
 {
-    import std.string : toStringz;
     alias P = typeof(R.value);
+    char[16] quad = 0;           // "255.255.255.255" and its end
+    if (host.length >= quad.length) return terr!P(netErrCode(NetErrKind.Unreachable));
+    quad[0 .. host.length] = host[];
     inet.sockaddr_in sa;
     sa.sin_family = cast(ushort) sock.AF_INET;
     sa.sin_port = arpa.htons(cast(ushort) port);
-    sa.sin_addr.s_addr = arpa.inet_addr(toStringz(host));
+    sa.sin_addr.s_addr = arpa.inet_addr(quad.ptr);
     if (sa.sin_addr.s_addr == uint.max && host != "255.255.255.255")
         return terr!P(netErrCode(NetErrKind.Unreachable));
     int fd = sock.socket(sock.AF_INET, sock.SOCK_STREAM, 0);
@@ -2624,16 +2626,33 @@ R connect(R)(string host, long port)
     return tok(tuckRec!(P, "fd")(cast(long) fd));
 }
 
+/// Where this thread reads what arrives, before it is copied out at the size it
+/// turned out to have. One per thread, as nothing waits between the two: a
+/// `recv` that waits holds no buffer.
+private char[] roomToRead(size_t size)
+{
+    import core.stdc.stdlib : realloc;
+    import core.exception : onOutOfMemoryError;
+    static char[] buffer;       // thread-local, as every static in D
+    if (buffer.length < size)
+    {
+        auto at = cast(char*) realloc(buffer.ptr, size);
+        if (at is null) onOutOfMemoryError();
+        buffer = at[0 .. size];
+    }
+    return buffer[0 .. size];
+}
+
 /// An EMPTY result means the peer closed cleanly - not an error, so callers
 /// test `.data.length == 0` rather than matching a variant.
 R recv(R)(long fd, long max)
 {
     alias P = typeof(R.value);
     if (max <= 0) return tok(tuckRec!(P, "data")(""));
-    auto buf = new char[cast(size_t) max];
     for (;;)
     {
         tuckAwaitRead(fd);
+        auto buf = roomToRead(cast(size_t) max);
         auto n = sock.recv(cast(int) fd, buf.ptr, buf.length, 0);
         if (n > 0) return tok(tuckRec!(P, "data")(buf[0 .. n].idup));
         if (n == 0) return tok(tuckRec!(P, "data")(""));
@@ -2662,6 +2681,13 @@ R send(R)(long fd, string data)
         }
     }
     return tok(tuckRec!(P, "sent")(cast(long) sent));
+}
+
+/// Ends the conversation both ways: whoever waits to read gets no data.
+void shutdown(long fd)
+{
+    import core.sys.posix.sys.socket : SHUT_RDWR, posixShutdown = shutdown;
+    cast(void) posixShutdown(cast(int) fd, SHUT_RDWR);
 }
 
 /// Closes an fd. Errors are ignored: there is nothing a caller can do.

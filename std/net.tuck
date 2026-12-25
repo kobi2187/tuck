@@ -36,5 +36,10 @@ extern:
   # Send all of it, suspending as needed when the socket's buffer fills.
   fn send({fd: int, data: str}) -> !{sent: int} [io: net, error: NetError]
 
-  # Release the fd. Safe to call on an already-failed socket.
+  # End the conversation, both ways: a `recv` that waits here, or in another
+  # task, answers no data. The fd is still held; whoever reads it closes it.
+  fn shutdown({fd: int}) -> void [io: net]
+
+  # Release the fd. Safe to call on an already-failed socket. A task that waits
+  # on the fd is not told: `shutdown` it first.
   fn close({fd: int}) -> void [io: net]

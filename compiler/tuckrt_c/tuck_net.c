@@ -99,4 +99,6 @@ int tk_net_send(int64_t fd, tk_str data, int64_t *sent) {
   }
   return TK_NET_OK;
 }
+/* Ends the conversation both ways: whoever waits to read gets no data. */
+void tk_net_shutdown(int64_t fd) { shutdown((int)fd, SHUT_RDWR); }
 void tk_net_close(int64_t fd) { close((int)fd); }

@@ -387,6 +387,9 @@ proc tuckRun*() =
   ## Unifies arsenal's split scheduler/eventloop into one call.
   threadLoop().run()
 
+var gStopped = false
+  ## `stop()` was called: tasks that still wait do not hold up the exit.
+
 proc tuckStop*() =
   ## Ask the loop to return after the current pass, even if coroutines are
   ## still parked on fds.
@@ -398,6 +401,7 @@ proc tuckStop*() =
   ## that may never arrive, and nothing else can end the program.
   ##
   ## Mirrors the Odin backend's tuckStop, which has always had this.
+  gStopped = true
   threadLoop().stop()
 
 # --- task results ---------------------------------------------------------
@@ -920,6 +924,11 @@ type
     watchers: seq[ptr ActorSlot]  ## who to wake after each message, one entry
                         ## per wait; guarded by gSlotsLock
     watchNew: bool      ## a watcher came since the last pass; gSlotsLock
+    # What its handlers started runs here too (#339), and while such a task
+    # waits, so must the actor: for the reactor, where `bell` wakes it.
+    napping: bool       ## asleep in the reactor, not on `cond`; `lock`
+    hasTasks: bool      ## some task waits, as of the last park; `lock`
+    bell: array[2, cint]  ## a pipe, made for the first nap
     thr: Thread[ptr ActorSlot]
     co: Coroutine       ## single mode only: this actor's coroutine. A raw
                         ## ptr, so it is safe in allocShared'd memory.
@@ -957,6 +966,25 @@ var gActorSlots: seq[ptr ActorSlot]   ## SHARED, not a threadvar: tuckDrainActor
 var gSlotsLock: Lock
 var gSlotsReady = false
 
+var gHandling {.threadvar.}: bool
+  ## Is this thread's actor inside a handler? A task it started may wait for
+  ## room in its mailbox; the handler, which would make the room, may not.
+
+proc wakeHeld(slot: ptr ActorSlot) {.inline.} =
+  ## Wake an actor whose lock the caller holds, from whichever sleep it is in.
+  slot.pending = true
+  if slot.napping:
+    slot.napping = false          # one ring a nap
+    var b: byte = 1
+    discard write(slot.bell[1], addr b, 1)
+  else: signal(slot.cond)
+
+proc wakeSlot(slot: ptr ActorSlot) {.inline.} =
+  ## Marks the actor pending and wakes it, so a parked actor drains.
+  acquire(slot.lock)
+  wakeHeld(slot)
+  release(slot.lock)
+
 proc wakeAllParked() {.gcsafe.} = ({.cast(gcsafe).}:
   ## Wake every actor that is asleep. Used ONLY after a flush point handed
   ## something over — see tuckFlushStaged.
@@ -966,11 +994,7 @@ proc wakeAllParked() {.gcsafe.} = ({.cast(gcsafe).}:
   ## order is gSlotsLock then the slot's own, matching tuckDrainActors.
   acquire(gSlotsLock)
   for s in gActorSlots:
-    if atomicLoadN(addr s.parked, ATOMIC_ACQUIRE) != 0:
-      acquire(s.lock)
-      s.pending = true
-      signal(s.cond)
-      release(s.lock)
+    if atomicLoadN(addr s.parked, ATOMIC_ACQUIRE) != 0: wakeSlot(s)
   release(gSlotsLock))
 
 proc tuckFlushStaged*() {.gcsafe.} = ({.cast(gcsafe).}:
@@ -1079,11 +1103,7 @@ proc wakeWatchers(slot: ptr ActorSlot) =
   if slot.watchers.len == 0: return
   acquire(gSlotsLock)
   slot.watchNew = false
-  for home in slot.watchers:
-    acquire(home.lock)
-    home.pending = true
-    signal(home.cond)
-    release(home.lock)
+  for home in slot.watchers: wakeSlot(home)
   release(gSlotsLock)
 
 proc isWatched(slot: ptr ActorSlot, names: openArray[string]): bool =
@@ -1100,10 +1120,7 @@ proc watchOthers(home: ptr ActorSlot, names: openArray[string]) =
     if s == home or not s.isWatched(names): continue
     tuckPush(s.watchers, home)
     s.watchNew = true
-    acquire(s.lock)
-    s.pending = true
-    signal(s.cond)
-    release(s.lock)
+    wakeSlot(s)
   release(gSlotsLock)
 
 proc unwatchOthers(home: ptr ActorSlot, names: openArray[string]) =
@@ -1162,6 +1179,76 @@ proc tuckCheckWaiters*() =
       checkWaiters(gMySlot)
       wakeWatchers(gMySlot)
 
+proc handleMail(slot: ptr ActorSlot): bool {.inline.} =
+  ## Handle what is in the mailbox; false when it was empty.
+  gHandling = true
+  result = slot.drain()
+  gHandling = false
+
+proc runTask(steps: var uint32): bool {.gcsafe.} =
+  ## One step of what this actor's handlers started; false when nothing can
+  ## run now. The reactor gets a look in even if something always can.
+  ## Everything it runs is this thread's own.
+  {.cast(gcsafe).}:
+    let loop = threadLoop()
+    if loop.waiters.len > 0:
+      inc steps
+      if (steps and 63) == 0: discard loop.runOnce(0)
+    result = hasPending() and runNext()
+
+proc napInReactor(slot: ptr ActorSlot) {.gcsafe.} =
+  ## Sleep until a socket or timer that a task waits for, or the bell. Called
+  ## and left with the slot's lock held.
+  let loop = threadLoop()
+  if slot.bell[1] == 0:
+    discard pipe(slot.bell)
+    loop.addBell(slot.bell[0].int)
+  slot.napping = true
+  release(slot.lock)
+  {.cast(gcsafe).}: discard loop.runOnce(-1)
+  acquire(slot.lock)
+  if slot.napping: slot.napping = false
+  else:
+    var b: byte
+    discard read(slot.bell[0], addr b, 1)
+
+proc park(slot: ptr ActorSlot) {.gcsafe.} =
+  ## Sleep until there is mail, or something a task can go on with.
+  ##
+  ## ARM, THEN LOOK AGAIN (EV-7). Publishing `parked` and then sleeping is
+  ## not enough: a sender that enqueued just before this store reads
+  ## `parked` as 0, returns without signalling, and its message sits in a
+  ## mailbox nobody will ever be woken for. Reproduced with
+  ## -d:TuckTestParkDelayMs widening the window — 1 send lost in 120.
+  ##
+  ## The recheck closes it from THIS side alone, leaving the sender's fast
+  ## path untouched. `drain` takes the mailbox spinlock, whose exchange is a
+  ## full barrier, so the arming store is globally visible before any send
+  ## that could follow it: either this drain sees that sender's message, or
+  ## that sender sees `parked` and signals.
+  acquire(slot.lock)
+  slot.working = false          # nothing left to do: visible to tuckDrainActors
+  slot.hasTasks = threadLoop().waiters.len > 0
+  let mustPark = not slot.pending
+  if mustPark:
+    atomicStoreN(addr slot.parked, 1, ATOMIC_SEQ_CST)
+  release(slot.lock)
+  if mustPark and slot.handleMail():
+    atomicStoreN(addr slot.parked, 0, ATOMIC_RELEASE)
+    acquire(slot.lock)
+    slot.working = true
+    release(slot.lock)
+    return
+  acquire(slot.lock)
+  if slot.hasTasks:
+    if not slot.pending: napInReactor(slot)
+  else:
+    while not slot.pending: wait(slot.cond, slot.lock)
+  atomicStoreN(addr slot.parked, 0, ATOMIC_RELEASE)
+  slot.pending = false
+  slot.working = true
+  release(slot.lock)
+
 proc actorMain(slot: ptr ActorSlot) {.thread.} =
   ## One actor, forever. Its own scheduler and reactor, so an `[io]` call in a
   ## handler suspends THIS actor and nothing else.
@@ -1175,13 +1262,17 @@ proc actorMain(slot: ptr ActorSlot) {.thread.} =
   tuckAsyncInit()
   gMySlot = slot
   var spinBudget = ActorSpinMin   ## local: each actor earns its own
+  var steps: uint32
   while true:
-    if slot.drain(): continue
+    if slot.handleMail():
+      discard runTask(steps)  # a flood of mail does not starve them
+      continue
     answerProbe(slot)         # a ping that found the actor idle or spinning
     answerAsks(slot)
     checkWaiters(slot)        # also after a pass that did nothing: a predicate
                               # registered while idle must be answered
     if slot.watchNew: wakeWatchers(slot)
+    if runTask(steps): continue
     # Spin before committing to the park, for as long as spinning has been
     # paying (see ActorSpinMax above). A producer that is still running hands
     # over more work within a few hundred nanoseconds, while a park costs a
@@ -1196,7 +1287,7 @@ proc actorMain(slot: ptr ActorSlot) {.thread.} =
     var gotWork = false
     for _ in 1 .. spinBudget:
       cpuRelax()
-      if slot.drain():
+      if slot.handleMail():
         gotWork = true
         break
     if gotWork:
@@ -1217,37 +1308,7 @@ proc actorMain(slot: ptr ActorSlot) {.thread.} =
     # into. Flushing before every park is what makes "a parked thread holds
     # nothing" true, and that is what lets exit be a local check.
     when TuckActorsBatch: tuckFlushStaged()
-    # ARM, THEN LOOK AGAIN (EV-7). Publishing `parked` and then sleeping is
-    # not enough: a sender that enqueued just before this store reads
-    # `parked` as 0, returns without signalling, and its message sits in a
-    # mailbox nobody will ever be woken for. Reproduced with
-    # -d:TuckTestParkDelayMs widening the window — 1 send lost in 120.
-    #
-    # The recheck closes it from THIS side alone, leaving the sender's fast
-    # path untouched. `drain` takes the mailbox spinlock, whose exchange is a
-    # full barrier, so the arming store is globally visible before any send
-    # that could follow it: either this drain sees that sender's message, or
-    # that sender sees `parked` and signals.
-    acquire(slot.lock)
-    slot.working = false          # nothing left to do: visible to tuckDrainActors
-    let mustPark = not slot.pending
-    if mustPark:
-      atomicStoreN(addr slot.parked, 1, ATOMIC_SEQ_CST)
-    release(slot.lock)
-    if mustPark and slot.drain():
-      atomicStoreN(addr slot.parked, 0, ATOMIC_RELEASE)
-      acquire(slot.lock)
-      slot.working = true
-      release(slot.lock)
-      continue
-    acquire(slot.lock)
-    if not slot.pending:
-      while not slot.pending:
-        wait(slot.cond, slot.lock)
-    atomicStoreN(addr slot.parked, 0, ATOMIC_RELEASE)
-    slot.pending = false
-    slot.working = true
-    release(slot.lock)
+    slot.park()
 
 proc tuckStartActor*(drain: DrainProc, name = ""): pointer {.discardable.} =
   ## Register + start a declared actor (emitted once per actor, from the entry
@@ -1336,14 +1397,6 @@ proc tuckStartActorFrame*(drain: DrainProc, name = ""): pointer {.discardable.} 
   else:
     tuckStartActor(drain, name)
 
-proc wakeSlot(s: ptr ActorSlot) {.inline.} =
-  ## Marks the actor pending and signals its condition, so a parked actor
-  ## wakes and drains.
-  acquire(s.lock)
-  s.pending = true
-  signal(s.cond)
-  release(s.lock)
-
 proc tuckNotifySend*(handle: pointer) =
   ## Emitted by each send after enqueue, NAMING the actor it wrote to.
   ##
@@ -1381,6 +1434,12 @@ proc tuckMailboxFull*(actor, why: string) =
 
 proc pumpOnce(): bool   # forward: tuckWaitOn drives main's own tasks
 
+proc isHandlerWaiting(slot: ptr ActorSlot): bool =
+  ## Is the caller a handler of the very actor it waits for? A task that the
+  ## actor started is not: it steps aside, and the actor makes the room.
+  when TuckActorsSingle: (inCoroutine() and running() == slot.co) or gFrameActor == slot
+  else: gMySlot == slot and gHandling and not inCoroutine()
+
 proc tuckAwaitRoom*(handle: pointer, actor: string) =
   ## One step of a send waiting for room in `actor`'s full mailbox — its
   ## `on_full: wait`, the default (R6). Reached only once a send has found
@@ -1398,10 +1457,7 @@ proc tuckAwaitRoom*(handle: pointer, actor: string) =
   if handle == nil:
     tuckMailboxFull(actor, "the actor was never started, so nothing drains it")
   let slot = cast[ptr ActorSlot](handle)
-  let selfSend =
-    when TuckActorsSingle: (inCoroutine() and running() == slot.co) or gFrameActor == slot
-    else: gMySlot == slot
-  if selfSend:
+  if slot.isHandlerWaiting:
     tuckMailboxFull(actor, "it sent to itself, and the actor that would " &
                     "make room is the one waiting. Declare `on_full: drop` " &
                     "or a larger `queue`")
@@ -1413,6 +1469,7 @@ proc tuckAwaitRoom*(handle: pointer, actor: string) =
   else:
     answerWhileWaiting()
     if inCoroutine(): tuckYield()
+    elif gMySlot == slot: discard slot.handleMail()   # a frame it started
     elif hasPending(): discard runNext()
     else: discard posix.sched_yield()
 
@@ -1462,8 +1519,7 @@ proc tuckWaitOn*(handle: pointer, pred: proc(): bool,
   watchOthers(slot, reads)
   acquire(slot.lock)
   tuckPush(slot.waiters, w)
-  slot.pending = true
-  signal(slot.cond)
+  wakeHeld(slot)
   release(slot.lock)
   # Two waiting modes, the same fd.
   #
@@ -1604,6 +1660,15 @@ proc tuckAlive*(handle: pointer, withinMs: int): bool =
   ## `Actor.alive` — did the actor answer a probe within `withinMs`.
   tuckPingNs(handle, withinMs) >= 0
 
+proc allActorsIdle(): bool =
+  result = true
+  acquire(gSlotsLock)
+  for s in gActorSlots:
+    acquire(s.lock)
+    if s.pending or s.working or (s.hasTasks and not gStopped): result = false
+    release(s.lock)
+  release(gSlotsLock)
+
 proc tuckDrainActors*() =
   ## Wait until every actor has emptied its mailbox. Emitted at the END of
   ## main, before the process exits.
@@ -1615,7 +1680,8 @@ proc tuckDrainActors*() =
   ## is the same observable bug thread-per-actor was meant to fix.
   ##
   ## This is NOT a join: actors are daemons and never finish. It waits for
-  ## QUIESCENCE — no pending sends, nobody mid-handler — which is the strongest
+  ## QUIESCENCE — no pending sends, nobody mid-handler, no task of an actor's
+  ## still waiting (as for main's own, unless `stop()` was called) — which is the strongest
   ## thing that is true of a system whose services outlive the program.
   ##
   ## It does NOT make `send` followed by a read of the actor's state ordered.
@@ -1641,16 +1707,10 @@ proc tuckDrainActors*() =
     # call that drives I/O to completion.
     while pumpOnce(): discard
   else:
-    while true:
-      var allIdle = true
-      acquire(gSlotsLock)
-      for s in gActorSlots:
-        acquire(s.lock)
-        if s.pending or s.working: allIdle = false
-        release(s.lock)
-      release(gSlotsLock)
-      if allIdle: return
-      cpuRelax()
+    var looks = 0
+    while not allActorsIdle():
+      inc looks
+      if looks > AskSpins: discard usleep(AskNapUs) else: cpuRelax()
 
 proc pumpOnce(): bool =
   ## Advance the runtime one step: run a ready coroutine, or poll I/O. Returns

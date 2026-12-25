@@ -200,6 +200,14 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | A Nim `--lib --release` exported its own `malloc` and `free`, in place of the app's | A383 | `tuck_mem.nim` leaves `tuck_malloc.c` out of a library |
 | On a board an `i64` became a 32-bit `int` without a word: cut on C, the target compiler's error on Nim, Odin and D (#322) | A384 | `numericCanon`, `canLose` in `typecheck_util.nim`; `synthRange` |
 | A plain value into a member's `T?` parameter (`o.put {value: 5}`) passed the check and no backend built it (#336) | A385 | `lowerMarkedValues` in `lowering_optional.nim`: the stamped call too |
+| A task started by an actor's handler never ran where actors have threads, the default on Nim, Odin and D (#339) | A386 | `actorMain` in `tuck_async.nim`, `tuck_coro.odin`, `tuck_coro.d`: the actor's thread runs its tasks between messages and sleeps in its reactor while one waits |
+| A write to a peer that has left ended the program, by SIGPIPE, on Nim and Odin (#341) | A387 | `send` in `tuck_rt_os.nim`, `tuck_rt.odin`: `MSG_NOSIGNAL`; `openssl_shim` ignores the signal, as OpenSSL writes itself |
+| In a task, two waiting loops over one name: Nim read the later list in both, silently; Odin and D did not build. A walk over a field or a call did not either (#342) | A388 | `stages.nim`: a stage knows the loops it stands in, `elements` gives each name one field, `nameIterable` names what is walked |
+| A task's call of an object's member that waits built on no backend; Odin's actor members likewise (#343) | A389 | `frames.nim` `runsOnHelper`: a member has no frame, and runs on a helper stack; `odin_actors.nim` prints no frame form |
+| `let r = someTask`, with no arguments, built on no backend (#344) | A390 | `bare_calls.nim`: the bound name becomes the call it stands for, right after the check |
+| D: a loop in a task that fills a list from another did not build: `(xs).length` inside `with` reads as a type (#345) | A391 | `d_ctx.nim` `genDOperand`: a name takes no brackets |
+| Every `recv` leaked its whole buffer on Odin and D, and at the end of a connection on Nim; each wait leaked on Odin and D too. On Nim a plain value given as an optional was copied and the copy lost (#346) | A392 | `roomToRead` in the three runtimes; `runOnce` in `tuck_coro.odin`, `newWorker` in `tuck_coro.d`; `exkWrapOk` in `nim_expr.nim` goes in by its bits |
+| A fn that waits, called in a task as a statement by its bare name (`rest`), ran on the frame's own stack and stopped the program (#347) | A393 | `bare_calls.nim`: such a name, or a field read, becomes the call it stands for |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |
