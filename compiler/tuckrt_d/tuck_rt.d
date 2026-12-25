@@ -366,13 +366,15 @@ string tuckFloatText(double x, bool single) {
 
 string toStr(T)(T value) {
     import std.traits : isIntegral, isSigned;
+    import tuck_text : tuckValueText;
     static if (is(T == double)) return tuckFloatText(value, false);
     else static if (is(T == float)) return tuckFloatText(value, true);
     else static if (isIntegral!T && !is(T == enum)) {
         static if (isSigned!T) return tuckIntText(value < 0, value < 0 ? -cast(ulong) value : cast(ulong) value);
         else return tuckIntText(false, cast(ulong) value);
     }
-    else return text(value);
+    else static if (is(T == enum) || is(T == bool) || is(T == char) || is(T : const(char)[])) return text(value);
+    else return tuckValueText(value);
 }
 
 /// An integer as decimal text without std.conv's formatting machinery, into
@@ -946,13 +948,14 @@ string[] splitLines(string s)
 /// prints it.
 void tuckEcho(T)(T x)
 {
-    static if (is(T == double) || is(T == float))
+    import std.traits : isIntegral;
+    static if (is(T == enum) || is(T == bool) || isIntegral!T || is(T : const(char)[])) stdout.writeln(x);
+    else
     {
         auto text = toStr(x);
         stdout.writeln(text);
         tuckDrop(text);
     }
-    else stdout.writeln(x);
 }
 
 int ord(string ch)

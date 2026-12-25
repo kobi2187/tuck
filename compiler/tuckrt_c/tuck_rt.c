@@ -224,6 +224,23 @@ void tk_str_append(tk_str *s, tk_str t) {
   }
   s->len = n;
 }
+void tk_put_own(tk_str *o, tk_str t) {
+  tk_str_append(o, t);
+  tk_str_drop(&t);
+}
+void tk_put_quoted(tk_str *o, tk_str t) {
+  tk_str_append(o, TK_LIT("\""));
+  for (int64_t i = 0; i < t.len; i++) switch (t.p[i]) {
+    case '\\': tk_str_append(o, TK_LIT("\\\\")); break;
+    case '"':  tk_str_append(o, TK_LIT("\\\"")); break;
+    case '\n': tk_str_append(o, TK_LIT("\\n")); break;
+    case '\t': tk_str_append(o, TK_LIT("\\t")); break;
+    case '\r': tk_str_append(o, TK_LIT("\\r")); break;
+    case '\0': tk_str_append(o, TK_LIT("\\0")); break;
+    default:   tk_str_append(o, (tk_str){t.p + i, 1, 0});
+  }
+  tk_str_append(o, TK_LIT("\""));
+}
 int tk_str_cmp(tk_str a, tk_str b) {
   int64_t n = a.len < b.len ? a.len : b.len;
   int c = n ? memcmp(a.p, b.p, (size_t)n) : 0;

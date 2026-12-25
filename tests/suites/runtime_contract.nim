@@ -50,7 +50,7 @@ proc onBoard(t: var T, what, name: string) =
                 dirExists(t.root / "build" / "picolibc" / "install") and
                 (label != "d" or findExe("ldc2") != "") and (label != "odin" or findExe("odin") != "")
     let title = what & " [" & label & ", a board]"
-    let idx = t.needCmd(@["env", "TUCK_OUT_DIR=" & getTempDir() / ("tuck-contract-board-" & label),
+    let idx = t.needCmd(@["env", "TUCK_OUT_DIR=" & getTempDir() / ("tuck-contract-board-" & name & "-" & label),
       "TUCK_SKIP_TUCK_BUILD=1", "TUCK_BOARD=lm3s6965evb", t.root / "tuck", "sim",
       t.root / "tests" / "contract" / ("contract_" & name & ".tuck"), "--tick:4",
       "--max-fn-lines:0"] & (if flag == "": @[] else: @[flag]), vRun)
@@ -87,10 +87,12 @@ proc everyExternIsCalled(t: var T) =
 proc run*(t: var T) =
   t.everyExternIsCalled()
   t.contract "math, bits, hash, str and seq", "values", 0
+  t.contract "the text of a value made of parts", "text", 0
   t.contract "files", "files", 0
   t.contract "sys, time, random and console input", "system", 5,
              args = "one 'two words'", input = "typed\\n"
   # A port of its own for each run: the backends run side by side.
   t.contract "net and scheduler", "net", 0, args = "$((20000 + $$ % 40000))"
   t.onBoard "math, bits, hash, str and seq", "values"
+  t.onBoard "the text of a value made of parts", "text"
   t.finish()

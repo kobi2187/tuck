@@ -6,7 +6,7 @@
 # extern not listed here is refused by name.
 import std/[sets, strutils, tables]
 import ../../[ast, codegen_common, name_prefix]
-import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops, ./c_lib
+import ./c_ctx, ./c_types, ./c_helpers, ./c_text, ./c_instances, ./c_literals, ./c_ops, ./c_lib
 
 const Direct = {
   # str

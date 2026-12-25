@@ -24,8 +24,7 @@ proc tuckEcho*[T](x: T) =
   ## `x echo`: its text, on a line.
   when T is string: printLine(x)
   else:
-    mixin `$`
-    var line = $x
+    var line = toStr(x)
     printLine(line)
     tuckDrop(line)
 

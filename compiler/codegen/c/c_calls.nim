@@ -6,7 +6,7 @@
 import std/[options, sets, strutils, tables]
 import ../../[ast, ast_query, call_args, codegen_common, lowering, record_shape,
               resolution, twin_calls, twin_shape]
-import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops,
+import ./c_ctx, ./c_types, ./c_helpers, ./c_text, ./c_instances, ./c_literals, ./c_ops,
        ./c_registry, ./c_hardware, ./c_frames, ./c_actors
 
 proc callArgs*(ctx: CCodegenCtx, e: Expr): seq[Expr] =

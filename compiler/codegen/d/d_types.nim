@@ -82,6 +82,8 @@ proc genDPayloadSum*(ctx: var DCodegenCtx, d: Decl, body: Type): string =
     res.add("struct " & d.name & "_" & v.name & " {\n")
     for f in v.fields:
       res.add("    " & ctx.dType(f.typ) & " " & f.name & ";\n")
+    let edges = edgeNames(v.fields)
+    if edges != "": res.add("    enum tuckEdges = \"" & edges & "\";\n")
     res.add("}\n\n")
   res.add("struct " & d.name & " {\n")
   res.add("    " & d.name & "Kind kind;\n")

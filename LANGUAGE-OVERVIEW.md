@@ -1189,6 +1189,28 @@ else `1e+16`, `1.2e-05`; `nan`, `inf`, `-0.0`. An `f32` gets the shortest
 digits that read back as that `f32` (`0.1`, not `0.10000000149011612`).
 Ruled 2026-10-22 (A67, `tests/suites/known_bugs.nim`).
 
+### The text of a value made of parts
+
+`toStr` and `echo` print a list, a record or a sum the way Tuck writes it, the
+same on every backend and on a board (ruled 2026-12-25, #365,
+`tests/contract/contract_text.tuck`):
+
+| Value | Text |
+|---|---|
+| a list or an array | `[1.0, 2.5]` |
+| a record or an object | `{name: "Ann", age: 3} Person` |
+| a record with no name | `{x: 1, y: "q"}` |
+| a variant | `Shape.Dot`, `{r: 2} Shape.Circle` |
+| an option | its value, or `none` |
+| an interface's value | the object it holds |
+
+Inside another value a `str` is in quotes, with its escapes, and an enum's tag
+has its type's name (`Color.Red`); alone, they print bare (`Ann`, `Red`). A
+`distinct` number prints as the number. Tuck has no literal for these, so they
+are marked: an error `<err 7>`, a reference `<ref 0.1>` (its cell, and which
+tenancy of it), a fn `<fn>`, a host's address `<raw>`. A `!void` that succeeded
+is `ok`.
+
 ## 8. Invariants
 
 ```tuck

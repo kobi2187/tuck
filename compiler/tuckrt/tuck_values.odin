@@ -1125,3 +1125,214 @@ union_ordinal :: proc "contextless" (v: $T) -> int where intrinsics.type_is_unio
 	tag := (^Tag)(uintptr(&u) + intrinsics.type_union_tag_offset(T))^
 	return max(int(tag) - int(intrinsics.type_union_base_tag_value(T)), 0)
 }
+
+// --- the text of a value made of parts ---------------------------------------
+//
+// The way Tuck writes it (#365): a list is `[1, 2]`, a record
+// `{x: 1, name: "a"} P`, a variant `{r: 2} Shape.Circle`, an option its value or
+// `none`. What Tuck has no literal for is marked: `<err 7>`, `<ref 0.1>` (its
+// cell and that cell's tenancy), `<fn>`. The twins are in tuck_rt.nim,
+// tuckrt_d/tuck_text.d and c_text.nim; tests/contract/ holds the four to one answer.
+
+@(private)
+putText :: proc(o: ^[dynamic]u8, s: string) { append(o, ..transmute([]u8)s) }
+
+@(private)
+putQuoted :: proc(o: ^[dynamic]u8, s: string) {
+	putText(o, `"`)
+	for i in 0 ..< len(s) {
+		switch s[i] {
+		case '\\': putText(o, `\\`)
+		case '"':  putText(o, `\"`)
+		case '\n': putText(o, `\n`)
+		case '\t': putText(o, `\t`)
+		case '\r': putText(o, `\r`)
+		case 0:    putText(o, `\0`)
+		case:      append(o, s[i])
+		}
+	}
+	putText(o, `"`)
+}
+
+// A leaf, by its own `toStr`.
+@(private)
+putPlain :: proc(o: ^[dynamic]u8, v: $T) {
+	t := toStr(v)
+	putText(o, t)
+	delete(t)
+}
+
+// A type's own name: `tuckˑtypeˑP` is `P`, `tuckˑtypeˑBox($T=int)` is `Box`.
+@(private)
+shownName :: proc(name: string) -> string {
+	from := 0
+	for i in 0 ..< len(name) {
+		if name[i] == '(' do return name[from:i]
+		if i > 0 && name[i - 1] == 0xCB && name[i] == 0x91 do from = i + 1
+	}
+	return name[from:]
+}
+
+@(private)
+startsWith :: proc(s, prefix: string) -> bool {
+	return len(s) >= len(prefix) && s[:len(prefix)] == prefix
+}
+
+@(private)
+tagName :: proc(p: rawptr, e: runtime.Type_Info_Enum) -> string {
+	v: i64
+	switch runtime.type_info_base(e.base).size {
+	case 1: v = i64((^i8)(p)^)
+	case 2: v = i64((^i16)(p)^)
+	case 4: v = i64((^i32)(p)^)
+	case:   v = (^i64)(p)^
+	}
+	for x, i in e.values do if i64(x) == v do return e.names[i]
+	return "?"
+}
+
+@(private)
+putInteger :: proc(o: ^[dynamic]u8, p: rawptr, size: int, signed: bool) {
+	switch size {
+	case 1: if signed { putPlain(o, (^i8)(p)^) } else { putPlain(o, (^u8)(p)^) }
+	case 2: if signed { putPlain(o, (^i16)(p)^) } else { putPlain(o, (^u16)(p)^) }
+	case 4: if signed { putPlain(o, (^i32)(p)^) } else { putPlain(o, (^u32)(p)^) }
+	case:   if signed { putPlain(o, (^i64)(p)^) } else { putPlain(o, (^u64)(p)^) }
+	}
+}
+
+@(private)
+putItems :: proc(o: ^[dynamic]u8, data: rawptr, n: int, elem: ^runtime.Type_Info, size: int) {
+	putText(o, "[")
+	for i in 0 ..< n {
+		if i > 0 do putText(o, ", ")
+		putValue(o, rawptr(uintptr(data) + uintptr(i * size)), elem)
+	}
+	putText(o, "]")
+}
+
+@(private)
+putFields :: proc(o: ^[dynamic]u8, p: rawptr, s: runtime.Type_Info_Struct) {
+	putText(o, "{")
+	for i in 0 ..< int(s.field_count) {
+		if s.names[i] == "_" do continue // what Odin gives an empty struct
+		if i > 0 do putText(o, ", ")
+		putText(o, s.names[i])
+		putText(o, ": ")
+		putValue(o, rawptr(uintptr(p) + s.offsets[i]), s.types[i])
+	}
+	putText(o, "}")
+}
+
+@(private)
+hasFields :: proc(s: runtime.Type_Info_Struct) -> bool {
+	return s.field_count > 0 && s.names[0] != "_"
+}
+
+@(private)
+putCarrier :: proc(o: ^[dynamic]u8, p: rawptr, s: runtime.Type_Info_Struct) {
+	switch (^TuckStatus)(p)^ {
+	case .Absent: putText(o, "none")
+	case .Err:
+		putText(o, "<err ")
+		putPlain(o, (^u32)(rawptr(uintptr(p) + s.offsets[1]))^)
+		putText(o, ">")
+	case .Ok:
+		if s.types[2].id == typeid_of(TuckUnit) {
+			putText(o, "ok")
+		} else {
+			putValue(o, rawptr(uintptr(p) + s.offsets[2]), s.types[2])
+		}
+	}
+}
+
+// Every interface's value is a tag, `<Name>Tag`, then a place for each satisfier.
+@(private)
+isAnyOf :: proc(name: string, s: runtime.Type_Info_Struct) -> bool {
+	if s.field_count < 2 || s.names[0] != "tag" do return false
+	tag, named := s.types[0].variant.(runtime.Type_Info_Named)
+	return named && len(tag.name) == len(name) + 3 && startsWith(tag.name, name) && tag.name[len(name):] == "Tag"
+}
+
+@(private)
+putStruct :: proc(o: ^[dynamic]u8, p: rawptr, id: typeid, name: string, s: runtime.Type_Info_Struct) {
+	if elem := edgeElem(s); elem != nil {
+		putValue(o, (^rawptr)(p)^, elem)
+	} else if id == typeid_of(SlabRef) || id == typeid_of(PoolHandle) || id == typeid_of(ResourceHandle) {
+		putText(o, "<ref ")
+		putPlain(o, (^u32)(p)^)
+		putText(o, ".")
+		putPlain(o, (^u32)(rawptr(uintptr(p) + s.offsets[1]))^)
+		putText(o, ">")
+	} else if startsWith(name, "TuckResult(") {
+		putCarrier(o, p, s)
+	} else if isAnyOf(name, s) {
+		tag := runtime.type_info_base(s.types[0]).variant.(runtime.Type_Info_Enum)
+		live := tagName(p, tag)
+		for n, i in tag.names do if n == live {
+			putValue(o, rawptr(uintptr(p) + s.offsets[i + 1]), s.types[i + 1])
+		}
+	} else {
+		putFields(o, p, s)
+		if name != "" && !startsWith(name, "TRec_") {
+			putText(o, " ")
+			putText(o, shownName(name))
+		}
+	}
+}
+
+@(private)
+putUnion :: proc(o: ^[dynamic]u8, p: rawptr, name: string, u: runtime.Type_Info_Union) {
+	live := tuckUnionVariant(p, u)
+	if live == nil do return
+	if s, ok := runtime.type_info_base(live).variant.(runtime.Type_Info_Struct); ok && hasFields(s) {
+		putFields(o, p, s)
+		putText(o, " ")
+	}
+	putText(o, shownName(name))
+	putText(o, ".")
+	// The variant's struct is `<sum>_<variant>`.
+	putText(o, live.variant.(runtime.Type_Info_Named).name[len(name) + 1:])
+}
+
+// The value at `p` as it is written inside another value: a text in quotes, a
+// tag with its type's name.
+@(private)
+putValue :: proc(o: ^[dynamic]u8, p: rawptr, ti: ^runtime.Type_Info) {
+	name := ""
+	if n, ok := ti.variant.(runtime.Type_Info_Named); ok do name = n.name
+	base := runtime.type_info_base(ti)
+	#partial switch v in base.variant {
+	case runtime.Type_Info_Integer: putInteger(o, p, base.size, v.signed)
+	case runtime.Type_Info_Float:
+		if base.size == 4 { putPlain(o, (^f32)(p)^) } else { putPlain(o, (^f64)(p)^) }
+	case runtime.Type_Info_Boolean: putText(o, "true" if (^bool)(p)^ else "false")
+	case runtime.Type_Info_String:
+		if v.is_cstring { putText(o, "<raw>") } else { putQuoted(o, (^string)(p)^) }
+	case runtime.Type_Info_Enum:
+		putText(o, shownName(name))
+		putText(o, ".")
+		putText(o, tagName(p, v))
+	case runtime.Type_Info_Dynamic_Array:
+		a := (^runtime.Raw_Dynamic_Array)(p)
+		putItems(o, a.data, a.len, v.elem, v.elem_size)
+	case runtime.Type_Info_Slice:
+		a := (^runtime.Raw_Slice)(p)
+		putItems(o, a.data, a.len, v.elem, v.elem_size)
+	case runtime.Type_Info_Array: putItems(o, p, v.count, v.elem, v.elem_size)
+	case runtime.Type_Info_Enumerated_Array: putItems(o, p, v.count, v.elem, v.elem_size)
+	case runtime.Type_Info_Struct: putStruct(o, p, ti.id, name, v)
+	case runtime.Type_Info_Union: putUnion(o, p, name, v)
+	case runtime.Type_Info_Procedure: putText(o, "<fn>")
+	case: putText(o, "<raw>")
+	}
+}
+
+tuckValueText :: proc(value: $T) -> string {
+	value := value
+	o: [dynamic]u8
+	putValue(&o, &value, type_info_of(T))
+	r := tuckStrOwned(string(o[:]))
+	delete(o)
+	return r
+}

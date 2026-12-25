@@ -1,0 +1,31 @@
+on their own: a text, a tag, a distinct number
+a "quote"
+Green
+5
+[]
+[1.0, 2.5, -0.0]
+[1, -2, 3]
+[true, false]
+[["a"], []]
+[Color.Red, Color.Green]
+[1, none]
+[5]
+["tab\there", "line\nend\r", "back\\slash", "nul\0", "é", ""]
+{name: "Ann \"A\"", age: 200} Person
+{a: -1, b: 2.0} Pair
+{x: 1, y: "q"}
+{v: {name: "Ann \"A\"", age: 200} Person} Box
+{members: [{name: "Ann \"A\"", age: 200} Person], lead: {name: "Ann \"A\"", age: 200} Person, best: Color.Red, name: "T", age: 1} Team
+[{name: "Ann \"A\"", age: 200} Person, {name: "Ann \"A\"", age: 200} Person]
+Shape.Dot
+{r: 0.1} Shape.Circle
+[Shape.Dot, {r: 0.1} Shape.Circle, {by: {name: "Ann", age: 3} Person, tags: ["t"]} Shape.Labelled]
+{v: 1, kids: [Tree.Leaf], left: Tree.Leaf} Tree.Node
+2
+<err 1621583571>
+ok
+<ref 1.1>
+{next: <ref 0.1>} Cell
+<fn>
+{tail: true} Dog
+{song: "tweet"} Bird

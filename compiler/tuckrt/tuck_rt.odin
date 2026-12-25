@@ -134,14 +134,14 @@ toStr :: proc(value: $T) -> string {
 	// what crossing the FFI boundary into a Tuck string has to mean.
 	when T == cstring {
 		return strings.clone(string(value))
-	} else when T == f64 {
-		return tuck_float_text(value, false)
-	} else when T == f32 {
-		return tuck_float_text(f64(value), true)
+	} else when intrinsics.type_is_float(T) {
+		return tuck_float_text(f64(value), size_of(T) == 4)
 	} else when intrinsics.type_is_integer(T) && size_of(T) <= 8 {
 		return tuckIntText(i128(value))
-	} else {
+	} else when intrinsics.type_is_enum(T) || intrinsics.type_is_boolean(T) || intrinsics.type_is_string(T) {
 		return fmt.aprint(value)
+	} else {
+		return tuckValueText(value)
 	}
 }
 
@@ -439,15 +439,15 @@ splitLines :: proc(s: string) -> [dynamic]string {
 	return result
 }
 
-// `v echo`: a float in Tuck's one text for it, as `toStr`; the rest as Odin
-// prints it.
+// `v echo`: its `toStr`, on a line. What Odin prints the same way goes straight out.
 tuckEcho :: proc(x: $T) {
-	when T == f64 || T == f32 {
+	when intrinsics.type_is_integer(T) || intrinsics.type_is_boolean(T) || intrinsics.type_is_enum(T) ||
+	   intrinsics.type_is_string(T) {
+		fmt.println(x)
+	} else {
 		text := toStr(x)
 		fmt.println(text)
 		delete(text)
-	} else {
-		fmt.println(x)
 	}
 }
 

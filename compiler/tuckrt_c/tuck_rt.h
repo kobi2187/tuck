@@ -131,6 +131,8 @@ static inline void *tk_push(tk_seq *s, size_t elem) {
 tk_str tk_str_copy(tk_str s);
 tk_str tk_str_cat(tk_str a, tk_str b);
 void tk_str_append(tk_str *s, tk_str t);
+void tk_put_own(tk_str *o, tk_str t);     /* appends `t` and frees it */
+void tk_put_quoted(tk_str *o, tk_str t);  /* as Tuck writes a text: "a\n" */
 int tk_str_cmp(tk_str a, tk_str b);
 static inline bool tk_str_eq(tk_str a, tk_str b) {
   return a.len == b.len && (a.p == b.p || tk_same_bytes(a.p, b.p, (size_t)a.len));

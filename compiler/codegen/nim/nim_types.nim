@@ -107,6 +107,14 @@ proc genPayloadUnion(d: Decl, kindName: string): string =
       result.add("    of " & v.name & ": " & sumPayloadField(v.name) & "*: " &
                  sumPayloadType(d.name, v.name) & "\n")
 
+proc genEdgeNames(d: Decl): string =
+  ## Tells the runtime's `toStr` which payload fields are a recursive child.
+  for v in d.typeBody.variants:
+    let edges = edgeNames(v.fields)
+    if edges != "":
+      result.add("template tuckEdges*(T: typedesc[" & sumPayloadType(d.name, v.name) &
+                 "]): string = \"" & edges & "\"\n")
+
 proc genSharedFields(d: Decl): string =
   ## One accessor pair per field several variants share: `c.link` where `c` can
   ## be in more than one of them finds it in the live one. The `var` form is
@@ -151,6 +159,7 @@ proc genSumType*(ctx: var CodegenCtx, d: Decl): string =
   if hasPayload:
     res.add(genSumEquality(d))
     res.add(genSumDrop(d))
+    res.add(genEdgeNames(d))
     res.add(genSharedFields(d))
   if hasTransitions:
     # transition matrix: pure predicate + checked assignment

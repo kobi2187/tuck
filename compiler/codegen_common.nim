@@ -1358,3 +1358,10 @@ proc labelledLoop*(jumps: var Table[pointer, string], labels: var int, body: Exp
       inc labels
       result = "tuckLoop" & $labels & ": "
     jumps[key] = "break " & result[0 .. ^3]
+
+proc edgeNames*(fields: seq[FieldDef]): string =
+  ## The fields that hold the one child of a recursive type, `" l r "`; "" when
+  ## none does. Nim and D keep such a child in a list of one, and the text of a
+  ## value (`toStr`) has to tell it from a list.
+  for f in fields:
+    if isEdge(f.typ): result.add (if result == "": " " else: "") & f.name & " "

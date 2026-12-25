@@ -2404,6 +2404,8 @@ when isMainModule:
             removeFile(outDir / extractFilename(f))
         for f in walkFiles(rtSrcD / "*.d"):
           copyFile(f, outDir / extractFilename(f))
+        if metalBuild:         # what needs no OS is one file for both runtimes
+          copyFile(getAppDir() / "compiler" / "tuckrt_d" / "tuck_text.d", outDir / "tuck_text.d")
       # The coroutine engine is the SAME vendored C library all three
       # backends drive (compiler/vendor/minicoro), prebuilt as minicoro.a —
       # that is what keeps concurrency semantics and performance shape from

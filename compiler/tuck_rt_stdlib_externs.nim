@@ -423,7 +423,6 @@ proc tuckEcho*[T](x: T) =
   ## `x echo`. Nim's `echo` builds a text of whatever it is given, a string
   ## too, and leaves it: nothing collects under `--mm:none`. The line goes out
   ## in one write, so two threads' lines do not mix.
-  mixin `$`
   when T is string:
     when defined(android): printLine(x)
     else:
@@ -434,7 +433,7 @@ proc tuckEcho*[T](x: T) =
       flushFile(stdout)
       tuckDrop(line)
   else:
-    var text = $x
+    var text = toStr(x)
     tuckEcho(text)
     tuckDrop(text)
 

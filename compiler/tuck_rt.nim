@@ -102,11 +102,14 @@ proc tuckFloatText*(x: float64, single: bool): string =
   tuckFloatLayout(neg, digits, exp)
 
 proc toStr*[T](value: T): string =
-  ## Any value as its string form: a float by the one rule above, anything
-  ## else through Nim's `$`.
-  when T is float32: tuckFloatText(float64(value), true)
+  ## Any value as its string form: a float by the one rule above, a value made
+  ## of parts as Tuck writes it (`tuckValueText`), the rest through Nim's `$`.
+  mixin tuckValueText
+  when T is distinct: toStr(distinctBase(T)(value))
+  elif T is float32: tuckFloatText(float64(value), true)
   elif T is float64: tuckFloatText(value, false)
-  else: $value
+  elif T is SomeInteger or T is string or T is cstring or T is bool or T is enum or T is char: $value
+  else: tuckValueText(value)
 
 # `{.inline.}` is a hint, and the C compiler declined it: `tuckAt` stayed a call
 # at hundreds of thousands of sites in fannkuch, a third of its instructions.
@@ -1404,9 +1407,139 @@ proc hashKey*[T](key: T): uint64 =
   elif T is SomeSignedInt: tuckMix(cast[uint64](int64(key)))
   elif T is bool or T is enum: tuckMix(uint64(ord(key)))
   else:
-    var text = $key
+    var text = toStr(key)
     result = hash(text)
     tuckDrop(text)
+
+# --- the text of a value made of parts ---------------------------------------
+# The way Tuck writes it (#365): a list is `[1, 2]`, a record
+# `{x: 1, name: "a"} P`, a variant `{r: 2} Shape.Circle`, an option its value or
+# `none`. What Tuck has no literal for is marked: `<err 7>`, `<ref 0.1>` (its
+# cell and that cell's tenancy), `<fn>`. The twins are tuck_values.odin,
+# tuckrt_d/tuck_text.d and c_text.nim; tests/contract/ holds the four to one answer.
+
+macro tuckIsCase(T: typedesc): bool =
+  ## Whether `T` is a case object: a payload sum or an interface's value.
+  let body = getTypeImpl(getTypeInst(T)[1])
+  newLit(body.kind == nnkObjectTy and body[2].kind == nnkRecList and
+         body[2].len > 0 and body[2][0].kind == nnkRecCase)
+
+func tuckTypeName(name: string): string {.compileTime.} =
+  ## A type's own name: `tuckˑtypeˑP` is `P`.
+  result = name
+  for i in 0 ..< name.len:
+    if name[i] == '[': return result[0 ..< result.len - (name.len - i)]
+    if i > 0 and name[i - 1] == '\xCB' and name[i] == '\x91': result = name[i + 1 .. ^1]
+
+func tuckNames(words, word: static string): bool {.compileTime.} =
+  for i in 0 .. words.len - word.len:
+    if words[i ..< i + word.len] == word: return true
+
+proc tuckPutQuoted(o: var string, s: string) =
+  ## Built aside in room enough for every character escaped, so that no `add`
+  ## grows it: under `--mm:none` nothing frees the block it would leave.
+  var q = newStringOfCap(2 * s.len + 2)
+  q.add '"'
+  for c in s:
+    case c
+    of '\\': q.add "\\\\"
+    of '"': q.add "\\\""
+    of '\n': q.add "\\n"
+    of '\t': q.add "\\t"
+    of '\r': q.add "\\r"
+    of '\0': q.add "\\0"
+    else: q.add c
+  q.add '"'
+  tuckStrAppend(o, q)
+  tuckDrop(q)
+
+proc tuckPutPlain[T](o: var string, v: T) =
+  var t = toStr(v)
+  tuckStrAppend(o, t)
+  tuckDrop(t)
+
+proc tuckPutValue*[T](o: var string, v: T)
+
+proc tuckPutFields[T](o: var string, v: T) =
+  ## `{a: 1, b: 2}`. A field `tuckEdges` names is the one child a recursive type
+  ## holds there, kept in a list of one.
+  mixin tuckEdges
+  tuckStrAppend(o, "{")
+  var first = true
+  for name, x in fieldPairs(v):
+    if not first: tuckStrAppend(o, ", ")
+    first = false
+    tuckStrAppend(o, name)
+    tuckStrAppend(o, ": ")
+    when compiles(tuckEdges(T)):
+      when tuckNames(tuckEdges(T), " " & name & " "): tuckPutValue(o, x[0])
+      else: tuckPutValue(o, x)
+    else: tuckPutValue(o, x)
+  tuckStrAppend(o, "}")
+
+proc tuckPutItems[T](o: var string, items: T) =
+  tuckStrAppend(o, "[")
+  var first = true
+  for x in items:
+    if not first: tuckStrAppend(o, ", ")
+    first = false
+    tuckPutValue(o, x)
+  tuckStrAppend(o, "]")
+
+proc tuckPutCarrier[T](o: var string, v: TuckResult[T]) =
+  case v.status
+  of tsAbsent: tuckStrAppend(o, "none")
+  of tsErr:
+    tuckStrAppend(o, "<err ")
+    tuckPutPlain(o, v.err)
+    tuckStrAppend(o, ">")
+  of tsOk:
+    when T is tuple[]: tuckStrAppend(o, "ok")
+    else: tuckPutValue(o, v.value)
+
+proc tuckPutRef[T](o: var string, v: T) =
+  tuckStrAppend(o, "<ref ")
+  tuckPutPlain(o, v.slot)
+  tuckStrAppend(o, ".")
+  tuckPutPlain(o, v.gen)
+  tuckStrAppend(o, ">")
+
+proc tuckPutLive[T](o: var string, v: T) =
+  ## A case object is its tag, then the live variant's own object: a sum prints
+  ## both, an interface's value is the object it holds.
+  const isSum = compiles(v.kind)
+  for name, x in fieldPairs(v):
+    when typeof(x) isnot enum:
+      when isSum:
+        tuckPutFields(o, x)
+        tuckStrAppend(o, " ")
+      else: tuckPutValue(o, x)
+  when isSum:
+    tuckStrAppend(o, static(tuckTypeName($T) & "."))
+    tuckPutPlain(o, v.kind)
+
+proc tuckPutValue*[T](o: var string, v: T) =
+  ## `v` as it is written inside another value: a text in quotes, a tag with its
+  ## type's name.
+  when T is distinct: tuckPutValue(o, distinctBase(T)(v))
+  elif T is string: tuckPutQuoted(o, v)
+  elif T is enum:
+    tuckStrAppend(o, static(tuckTypeName($T) & "."))
+    tuckPutPlain(o, v)
+  elif T is (SomeNumber | bool | char): tuckPutPlain(o, v)
+  elif T is (seq | array): tuckPutItems(o, v)
+  elif T is TuckResult: tuckPutCarrier(o, v)
+  elif T is (SlabRef | PoolHandle | ResourceHandle): tuckPutRef(o, v)
+  elif T is tuple: tuckPutFields(o, v)
+  elif T is (proc): tuckStrAppend(o, "<fn>")
+  elif T isnot object: tuckStrAppend(o, "<raw>")
+  elif tuckIsCase(T): tuckPutLive(o, v)
+  else:
+    tuckPutFields(o, v)
+    tuckStrAppend(o, static(" " & tuckTypeName($T)))
+
+proc tuckValueText*[T](v: T): string =
+  tuckPutValue(result, v)
 
 when not defined(freestanding):
   include "tuck_rt_stdlib_externs"

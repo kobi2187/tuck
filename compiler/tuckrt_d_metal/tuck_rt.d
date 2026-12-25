@@ -1476,7 +1476,11 @@ string toStr(T)(T value)
     else static if (is(T : const(char)[])) return textOf(value);
     else static if (is(T : long) || is(T : ulong))
         return tuckIntText(value < 0, value < 0 ? -cast(ulong) value : cast(ulong) value);
-    else static assert(false, "no text for a " ~ T.stringof ~ " on a board");
+    else
+    {
+        import tuck_text : tuckValueText;
+        return tuckValueText(value);
+    }
 }
 
 ptrdiff_t byteCount(string t) { return cast(ptrdiff_t) t.length; }

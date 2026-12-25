@@ -127,16 +127,16 @@ toStr :: proc(value: $T) -> string {
 		return tuckStrOwned("true" if value else "false")
 	} else when T == string || T == cstring {
 		return tuckStrOwned(string(value))
-	} else when T == f64 {
-		return tuck_float_text(value, false)
-	} else when T == f32 {
-		return tuck_float_text(f64(value), true)
+	} else when intrinsics.type_is_float(T) {
+		return tuck_float_text(f64(value), size_of(T) == 4)
 	} else when intrinsics.type_is_enum(T) {
 		info := runtime.type_info_base(type_info_of(T)).variant.(runtime.Type_Info_Enum)
 		for v, i in info.values do if v == runtime.Type_Info_Enum_Value(value) do return tuckStrOwned(info.names[i])
 		return tuckStrOwned("?")
 	} else when intrinsics.type_is_unsigned(T) {
 		return tuckIntText(false, u64(value))
+	} else when !intrinsics.type_is_integer(T) {
+		return tuckValueText(value)
 	} else {
 		return tuckIntText(value < 0, 0 - u64(i64(value)) if value < 0 else u64(value))
 	}

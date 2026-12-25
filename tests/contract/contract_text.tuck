@@ -1,0 +1,165 @@
+# The text of a value made of parts (#365): as Tuck writes it, the same on
+# every backend and on a board. See runtime_contract.nim.
+import str
+import seq
+
+type Color:
+  | Red
+  | Green
+
+type Person:
+  name: str
+  age: u8
+
+type Pair = {a: int, b: f64}
+
+type Box[T]:
+  v: T
+
+type Shape:
+  | Dot
+  | Circle({r: f32})
+  | Labelled({by: Person, tags: Seq[str]})
+
+type Tree:
+  | Leaf
+  | Node({v: int, kids: Seq[Tree], left: Tree})
+
+distinct Meters = int [trapping]
+
+type Failure:
+  | Bad
+
+object Team:
+  + Person
+  members: Seq[Person]
+  lead: Person?
+  best: Color
+
+type Cell:
+  next: CellsRef?
+
+slab Cells = Cell
+
+interface Pet:
+  fn legs({self: Self}) -> int
+
+object Dog:
+  satisfies Pet
+  tail: bool
+  fn legs({self: Dog}) -> int:
+    return 4
+
+object Bird:
+  satisfies Pet
+  song: str
+  fn legs({self: Bird}) -> int:
+    return 2
+
+fn half({n: int}) -> int! [io, error: Failure]:
+  if n % 2 == 1:
+    err Failure.Bad
+  return n /i 2
+
+fn check({n: int}) -> void! [io, error: Failure]:
+  if n > 1:
+    err Failure.Bad
+  return
+
+fn twice({n: int}) -> int:
+  return n * 2
+
+fn listed[T]({xs: Seq[T]}) -> str:
+  return {value: xs} toStr
+
+fn pet({p: Pet}) -> void:
+  p echo
+  return
+
+fn plain() -> void:
+  "on their own: a text, a tag, a distinct number" echo
+  "a \"quote\"" echo
+  let c = Color.Green
+  c echo
+  let m = {value: 5} Meters
+  m echo
+
+fn lists() -> void:
+  let none_yet: Seq[int] = []
+  none_yet echo
+  let floats: Seq[f64] = [1.0, 2.5, -0.0]
+  floats echo
+  let fixed: Array[3, i32] = [1, -2, 3]
+  fixed echo
+  let bools: Seq[bool] = [true, false]
+  bools echo
+  let nested: Seq[Seq[str]] = [["a"], []]
+  nested echo
+  let colors: Seq[Color] = [Color.Red, Color.Green]
+  colors echo
+  let some: Seq[int?] = [1, none]
+  some echo
+  let lengths: Seq[Meters] = [{value: 5} Meters]
+  lengths echo
+  let texts: Seq[str] = ["tab\there", "line\nend\r", "back\\slash", "nul\0", "é", ""]
+  texts echo
+
+fn records() -> void:
+  let ann = {name: "Ann \"A\"", age: 200} Person
+  ann echo
+  let pair = {a: -1, b: 2.0} Pair
+  pair echo
+  let unnamed = {x: 1, y: "q"}
+  unnamed echo
+  let box = {v: ann} Box
+  box echo
+  let team = {name: "T", age: 1, members: [ann], lead: ann, best: Color.Red} Team
+  team echo
+  let xs: Seq[Person] = [ann, ann]
+  let text = {xs: xs} listed
+  text echo
+
+fn sums() -> void:
+  let dot = Shape.Dot
+  dot echo
+  let circle = {r: 0.1} Shape.Circle
+  circle echo
+  let ann = {name: "Ann", age: 3} Person
+  let labelled = {by: ann, tags: ["t"]} Shape.Labelled
+  let shapes: Seq[Shape] = [dot, circle, labelled]
+  shapes echo
+  let leaf = Tree.Leaf
+  let tree = {v: 1, kids: [leaf], left: leaf} Tree.Node
+  tree echo
+
+fn results() -> void [io]:
+  let good = {n: 4} half
+  good echo
+  let bad = {n: 3} half
+  bad echo
+  let done = {n: 1} check
+  done echo
+
+fn marked() -> void:
+  let first = Cells.new {next: none}
+  let second = Cells.new {next: first}
+  second echo
+  let held = {next: first} Cell
+  held echo
+  Cells.free {r: second}
+  Cells.free {r: first}
+  let f = :twice
+  f echo
+
+fn main() -> int [io]:
+  plain
+  lists
+  records
+  sums
+  results
+  marked
+  let dog = {tail: true} Dog
+  {p: dog} pet
+  let bird = {song: "tweet"} Bird
+  {p: bird} pet
+  return 0
