@@ -16284,6 +16284,20 @@ fn main() -> int [io]:
 """
   t.hostRuns "A403: a busy task lets a sleeping one wake", 10
 
+  # A410 (#368): D's `monoNs` overflowed and began again from 0 every
+  # 18_446_744_073 ns, so a loop that waited across it never ended. A computer
+  # that has been on for longer reads more than that.
+  t.src """
+import time
+
+fn main() -> int [io]:
+  let t = monoNs
+  if t.ns > 18446744073:
+    return 7
+  return 1
+"""
+  t.hostRuns "A410: the clock does not begin again after 18 seconds", 7
+
   # A406 (#363): a counted loop reads its range once, whatever the body does to
   # it. Odin worked the end out on every turn; Nim read a plain name again, past
   # the end the bounds guard had checked.

@@ -2760,8 +2760,10 @@ void close(long fd)
 
 R monoNs(R)()
 {
-    import core.time : MonoTime;
-    return tuckRec!(R, "ns")(cast(ulong) MonoTime.currTime.ticks * 1_000_000_000UL / MonoTime.ticksPerSecond);
+    import core.time : MonoTime, convClockFreq;
+    // Not `ticks * 1e9 / rate`: that overflows after 18.4 s of ns ticks (#368).
+    return tuckRec!(R, "ns")(cast(ulong) convClockFreq(MonoTime.currTime.ticks,
+            MonoTime.ticksPerSecond, 1_000_000_000));
 }
 
 R nowMs(R)()

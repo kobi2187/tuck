@@ -32,7 +32,8 @@ proc contract(t: var T, what, name: string, code: int, args = "", input = "") =
     let program = "contract_" & name
     let idx = t.needCmd(@["sh", "-c",
       "rm -rf " & dir & " && mkdir -p " & dir & "/run && ./tuck b tests/contract/" & program &
-      ".tuck " & flag & " --max-fn-lines:0 -o:" & dir & " > " & dir & "/log 2>&1 || " &
+      ".tuck " & flag & (if label == "c": " --concurrency:stackless" else: "") &   # C has the one mode
+      " --max-fn-lines:0 -o:" & dir & " > " & dir & "/log 2>&1 || " &
       "{ cat " & dir & "/log; exit 99; }; cd " & dir & "/run && printf '" & input &
       "' | timeout 20 ../" & program & suffix & " " & args & " 2>../errors"], vRun)
     if t.phase == pCollect: continue
