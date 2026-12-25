@@ -124,7 +124,7 @@ var tuckˑpoolˑBufferPool* = ObjectPool[array[512, uint8], 4]()
 proc tuckˑtaskˑstreamReader*(streamId: uint8, chunks: seq[uint32]): TuckResult[tuple[]] =
   var chunks = tuckBits(chunks)
   defer: tuckDrop(chunks)
-  for tuckˑvˑi in chunks:
+  for tuckˑvˑi in tuckItems(chunks):
     if true:
       var tuckˑvˑbuf = tuckPoolAcquire(tuckˑpoolˑBufferPool)
       if not tuckˑvˑbuf.ok:

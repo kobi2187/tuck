@@ -184,9 +184,10 @@ proc tuckSwap*[T](a, b: var T) {.inline.} =
   fastCopy(addr a, addr b, sizeof(T))
   fastCopy(addr b, addr t, sizeof(T))
 
-proc tuckPushGrow[T](xs: var seq[T], v: T) {.noinline.} =
-  ## The slow half of `tuckPush`: a block that is not the seq's own, or has no
-  ## room. A block that had to move is freed (Nim's own `add` leaves it behind).
+proc tuckGrow[T](xs: var seq[T]) {.noinline.} =
+  ## Room for one more, where `tuckPush` found none: the block is not the seq's
+  ## own, or is full. One that had to move is freed (Nim's own `add` leaves it
+  ## behind).
   var h = headOf(xs)
   if h == nil or (h.reserved and flagBits) != 0:
     let n = if h == nil: 0 else: h.len
@@ -202,22 +203,32 @@ proc tuckPushGrow[T](xs: var seq[T], v: T) {.noinline.} =
     let cap = max(4, h.reserved * 2)
     h = cast[ptr SeqHead](heapGrow(h, csize_t(headSize + cap * sizeof(T))))
     h.reserved = cap
-  fastCopy(cast[pointer](cast[int](h) + headSize + h.len * sizeof(T)),
-          unsafeAddr v, sizeof(T))
-  inc h.len
   fastCopy(addr xs, addr h, sizeof(pointer))
 
 proc tuckPush*[T](xs: var seq[T], v: T) {.inline.} =
   ## `xs` grown by `v`, in place; `v` is stored by its bits. The room check is
-  ## inline, so a push that has room is a compare and a store; growing is the
-  ## out-of-line `tuckPushGrow`.
+  ## inline, so a push that has room is a compare and a store. Growing is out of
+  ## line (`tuckGrow`) and never sees `v`: with its address passed on, a record
+  ## was written to the stack field by field and read back in wider pieces, and
+  ## the read waited for the writes on every push.
+  var h = headOf(xs)
+  if h == nil or (h.reserved and flagBits) != 0 or h.len >= h.reserved:
+    tuckGrow(xs)
+    h = headOf(xs)
+  fastCopy(cast[pointer](cast[int](h) + headSize + h.len * sizeof(T)),
+          unsafeAddr v, sizeof(T))
+  inc h.len
+
+iterator tuckItems*[T](xs: seq[T]): lent T {.inline.} =
+  ## `for x in xs`. Nim's own asks after every turn whether the seq changed its
+  ## length, and checks the index; a Tuck loop walks a list nothing changes (the
+  ## ownership rules hand it a copy of one its body grows or replaces).
   let h = headOf(xs)
-  if h != nil and (h.reserved and flagBits) == 0 and h.len < h.reserved:
-    fastCopy(cast[pointer](cast[int](h) + headSize + h.len * sizeof(T)),
-            unsafeAddr v, sizeof(T))
-    inc h.len
-  else:
-    tuckPushGrow(xs, v)
+  let n = xs.len
+  var i = 0
+  while i < n:
+    yield cast[ptr T](cast[int](h) + headSize + i * sizeof(T))[]
+    inc i
 
 proc tuckReserve*[T](xs: var seq[T], extra: int) =
   ## Room for `extra` more elements, so the pushes of a counted loop that is

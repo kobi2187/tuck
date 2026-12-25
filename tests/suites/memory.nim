@@ -486,6 +486,34 @@ fn main() -> int:
   t.odinTracked("...and Odin's", 6)
   t.dTracked("...and D's", 6)
 
+  # A loop whose body grows or replaces the list it walks goes over what it was:
+  # the rules hand it a copy, so the runtime's iterator need not ask each turn.
+  t.src """
+import seq
+fn grow({xs: Seq[int]}) -> int:
+  var ys = xs
+  var s = 0
+  for y in ys:
+    s = s + y
+    ys = {items: ys, value: y * 10} push
+  return s + ys.len
+fn swap({xs: Seq[int]}) -> int:
+  var ys = xs
+  var s = 0
+  for y in ys:
+    s = s + y
+    ys = []
+  return s + ys.len
+fn main() -> int:
+  let a = [1, 2, 3]
+  let g = {xs: a} grow
+  let w = {xs: a} swap
+  return g * 10 + w
+"""
+  t.emits "a loop over a Seq asks nothing between turns", r"in tuckItems\(tuckWalk1\):"
+  t.hostRuns("...and one that changes its own Seq walks the old one", 126)
+  t.odinTracked("...without losing a block on Odin", 126)
+
   # The element pushed last is kept in a local (fill_last): through the Seq,
   # each turn waited for the store of the one before it. Only where the text
   # says the index is the last one, and nothing writes an element.

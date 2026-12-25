@@ -1656,3 +1656,19 @@ element in a local where the text shows that the index is the last one.
 levenshtein before  0.037  0.099 (2.6x)    0.104 (2.8x)    0.102 (2.7x)    0.100 (2.7x)
 levenshtein after   0.038  0.063 (1.6x)    0.058 (1.5x)    0.078 (2.0x)    0.058 (1.5x)
 ```
+
+## Lists of records (2026-12-25)
+
+`records` builds a new list of a million 24-byte records eight times; the C it is
+compared with writes over one array, so part of the gap is the program's own.
+
+- **Nim, 0.166 -> 0.129 s.** `tuckPush` passed the element's address to its slow
+  path, so each record was written to the stack in 8-byte pieces and read back in
+  16-byte ones, which waits for the writes. The slow path now only makes room.
+  And `for x in xs` uses the runtime's iterator: Nim's own asks after every turn
+  whether the list changed length, which the ownership rules rule out.
+- **Odin, 0.132 -> 0.115 s.** `tuckReserve` went through `calloc`; it now takes a
+  block that is not zeroed, as a push does.
+
+Not done: keeping freed blocks (`M_TRIM_THRESHOLD`) halves the page faults and
+saves 0.013-0.018 s here, and would keep memory a program has finished with.

@@ -47,7 +47,7 @@ proc tuckˑfnˑmakeMany*(): seq[Animal] =
 
 proc tuckˑfnˑtotal*(xs: seq[Animal]): int =
   var tuckˑvˑs = 0
-  for tuckˑvˑa in xs:
+  for tuckˑvˑa in tuckItems(xs):
     if true:
       tuckˑvˑs = tuckArith(tuckˑvˑs, (block:
         case tuckˑvˑa.tag

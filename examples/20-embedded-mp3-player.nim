@@ -149,7 +149,7 @@ proc TuckSˑtuckˑtaskˑstreamReaderˑ0*(env: pointer): TuckHop {.nimcall.} =
   template streamId: untyped = tuckF.streamId
   template chunks: untyped = tuckF.chunks
   tuckF.tuckDefer0 = true
-  for tuckˑvˑi in chunks:
+  for tuckˑvˑi in tuckItems(chunks):
     if true:
       var tuckˑvˑbuf = tuckPoolAcquire(tuckˑpoolˑBufferPool)
       if not tuckˑvˑbuf.ok:

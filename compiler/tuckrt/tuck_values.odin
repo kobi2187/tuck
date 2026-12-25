@@ -671,15 +671,16 @@ tuckPushFilled :: #force_inline proc(xs: ^[dynamic]$T, v: T) {
 // here and the block comes straight from the arena.
 tuckPush :: #force_inline proc(xs: ^[dynamic]$T, v: T) {
 	a := (^runtime.Raw_Dynamic_Array)(xs)
-	if a.len >= a.cap do tuckGrow(a, size_of(T), align_of(T))
+	if a.len >= a.cap do tuckRoom(a, max(2 * a.cap, 8), size_of(T), align_of(T))
 	(^T)(uintptr(a.data) + uintptr(a.len) * size_of(T))^ = v
 	a.len += 1
 }
 
+// Room for `room` elements, more than there is. The new part is not zeroed: a
+// push writes it before anything reads it.
 @(private)
-tuckGrow :: proc(a: ^runtime.Raw_Dynamic_Array, size, alignment: int) {
+tuckRoom :: proc(a: ^runtime.Raw_Dynamic_Array, room, size, alignment: int) {
 	if a.allocator.procedure == nil do a.allocator = context.allocator
-	room := max(2 * a.cap, 8)
 	if room * size > 4096 {   // past the arena: `realloc` may grow in place
 		bytes, _ := runtime.non_zero_mem_resize(a.data, a.cap * size, room * size, alignment, a.allocator)
 		assert(raw_data(bytes) != nil, "out of memory")
@@ -703,7 +704,9 @@ tuckFree :: proc(xs: [dynamic]$T) {
 }
 
 tuckReserve :: proc(xs: ^[dynamic]$T, extra: int) {
-	if extra > 0 { reserve(xs, len(xs^) + extra) }
+	if extra <= 0 do return
+	a := (^runtime.Raw_Dynamic_Array)(xs)
+	if a.len + extra > a.cap do tuckRoom(a, a.len + extra, size_of(T), align_of(T))
 }
 
 // splitmix64's finalizer: spreads an integer's bits so the low ones, which a

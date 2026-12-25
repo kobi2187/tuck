@@ -138,10 +138,18 @@ proc guardCond(ctx: var CodegenCtx, guards: seq[Guard]): string =
               " <= len(" & ctx.genExpr(g.recv) & "))"
   parts.join(" and ")
 
+proc walked(ctx: var CodegenCtx, e: Expr): string =
+  ## What a `for` goes over: a Seq by the runtime's own iterator, which does not
+  ## ask after each turn whether the Seq changed.
+  result = ctx.genExpr(e.iterable)
+  if e.iter != nil and e.iter.kind == pkVar and e.iterable.kind == exkVar and
+     seqElem(ctx.res.typeFor(e.iterable)) != nil:
+    result = "tuckItems(" & result & ")"
+
 proc genFor*(ctx: var CodegenCtx, e: Expr, ind: string): string =
   ## A `for` loop; the loop pattern's names become Nim's loop variables.
   let iterStr = loopVarNames(e.iter)
-  let iterable = ctx.genExpr(e.iterable)
+  let iterable = ctx.walked(e)
   var reserve = ""
   if e.fillTargets.len > 0:     # a counted loop that pushes: room first (#210)
     let r = e.iterable
