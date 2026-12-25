@@ -1938,8 +1938,10 @@ fn main() -> int:
   t.quietly: t.hostRuns("an actor field starts at its initialiser", 82)
   t.bugFixed "an actor field starts at its initialiser (#87)"
   t.src """
+type Light = {Red, Yellow, Green}
+
 actor L:
-  state: {Red, Yellow, Green} = Yellow
+  state: Light = Yellow
   on next({}):
     state = Red
 
@@ -1949,7 +1951,7 @@ fn main() -> int:
     Yellow: 3
     Green: 4
 """
-  t.hostRuns "...a bare variant of an inline enum, too", 3
+  t.hostRuns "...a bare variant, too", 3
   t.src """
 type Order:
   qty: int
@@ -7531,8 +7533,10 @@ type Maybe[T]:
   | Some({v: T})
   | Nothing
 
+type Colour = {Red, Green, Blue}
+
 type Holder:
-  st: {Red, Green, Blue}
+  st: Colour
   d: Door?
 
 fn main() -> int [io]:
@@ -7558,8 +7562,10 @@ type Maybe[T]:
   | Some({v: T})
   | Nothing
 
+type Colour = {Red, Green, Blue}
+
 type Holder:
-  st: {Red, Green, Blue}
+  st: Colour
   d: Door?
 
 fn main() -> int [io]:
@@ -7585,8 +7591,10 @@ type Maybe[T]:
   | Some({v: T})
   | Nothing
 
+type Colour = {Red, Green, Blue}
+
 type Holder:
-  st: {Red, Green, Blue}
+  st: Colour
   d: Door?
 
 fn main() -> int [io]:
@@ -7614,8 +7622,10 @@ type Maybe[T]:
   | Some({v: T})
   | Nothing
 
+type Colour = {Red, Green, Blue}
+
 type Holder:
-  st: {Red, Green, Blue}
+  st: Colour
   d: Door?
 
 fn main() -> int [io]:
@@ -15421,5 +15431,42 @@ fn main() -> int:
   const LenText = "A378: a length read in place reaches a generic call"
   t.quietly: t.hostRuns LenText, 7
   t.bugFixed LenText
+
+
+  # #300: `Seq[{Red, Green}]` checked and built nowhere. An enum has a name.
+  for where in ["actor L:\n  state: Seq[{Red, Green}] = [Red]\n",
+                "type T:\n  c: {Red, Green}\n",
+                "fn f({c: {Red, Green}}) -> int:\n  return 1\n",
+                "fn f() -> {Red, Green}:\n  return Red\n",
+                "type T:\n  c: {Red, Green}?\n",
+                "type T = {Red, Green} + {x: int}\n"]:
+    t.src where & "\nfn main() -> int:\n  return 0\n"
+    t.quietly: t.badCheck "A379: an enum with no name", "TK-PA20|Unexpected|Expected"
+    t.bugFixed "A379: an enum with no name is refused: " & where.splitLines[^2].strip
+  t.src """
+type T:
+  c: {Red = 1, Green = 2}
+
+fn main() -> int:
+  return 0
+"""
+  t.badCheck "...and the message gives the declaration to write",
+    "TK-PA20[\\s\\S]*type Name = \\{Red = 1, Green = 2\\}"
+  t.src """
+type Light = {Red, Green}
+distinct Lamp = {On, Off}
+
+type Two:
+  at: {x: int, y: int}
+  c: Seq[Light]
+
+fn main() -> int:
+  let two = {at: {x: 1, y: 2}, c: [Light.Red, Light.Green]} Two
+  let last = two.c[1]
+  return match last:
+    Red: 1
+    Green: two.at.y + 5
+"""
+  t.hostRuns "...a named one, and a record written in place, still work", 7
 
   t.finish()

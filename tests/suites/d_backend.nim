@@ -740,18 +740,18 @@ fn main() -> int:
   t.runsD "iface: wrap copies (3), a later wrap sees 9, so 3+9=12",
           12, dmdExe
 
-  # --- an inline sum in a field, and a member that declares no params ----
-  # Two gaps that met in one program. `{Red, Yellow, Green}` is a sum with
-  # no declaration, so it hoists to <Owner><Field>Kind — the same name the
-  # Nim and Odin backends give it — and its tags must be qualified, since
-  # a D enum member does not leak into module scope.
+  # --- an enum in a field, and a member that declares no params ----------
+  # An enum's tags must be qualified, since a D enum member does not leak
+  # into module scope.
   #
   # `advance` declares no parameters at all. `self` is supplied by
   # lowering.normalizeSelf now, not by each backend for itself; before that
   # this emitted a fn taking nothing whose body still said `self`.
   t.src """
+type Colour = {Red, Yellow, Green}
+
 object Light:
-  state: {Red, Yellow, Green}
+  state: Colour
 
   fn advance() -> int:
     return match self.state:
@@ -763,14 +763,12 @@ fn main() -> int:
   let l = {state: Green} Light
   return l.advance
 """
-  t.emitsD "inline sum: hoisted under <Owner><Field>Kind",
-           r"enum tuckˑobjectˑLightStateKind \{ Red, Yellow, Green \}"
-  t.emitsD "inline sum: a tag is qualified — D enum members do not leak",
-           r"case tuckˑobjectˑLightStateKind\.Green:"
+  t.emitsD "an enum's tag is qualified — D enum members do not leak",
+           r"case \S*Colour\.Green:"
   # By value: `advance` only reads its object (typecheck.checkSelfWrites).
   t.emitsD "member with no declared params still takes self",
            r"tuckˑobjectˑLightˑadvance\(tuckˑobjectˑLight self\)"
-  t.runsD "inline sum: state Green selects the second arm", 2, dmdExe
+  t.runsD "an enum field: state Green selects the second arm", 2, dmdExe
 
   # --- bake: a fn-typed slot is a FUNCTION POINTER, not a delegate -------
   # bake is fully lowered before codegen — what arrives is plain record

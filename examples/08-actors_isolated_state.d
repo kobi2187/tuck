@@ -2,7 +2,7 @@ module _08_actors_isolated_state;
 
 import rt = tuck_rt;
 
-enum tuckˑactorˑTrafficLightStateKind { Red, Yellow, Green }
+enum tuckˑtypeˑLight { Red, Yellow, Green }
 
 enum tuckˑactorˑTrafficLightMsgKind { msgNext }
 
@@ -11,23 +11,23 @@ struct tuckˑactorˑTrafficLightMsg {
 }
 
 struct tuckˑactorˑTrafficLight {
-    tuckˑactorˑTrafficLightStateKind state;
+    tuckˑtypeˑLight state;
     rt.Mailbox!(tuckˑactorˑTrafficLightMsg, 4) mailbox;
 }
 
 __gshared tuckˑactorˑTrafficLight tuckˑactorˑTrafficLightSingleton;
 
 shared static this() {
-    tuckˑactorˑTrafficLightSingleton.state = tuckˑactorˑTrafficLightStateKind.Red;
+    tuckˑactorˑTrafficLightSingleton.state = tuckˑtypeˑLight.Red;
 }
 
 void handleMsg_tuckˑactorˑTrafficLight(ref tuckˑactorˑTrafficLight self, tuckˑactorˑTrafficLightMsg msg) {
     final switch (msg.tuckTag) {
         case tuckˑactorˑTrafficLightMsgKind.msgNext:
             self.state = (() { final switch (self.state) {
-    case tuckˑactorˑTrafficLightStateKind.Red: return tuckˑactorˑTrafficLightStateKind.Green;
-    case tuckˑactorˑTrafficLightStateKind.Green: return tuckˑactorˑTrafficLightStateKind.Yellow;
-    case tuckˑactorˑTrafficLightStateKind.Yellow: return tuckˑactorˑTrafficLightStateKind.Red;
+    case tuckˑtypeˑLight.Red: return tuckˑtypeˑLight.Green;
+    case tuckˑtypeˑLight.Green: return tuckˑtypeˑLight.Yellow;
+    case tuckˑtypeˑLight.Yellow: return tuckˑtypeˑLight.Red;
             } })();
             break;
     }

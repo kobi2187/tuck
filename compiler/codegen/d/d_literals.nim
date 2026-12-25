@@ -126,10 +126,6 @@ proc qualifyEnumTag*(ctx: DCodegenCtx, name: string): string =
   ## answers "is this a declared tag"; a naming convention must not stand in
   ## for it.
   if name.len == 0: return ""
-  # A hoisted INLINE sum has no declaration for enumTagOwner to find, so its
-  # tags are answered from the hoist table instead.
-  if ctx.inlineTagOwner.hasKey(name):
-    return ctx.inlineTagOwner[name] & "." & name
   let d = enumTagDecl(ctx.module, name)
   if d == nil: return ""
   # The owner may be an IMPORTED type, in which case the enum lives in that

@@ -83,6 +83,7 @@ type
     dcPaArenaBlock = "TK-PA18"          ## an arena written as a block
                                           ## (`arena X:` + body), not a decl
     dcPaFloatType = "TK-PA19"           ## the type `float`: write f64 or f32
+    dcPaUnnamedEnum = "TK-PA20"         ## `{A, B}` where a type is used, not declared
 
     # --- TY: type ---------------------------------------------------------
     dcTyMismatch = "TK-TY01"            ## a value does not fit where it flows
@@ -768,6 +769,14 @@ proc parseExplanation(d: DiagCode): string =
     "the places you can search for. Fix: write `f64` (what `float` used to " &
     "mean) or `f32`. A float LITERAL with nothing to take a width from is an " &
     "f64, and one written where an f32 is expected is an f32."
+  of dcPaUnnamedEnum:
+    "An enum is a type of its own, so it has a name. `state: {Red, Green}` " &
+    "gave a field an enum nothing else could name: no other field, parameter " &
+    "or list could hold one of its values, and a list of one built on no " &
+    "backend (#300). Ruled 2026-12-25. Fix: declare it, " &
+    "`type Light = {Red, Green}`, and write `state: Light`. A record may " &
+    "still be written in place, `{x: int, y: int}`: two records with the same " &
+    "fields are the same type, and two enums are not."
   of dcPaWordOperator:
     "`mod` and `div` are word-operators in Nim, Pascal and Python; in Tuck " &
     "they are `%` and `/i`. Left alone, a bare word between two operands " &

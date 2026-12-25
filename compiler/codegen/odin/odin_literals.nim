@@ -55,10 +55,6 @@ proc qualifiedForeignFn*(ctx: OdinCodegenCtx, name: string): string =
   let id = callableOrigin(ctx.module, ctx.realModules, name)
   if id == NoModule: "" else: ctx.pkgQualifier(id) & name
 
-proc namesInlineVariant(ctx: OdinCodegenCtx, e: Expr): bool =
-  let t = ctx.res.typeFor(e)
-  t != nil and t.kind == tkSum and t.variants.anyIt(it.name == e.name)
-
 proc genVar*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## A bare name: a checker-stamped call, a payload, a field, an enum tag, or
   ## a plain variable.
@@ -73,9 +69,6 @@ proc genVar*(ctx: var OdinCodegenCtx, e: Expr): string =
   var owner = ""
   withTagHint(ctx.res.typeFor(e)): owner = ctx.qualifiedTagEnum(e.name)
   if owner != "": return owner & "." & e.name
-  # A variant of an INLINE sum (`state: {Red, Green} = Red`) has no owner to
-  # qualify with; Odin's implicit selector names it, the target being typed.
-  if ctx.namesInlineVariant(e): return "." & e.name
   let foreign = ctx.qualifiedForeignFn(e.name)
   if foreign != "": return foreign
   let co = constOrigin(ctx.module, ctx.realModules, e.name)

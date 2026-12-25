@@ -2720,11 +2720,8 @@ proc bindArmPattern(tc: var TypeChecker, arm: var MatchArm, subjT: Type,
                 tc.namedType(arm.pattern.testType, arm.pattern.span), false)
     return
   if arm.pattern == nil or arm.pattern.kind notin {pkVar, pkBind, pkOr}: return
-  # A NAMED sum type's subject synthesizes as `tkNamed "Door"`, not the
-  # tkSum body directly (only an INLINE sum field type — no name to look
-  # up at all — synthesizes AS its own tkSum body). tc.resolve unwraps the
-  # name for the named case and is a no-op for the inline one (already not
-  # tkNamed), so one call covers both.
+  # The subject synthesizes as `tkNamed "Door"`, not the tkSum body, so the
+  # name is resolved first.
   let subjBody = tc.resolve(subjT)
   let variants = variantsNamed(arm.pattern, subjBody)
   if arm.pattern.kind == pkOr: tc.failIfAlternativeBinds(arm.pattern, variants)
@@ -2854,9 +2851,7 @@ proc matchDomain(tc: TypeChecker, subjT: Type, trackedType: string,
                 else: ""
   if sumName != "": tc.allVariants(sumName)
   elif subjT != nil and subjT.kind == tkSum:
-    # An INLINE sum (`st: {Red, Green, Blue}`): closed like a named one. It was
-    # skipped, so a missing arm built on no backend or picked the wrong arm
-    # (audit T6).
+    # A sum met as its body, not its name: closed all the same (audit T6).
     for v in subjT.variants: result.add(v.name)
     result
   elif subjT != nil and subjT.kind == tkNamed and subjT.name == "bool":
@@ -4859,7 +4854,7 @@ proc suppliedFieldTypes(tc: var TypeChecker, e: Expr): Table[string, Type] =
   ## and the marker is exactly what this needs. Mirrors synthStruct's own
   ## per-field expectedType hint: this walks the same fields a SECOND
   ## time (asNamedCallee's own synthesize pass is the first), bypassing
-  ## synthStruct entirely, so a bare inline-sum-variant field value needs
+  ## synthStruct entirely, so a bare variant field value needs
   ## the same hint set here too or it resolves once and fails the next.
   if e.args.len == 1 and e.args[0] != nil and e.args[0].kind == exkStruct:
     for f in e.args[0].fields:
@@ -5039,7 +5034,7 @@ proc asNamedCallee(tc: var TypeChecker, e: Expr, calleeName: string): Type =
     # constructedType -> suppliedFieldTypes re-synthesizes the same field
     # values a SECOND time (to read back each field's type without the
     # <uninit> stamp), so BOTH passes sit inside the hints — a bare
-    # inline-sum-variant field value resolves once and fails the next
+    # bare variant field value resolves once and fails the next
     # otherwise.
     tc.withFieldHints(hints):
       for a in e.args: discard tc.synthesize(a)
@@ -5413,9 +5408,8 @@ proc synthBareVariant(tc: var TypeChecker, e: Expr): Type =
   let regOwner = registryEventOwner(e.name)
   if regOwner != "": return tc.namedType(regOwner, e.span)
   if tc.expectedType != nil:
-    # Inline sum type (no name to find in typeDecls): the enclosing match's
-    # subject, or the assignment target's own type, IS the type, if this
-    # name is one of its variants.
+    # The enclosing match's subject, or the assignment target's own type, IS
+    # the type, if this name is one of its variants.
     let subjBody = tc.resolve(tc.expectedType)
     if subjBody != nil and subjBody.kind == tkSum and
        hasVariant(subjBody, e.name):
@@ -5440,7 +5434,7 @@ proc synthBareVariant(tc: var TypeChecker, e: Expr): Type =
   tc.failIfConstCollides(e, "")
   # Every legitimate shape a bare Capitalized-or-lowercase name can be —
   # local, nullary call, sum variant, registry event, pending marker,
-  # declared type/object name, inline sum variant inside a match arm — is
+  # declared type/object name, a variant of the expected type — is
   # handled above. Nothing genuine reaches here any more (confirmed by
   # assertNoMissingTypes across all 44 examples, TODO.md); a name that does
   # is undefined, and gradual typing's missing type sentinel is for a

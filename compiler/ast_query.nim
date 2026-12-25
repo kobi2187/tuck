@@ -1549,7 +1549,7 @@ proc variantOwningField*(m: Module, typeName, fieldName: string): string =
 
 proc typesAlike*(a, b: Type): bool =
   ## The same type, written the same way: names, applications, tuples and fn
-  ## types part by part. An inline sum or record is its own type at each place
+  ## types part by part. A record written in place is its own type at each place
   ## it is written (each backend declares one there), so never alike.
   if a == nil or b == nil or a.kind != b.kind: return a == nil and b == nil
   proc alike(xs, ys: seq[Type]): bool =

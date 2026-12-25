@@ -220,7 +220,7 @@ proc genRecordType*(ctx: var OdinCodegenCtx, d: Decl): string =
   let ind = "  ".repeat(ctx.indent)
   var fieldsStr: seq[string]
   for f in d.typeBody.fields:
-    fieldsStr.add(ind & "\t" & f.name & ": " & ctx.fieldType(d.name, f) & ",")
+    fieldsStr.add(ind & "\t" & f.name & ": " & ctx.odinType(f.typ) & ",")
   let fieldsBody = if fieldsStr.len > 0: fieldsStr.join("\n") else: ""
   # Odin's parametric structs take `$T: typeid` params
   var tGenParts: seq[string]
@@ -296,7 +296,7 @@ proc genObjectDecl*(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
   ## composed into it come back as package-level procs.
   var fields: seq[string]
   for f in d.objFields:
-    fields.add(ind & "\t" & f.name & ": " & ctx.fieldType(d.name, f) & ",")
+    fields.add(ind & "\t" & f.name & ": " & ctx.odinType(f.typ) & ",")
   var members = ""
   for member in d.objMembers:
     # lowering.composeObject has already merged every RESOLVED `+ X`. What

@@ -150,12 +150,10 @@ type
                                   # call's own `expected`, or (via
                                   # fieldTypeHints below) a construction/call
                                   # payload's declared field type. Consulted
-                                  # only by synthBareVariant: an inline sum
-                                  # type (`state: {Red, Yellow, Green}`) has
-                                  # no name to look up in typeDecls, so a
-                                  # bare variant used as a VALUE (not a
-                                  # pattern) has nowhere else to learn its
-                                  # type from.
+                                  # only by synthBareVariant: a bare variant
+                                  # used as a VALUE (not a pattern), when two
+                                  # sums have one of its name, has nowhere
+                                  # else to learn its type from.
     fieldTypeHints*: Table[string, Type]  # field name -> declared type, for
                                   # the struct literal synthStruct is
                                   # CURRENTLY walking, set by asNamedCallee

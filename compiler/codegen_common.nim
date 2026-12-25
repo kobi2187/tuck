@@ -1311,7 +1311,7 @@ proc tagEnumName(d: Decl): string =
   d.name
 
 proc enumTagDecl*(m: Module, tag: string): Decl =
-  ## The declared sum that owns a variant tag, or nil (an inline sum). When two
+  ## The declared sum that owns a variant tag, or nil. When two
   ## sums share the tag, the hinted one wins (issue #102); otherwise the first
   ## declared.
   if tagOwnerHint != "":
@@ -1324,7 +1324,7 @@ proc enumTagDecl*(m: Module, tag: string): Decl =
 proc enumTagOwner*(m: Module, tag: string): string =
   ## The declared enum (or its Kind enum) that owns a variant tag, if any.
   ## A payload sum's tags live on its `<Name>Kind` enum, so that is the owner.
-  ## Empty when no declared sum has the tag (an inline sum).
+  ## Empty when no declared sum has the tag.
   let d = enumTagDecl(m, tag)
   if d == nil: "" else: d.tagEnumName
 

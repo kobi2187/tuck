@@ -34,11 +34,10 @@ proc mailboxSize*(m: Module, d: Decl): string =
   DefaultMailboxSize
 
 proc actorFieldLines*(ctx: var OdinCodegenCtx, d: Decl): seq[string] =
-  ## The actor state struct's field lines, one per declared field, each typed
-  ## through `fieldType` so inline sums hoist under the actor's name.
+  ## The actor state struct's field lines, one per declared field.
   let ind = "  ".repeat(ctx.indent)
   for f in d.actorFields:
-    result.add(ind & "\t" & f.name & ": " & ctx.fieldType(d.name, f) & ",")
+    result.add(ind & "\t" & f.name & ": " & ctx.odinType(f.typ) & ",")
 
 proc collectActorInits(ctx: var OdinCodegenCtx, d: Decl) =
   ## The singleton's starting field values (#87), for the entry point.

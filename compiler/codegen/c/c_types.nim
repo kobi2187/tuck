@@ -152,7 +152,7 @@ proc canon*(ctx: var CCodegenCtx, t: Type): Type =
     Type(kind: tkRecord, fields: fs)
   of tkEffect: ctx.canon(t.inner)
   of tkRename: ctx.canon(t.underlying)
-  of tkSum: t           # an inline sum: its tags are its identity
+  of tkSum: t           # met as its body: its tags are its identity
   of tkTuple, tkUnion: t
 
 proc isClosed*(t: Type): bool =
@@ -378,7 +378,7 @@ proc shapeOf*(ctx: var CCodegenCtx, t: Type): Shape =
     result.kind = skRecord
     ctx.withFields(result, t.fields)
   of tkSum:
-    if sumHasPayload(t): cUnsupported("an inline sum type with a payload")
+    if sumHasPayload(t): cUnsupported("a sum type with no name")
     ctx.enumShape(result, t.variants)
   of tkTuple, tkUnion, tkEffect, tkRename: cUnsupported("a " & $t.kind)
 

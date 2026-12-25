@@ -12,7 +12,7 @@ import ./odin_literals
 
 proc patternValue*(ctx: OdinCodegenCtx, patStr: string): string =
   ## Comparison operand for a pattern value: enum tags need qualification (or
-  ## Odin's implicit-selector `.Tag` for hoisted inline enums); literals pass.
+  ## Odin's implicit-selector `.Tag`); literals pass.
   if patStr.len == 0: return patStr
   let owner = ctx.qualifiedTagEnum(patStr)
   if owner != "": return owner & "." & patStr

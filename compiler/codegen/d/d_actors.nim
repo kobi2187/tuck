@@ -12,10 +12,9 @@ import ./d_fns
 
 proc dActorFieldLines*(ctx: var DCodegenCtx, d: Decl): seq[string] =
   ## The actor state struct's field declarations, one D line each, in source
-  ## order. Field types go through `dFieldType` so inline records and sums hoist
-  ## under a name derived from the actor.
+  ## order.
   for f in d.actorFields:
-    result.add("    " & ctx.dFieldType(d.name, f) & " " & f.name & ";")
+    result.add("    " & ctx.dType(f.typ) & " " & f.name & ";")
 
 proc genDMsgEnvelope*(ctx: var DCodegenCtx, d: Decl,
                      handlers: seq[ActorMsgHandler],

@@ -1,7 +1,7 @@
 {.experimental: "codeReordering".}
 import "../compiler/tuck_rt"
 
-type tuckˑactorˑTrafficLightStateKind* = enum Red, Yellow, Green
+type tuckˑtypeˑLight* = enum Red, Yellow, Green
 
 type tuckˑactorˑTrafficLightMsgKind* = enum msgNext
 type tuckˑactorˑTrafficLightMsg* = object
@@ -9,7 +9,7 @@ type tuckˑactorˑTrafficLightMsg* = object
 
 type tuckˑactorˑTrafficLight* = ptr tuckˑactorˑTrafficLightState
 type tuckˑactorˑTrafficLightState* = object
-  state*: tuckˑactorˑTrafficLightStateKind
+  state*: tuckˑtypeˑLight
   mailbox*: Mailbox[tuckˑactorˑTrafficLightMsg, 4]
 
 var tuckˑactorˑTrafficLightStorage*: tuckˑactorˑTrafficLightState

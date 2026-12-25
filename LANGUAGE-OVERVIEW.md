@@ -294,8 +294,11 @@ type Door:                              # payloadless
   | Open
   | Locked
 
-type Color = {Red, Green, Blue}         # inline
+type Color = {Red, Green, Blue}         # on one line
 ```
+
+An enum always has a name: `state: {Red, Green}` is refused (TK-PA20, ruled
+2026-12-25). Declare the type and write `state: Color`.
 
 Construction:
 

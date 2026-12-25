@@ -58,7 +58,7 @@ proc genActorState*(ctx: var CodegenCtx, d: Decl, msgTypeName,
   ## a singleton never needed a heap in the first place.
   var fieldsStr: seq[string]
   for f in d.actorFields:
-    fieldsStr.add("  " & f.name & "*: " & ctx.fieldType(d.name, f))
+    fieldsStr.add("  " & f.name & "*: " & genType(f.typ))
   fieldsStr.add("  mailbox*: Mailbox[" & msgTypeName & ", " & queueSize & "]")
   if actorHasUrgent(d):
     fieldsStr.add("  " & UrgentMailbox & "*: Mailbox[" & msgTypeName & ", " &
@@ -149,7 +149,7 @@ proc genActor*(ctx: var CodegenCtx, d: Decl): string =
     # (audit C17: the singleton was missing, so Nim alone did not build).
     var bareFields: seq[string]
     for f in d.actorFields:
-      bareFields.add("  " & f.name & "*: " & ctx.fieldType(d.name, f))
+      bareFields.add("  " & f.name & "*: " & genType(f.typ))
     let bareBody = if bareFields.len > 0: bareFields.join("\n") else: "  discard"
     var bareInits: seq[string]
     for f in d.actorFields:

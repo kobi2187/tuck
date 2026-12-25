@@ -272,7 +272,7 @@ let tuckGrammar = peg("module", st: Stats):
   # application, `A + B` composition, and the record form.
   typeExpr  <- typePrefix * typeAtom * *typeSuffix * *typeCompose * ?renames
   typePrefix<- *("tkQuestion " | "tkBang " | "tkBangQuestion ")
-  typeAtom  <- typeRecord | typeInlineSum | (name * ?typeArgs)
+  typeAtom  <- typeRecord | (name * ?typeArgs)
   # `Array[128, u8]`: an Array's count is a whole number (or a const's name,
   # which `typeExpr` already reads), so a literal is a type argument too.
   typeArg   <- "tkIntLit " | typeExpr
@@ -281,10 +281,11 @@ let tuckGrammar = peg("module", st: Stats):
                ("tkStar " * "tkIntLit ")
   typeCompose <- "tkPlus " * typeAtom
   typeRecord<- "tkLBrace " * ?(fieldDef * *("tkComma " * fieldDef)) * "tkRBrace "
-  # An INLINE SUM — `type Color = {Red, Green, Blue}`. Bare variant names, no
-  # field types, which is what tells it from a record: ordered after
-  # typeRecord so a record's `name:` still wins.
-  typeInlineSum <- "tkLBrace " * name * *("tkComma " * name) * "tkRBrace "
+  # `type Color = {Red, Green, Blue}`: bare variant names, no field types,
+  # which is what tells it from a record. Only a name's body (TK-PA20).
+  namedBody <- typeExpr | enumBody
+  enumBody  <- "tkLBrace " * enumTag * *("tkComma " * enumTag) * "tkRBrace "
+  enumTag   <- name * ?("tkAssign " * ?"tkMinus " * "tkIntLit ")
   fieldDef  <- name * "tkColon " * typeExpr
 
   # --- signatures ---------------------------------------------------------
@@ -324,7 +325,7 @@ let tuckGrammar = peg("module", st: Stats):
   # spec 4.6: a type may carry attributes — `type EthernetFrame [packed,
   # align: 2]:`
   typeDecl  <- "tkType " * name * ?generics * *attrs *
-               (("tkAssign " * typeExpr * nl) | ("tkColon " * +nl * memberBlk))
+               (("tkAssign " * namedBody * nl) | ("tkColon " * +nl * memberBlk))
   objectDecl<- ("tkObject " | "tkActor " | "tkMixin " | "tkRegistry ") *
                name * *attrs * "tkColon " * +nl * memberBlk
   constDecl <- "tkConst " * name * "tkAssign " * *(!nl * tok) * nl
@@ -364,7 +365,7 @@ let tuckGrammar = peg("module", st: Stats):
   # spec 5.4: `pending:` — the walking skeleton block
   pendingDecl <- "tkPending " * "tkColon " * +nl * rawBlk
   # spec 4.2: `distinct NAME = Type`
-  distinctDecl<- "tkDistinct " * name * "tkAssign " * typeExpr * *attrs * nl
+  distinctDecl<- "tkDistinct " * name * "tkAssign " * namedBody * *attrs * nl
   # spec 8.2
   staticAssertDecl <- "tkStaticAssert " * *(!nl * tok) * nl
   # spec 6.1: `decision NAME(params) -> T:` + table

@@ -193,6 +193,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | Odin wrote a recursive sum with one data-carrying variant past the end of its block: 168 bytes into 88 (#329) | A376 | `genVariantStruct`: no variant of a recursive sum is empty |
 | `==` on an imported sum with data did not build on Odin (#330) | A377 | `genDeepEquality` names the package |
 | `xs.len.toStr` was refused by the C backend: "does not yet support the type 'int'" (#331) | A378 | `typeAt` gives a length and an ordinal through `canon`, as every other type |
+| An enum written in place, `Seq[{Red, Green}]`, checked but built on no backend (#300) | A379 | ruled 2026-12-25: an enum is its own type, so it has a name; one with none is refused (TK-PA20) and the backends' code to name it is gone |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

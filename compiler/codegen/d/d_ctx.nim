@@ -82,12 +82,6 @@ type
     retInnerT*: Type        # payload Tuck type (typed struct-literal returns)
     providerParams*: HashSet[string]  # requirements the current fn takes as alias
                             # params (A34): its body calls THEM, unqualified
-    inlineTagOwner*: Table[string, string]  # tag -> hoisted enum that owns it.
-                            # An INLINE sum has no declaration, so
-                            # enumTagOwner (which scans decls) cannot see it.
-    inlineSumOwner*: string  # "<Owner><Field>" while typing a field position,
-                            # so an INLINE sum can hoist under a stable name
-                            # instead of dying. Empty everywhere else.
     matchNarrowed*: Table[string, string]  # subject text -> the variant a
                                             # match arm currently narrows it
                                             # to (see the Nim backend's twin)
@@ -292,33 +286,6 @@ proc dFuncType*(ctx: var DCodegenCtx, t: Type): string =
           else: ctx.dTypeIn(t.result, tmRequired)
   r & " function(" & ps.join(", ") & ")"
 
-proc dInlineSum*(ctx: var DCodegenCtx, t: Type, mode: TypeMode): string =
-  ## A sum written INLINE in a field position (`state: {Red, Yellow, Green}`).
-  ## It has no declaration of its own, so it is hoisted to a named enum the
-  ## way the Nim and Odin backends name it: `<Owner><Field>Kind`. Only the
-  ## payload-free form hoists — a variant carrying fields needs a tagged
-  ## union, which has no anonymous spelling here.
-  ##
-  ## The name comes from ctx.inlineSumOwner, set by whichever field emitter
-  ## is walking. Unset means this sum is in a position with no owning field
-  ## (a param, a return), where there is nothing to name it after.
-  if ctx.inlineSumOwner == "" or t.variants.len == 0:
-    return (if mode == tmRequired: dUnsupported("inline sum type") else: "")
-  for v in t.variants:
-    if v.fields.len > 0:
-      return (if mode == tmRequired:
-                dUnsupported("inline sum type with a payload")
-              else: "")
-  let name = ctx.modPrefix & ctx.inlineSumOwner & "Kind"
-  if not ctx.recShapes.hasKey("enum:" & name):
-    ctx.recShapes["enum:" & name] = name
-    var tags: seq[string]
-    for v in t.variants:
-      tags.add(v.name)
-      ctx.inlineTagOwner[v.name] = name
-    ctx.hoisted.add("enum " & name & " { " & tags.join(", ") & " }")
-  name
-
 proc dRefOrAppType(ctx: var DCodegenCtx, t: Type, mode: TypeMode): string =
   ## A type application — or an arena's `FrameRef[T]`, which is the runtime's
   ## one SlabRef, as a slab's reference is.
@@ -359,7 +326,7 @@ proc dTypeIn*(ctx: var DCodegenCtx, t: Type, mode: TypeMode): string =
   of tkRecord:
     # A record shape is nameable in both modes — it hoists its own struct.
     ctx.recStructNameD(t.fields)
-  of tkSum: ctx.dInlineSum(t, mode)
+  of tkSum: giveUp("a sum type with no name")   # the parser takes none
   of tkUnion: giveUp("union type")
   of tkEffect: ctx.dTypeIn(t.inner, mode)  # [io]: no type-level footprint
   of tkRename: ctx.dTypeIn(t.underlying, mode)
@@ -372,15 +339,6 @@ proc dDeclType*(ctx: var DCodegenCtx, t: Type): string =
   ## A type for a variable declaration, or "" when it cannot be stated and
   ## the caller should fall back to `auto`.
   ctx.dTypeIn(t, tmOptional)
-
-proc dFieldType*(ctx: var DCodegenCtx, owner: string, f: FieldDef): string =
-  ## The declared type of one field. Identical to dType except that an
-  ## INLINE sum here has a place to be named after — `<Owner><Field>Kind`,
-  ## the name the Nim and Odin backends give the same hoisted enum.
-  let saved = ctx.inlineSumOwner
-  ctx.inlineSumOwner = owner & f.name.capitalize()
-  result = ctx.dType(f.typ)
-  ctx.inlineSumOwner = saved
 
 proc recStructNameD*(ctx: var DCodegenCtx, fields: seq[FieldDef],
                     owner = NoModule): string =

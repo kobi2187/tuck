@@ -312,22 +312,6 @@ proc odinType*(ctx: var OdinCodegenCtx, t: Type): string =
   of tkUnion, tkRename, tkEffect:
     "rawptr"
 
-proc fieldType*(ctx: var OdinCodegenCtx, parent: string, f: FieldDef): string =
-  ## The Odin type of a field of `parent`. A payload-free inline sum is
-  ## hoisted as its own `<Parent><Field>Kind` enum, since Odin has no anonymous
-  ## enum in field position.
-  if f.typ != nil and f.typ.kind == tkSum:
-    var allNoFields = true
-    for v in f.typ.variants:
-      if v.fields.len > 0: allNoFields = false
-    if allNoFields and f.typ.variants.len > 0:
-      let enumName = parent & f.name.capitalize() & "Kind"
-      var tags: seq[string]
-      for v in f.typ.variants: tags.add(v.name)
-      ctx.hoisted.add(enumName & " :: enum { " & tags.join(", ") & " }")
-      return enumName
-  return ctx.odinType(f.typ)
-
 # --- Shared declaration lookups (mirror the Nim backend) -----------------------
 #
 # hasInvariants / externInvRet / isRecordType / isErrEnumRef used to be

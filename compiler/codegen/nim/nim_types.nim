@@ -163,7 +163,7 @@ proc genRecordType*(ctx: var CodegenCtx, d: Decl): string =
   ## struct instead (a pointer alias when it has no fields — an opaque handle).
   var fieldsStr: seq[string]
   for f in d.typeBody.fields:
-    fieldsStr.add("  " & f.name & "*: " & ctx.fieldType(d.name, f))
+    fieldsStr.add("  " & f.name & "*: " & genType(f.typ))
   let fieldsBody = if fieldsStr.len > 0: fieldsStr.join("\n") else: "  discard"
   let tGen = if d.generics.len > 0: "[" & d.generics.join(", ") & "]" else: ""
   # A C struct (declared inside `extern [c, header: ...]`) must DECLARE the
@@ -239,7 +239,7 @@ proc genObjectDecl*(ctx: var CodegenCtx, d: Decl): string =
   ## anything composed into it come back as top-level procs.
   var fields: seq[string]
   for f in d.objFields:
-    fields.add("  " & f.name & "*: " & ctx.fieldType(d.name, f))
+    fields.add("  " & f.name & "*: " & genType(f.typ))
   var members = ""
   for member in d.objMembers:
     # lowering.composeObject has already merged every RESOLVED `+ X`. What

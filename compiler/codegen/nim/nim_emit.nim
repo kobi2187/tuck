@@ -153,9 +153,6 @@ proc emitNim*(m: Module, res: Resolution,
   result.add(genLinkFlags(m))
   result.add(genModuleImports(m, realModules))
   result.add("\n")
-  for h in ctx.hoisted:
-    result.add(h & "\n")
-  if ctx.hoisted.len > 0: result.add("\n")
   # Ahead of the body: codeReordering handles TYPES but not mutually recursive
   # PROCS — see fnForwardDecls.
   result.add(ctx.sumEqForwardDecls(m))

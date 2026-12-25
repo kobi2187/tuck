@@ -1,6 +1,6 @@
 ## A bare sum-type variant carries its sum type.
 ##
-## `Red` in `state: {Red, Yellow, Green} = Red` synthesized as Unknown, because
+## `Red` in `state: Light = Red` synthesized as Unknown, because
 ## exkVar resolves names against locals and fnSigs only — a variant is neither.
 ## Unknown is compatible with everything, so the initializer was never checked
 ## against the field, and neither was any later use.
@@ -63,11 +63,13 @@ fn main() -> int:
 
   # --- what must keep working ------------------------------------------------
 
-  # An inline sum type on an actor field, initialized with a bare variant —
+  # An actor field initialized with a bare variant —
   # examples/08-actors_isolated_state.tuck's exact shape.
   t.src """
+type Light = {Red, Yellow, Green}
+
 actor Signal:
-  state: {Red, Yellow, Green} = Red
+  state: Light = Red
 
   on step():
     state = Green
@@ -75,7 +77,7 @@ actor Signal:
 fn main() -> int:
   return 0
 """
-  t.okCheck "an inline sum field initializes from a bare variant"
+  t.okCheck "an enum field initializes from a bare variant"
 
   # Qualified form still resolves.
   t.src """

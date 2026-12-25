@@ -36,7 +36,6 @@ type
     fastLoops*: HashSet[NodeId]
       ## loops whose unchecked copy is being printed (bounds_guard)
     module*: Module
-    hoisted*: seq[string]  # named decls hoisted out of field positions (inline enums)
     typeSection*: seq[string]  # object type headers — emitted with the types,
                               # ahead of every proc (Nim needs decl-before-use)
     retWrapped*: bool      # current fn returns !T/?T → returns auto-wrap
@@ -141,21 +140,6 @@ proc taskRetType*(task: Decl): string =
 proc taskOf*(ctx: CodegenCtx, call: Expr): Decl =
   ## The task `call` spawns, wherever it is declared (ast_query.taskCallee).
   taskCallee(ctx.res, ctx.module, call)
-
-proc fieldType*(ctx: var CodegenCtx, parent: string, f: FieldDef): string =
-  ## Field type emission. Nim forbids anonymous enums in field positions, so
-  ## an inline sum type is hoisted to a named enum `<Parent><Field>Kind`.
-  if f.typ != nil and f.typ.kind == tkSum:
-    var allNoFields = true
-    for v in f.typ.variants:
-      if v.fields.len > 0: allNoFields = false
-    if allNoFields and f.typ.variants.len > 0:
-      let enumName = parent & f.name.capitalize() & "Kind"
-      var tags: seq[string]
-      for v in f.typ.variants: tags.add(v.name)
-      ctx.hoisted.add("type " & enumName & "* = enum " & tags.join(", "))
-      return enumName
-  return genType(f.typ)
 
 proc newCodegenCtx*(m: Module, realModules: ModuleMap,
                    moduleName: string, res: Resolution,

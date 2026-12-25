@@ -7,7 +7,7 @@
 # type node. No CodegenCtx, no module, no mutation — so it sits BELOW codegen
 # in the dependency DAG and can never need to call back up into expression
 # emission. That is the whole test for what belongs here. Anything that wants
-# `ctx` (fieldType hoisting an inline enum, saturatingBase reading the decl
+# `ctx` (saturatingBase reading the decl
 # index) stays in the nim_* modules, where the context lives.
 #
 # The Odin backend has its own odinType in odin_ctx.nim rather than
