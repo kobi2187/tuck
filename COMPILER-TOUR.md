@@ -530,13 +530,14 @@ used to spell a missing argument three different ways. And each backend used
 to decide "is this name a field?" by looking it up in a set of field names,
 which cannot see a param that shadows one.
 
-Three passes of `backend_prepare` only make a program faster, and each states
+Four passes of `backend_prepare` only make a program faster, and each states
 its proof at the top of its file. `bounds_guard` tests a loop's indexes once,
 before the loop, and the emitters print an unchecked copy of it under that
 test; the test itself saturates, so it never stops the program. `arith_fits`
 marks each `+ - *` on an `int` whose result must fit, from the ranges of its
 operands (`Resolution.arithAs`), and the emitters print those without the
-overflow check. `by_ref` passes a record that a fn consumes and hands back by
+overflow check. `fill_last` keeps the element a loop pushed last in a local,
+where the text shows that `xs[i - 1]` is that one. `by_ref` passes a record that a fn consumes and hands back by
 reference (`Decl.refParams`, `Expr.refArgs`).
 
 Ownership goes one step further: its decisions are not handed over as

@@ -468,9 +468,9 @@ fn main() -> int:
 import seq
 
 fn running({n: int}) -> Seq[int]:
-  var out: Seq[int] = [1]
-  for i in 1 ..< n:
-    out = {items: out, value: out[i - 1] + 1} push
+  var out: Seq[int] = [1, 2]
+  for i in 2 ..< n:
+    out = {items: out, value: out[i - 2] + 2} push
   return out
 
 fn main() -> int:
@@ -478,13 +478,137 @@ fn main() -> int:
   return xs[5]
 """
   t.emits "a loop that reads the elements it has pushed reserves its room",
-          r"tuckReserve\(tuckˑvˑout, \(n - 1\)\)"
+          r"tuckReserve\(tuckˑvˑout, \(n - 2\)\)"
   t.emits "...and is guarded by the first turn's read",
           r"if \(0 >= 0\) and \(1 <= len\(tuckˑvˑout\)\):"
-  t.emits "...so the read is unchecked", r"tuckAtU\(tuckˑvˑout, \(tuckˑvˑi - 1\)\)"
+  t.emits "...so the read is unchecked", r"tuckAtU\(tuckˑvˑout, \(tuckˑvˑi - 2\)\)"
   t.hostRuns("...and the reads see the pushes so far", 6)
   t.odinTracked("...and Odin's", 6)
   t.dTracked("...and D's", 6)
+
+  # The element pushed last is kept in a local (fill_last): through the Seq,
+  # each turn waited for the store of the one before it. Only where the text
+  # says the index is the last one, and nothing writes an element.
+  t.src """
+import seq
+
+type P:
+  x: int
+  y: int
+
+fn total({xs: Seq[int]}) -> int:
+  var s = 0
+  for x in xs:
+    s = (s * 31 + x) % 1000003
+  return s
+
+fn row({n: int}) -> int:
+  var cur: Seq[int] = [7]
+  for j in 1 ..< n:
+    cur = {items: cur, value: (cur[j - 1] * 3 + j) % 101} push
+  return {xs: cur} total
+
+fn fibs({n: int}) -> int:
+  var f: Seq[int] = [0]
+  f = {items: f, value: 1} push
+  for i in 2 .. n:
+    f = {items: f, value: (f[i - 1] + f[i - 2]) % 10007} push
+  return {xs: f} total
+
+# starts at 0: the last element is at i + 1
+fn ahead({n: int}) -> int:
+  var f: Seq[int] = [1, 2]
+  for i in 0 ..< n:
+    f = {items: f, value: (f[i + 1] + f[i]) % 10007} push
+  return {xs: f} total
+
+# read after the push: i - 1 is not the last one then
+fn after({n: int}) -> int:
+  var f: Seq[int] = [5]
+  var s = 0
+  for i in 1 ..< n:
+    f = {items: f, value: (f[i - 1] + i) % 97} push
+    s = s + f[i - 1] * 2 + f[i]
+  return s
+
+# an element written in the loop
+fn written({n: int}) -> int:
+  var f: Seq[int] = [5]
+  for i in 1 ..< n:
+    f[i - 1] = 3 * i
+    f = {items: f, value: f[i - 1] + 1} push
+  return {xs: f} total
+
+# longer than the loop's start says: i - 1 is not the last
+fn behind({n: int}) -> int:
+  var f: Seq[int] = [1, 2, 3]
+  for i in 1 ..< n:
+    f = {items: f, value: (f[i - 1] + 1) % 97} push
+  return {xs: f} total
+
+fn records({n: int}) -> int:
+  let one = {x: 1, y: 2} P
+  var f: Seq[P] = [one]
+  for i in 1 ..< n:
+    let q = f[i - 1]
+    let y = f[i - 1].y
+    let r = {x: q.y % 1009, y: (q.x + y) % 1009} P
+    f = {items: f, value: r} push
+  var s = 0
+  for p in f:
+    s = s + p.x * 3 + p.y
+  return s
+
+# two Seqs, each reading the other's last and its own, inside branches
+fn pair({n: int}) -> int:
+  var a: Seq[int] = [1]
+  var b: Seq[int] = [2]
+  for i in 1 ..< n:
+    var v = a[i - 1]
+    if v % 2 == 0:
+      v = v + b[i - 1]
+    a = {items: a, value: (v + 1) % 997} push
+    b = {items: b, value: (b[i - 1] + v) % 991} push
+  return ({xs: a} total) + ({xs: b} total)
+
+# the inner loop's name hides the outer's
+fn hidden({n: int}) -> int:
+  var f: Seq[int] = [1]
+  for i in 1 ..< n:
+    var s = 0
+    for k in 0 ..< i:
+      s = s + f[k] + f[i - 1]
+    f = {items: f, value: s % 89} push
+  return {xs: f} total
+
+fn main() -> int:
+  var s = 0
+  for k in 0 ..< 4:
+    let n = k * k * 7 + k
+    let r1 = {n: n} row
+    let r2 = {n: n} fibs
+    let r3 = {n: n} ahead
+    let r4 = {n: n} after
+    let r5 = {n: n} written
+    let r6 = {n: n} behind
+    let r7 = {n: n} records
+    let r8 = {n: n} pair
+    let r9 = {n: n} hidden
+    for r in [r1, r2, r3, r4, r5, r6, r7, r8, r9]:
+      s = (s * 31 + r) % 1000003
+  return s % 113
+"""
+  t.emits "a loop's read of what it pushed last is a local",
+          r"tuckLast1 = tuckModI\[int\]\(tuckArith\(tuckArith\(tuckLast1, 3"
+  t.emits "...which starts as the last element before it",
+          r"var tuckLast3: int = tuck_rt.tuckAt\(tuckˑvˑf, 1\)"
+  t.emits "...not after the push, where the index is another's",
+          r"tuckArith\(tuckAtU\(tuckˑvˑf, \(tuckˑvˑi - 1\)\), 2, ovMul"
+  t.emits "...not with an element written in the loop",
+          r"tuckPush\(tuckˑvˑf, tuckArith\(tuckAtU\(tuckˑvˑf, \(tuckˑvˑi - 1\)\), 1"
+  t.emits "...nor in a Seq longer than the loop's start says",
+          r"tuckPush\(tuckˑvˑf, tuckModI\[int\]\(tuckArith\(tuckAtU\(tuckˑvˑf, \(tuckˑvˑi - 1\)\), 1"
+  t.hostRuns("...and every one computes what it did", 47)
 
   # A read the pushes have not reached is still an error, and one that only
   # the first turns get wrong too.

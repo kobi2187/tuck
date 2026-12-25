@@ -1642,3 +1642,17 @@ heapsort             0.305     0.188
 ackermann            1.485     1.031
 fib                  0.226     0.235
 ```
+
+## The element a loop pushed last (2026-12-25)
+
+`levenshtein` was 2.7 times C on all four backends with no bounds check left. The
+overflow checks were not it: handwritten C with the same checks takes 0.035-0.040
+under clang, against 0.035 without. The cost was one read, `cur[j - 1]`, of what the
+turn before had stored: each turn waited for that store. `fill_last` keeps the
+element in a local where the text shows that the index is the last one.
+
+```
+                    C      Nim             Odin            D               Tuck --c
+levenshtein before  0.037  0.099 (2.6x)    0.104 (2.8x)    0.102 (2.7x)    0.100 (2.7x)
+levenshtein after   0.038  0.063 (1.6x)    0.058 (1.5x)    0.078 (2.0x)    0.058 (1.5x)
+```

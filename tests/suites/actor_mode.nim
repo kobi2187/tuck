@@ -225,13 +225,24 @@ fn main() -> int [io]:
   # took ten sends and `on_full: assert` / `drop` never saw a full mailbox
   # on Nim, where every other mode and backend stopped or dropped. Room is
   # now reserved per message, as Odin's batch mode does.
+  #
+  # The handler holds its first message until every send is made, so none is
+  # drained between them when main loses its core: the two it may have taken
+  # and the two that wait are all that can arrive.
   t.src """
 import scheduler
 import time
 
+actor Sent:
+  all: bool = false
+  on done():
+    all = true
+
 actor A [queue: 2, on_full: drop]:
   n: int = 0
-  on go():
+  on go() [io: clock]:
+    for not Sent.all:
+      {ms: 1} time::sleepMs
     n += 1
 
 fn got() -> bool:
@@ -240,10 +251,12 @@ fn got() -> bool:
 fn main() -> int [io]:
   for i in 0 ..< 10:
     A send go {}
+    {ms: 2} time::sleepMs
+  Sent send done {}
   A.waitUntil {pred: :got}
   {ms: 30} time::sleepMs
   {} scheduler::stop
-  return A.n
+  return if A.n <= 4: 2 else: A.n
 """
   let dropDir = t.curDir / "drop_out"
   let dropBuild = t.needCmd(@["./tuck", "b", t.curDir / "t.tuck",
