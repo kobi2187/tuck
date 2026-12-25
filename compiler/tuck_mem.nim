@@ -35,7 +35,8 @@ template fastZero(dest: pointer, n: untyped) = cMemset(dest, 0, csize_t(n))
 # Release builds link a small-block allocator over glibc's (tuck_malloc.c):
 # every block this runtime and the program allocate is freed by hand, so
 # malloc/free are the hot path of anything that builds trees, strings, Seqs.
-when defined(release) and defined(linux) and not defined(tuckNoArena):
+# Not a library: its `malloc` would take the place of the app's.
+when defined(release) and defined(linux) and appType != "lib" and not defined(tuckNoArena):
   {.compile: "tuck_malloc.c".}
 
 proc cMalloc(n: csize_t): pointer {.importc: "malloc", header: "<stdlib.h>".}

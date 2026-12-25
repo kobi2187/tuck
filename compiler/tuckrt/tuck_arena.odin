@@ -8,7 +8,10 @@ package tuckrt
 // This is the same design as the D runtime's tuck_arena.d: one reserved
 // address range cut into a segment per size class, so a block's class is
 // `(p - base) / SEG` and no block carries a header; a thread-local free list
-// per class, so the hot path takes no lock. Anything the arena does not own
+// per class, so the hot path takes no lock. A thread holds two short lists of a
+// class at most: a full one goes to the depot, where any thread finds it, so
+// what an actor frees is what the sender allocates next (issue #334), and a
+// thread that ends leaves its lists there. Anything the arena does not own
 // (big blocks, over-aligned requests, a pointer from before it existed) goes
 // to the heap allocator it wraps, and a free is routed by address.
 import "base:intrinsics"
@@ -27,7 +30,102 @@ import "core:sys/linux"
 @(private="file") gArenaBump: [ARENA_CLASSES]uintptr
 @(private="file") gArenaLock: [ARENA_CLASSES]i32
 @(private="file") gArenaClassOf: [ARENA_MAX / 16 + 1]u8
-@(private="file", thread_local) tArenaCache: [ARENA_CLASSES]rawptr
+@(private="file") ARENA_HELD :: 64 * 1024   // bytes in a full list, at least 2 blocks
+
+// Lists link their blocks by the first word; the depot links lists by the second
+// word of each one's first block.
+@(private="file") ArenaHeld :: struct {
+	list, spare: rawptr,
+	room:        int, // blocks until `list` is full
+}
+@(private="file") gArenaDepot: [ARENA_CLASSES]rawptr
+@(private="file") gArenaEnding: u32
+@(private="file", thread_local) tArenaHeld: [ARENA_CLASSES]ArenaHeld
+@(private="file", thread_local) tArenaKnown: bool // its lists go to the depot when it ends
+
+foreign import tuck_thread_end_c "system:c"
+@(private="file", default_calling_convention = "c")
+foreign tuck_thread_end_c {
+	pthread_key_create :: proc(key: ^u32, at_end: proc "c" (value: rawptr)) -> i32 ---
+	pthread_setspecific :: proc(key: u32, value: rawptr) -> i32 ---
+}
+
+@(private="file")
+arenaFull :: #force_inline proc "contextless" (c: int) -> int {
+	return max(2, ARENA_HELD / arenaClassBytes[c])
+}
+
+@(private="file")
+arenaAcquire :: proc "contextless" (c: int) {
+	for {
+		_, ok := intrinsics.atomic_compare_exchange_weak_explicit(&gArenaLock[c], 0, 1, .Acquire, .Relaxed)
+		if ok do break
+	}
+}
+
+@(private="file")
+arenaRelease :: proc "contextless" (c: int) {
+	intrinsics.atomic_store_explicit(&gArenaLock[c], 0, .Release)
+}
+
+@(private="file")
+arenaHandIn :: proc "contextless" (c: int, list: rawptr) {
+	if list == nil do return
+	arenaAcquire(c)
+	([^]rawptr)(list)[1] = gArenaDepot[c]
+	gArenaDepot[c] = list
+	arenaRelease(c)
+}
+
+@(private="file")
+arenaAtEnd :: proc "c" (value: rawptr) {
+	tArenaKnown = false
+	for &m, c in tArenaHeld {
+		arenaHandIn(c, m.list)
+		arenaHandIn(c, m.spare)
+		m = {}
+	}
+}
+
+@(private="file")
+arenaMeet :: proc "contextless" () {
+	if tArenaKnown do return
+	tArenaKnown = true
+	pthread_setspecific(gArenaEnding, &tArenaKnown)
+}
+
+// The list is empty: the spare one, a list of the depot's, or a new block.
+@(private="file")
+arenaRefill :: #force_no_inline proc "contextless" (c: int) -> rawptr {
+	m := &tArenaHeld[c]
+	p := m.spare
+	arenaMeet()
+	m.spare = nil
+	m.room = arenaFull(c)
+	arenaAcquire(c)
+	if p == nil && gArenaDepot[c] != nil {
+		p = gArenaDepot[c]
+		gArenaDepot[c] = ([^]rawptr)(p)[1]
+	}
+	if p != nil {
+		m.list = ([^]rawptr)(p)[0]
+		m.room = 1
+	} else if gArenaBump[c] + uintptr(arenaClassBytes[c]) <= gArenaBase + uintptr((c + 1) * ARENA_SEG) {
+		p = rawptr(gArenaBump[c])
+		gArenaBump[c] += uintptr(arenaClassBytes[c])
+	}
+	arenaRelease(c)
+	return p
+}
+
+// The list is full (or this thread's first): it becomes the spare one, and that goes to the depot.
+@(private="file")
+arenaSpill :: #force_no_inline proc "contextless" (c: int) {
+	m := &tArenaHeld[c]
+	arenaMeet()
+	arenaHandIn(c, m.spare)
+	m^ = ArenaHeld{spare = m.list, room = arenaFull(c)}
+}
 
 // Reserve the range and fill the class table. A failed reservation leaves the
 // arena off: every request then goes to the heap.
@@ -45,6 +143,7 @@ tuckArenaInit :: proc "contextless" () {
 		for i in 0 ..< ARENA_CLASSES {
 			gArenaBump[i] = uintptr(p) + uintptr(i * ARENA_SEG)
 		}
+		pthread_key_create(&gArenaEnding, arenaAtEnd)
 		gArenaBase = uintptr(p)
 	}
 }
@@ -78,20 +177,11 @@ arenaCapacity :: #force_inline proc "contextless" (p: rawptr) -> int {
 @(private)
 arenaTake :: proc "contextless" (size: int) -> rawptr {
 	c := int(gArenaClassOf[(size + 15) >> 4])
-	if p := tArenaCache[c]; p != nil {
-		tArenaCache[c] = ([^]rawptr)(p)[0]
-		return p
-	}
-	for {
-		_, ok := intrinsics.atomic_compare_exchange_weak_explicit(&gArenaLock[c], 0, 1, .Acquire, .Relaxed)
-		if ok do break
-	}
-	p: rawptr
-	if gArenaBump[c] + uintptr(arenaClassBytes[c]) <= gArenaBase + uintptr((c + 1) * ARENA_SEG) {
-		p = rawptr(gArenaBump[c])
-		gArenaBump[c] += uintptr(arenaClassBytes[c])
-	}
-	intrinsics.atomic_store_explicit(&gArenaLock[c], 0, .Release)
+	m := &tArenaHeld[c]
+	p := m.list
+	if p == nil do return arenaRefill(c)
+	m.list = ([^]rawptr)(p)[0]
+	m.room += 1
 	return p
 }
 
@@ -100,8 +190,11 @@ arenaGive :: proc "contextless" (p: rawptr) {
 	off := int(uintptr(p) - gArenaBase)
 	c := off / ARENA_SEG
 	if !arenaIsStart(off, c) do return   // an interior slice: its block's business
-	([^]rawptr)(p)[0] = tArenaCache[c]
-	tArenaCache[c] = p
+	m := &tArenaHeld[c]
+	if m.room == 0 do arenaSpill(c)
+	([^]rawptr)(p)[0] = m.list
+	m.list = p
+	m.room -= 1
 }
 
 tuckArenaProc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int,

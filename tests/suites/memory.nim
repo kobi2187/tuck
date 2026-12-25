@@ -961,4 +961,27 @@ fn main() -> int:
   t.hostRuns("...and texts, optionals and long Seqs come out right", 7)
   t.odinTracked("...with every block given back once", 7)
 
+  # A block freed on another thread than the one that made it: main makes each
+  # message's text and the actor's thread frees it. The release allocators kept
+  # such blocks for the freeing thread, which makes none (issue #334): 40 MB here,
+  # and more with every message.
+  t.src """
+import str
+
+actor Sink:
+  total: int = 0
+  on take({s: str}):
+    total += s.len
+
+fn done() -> bool:
+  return Sink.total >= 18888890
+
+fn main() -> int:
+  for i in 0 ..< 2500000:
+    let s = "n" + i.toStr
+    Sink send take {s: s}
+  Sink.waitUntil {pred: :done}
+  return 0
+"""
+  t.hostPeakRss("texts made on one thread and freed on another are used again", 26624)
   t.finish()
