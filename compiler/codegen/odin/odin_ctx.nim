@@ -334,10 +334,8 @@ proc genQualified*(ctx: OdinCodegenCtx, e: Expr): string =
     # scope merge: a package member is ALWAYS `pkg.name`, so the qualifier
     # has to be resolved here. Local declarations win; only a name this
     # module does not declare is searched for among the imports.
-    if not ctx.module.declaresFn(e.qualName):
-      for id, im in ctx.realModules:
-        if im.declaresFn(e.qualName):
-          return ctx.pkgQualifier(id) & e.qualName
+    let home = callableOrigin(ctx.module, ctx.realModules, e.qualName)
+    if home != NoModule: return ctx.pkgQualifier(home) & e.qualName
     # Not found anywhere (a bare fn reference like `:plus`, a local, or a
     # builtin): the name stands alone. Prefixing an empty module produced
     # `_plus`, an undeclared name.

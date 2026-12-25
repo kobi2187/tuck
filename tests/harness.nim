@@ -919,6 +919,8 @@ proc stageOdinPkg*(dir, odinSrc: string) =
     copyFile(f, dir / "tuckrt" / f.lastPathPart)
   if fileExists("compiler/tuckrt/minicoro.a"):
     copyFile("compiler/tuckrt/minicoro.a", dir / "tuckrt" / "minicoro.a")
+  for f in walkFiles(odinSrc.parentDir / "*.o"):   # the program's own C
+    copyFile(f, dir / f.lastPathPart)
   # An IMPORTED Tuck module emits as a sibling `mod_<name>/` package that the
   # main file imports by relative path, so it has to be staged too. Without
   # this a multi-module program failed here with `import cmp "./mod_cmp"` —
@@ -1072,6 +1074,29 @@ proc hostRuns*(t: var T, name: string, code: int, pattern = "", cCode = -1) =
     ran.add label
   if ran.len == 0: t.skip name
   else: t.ok name & "  [" & ran.join(", ") & "]"
+
+proc builtRuns*(t: var T, name, backend: string, code: int) =
+  ## `tuck b` with ONE backend's flag (`--odin`, `--dlang`, `--c`), run,
+  ## asserting the exit code: for a program one of the others cannot build.
+  let missing = (backend == "--odin" and findOdin().len == 0) or
+                (backend == "--dlang" and findDmd().len == 0)
+  if missing:
+    if t.phase == pReport: t.skip name
+    return
+  let dir = t.curDir / "built" & backend
+  let bin = "t_" & (if backend == "--dlang": "d" else: backend[2 .. ^1])
+  let path = if backend == "--dlang": "PATH=" & findDmd().parentDir & ":$PATH; export PATH; "
+             else: ""
+  let r = t.needCmdAfter(@["sh", "-c", path & tuckExe & " b " & t.curDir / "t.tuck" &
+                   " " & backend & " -o:" & dir & " --root:" & t.root & " > " & dir &
+                   ".log 2>&1 || { cat " & dir & ".log; exit 99; }; exec timeout 10 " &
+                   dir / bin],
+                 t.need(vCheck), proc (dir: string) = discard, dir, verb = vRun)
+  if t.phase != pReport: return
+  if t.skippedCmd(r): t.skip name; return
+  let (rc, output) = t.resultOf(r)
+  if rc == code: t.ok name
+  else: t.no name, "exited " & $rc & ", wanted " & $code & ": " & tailLines(output, 3)
 
 proc odinTracked*(t: var T, name: string, code: int) =
   ## Build on Odin with every allocation tracked (`-define:TUCK_TRACK=true`)

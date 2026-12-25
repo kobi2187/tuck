@@ -101,11 +101,7 @@ proc groupMixins(ctx: CodegenCtx, d: Decl): string =
     for b in bounds:
       let gname = groupNameOf(b)
       if gname == "": continue
-      var g = ctx.module.findDecl(dkGroup, gname)
-      if g == nil:
-        for _, im in ctx.realModules:
-          g = im.findDecl(dkGroup, gname)
-          if g != nil: break
+      let g = declAnywhere(ctx.module, ctx.realModules, gname, dkGroup)
       if g == nil: continue
       for want in g.groupMembers:
         if want == nil or want.kind != dkFn: continue

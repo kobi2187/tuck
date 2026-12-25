@@ -213,6 +213,8 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | The report of resources left open never printed on Odin: it asked for Odin's `-debug`, which Tuck does not pass | A395 | `TUCK_RELEASE` in `tuck_rt.odin`, passed with `--release` |
 | A library that wraps a C file (`lib: "x.c"`) linked on Nim and C only: Odin and D compiled the entry module's C sources (#352) | A396 | `c_sources.nim`: the program's C files, one list for every backend |
 | A number that does not fit its new type became something else on each backend, or did not build (#353) | A397 | `lowering_conversions.nim`: `~T` and a call of a number type are one node that says keep, low bits, stop or clamp; four printers |
+| A const was another module's on Odin, D and C, and a slab two imports away did not build on Nim (#354) | A398 | `scope.nim`: one order for every lookup of a name; the Nim entry imports what it names, in one place |
+| A value from C skipped its invariant on D and C, and on Odin when imported; a C `push` was the runtime's (#355) | A399 | `foreignInvariant`, `isForeign`: asked of the call's declaration |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

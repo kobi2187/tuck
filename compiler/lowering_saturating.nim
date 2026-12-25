@@ -31,11 +31,7 @@ proc satBaseOf(m: Module, real: ModuleMap, t: Type): string =
   ## bits, here or in an import, else "".
   if t == nil or t.kind != tkNamed: return ""
   let name = t.name.split("::")[^1]
-  var base = declSaturatingType(m.findDecl(dkType, name))
-  if base == nil:
-    for _, other in real:
-      base = declSaturatingType(other.findDecl(dkType, name))
-      if base != nil: break
+  let base = declSaturatingType(declAnywhere(m, real, name, dkType))
   if base == nil or base.kind != tkNamed or base.name in WideInts: return ""
   base.name
 

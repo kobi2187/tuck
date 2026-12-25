@@ -357,12 +357,9 @@ proc slabLabel*(d: Decl): string =
 proc arenaOfSlab*(m: Module, real: ModuleMap, slab: Decl): Decl =
   ## The arena `slab` is the slab of for one element type, or nil.
   if slab == nil or slab.slabArena == "": return nil
-  for d in m.decls(dkArena):
-    if writtenName(d) == slab.slabArena: return d
-  for _, other in real:
-    for d in other.decls(dkArena):
+  for _, asked in inScope(m, real):
+    for d in asked.decls(dkArena):
       if writtenName(d) == slab.slabArena: return d
-  nil
 
 proc slabsOfArena*(m: Module, arena: Decl): seq[Decl] =
   ## An arena's slabs, one per element type its `new`s name — the checker
@@ -710,6 +707,44 @@ proc nimRtCallee*(name: string): string =
   ## A runtime intrinsic, spelled so Nim cannot fold a user fn into it.
   if name in RtIntrinsicNames: "tuck_rt." & name else: name
 
+const RtSelfByRef* = ["alloc", "reset", "enqueue", "dequeue", "hasRoom",
+                      "initMailbox", "tuckArraySetAt"]
+  ## Runtime fns that change their first argument. `tuckArraySetAt` is one
+  ## where `[N]T` is a value (Odin): a store in a copy would be lost.
+
+const RtByValue = ["at", "setAt", "takeOut", "swap", "tuckAt", "tuckSetAt", "tuckPutAt",
+                   "tuckArrayAt", "toStr", "tuckConcat", "errCode", "push", "joinStr",
+                   "fromBytes", "bitAnd", "bitOr", "bitXor", "bitNot",
+                   "shiftLeft", "shiftRight", "tuckReportUnhandled"]
+  ## ...and those that take every argument as it is.
+
+type CallForm* = enum
+  ## What a call IS, where it is not simply a call of the program's own fn.
+  cfFn        ## a fn, a member, a task, a value holding a fn, an extern
+  cfEcho      ## the debug print
+  cfSizeOf    ## `sizeof(T)`
+  cfAlignOf   ## `alignof(T)`
+  cfOffsetOf  ## `offsetof(T, f)`, for which only Nim has code
+  cfRuntime   ## a fn of the runtime's: `rt.` on Odin and D, whichever of
+              ## std's modules declares it
+
+proc callForm*(res: Resolution, m: Module, e: Expr): CallForm =
+  ## Decided once, from the callee and its declaration. Each backend compared
+  ## the text it had printed with a list of its own, so a C function of the
+  ## user's called `push` was the runtime's on two of them (#355).
+  let name = case e.callee.kind
+             of exkVar: e.callee.name
+             of exkQualified: e.callee.qualName
+             else: return cfFn
+  if memberCallee(res, m, e) != "" or isForeign(calleeDecl(res, m, e)): return cfFn
+  case name
+  of "echo": cfEcho
+  of "sizeof": cfSizeOf
+  of "alignof": cfAlignOf
+  of "offsetof": cfOffsetOf
+  else:
+    if name in RtSelfByRef or name in RtByValue: cfRuntime else: cfFn
+
 proc isResultCarrierType*(t: Type): bool =
   ## Is this type ALREADY a `!T`/`?T`/`!?T` — the carrier itself, rather than
   ## a payload that needs wrapping into one?
@@ -866,13 +901,6 @@ type ProviderNeed* = object
                                    # names them: `Keyed[K]` maps the group's
                                    # own K to the fn's K
 
-proc findGroup(m: Module, real: ModuleMap, name: string): Decl =
-  result = m.findDecl(dkGroup, name)
-  if result != nil: return
-  for _, other in real:
-    result = other.findDecl(dkGroup, name)
-    if result != nil: return
-
 proc paramNamed(f: Decl, typeParam: string): int =
   ## The index of a parameter of `f` whose type is exactly `typeParam`, or -1.
   for k, p in f.fnParams:
@@ -908,10 +936,10 @@ proc boundGroup(home: Module, real: ModuleMap, bound: Type): Decl =
   ## parameter given), or nil.
   if bound == nil: return nil
   if bound.kind == tkNamed:
-    result = findGroup(home, real, bound.name)
+    result = declAnywhere(home, real, bound.name, dkGroup)
     if result != nil and result.groupGenerics.len != 0: result = nil
   elif bound.kind == tkApp and bound.base != nil and bound.base.kind == tkNamed:
-    result = findGroup(home, real, bound.base.name)
+    result = declAnywhere(home, real, bound.base.name, dkGroup)
     if result != nil and (result.groupGenerics.len != bound.args.len or
                           hasGenericProvider(home, real, result)):
       result = nil
@@ -962,9 +990,8 @@ proc providerNeeds*(home: Module, real: ModuleMap, f: Decl): seq[ProviderNeed] =
 
 proc fnHome*(m: Module, real: ModuleMap, name: string): Option[Module] =
   ## The module declaring the fn `name`: this one, else another of the program.
-  if m.declaresFn(name): return some(m)
-  for _, other in real:
-    if other.declaresFn(name): return some(other)
+  for _, asked in inScope(m, real, name):
+    if asked.declaresFn(name): return some(asked)
 
 proc providerFor*(m: Module, real: ModuleMap, need: ProviderNeed,
                   selfType: string): tuple[module: ModuleId, name: string] =
@@ -975,9 +1002,8 @@ proc providerFor*(m: Module, real: ModuleMap, need: ProviderNeed,
       if d.name == need.req and d.fnParams.len > 0 and d.fnParams[0].typ != nil and
          d.fnParams[0].typ.kind == tkNamed and d.fnParams[0].typ.name == selfType:
         return true
-  if fits(m): return (NoModule, need.req)
-  for id, other in real:
-    if other.id != m.id and fits(other): return (id, need.req)
+  for id, asked in inScope(m, real, need.req):
+    if fits(asked): return (id, need.req)
 
 type OverflowPlan* = object
   ## How `+ - *` on a value of one type behaves when the result does not fit
@@ -1001,20 +1027,12 @@ proc overflowAttr(d: Decl): string =
     of "saturating": return "Sat"
     else: discard
 
-proc typeDeclNamed(m: Module, real: ModuleMap, name: string): Decl =
-  ## The `type`/`distinct` declaration called `name`, here or in an import.
-  result = m.findDecl(dkType, name)
-  if result != nil: return
-  for _, other in real:
-    result = other.findDecl(dkType, name)
-    if result != nil: return
-
 proc overflowPlan*(m: Module, real: ModuleMap, t: Type): OverflowPlan =
   ## The overflow plan for arithmetic whose result has type `t`.
   if t == nil or t.kind != tkNamed: return
   if t.name in IntegerNames:
     return OverflowPlan(active: true, policy: "Trap", base: t.name)
-  let d = typeDeclNamed(m, real, t.name)
+  let d = declAnywhere(m, real, t.name, dkType)
   if d == nil or d.typeBody == nil or d.typeBody.kind != tkNamed: return
   let base = d.typeBody.name
   if base notin IntegerNames: return

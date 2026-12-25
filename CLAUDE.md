@@ -49,7 +49,8 @@ nim c -d:release --cc:clang --hints:off -o:tuck tuck.nim   # ...optimised: ~2 mi
 ./tests/run --bless                  # rewrite goldens
 ./tests/run --times:FILE             # every assertion's time; the 10 slowest always print
 ./tests/run --times:FILE             # every assertion's time; the 10 slowest always print
-./tests/run --jobs:N                 # pool bound; SERIAL by default (#31)
+./tests/run --jobs:N                 # pool bound (default: one per core). hostRuns runs its
+                                     # backends side by side: no fixed ports
 TUCK_REQUIRE_ODIN=1 ./tests/run      # fail rather than SKIP if Odin is absent
 ./tests/run c_sanitizers             # C output under gcc's ASan and UBSan
 TUCK_CONCURRENCY=stackless ./tests/run  # every suite under stackless (#216);

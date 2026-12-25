@@ -62,7 +62,7 @@
 #
 # WHAT IS NOT HERE: emitting. Each backend prints differently and that is the
 # point of having three; `prepare` ends where the printing starts.
-import tables, times, os, strutils
+import tables, sets, times, os, strutils
 import ast, ast_ops, tree_clone
 import modules
 import resolution
@@ -156,34 +156,22 @@ var preparedOnce = false
   ## backend prepared in the same process would read the first one's
   ## decisions as its own. Every path in tuck.nim prepares exactly one.
 
-proc relinkInto(res: Resolution, own: Table[NodeId, Expr], call: Expr) =
-  ## Every operand of the resolved `call` that is a node of the program's
-  ## tree becomes THAT node, at any depth.
-  if call == nil: return
-  for slot in call.childSlots:
-    if slot == nil: continue
-    if slot.id.isSet and slot.id in own: slot = own[slot.id]
-    else:
-      res.relinkInto(own, slot)
-      if res.hasCall(slot): res.relinkInto(own, res.call(slot))
-
-proc relinkCalls(res: Resolution, mods: seq[Module]) =
-  ## A call the checker resolved (`x.f {a: 1}`, `xs[i]`) lives beside the
-  ## tree, and its operands ARE the tree's nodes. The clone copied the tree
-  ## alone, so each operand was a second object under one id: a pass that
-  ## rewrote the tree's left the one the emitter prints as it was (an
-  ## interface call as a receiver reached it unlowered, #244), and one that
-  ## rewrote the call's left the tree's (a list bound ahead of its statement
-  ## was held by two nodes, #242). Joined again, one node is one object.
-  var own = initTable[NodeId, Expr]()
-  for m in mods:
-    for b in m.bodies:
-      for n in b.nodes:
-        if n.id.isSet: own[n.id] = n
-  for m in mods:
-    for b in m.bodies:
-      for n in b.nodes:
-        if res.hasCall(n): res.relinkInto(own, res.call(n))
+proc cloneWithCalls(res: Resolution, m: Module): Module =
+  ## A copy of `m`, and of what the checker resolved in it. A resolved call
+  ## (`x.f {a: 1}`, `xs[i]`) lives beside the tree and its operands ARE the
+  ## tree's nodes. Copied apart, each operand was two objects under one id: a
+  ## pass that rewrote one left the other as it was (#242, #244).
+  var seen: Seen
+  result = clone(m, seen)
+  var done: HashSet[NodeId]
+  var ahead: seq[Expr]
+  for b in result.bodies: ahead.add b
+  while ahead.len > 0:
+    for n in ahead.pop.nodes:
+      if not res.hasCall(n) or done.containsOrIncl(n.id): continue
+      let call = clone(res.call(n), seen)
+      res.calls[n.id] = call
+      ahead.add call
 
 proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution,
                    usedOnly: bool): BackendTree =
@@ -194,11 +182,8 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution,
   ## has a collector).
   for lm in prog:                                                   # 1. clone
     result.mods.add LoadedModule(name: lm.name, path: lm.path,
-                                 m: clone(lm.m))
+                                 m: cloneWithCalls(semLayer, lm.m))
   if usedOnly: dropUnreached(result.mods)      #    a build takes what it uses
-  var cloned: seq[Module]
-  for lm in result.mods: cloned.add lm.m
-  relinkCalls(semLayer, cloned)                #    ...and its calls share it
   for lm in result.mods[0 ..< result.mods.high]:
     result.real[lm.id] = lm.m
   let t0 = vBegin(psLowering)

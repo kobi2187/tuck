@@ -37,6 +37,8 @@
 import ast, ast_ops, strutils, tables, sets, options, algorithm, sequtils
 import resolution
 import name_prefix
+import scope
+export scope
 export strutils.repeat, strutils.capitalizeAscii
 
 # `repeat` and `capitalize` used to be hand-written here and were byte-for-byte
@@ -133,11 +135,6 @@ iterator externFns*(m: Module): Decl =
   ## share the block.
   for mem in m.externMembers():
     if mem.kind == dkFn and mem.isExtern: yield mem
-
-proc renamedFrom*(imp: Decl): seq[string] =
-  ## The fns `imp` renames, by the name their module gave them. That name is
-  ## not in the importer's scope (ruled 2026-12-22); `mod::name` still is.
-  for (old, _) in imp.importRenames: result.add old
 
 proc renamedImport*(m: Module, name: string): Expr =
   ## `mod::old` for the `name` an import of `m` gave it, or nil.
@@ -414,19 +411,11 @@ proc declaresCallable*(m: Module, name: string): bool =
 
 proc callableOrigin*(m: Module, real: ModuleMap, name: string): ModuleId =
   ## The module a bare call `name` in `m` reaches, or NoModule when `m`
-  ## declares it or nobody does. A module `m` IMPORTS comes first, in import
-  ## order: one further down the import graph may declare a fn of the same
-  ## name, and the first declaration met in the whole program was taken (A92,
-  ## console's `readLine` called as sys.io's generic one).
-  if name == "" or m.declaresCallable(name): return NoModule
-  for d in m.decls(dkImport):
-    # A fn the import renames is not what the bare old name means here.
-    if name in d.importHidden or name in renamedFrom(d): continue
-    if d.importTarget in real and real[d.importTarget].declaresCallable(name):
-      return d.importTarget
-  for id, im in real:
-    if im.declaresCallable(name): return id
-  NoModule
+  ## declares it or nobody does. (The first declaration met in the whole
+  ## program was taken once: A92, console's `readLine` called as sys.io's
+  ## generic one.)
+  if name == "": return NoModule
+  homeWhere(m, real, name, asked, asked.declaresCallable(name))
 
 iterator cCallbackSigs*(m: Module, real: ModuleMap): tuple[sig: Decl, origin: ModuleId] =
   ## Every C-callback fnsig `m` can hand a fn to: its own extern blocks' first,
@@ -483,15 +472,21 @@ proc validatesItself*(m: Module, e: Expr): bool =
   if e.callee.kind != exkVar: return false
   hasInvariants(m, e.callee.name)
 
-proc externInvRet*(m: Module, fnName: string): string =
-  ## An extern fn returning an invariant-carrying named type: values entering
-  ## from outside the checked world validate at the CALL site (the body is not
-  ## emitted). Returns the type name, or "".
-  for mem in m.externFns():
-    if mem.name == fnName and mem.fnReturnType != nil and
-       mem.fnReturnType.kind == tkNamed and hasInvariants(m, mem.fnReturnType.name):
-      return mem.fnReturnType.name
-  ""
+proc foreignInvariant*(m: Module, callee: Decl): string =
+  ## The invariant-carrying type an extern hands back, or "": a value from
+  ## outside the checked world is validated at the CALL, since no Tuck body
+  ## made it. Asked of the declaration the call reaches. By name, in a table of
+  ## the module's own externs, an imported one's value went unchecked (#355).
+  if callee != nil and callee.isExtern and callee.fnReturnType != nil and
+     callee.fnReturnType.kind == tkNamed and
+     hasInvariants(m, callee.fnReturnType.name): callee.fnReturnType.name
+  else: ""
+
+proc isForeign*(callee: Decl): bool =
+  ## Is it an extern that names its own code: a C function, an `[emit:]`, an
+  ## `impl:`? A `push` of theirs is not the runtime's (#355).
+  callee != nil and callee.isExtern and
+    (callee.externHeader != "" or callee.externEmit != "" or callee.externImpl.len > 0)
 
 proc typeBodyKind*(m: Module, name: string): TypeKind =
   ## The shape of a declared type's body, or tkNamed when there is no such
@@ -1909,51 +1904,40 @@ proc isWrappedType*(t: Type): bool =
   t != nil and t.kind == tkApp and t.base != nil and t.base.kind == tkNamed and
     t.base.name in ["!", "?", "!?"]
 
+type Found* = object
+  ## A declaration and where it is. `home` is NoModule for the module asked in,
+  ## which is what an emitter's package qualifier takes.
+  decl*: Decl
+  home*: ModuleId
+
+proc find*(m: Module, real: ModuleMap, name: string, kinds: set[DeclKind]): Found =
+  ## What `name` (as emitted) means in `m`, among declarations of `kinds`
+  ## (scope.nim). An importer's body-less copy of an actor declares nothing.
+  for id, asked in inScope(m, real, name):
+    for k in kinds:
+      let d = asked.findDecl(k, name)
+      if d != nil and not (k == dkActor and isImportedCopy(d)):
+        return Found(decl: d, home: id)
+
 proc declOrigin*(m: Module, real: ModuleMap, name: string,
                  kinds: set[DeclKind]): ModuleId =
-  ## The OTHER module declaring `name` (as emitted) as one of `kinds`, or
-  ## NoModule when `m` declares it or no module does. For a declaration that is not
-  ## injected into an importer, which Odin and D must then qualify with its
-  ## module at every reference (R11).
-  for d in m.decls:
-    if d != nil and d.kind in kinds and d.name == name: return NoModule
-  for id, other in real:
-    if other.id == m.id: continue
-    for d in other.decls:
-      if d != nil and d.kind in kinds and d.name == name: return id
-  NoModule
+  ## The OTHER module declaring `name`, which Odin and D qualify every
+  ## reference with (R11); NoModule when `m` declares it or no module does.
+  m.find(real, name, kinds).home
 
 proc actorOrigin*(m: Module, real: ModuleMap, name: string): ModuleId =
-  ## The OTHER module declaring the actor `name`, or NoModule when `m` does. The
-  ## importer holds a body-less copy of an imported actor (modules.importedCopy),
-  ## which is not a declaration: declOrigin would take it for one. Odin and D
-  ## qualify each reference to the singleton, its slot and its send helpers
-  ## with this (R11, A32).
-  for d in m.decls:
-    if d != nil and d.kind == dkActor and d.name == name and
-       not isImportedCopy(d): return NoModule
-  for id, other in real:
-    if other.id == m.id: continue
-    for d in other.decls:
-      if d != nil and d.kind == dkActor and d.name == name and
-         not isImportedCopy(d): return id
-  NoModule
+  ## ...of an actor: its singleton, its slot and its send helpers (A32).
+  declOrigin(m, real, name, {dkActor})
+
+proc constOrigin*(m: Module, real: ModuleMap, name: string): ModuleId =
+  ## ...of a const. Not injected, since the importer's own may shadow it: Nim
+  ## exports it, Odin and D qualify each reference (A33).
+  declOrigin(m, real, name, {dkConst})
 
 proc declAnywhere*(m: Module, real: ModuleMap, name: string,
                    kind: DeclKind): Decl =
-  ## The declaration `name` (as emitted) of `kind`, in `m` or the module that
-  ## declares it — what declOrigin names, as the decl itself.
-  result = m.findDecl(kind, name)
-  if result != nil: return
-  for _, other in real:
-    result = other.findDecl(kind, name)
-    if result != nil: return
-
-proc constOrigin*(m: Module, real: ModuleMap, name: string): ModuleId =
-  ## The module declaring an imported const. Not injected — the importer's
-  ## own const may shadow it — so Nim exports it and Odin and D qualify each
-  ## reference (A33).
-  declOrigin(m, real, name, {dkConst})
+  ## The declaration itself.
+  m.find(real, name, {kind}).decl
 
 # --- an append assigned back to its own argument ----------------------------
 #

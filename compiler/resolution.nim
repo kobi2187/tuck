@@ -10,6 +10,7 @@ import tables, sets, strutils, options, algorithm, sequtils
 import ast
 import ssa_ir
 import name_prefix
+import scope
 
 type
   ArithAs* = enum
@@ -299,13 +300,9 @@ proc resourceTableName*(kind: string): string =
 proc resourceOrigin*(m: Module, real: ModuleMap, kind: string): ModuleId =
   ## The OTHER module declaring the resource kind `kind`, NoModule when `m` does:
   ## a kind is declared once in a program, by the module whose protocol it is.
-  template declares(x: Module): bool =
-    x.decls.anyIt(it != nil and it.kind == dkResources and
-                  it.resKinds.anyIt(it.name == kind))
-  if m.declares: return NoModule
-  for id, other in real:
-    if other.id != m.id and other.declares: return id
-  NoModule
+  homeWhere(m, real, "", asked,
+            asked.decls.anyIt(it != nil and it.kind == dkResources and
+                              it.resKinds.anyIt(it.name == kind)))
 
 proc isImportedResourceHandle*(m: Module, real: ModuleMap, name: string): bool =
   ## The handle type of a kind some OTHER module declares.

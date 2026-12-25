@@ -1343,8 +1343,8 @@ type
 
 
 
-  ModuleMap* = Table[ModuleId, Module]
-    ## The imported modules of a program, by identity.
+  ModuleMap* = OrderedTable[ModuleId, Module]
+    ## The imported modules of a program, by identity, in the order they load.
 
 var declsVersion*: int
   ## Moves on when a declaration is renamed or a module's list of them is

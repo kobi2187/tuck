@@ -27,13 +27,6 @@ type Target = object
   ## What a type name converts to: the number under it and its overflow rule.
   base, rule: string
 
-proc declNamed(m: Module, real: ModuleMap, name: string): Decl =
-  result = m.findDecl(dkType, name)
-  if result != nil: return
-  for other in real.values:
-    result = other.findDecl(dkType, name)
-    if result != nil: return
-
 proc numberUnder(m: Module, real: ModuleMap, t: Type): Target =
   ## The builtin number `t` is, or is declared over; no `base` when it is none.
   var t = t
@@ -42,7 +35,7 @@ proc numberUnder(m: Module, real: ModuleMap, t: Type): Target =
     if t.isNumeric:
       result.base = t.name
       return
-    let d = declNamed(m, real, t.name.split("::")[^1])
+    let d = declAnywhere(m, real, t.name.split("::")[^1], dkType)
     if d == nil or d.generics.len > 0 or d.typeBody == nil: return Target()
     for a in d.typeBody.attrs:
       if result.rule == "" and a.name in OverflowRules: result.rule = a.name

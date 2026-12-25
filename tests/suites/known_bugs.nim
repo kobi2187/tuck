@@ -15623,11 +15623,15 @@ task ends({fd: int}) -> void [io]:
   {fd: fd} shutdown
 
 fn main() -> int [io]:
-  let l = {port: 25873} listen
-  if not l.ok:
-    return 1
-  let mine = {host: "127.0.0.1", port: 25873} connect
-  let theirs = {fd: l.value.fd} accept
+  var port = 25873
+  var fd = -1
+  for fd < 0 and port < 32768:             # the first that is free
+    port += 1
+    let l = {port: port} listen
+    if l.ok:
+      fd = l.value.fd
+  let mine = {host: "127.0.0.1", port: port} connect
+  let theirs = {fd: fd} accept
   if not mine.ok:
     return 2
   if not theirs.ok:
@@ -15644,11 +15648,15 @@ import net
 import time
 
 fn main() -> int [io]:
-  let l = {port: 25874} listen
-  if not l.ok:
-    return 1
-  let mine = {host: "127.0.0.1", port: 25874} connect
-  let theirs = {fd: l.value.fd} accept
+  var port = 25874
+  var fd = -1
+  for fd < 0 and port < 32768:             # the first that is free
+    port += 1
+    let l = {port: port} listen
+    if l.ok:
+      fd = l.value.fd
+  let mine = {host: "127.0.0.1", port: port} connect
+  let theirs = {fd: fd} accept
   if not mine.ok:
     return 2
   if not theirs.ok:
@@ -15896,7 +15904,7 @@ task asks({fd: int, rounds: int}) -> int [io]:
 fn main() -> int [io]:
   var port = 25876
   var fd = -1
-  for fd < 0 and port < 45976:             # the first that is free
+  for fd < 0 and port < 32768:             # the first that is free
     port += 1
     let l = {port: port} listen
     if l.ok:
@@ -16070,5 +16078,81 @@ fn direct({fd: int}) -> ?StoreHandle [resource: store]:
 """
   t.hostRuns "A395: a library's kind is used by the app, and closed at the end", 5,
              "file[\\s\\S]*deep"
+
+  # A398 (#354): a name means the module's own, then its imports', then the
+  # program's (compiler/scope.nim). A const was the first the program's hash
+  # table came to on Odin, D and C: a stranger's.
+  t.src """
+import eps
+
+fn main() -> int:
+  return Limit * 10 + {n: 1} fromEps
+"""
+  var before = ""
+  for i, m in ["alpha", "beta", "gamma", "delta", "eps"]:
+    t.addFile(m & ".tuck", (if before != "": "import " & before & "\n\n" else: "") &
+              "const Limit = " & $(i + 1) & "\n\nfn from" & m.capitalizeAscii &
+              "({n: int}) -> int:\n  return Limit * n\n")
+    before = m
+  t.hostRuns "A398: a const is the import's, not a stranger's", 55
+
+  t.src """
+import up
+
+fn main() -> int:
+  return {n: 4} mid
+"""
+  t.addFile("up.tuck", """import low
+
+fn mid({n: int}) -> int:
+  return {n: n} made
+""")
+  t.addFile("low.tuck", """type Cell = {n: int}
+slab Cells = Cell [leaks: ok]
+slab Told = Cell
+
+fn made({n: int}) -> int:
+  let c = Cells.new {n: n}
+  let d = Told.new {n: 1}
+  Told.free {r: d}
+  return c.n
+""")
+  t.hostRuns "A398: a slab two imports away builds on every backend", 4
+
+  # A399 (#355): what a call reaches is asked of its declaration, not of the
+  # name it prints as.
+  t.src """
+extern [c, header: "mine.h", lib: "mine.c"]:
+  fn push({n: int}) -> int
+  fn joinStr({n: int}) -> int
+
+fn main() -> int:
+  let a = {n: 1} push
+  return a * 10 - {n: 1} joinStr
+"""
+  t.addFile("mine.h", "long push(long n);\nlong joinStr(long n);\n")
+  t.addFile("mine.c", "long push(long n) { return n + 2; }\nlong joinStr(long n) { return n + 8; }\n")
+  t.hostRuns "A399: a C function named as the runtime's is the one called", 21
+
+  t.src """
+import lib
+
+fn main() -> int:
+  let t = readTemp
+  return t.deg + 10
+"""
+  t.addFile("lib.tuck", """type Temp:
+  deg: int
+  invariant:
+    deg >= 0
+
+extern [c, header: "t.h", lib: "t.c"]:
+  fn readTemp() -> Temp
+""")
+  t.addFile("t.h", "typedef struct { long deg; } CTemp;\nCTemp readTemp(void);\n")
+  t.addFile("t.c", "#include \"t.h\"\nCTemp readTemp(void) { CTemp t = { -5 }; return t; }\n")
+  for b in ["--odin", "--dlang", "--c"]:
+    t.builtRuns "A399: a value an imported extern returns is validated, " & b, b, 1
+  t.emits "A399: ...and on Nim", "validate\\("
 
   t.finish()

@@ -249,7 +249,9 @@ proc callParts(ctx: var CCodegenCtx, e: Expr, f: FnEntry): CallParts =
 
 proc genFnCall(ctx: var CCodegenCtx, e: Expr, f: FnEntry): string =
   let c = ctx.callParts(e, f)
-  ctx.requestFn(f, c.binds, c.providers, c.twin) & "(" & c.texts.join(", ") & ")"
+  result = ctx.requestFn(f, c.binds, c.providers, c.twin) & "(" & c.texts.join(", ") & ")"
+  let invRet = foreignInvariant(ctx.module, f.d)
+  if invRet != "": result = ctx.validated(invRet, ctx.shapeOf(f.d.fnReturnType), result)
 
 proc genNewFrame*(ctx: var CCodegenCtx, e: Expr, at, slot, dest: string): string =
   ## The frame of a call of a task, or of a fn that can pause: built at `at`
@@ -301,7 +303,6 @@ proc asIntrinsic(ctx: var CCodegenCtx, e: Expr, name: string): string =
   ## A callee the emitter itself answers for, or "".
   case name
   of "tuckAt", "tuckSetAt", "tuckArrayAt", "tuckArraySetAt": ctx.genIndexCall(e, name)
-  of "sizeof", "alignof": ctx.genSizeOf(e, name)
   else:
     if name notin ctx.providers: ""
     else: ctx.providers[name] & "(" & ctx.genOperands(ctx.callArgs(e), @[]).join(", ") & ")"
@@ -318,14 +319,18 @@ proc genCCall*(ctx: var CCodegenCtx, e: Expr): string =
   if result != "": return
   let name = calleeName(e)
   result = ctx.asVariantCall(e)
-  if result == "": result = ctx.asIntrinsic(e, name)
+  if result != "": return
+  case callForm(ctx.res, ctx.module, e)
+  of cfEcho: return ctx.genEcho(e)
+  of cfSizeOf, cfAlignOf: return ctx.genSizeOf(e, name)
+  of cfOffsetOf: cUnsupported("offsetof", e)
+  of cfRuntime, cfFn: result = ctx.asIntrinsic(e, name)
   if result != "": return
   if name notin ctx.locals or memberCallee(ctx.res, ctx.module, e) != "":
     let f = ctx.calleeOf(e)
     if f.d != nil: return ctx.genFnCall(e, f)
   result = ctx.asConversion(e)
   if result != "": return
-  if name == "echo": return ctx.genEcho(e)
   result = ctx.asRaise(e, name)
   if result != "": return
   if not ctx.isValueCallee(e, name): cUnsupported("the call of '" & name & "'", e)

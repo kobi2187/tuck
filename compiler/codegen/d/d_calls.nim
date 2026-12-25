@@ -109,23 +109,6 @@ proc isRecordConstructionD(ctx: DCodegenCtx, e: Expr): bool =
     e.callee != nil and e.callee.kind == exkVar and
     ctx.index.isRecordType(e.callee.name)
 
-proc asParenBuiltinD(ctx: var DCodegenCtx, e: Expr, calleeStr: string): string =
-  ## `sizeof`/`alignof`/`offsetof` parse as ordinary calls
-  ## (parser_expr.ParenBuiltins), the identical call syntax as C and as
-  ## Tuck's own source — which is also valid Nim, so that backend's
-  ## emission is right by coincidence. D spells the first two as a POSTFIX
-  ## property (`T.sizeof`), not a call; Odin's own real spelling
-  ## (`size_of(T)`) differs too, unfixed there for the same reason — no
-  ## example has reached the line yet. `offsetof` has no example to verify
-  ## against and no clean 1:1 postfix form for an arbitrary field, so it
-  ## stays unsupported rather than guessed. "" when `calleeStr` names none
-  ## of these, so the caller falls through to a plain call.
-  if calleeStr in ["sizeof", "alignof"] and e.args.len == 1:
-    return ctx.genDExpr(e.args[0]) & "." & calleeStr
-  if calleeStr == "offsetof":
-    return dUnsupported("offsetof (no D translation verified yet)")
-  ""
-
 proc genDCombinator*(ctx: var DCodegenCtx, e: Expr): string =
   ## A record combinator (`bake`/`with`/`alias`/`merge`), rendered from the
   ## shape `record_shape` decides for it.
@@ -135,8 +118,6 @@ proc asCombinatorCallD(ctx: var DCodegenCtx, e: Expr,
                        calleeStr: string): string =
   ## The compile-time combinators; any that declines returns "" and the call
   ## proceeds as a plain one. Same order as the Odin backend.
-  let builtin = ctx.asParenBuiltinD(e, calleeStr)
-  if builtin != "": return builtin
   if ctx.isRecordConstructionD(e): return ctx.genDRecordCtor(e)
   return ctx.explodeRecordArg(e, calleeStr, genDExpr)
 
@@ -195,26 +176,6 @@ proc asDSumVariantCall(ctx: var DCodegenCtx, e: Expr): string =
   let payload = if e.args.len == 1 and e.args[0].kind == exkStruct: e.args[0]
                 else: nil
   ctx.dSumVariantCtor(e.callee.receiver.name, e.callee.fieldName, payload)
-
-const RtByPointer = ["alloc", "reset", "enqueue",
-                     "dequeue", "hasRoom", "initMailbox", "tuckArraySetAt"]
-  ## Runtime intrinsics that MUTATE their receiver, so it goes in by
-  ## reference. D takes `ref`, so the call site passes the value as-is —
-  ## unlike Odin, which needs an explicit `&`.
-
-const RtByValue = ["at", "setAt", "takeOut", "swap", "tuckAt", "tuckSetAt", "tuckArrayAt",
-                   "toStr", "tuckConcat", "errCode", "push", "joinStr",
-                   "fromBytes", "bitAnd", "bitOr", "bitXor", "bitNot",
-                   "shiftLeft", "shiftRight",
-                   "tuckReportUnhandled"]
-  ## Runtime intrinsics taking their arguments as-is. Both lists qualify
-  ## explicitly: D has no cross-module scope merge, so `rt.` is required.
-
-proc genDRtCall(calleeStr: string, args: seq[string]): string =
-  ## A runtime intrinsic, or "" when the name is not one.
-  if calleeStr in RtByPointer or calleeStr in RtByValue:
-    return "rt." & calleeStr & "(" & args.join(", ") & ")"
-  ""
 
 proc taskRetTypeD*(ctx: var DCodegenCtx, task: Decl): string =
   ## The D type a task hands back, for the result slot.
@@ -334,11 +295,17 @@ proc genDCall*(ctx: var DCodegenCtx, e: Expr): string =
   let combinator = ctx.asCombinatorCallD(e, calleeStr)
   if combinator != "": return combinator
   let args = ctx.genDCallArgs(e)
-  if calleeStr == "echo":
-    # `echo` is the builtin debug print; writeln is D's identical construct.
-    return "writeln(" & args.join(", ") & ")"
-  let rt = genDRtCall(calleeStr, args)
-  if rt != "": return rt
+  let callee = calleeDecl(ctx.res, ctx.module, e)
+  let invRet = foreignInvariant(ctx.module, callee)
+  if invRet != "":
+    return ctx.validatorNameD(invRet) & "(" & calleeStr & "(" & args.join(", ") & "))"
+  case callForm(ctx.res, ctx.module, e)
+  of cfEcho: return "writeln(" & args.join(", ") & ")"
+  of cfSizeOf: return args.join(", ") & ".sizeof"      # D's are properties
+  of cfAlignOf: return args.join(", ") & ".alignof"
+  of cfOffsetOf: return dUnsupported("offsetof (no D translation verified yet)")
+  of cfRuntime: return "rt." & calleeStr[calleeStr.rfind('.') + 1 .. ^1] & "(" & args.join(", ") & ")"
+  of cfFn: discard
   # A type param mentioned by no parameter cannot be deduced from the call, so
   # D gets the template arguments spelled out: `tuck_firstOf!(Row, long)(r)`.
   # Recorded by the checker only where that is the case — see

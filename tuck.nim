@@ -2202,7 +2202,7 @@ when isMainModule:
     # import path from the output dir back to the runtime module
     let rtDir = getAppDir() / "compiler"
     let rtImport = relativePath(rtDir / "tuck_rt", outDir).replace('\\', '/')
-    var realModules = initTable[ModuleId, Module]()
+    var realModules = initOrderedTable[ModuleId, Module]()
     for lm in prog[0 ..< prog.high]:
       realModules[lm.id] = lm.m
     # A library with tasks or actors has a lock and a thread of its own (#316).
@@ -2530,30 +2530,29 @@ when isMainModule:
         let usesRuntime = actorNames.len > 0 or hasTasks
         var boot = ""
         # Handlers for another module's registry are handed over before
-        # anything can raise (each module's tuckRegister). A module
-        # only another module imports is imported here by name.
+        # anything can raise (each module's tuckRegister).
         var registerCalls = ""
-        var extraImports = ""
-        proc importedDirectly(id: ModuleId): bool =
-          for d in m.decls:
-            if d != nil and d.kind == dkImport and d.importTarget == id: return true
+        # The modules this entry names something of. One that only another
+        # module imports is imported here too (A18, #354).
+        var named = @[NoModule]
+        for d in m.decls:
+          if d != nil and d.kind == dkImport: named.add d.importTarget
+        proc names(id: ModuleId) =
+          if id in named: return
+          named.add id
+          writeFile(mainNim, "import " & nameOf(id) & " as " & moduleAlias(id) &
+                             "\n" & readFile(mainNim))
         for hm in handlerMods:
-          if not importedDirectly(hm):
-            extraImports.add("import " & nameOf(hm) & " as " & moduleAlias(hm) & "\n")
+          names(hm)
           registerCalls.add("  " & moduleAlias(hm) & "." & RegisterProc & "()\n")
         if registersAnything(m): registerCalls.add("  " & RegisterProc & "()\n")
-        if extraImports != "": writeFile(mainNim, extraImports & readFile(mainNim))
         var asyncInit = ""
         var asyncDrive = ""
         let freestandingMode = isFreestandingBuild(opts)
         if usesRuntime and freestandingMode:
           # Actors on metal (bare-metal roadmap 2.0): the same registration
           # as hosted, minus tuck_async; each actor is a stackless frame.
-          var viaMid = ""
-          for am in actorModules:
-            if not importedDirectly(am):
-              viaMid.add("import " & nameOf(am) & " as " & moduleAlias(am) & "\n")
-          if viaMid != "": writeFile(mainNim, viaMid & readFile(mainNim))
+          for am in actorModules: names(am)
           for a in actorNames: boot.add("  registerActor" & a & "()\n")
         if usesRuntime and not freestandingMode:
           let asyncImp = relativePath(getAppDir() / "compiler" / "tuck_async", outDir).replace('\\', '/')
@@ -2562,11 +2561,7 @@ when isMainModule:
           if semLayer.awaitsSignals(m, realModules): asyncInit = "  " & AwaitSignalsProc & "()\n" & asyncInit
           # `registerActor<Name>` lives in the actor's module, so the entry
           # names that module even when only another module imports it (A18).
-          var viaMid = ""
-          for am in actorModules:
-            if not importedDirectly(am):
-              viaMid.add("import " & nameOf(am) & " as " & moduleAlias(am) & "\n")
-          if viaMid != "": writeFile(mainNim, viaMid & readFile(mainNim))
+          for am in actorModules: names(am)
           for a in actorNames: boot.add("  registerActor" & a & "()\n")
           if hasTasks: asyncDrive = "\n  tuckRun()"
           # Stackless frames nobody awaited still run to their end (#216).
@@ -2582,15 +2577,12 @@ when isMainModule:
         # value-returning main binds its result first rather than exiting
         # inline — `quit(tuck_main())` leaves nowhere to put this.
         var resShutdown = ""
-        var viaStores = ""      # a module only another module imports, by name
         for r in resourcesToClose(m, realModules):
-          let line = "import " & nameOf(r.origin) & " as " & moduleAlias(r.origin) & "\n"
-          if r.origin != NoModule and not importedDirectly(r.origin) and line notin viaStores:
-            viaStores.add line
+          names(r.origin)
           resShutdown.add "\n  shutdownResources(" & resourceTableName(r.kind) & ")"
-        if viaStores != "": writeFile(mainNim, viaStores & readFile(mainNim))
         # The slab proposal's exit report (Q3): cells never freed, per slab.
         for s in reportedSlabs(m, realModules):
+          names(s.origin)
           resShutdown.add "\n  tuckSlabReport(" & s.name & ")"
         # Wait for every actor to empty its mailbox before the process exits.
         # An actor runs on its own DETACHED thread, so without this a `send`

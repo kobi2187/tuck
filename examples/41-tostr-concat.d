@@ -12,12 +12,12 @@ struct tuckˑtypeˑJar {
 
 void tuckˑfnˑmain() {
     long tuckˑvˑn = 99L;
-    string tuckOwnTmp1 = tuckˑmodˑstr.toStr(tuckˑvˑn);
+    string tuckOwnTmp1 = rt.toStr(tuckˑvˑn);
     scope(exit) rt.tuckDrop(tuckOwnTmp1);
     string tuckˑvˑs = rt.tuckCat(tuckOwnTmp1, " bottles");
     scope(exit) rt.tuckDrop(tuckˑvˑs);
     tuckˑmodˑconsole.printLine(tuckˑvˑs);
-    string tuckOwnTmp2 = tuckˑmodˑstr.toStr(tuckˑvˑn);
+    string tuckOwnTmp2 = rt.toStr(tuckˑvˑn);
     scope(exit) rt.tuckDrop(tuckOwnTmp2);
     string tuckˑvˑt = rt.tuckCat(tuckOwnTmp2, " more");
     scope(exit) rt.tuckDrop(tuckˑvˑt);
@@ -27,7 +27,7 @@ void tuckˑfnˑmain() {
     long tuckˑvˑc = tuckˑvˑj.count;
     string tuckOwnTmp3 = rt.tuckCat(tuckˑvˑj.label, ": ");
     scope(exit) rt.tuckDrop(tuckOwnTmp3);
-    string tuckOwnTmp4 = tuckˑmodˑstr.toStr(tuckˑvˑc);
+    string tuckOwnTmp4 = rt.toStr(tuckˑvˑc);
     scope(exit) rt.tuckDrop(tuckOwnTmp4);
     string tuckˑvˑu = rt.tuckCat(tuckOwnTmp3, tuckOwnTmp4);
     scope(exit) rt.tuckDrop(tuckˑvˑu);

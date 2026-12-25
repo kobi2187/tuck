@@ -123,7 +123,7 @@ proc genLinkFlags*(m: Module): string =
 
 proc emitNim*(m: Module, res: Resolution,
               rtImport = "../compiler/tuck_rt",
-              realModules = initTable[ModuleId, Module](),
+              realModules = initOrderedTable[ModuleId, Module](),
               moduleName = "main",
               lineInfo = false, srcPath = ""): string =
   ## `res` is the semantic layer typechecking produced. Taking it as an

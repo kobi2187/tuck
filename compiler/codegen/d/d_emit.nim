@@ -234,7 +234,7 @@ proc emitDShapes*(pool: ShapePool): string =
   for _, def in pool.defs: result.add(def & "\n\n")
 
 proc emitDModule*(name: string, m: Module, res: Resolution,
-                  realModules = initTable[ModuleId, Module](),
+                  realModules = initOrderedTable[ModuleId, Module](),
                   shapes: ShapePool = nil): string =
   ## A library module (import target): file mod_<name>.d, module mod_<name>.
   ## The import alias at the use site keeps the Tuck name, so calls read
@@ -255,7 +255,7 @@ proc emitDModule*(name: string, m: Module, res: Resolution,
   result.add(body)
 
 proc emitD*(m: Module, res: Resolution,
-            realModules = initTable[ModuleId, Module](),
+            realModules = initOrderedTable[ModuleId, Module](),
             moduleName = "main", shapes: ShapePool = nil, lib = false): string =
   ## The entry module: declarations, then D's own `main` calling tuck_main.
   ## `res` is the semantic layer typechecking produced. Taking it as an

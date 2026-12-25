@@ -169,7 +169,7 @@ struct tuckˑobjectˑServer {
 }
 
 bool tuckˑobjectˑServerˑadmit(ref tuckˑobjectˑServer self, long i, long key) {
-    rt.TuckResult!(tuckˑtypeˑSession) tuckˑvˑs = tuckˑmodˑseq.takeOut(self.waiting, i);
+    rt.TuckResult!(tuckˑtypeˑSession) tuckˑvˑs = rt.takeOut(self.waiting, i);
     if (!(tuckˑvˑs.status == rt.TuckStatus.Ok)) {
         return false;
     }

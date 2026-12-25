@@ -88,7 +88,7 @@ proc emitOdinShapes*(pool: ShapePool): string =
   for _, def in pool.defs: result.add(def & "\n\n")
 
 proc emitOdinModule*(name: string, m: Module, res: Resolution,
-                     realModules = initTable[ModuleId, Module](),
+                     realModules = initOrderedTable[ModuleId, Module](),
                      shapes: ShapePool = nil): string =
   ## An imported Tuck module as its own Odin package (`package tuck_<name>`,
   ## in `mod_<name>/`): only the imports its body actually references, then the
@@ -376,7 +376,7 @@ proc genEntryPoint*(ctx: OdinCodegenCtx, m: Module, body, mains: string, lib = f
 proc odinPackage(): string = odinFeatures() & "package main\n\n"
 
 proc emitOdin*(m: Module, res: Resolution,
-               realModules = initTable[ModuleId, Module](),
+               realModules = initOrderedTable[ModuleId, Module](),
                moduleName = "main", shapes: ShapePool = nil, lib = false): string =
   ## `res` is the semantic layer typechecking produced. Taking it as an
   ## argument is the point: this stage cannot run before the one that fills

@@ -8845,7 +8845,7 @@ proc checkIfaceMatchesComplete(mods: seq[tuple[name, path: string, m: Module]]) 
   ## (`satisfies` may be attached from outside), and each one is a value the
   ## match can be handed.
   if ifaceMatches.len == 0: return
-  var real = initTable[ModuleId, Module]()
+  var real = initOrderedTable[ModuleId, Module]()
   for (_, _, m) in mods: real[m.id] = m
   for rec in ifaceMatches:
     if rec.catchAll: continue
@@ -9067,7 +9067,7 @@ proc checkSelfWrites(mods: seq[tuple[name, path: string, m: Module]]) =
   var writers = computeSelfWriters(mods)
   addHoistedWriters(mods, writers)
   semLayer.selfWriters = writers
-  var real = initTable[ModuleId, Module]()
+  var real = initOrderedTable[ModuleId, Module]()
   for (_, _, m) in mods: real[m.id] = m
   for call in memberCalls:
     if call.recvKind == rkVar: continue
