@@ -16155,4 +16155,94 @@ extern [c, header: "t.h", lib: "t.c"]:
     t.builtRuns "A399: a value an imported extern returns is validated, " & b, b, 1
   t.emits "A399: ...and on Nim", "validate\\("
 
+  # A400 (#357): what an object holds includes what `+ Record` brought, so a
+  # copy of it copies that too. Odin, D and C shared the list, and freed it twice.
+  t.src """
+import seq
+
+type Items = {xs: Seq[int]}
+
+object Bag:
+  n: int
+  + Items
+
+  fn grow({self: Bag, v: int}):
+    self.xs = {items: self.xs, value: v} push
+
+fn main() -> int:
+  var a = {n: 1, xs: [1, 2, 3]} Bag
+  var b = a
+  b.xs[0] = 50
+  let c = b
+  b.grow {v: 9}
+  b.xs[1] = 7
+  return a.xs[0] * 100 + c.xs[1] * 10 + b.xs.len
+"""
+  t.hostRuns "A400: a copied object has its own composed list", 124
+  t.odinTracked "A400: ...and each list is freed once", 124
+
+  t.src """
+type Items = {xs: Seq[int]}
+
+object Bag:
+  n: int
+  + Items
+
+fn main() -> int:
+  let a = {n: 1, xs: [1, 2, 3]} Bag
+  var ys: Seq[Bag] = [a, a]
+  ys[0].xs[0] = 50
+  let r = {bag: a, len: a.xs.len}
+  return a.xs[0] * 10 + ys[1].xs[0] + r.len
+"""
+  t.hostRuns "A400: two copies of one object in a list", 14
+  t.odinTracked "A400: ...and nothing is left of them", 14
+
+  # A401 (#358): a reference is one because something declared hands it out,
+  # not because its name ends in `Handle`.
+  t.src """
+import seq
+
+fn twice[ItemHandle]({x: ItemHandle}) -> Seq[ItemHandle]:
+  var out: Seq[ItemHandle] = []
+  out = {items: out, value: x} push
+  out = {items: out, value: x} push
+  return out
+
+fn main() -> int:
+  var a = [1, 2]
+  var both = {x: a} twice
+  both[0][0] = 40
+  a[1] = 9
+  return both[1][0] + both[0][0] + a[1] + both[1][1]
+"""
+  t.hostRuns "A401: a type parameter may be called ItemHandle", 52
+  t.odinTracked "A401: ...and what it stands for is freed", 52
+
+  # A402 (#359): an importer sees the fields `+ Record` brings an object.
+  t.src """
+import bag
+
+fn main() -> int:
+  var a = {n: 1, xs: [1, 2, 3]} Bag
+  var b = a
+  b.xs[0] = 50
+  let c = b
+  b.grow {v: 9}
+  b.xs[1] = 7
+  return a.xs[0] * 100 + c.xs[1] * 10 + b.xs.len
+"""
+  t.addFile("bag.tuck", """import seq
+
+type Items = {xs: Seq[int]}
+
+object Bag:
+  n: int
+  + Items
+
+  fn grow({self: Bag, v: int}):
+    self.xs = {items: self.xs, value: v} push
+""")
+  t.hostRuns "A402: an imported object keeps its composed fields", 124
+
   t.finish()

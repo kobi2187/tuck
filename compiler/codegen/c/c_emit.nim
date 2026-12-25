@@ -23,19 +23,9 @@ proc addMembers(p: CProgram, res: Resolution, home: ModuleId, d: Decl) =
     if mem != nil and mem.kind == dkFn:
       p.addFn(home, mem, memberProcName(d.name, mem.name), writesSelf(res, mem))
 
-proc addType(p: CProgram, home: ModuleId, d: Decl) =
-  ## A type two modules hold is one: the declaration wins over an import's copy.
-  if d.name in p.typeDecls and d.origin != NoModule: return
-  p.typeDecls[d.name] = d
-  p.typeHomes[d.name] = if d.origin != NoModule: d.origin else: home
-
 proc addExterns(p: CProgram, home: ModuleId, d: Decl) =
   for mem in d.mixinMembers:
-    if mem == nil: continue
-    if mem.kind == dkFn: p.addFn(home, mem, mem.name)
-    elif mem.kind in {dkType, dkFnSig}:
-      p.addType(home, mem)
-      p.externTypes.incl mem.name
+    if mem != nil and mem.kind == dkFn: p.addFn(home, mem, mem.name)
 
 proc addPlain(p: CProgram, home: ModuleId, members: seq[Decl], skipSelf = false) =
   ## Fns declared inside something else, called by their own names.
@@ -47,20 +37,15 @@ proc indexDecl(p: CProgram, res: Resolution, home: ModuleId, d: Decl) =
   case d.kind
   of dkFn, dkTask: p.addFn(home, d, d.name)
   of dkObject:
-    p.addType(home, d)
     if d.origin == NoModule: p.addMembers(res, home, d)
   of dkType:
-    p.addType(home, d)
     if d.origin == NoModule: p.addPlain(home, d.typeMembers)
-  of dkInterface, dkFnSig: p.addType(home, d)
   of dkExtern: p.addExterns(home, d)
   of dkMixin, dkPending:
     p.addPlain(home, d.mixinMembers, skipSelf = d.kind == dkMixin)
-  of dkActor, dkPool, dkSlab, dkArena, dkRegistry, dkRegister, dkBuffer,
+  of dkInterface, dkFnSig, dkResources, dkActor, dkPool, dkSlab, dkArena, dkRegistry, dkRegister, dkBuffer,
      dkBind, dkDevice, dkSystem, dkFulfils, dkExpr, dkConst, dkStaticAssert,
      dkErrors, dkImport, dkSelect, dkSatisfies, dkGroup, dkWhen, dkPublic: discard
-  of dkResources:
-    for k in d.resKinds: p.refTypes.incl resourceHandleName(k.name)
 
 proc addContractMembers(p: CProgram, res: Resolution, home: ModuleId, m: Module) =
   ## Its members of an interface another module declares, under the names that

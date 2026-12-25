@@ -128,6 +128,12 @@ type
     slabNames*: Table[string, Decl]
     arenaNames*: Table[string, Decl]
     mixinNames*: Table[string, Decl]
+    handleTypes*: HashSet[string]       ## what each resource kind hands out
+    typeDecls*: Table[string, Decl]
+      ## Every type, object, interface and fn type of the program being
+      ## emitted, by its (unique) name: `indexTypes`.
+    typeHomes*: Table[string, ModuleId]
+    externTypes*: HashSet[string]       ## the C types an `extern` block declares
     # Consts are whole-program too, but NOT on the same terms as the five
     # above. Those name singletons, so a repeat is a real error; two modules
     # each declaring a private `const Cap` is ordinary. So this is first-wins
@@ -671,6 +677,7 @@ proc resetResolution*() =
   let slabNames = semLayer.slabNames
   let arenaNames = semLayer.arenaNames
   let mixinNames = semLayer.mixinNames
+  let handleTypes = semLayer.handleTypes
   let constNames = semLayer.constNames
   let ambiguousConsts = semLayer.ambiguousConsts
   let groupRequirements = semLayer.groupRequirements
@@ -690,6 +697,7 @@ proc resetResolution*() =
   semLayer.slabNames = slabNames
   semLayer.arenaNames = arenaNames
   semLayer.mixinNames = mixinNames
+  semLayer.handleTypes = handleTypes
   semLayer.constNames = constNames
   semLayer.ambiguousConsts = ambiguousConsts
   semLayer.groupRequirements = groupRequirements

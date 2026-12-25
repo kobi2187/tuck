@@ -74,9 +74,6 @@ type
     mods*: seq[Module]              ## fixed once emission starts
     modAt*: Table[ModuleId, int]
     modNames*: Table[ModuleId, string]
-    typeDecls*: Table[string, Decl]
-    typeHomes*: Table[string, ModuleId]
-    externTypes*: HashSet[string]   ## the C types an `extern` block declares
     fns*: Table[(ModuleId, string), FnEntry]
     entry*: ModuleId
     modPaths*: Table[ModuleId, string]   ## each module's file
@@ -84,7 +81,6 @@ type
     usesSys*, usesStore*, usesNet*, usesTask*: bool   ## which runtime files it needs
     awaitsSignals*: bool
     frames*: Table[string, CFrame]  ## by C name
-    refTypes*: HashSet[string]      ## the resource kinds' handle types
     libs*, sources*: OrderedSet[string]  ## what the link needs
     shims*: OrderedSet[string]      ## `impl: c` modules, from the output directory
 

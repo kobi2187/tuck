@@ -211,7 +211,7 @@ proc declaredFields*(d: Decl): seq[FieldDef] =
   of dkActor: d.actorFields
   else: @[]
 
-proc composedName(mem: Decl): string =
+proc composedName*(mem: Decl): string =
   ## The record a `+ Record` member composes in, or "" for any other member.
   if mem == nil or mem.kind != dkExpr or mem.expr == nil: return ""
   if mem.expr.kind != exkUnary or mem.expr.unaryOp != uoComposition: return ""
@@ -502,18 +502,6 @@ iterator sumTypes*(m: Module): Decl =
 
 const WideInts* = ["int", "i64", "u64", "usize"]
   ## The integers no wider one holds the exact `+ - *` of.
-
-proc isFloatType*(m: Module, t: Type): bool =
-  ## Is `t` a float: `f64`, `f32`, or a type declared as one (`type Metres =
-  ## distinct f64`)?
-  var t = t
-  for _ in 0 .. 10:
-    if t == nil or t.kind != tkNamed: return false
-    if t.name in ["f64", "f32", "float"]: return true
-    let d = m.findDecl(dkType, t.name)
-    if d == nil: return false
-    t = d.typeBody
-  false
 
 proc isRecordType*(m: Module, name: string): bool =
   ## `{fields} TypeName` — construction of a declared record type. An OBJECT

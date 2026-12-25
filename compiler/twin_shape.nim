@@ -25,20 +25,8 @@
 # the predicate moves BELOW both. Nothing here reaches for codegen or for an
 # analysis; it needs the AST, the resolution layer, and the field lookup.
 import ast, resolution
-import ast_query
+import ast_query, type_layout
 from lowering import getFieldsForType
-
-proc genericBaseBody*(m: Module, t: Type): Type =
-  ## A GENERIC application's declared body — `Set[T]` -> `Set`'s record.
-  ## getFieldsForType answers @[] for every tkApp on purpose (most are `Seq`
-  ## or a `!T` carrier, which have no declaration), so the lookup is done
-  ## here rather than by widening a function the whole compiler shares.
-  if t == nil or t.kind != tkApp or t.base == nil or t.base.kind != tkNamed:
-    return nil
-  for d in m.decls:
-    if d != nil and d.kind == dkType and d.name == t.base.name:
-      return d.typeBody
-  nil
 
 proc seqFieldNames*(res: Resolution, m: Module, t: Type): seq[string] =
   ## Names of `t`'s fields whose own type is `Seq[T]` — a D struct copies by
@@ -51,10 +39,8 @@ proc seqFieldNames*(res: Resolution, m: Module, t: Type): seq[string] =
   ## here, then read `return {items: xs} Box` as carrying no buffer out —
   ## Odin deleted `xs` on the way out and the caller read freed memory
   ## (benches/containers generic_box, a segfault).
-  let body = if t != nil and t.kind == tkApp: genericBaseBody(m, t) else: t
-  for f in getFieldsForType(res, m, body):
-    if seqElem(f.typ) != nil: result.add(f.name)
-
+  for f in res.layoutOf(m, t).fields:
+    if res.layoutOf(m, f.typ).kind == lySeq: result.add f.name
 
 proc twinnableFn*(d: Decl): bool =
   ## A plain fn with a body and at least one parameter — and not `self`,
@@ -144,63 +130,3 @@ proc movedFnParam*(res: Resolution, m: Module, d: Decl): string =
 proc movedName*(fnName: string): string =
   ## The MOVED twin's name for fn `fnName`: `<fn>_moved`.
   fnName & "_moved"
-
-# --- does a value own storage? ------------------------------------------
-# Moved here from codegen_common so a PASS can ask it (twin_calls, M3.5)
-# without importing an emitter's helpers.
-
-proc ownsHeap*(m: Module, t: Type, depth = 0): bool
-
-proc anyOwnsHeap(m: Module, ts: seq[Type], depth: int): bool =
-  ## Does any of `ts` own heap storage?
-  for t in ts:
-    if ownsHeap(m, t, depth): return true
-  false
-
-proc fieldsOwnHeap(m: Module, fields: seq[FieldDef], depth: int): bool =
-  ## Does any field of a record or variant own heap storage?
-  var ts: seq[Type]
-  for f in fields: ts.add(f.typ)
-  anyOwnsHeap(m, ts, depth)
-
-proc namedOwnsHeap(m: Module, name: string, depth: int): bool =
-  ## Does the named type own heap storage? `str` does; a `type` declared in
-  ## `m` does if its body does. Anything else (a builtin scalar, an import) is
-  ## answered no.
-  if name == "str": return true
-  for d in m.decls:
-    if d != nil and d.kind == dkType and d.name == name:
-      return ownsHeap(m, d.typeBody, depth)
-  false
-
-proc sumOwnsHeap(m: Module, t: Type, depth: int): bool =
-  ## Does any variant of the sum own heap storage in its payload?
-  for v in t.variants:
-    if fieldsOwnHeap(m, v.fields, depth): return true
-  false
-
-proc ownsHeap*(m: Module, t: Type, depth = 0): bool =
-  ## Does a value of this type own storage that copying would duplicate?
-  ##
-  ## Only these are worth moving. A record of two ints copies in a register
-  ## pair, so marking it movable buys nothing and only adds noise to the
-  ## emitted output — every golden in the corpus moved for it before this
-  ## guard went in.
-  if t == nil or depth > 4: return false
-  case t.kind
-  of tkNamed: namedOwnsHeap(m, t.name, depth + 1)
-  of tkApp:
-    # Seq[T] owns a buffer outright; a `!T`/`?T` carrier, or an Array, owns
-    # whatever its arguments do. A GENERIC USER TYPE — `Box[T]`, `Set[T]`,
-    # `Table[K, V]` — owns whatever its DECLARED BODY does: without this the
-    # whole alloc tier read as owning nothing, and the container-threading
-    # benchmark was linear on Odin and D (which look through the twin's own
-    # predicate) and quadratic on Nim, which consults this one.
-    if t.base != nil and t.base.kind == tkNamed and
-       t.base.name in ["Seq", EdgeName]: true
-    elif ownsHeap(m, genericBaseBody(m, t), depth + 1): true
-    else: anyOwnsHeap(m, t.args, depth + 1)
-  of tkRecord: fieldsOwnHeap(m, t.fields, depth + 1)
-  of tkSum: sumOwnsHeap(m, t, depth + 1)
-  else: false
-

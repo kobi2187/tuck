@@ -83,6 +83,12 @@ proc collectNames(prog: seq[LoadedModule]) =
       else:
         semLayer.constNames[d.name] = d
 
+proc collectHandles(prog: seq[LoadedModule]) =
+  ## The type each resource kind hands out, by name.
+  for lm in prog:
+    for d in lm.m.decls(dkResources):
+      for k in d.resKinds: semLayer.handleTypes.incl resourceHandleName(k.name)
+
 proc declRefFor(name: string): Expr =
   ## The dedicated reference node for a name found in one of the five
   ## tables, or nil if it names none of them. Checked in this order because
@@ -175,6 +181,7 @@ proc resolveDeclRefs*(prog: seq[LoadedModule]) =
   ## bodies. Run once, after load + injectImportedTypes, before typecheck.
   bindModules(prog)
   collectNames(prog)
+  collectHandles(prog)
   for lm in prog:
     # Every body, as a SLOT: a body that is itself a bare name (an actor
     # field's initialiser, #87; a `+ Name` composition member of an object,

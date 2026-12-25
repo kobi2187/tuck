@@ -23,7 +23,7 @@ proc validated*(ctx: var CCodegenCtx, typeName: string, s: Shape, value: string)
 
 proc genVariant*(ctx: var CCodegenCtx, typeName, variant: string, payload: Expr): string =
   ## `{payload} Sum.Variant`, or "" when `typeName` is no sum with that variant.
-  let d = ctx.prog.typeDecls.getOrDefault(typeName)
+  let d = ctx.res.typeDecls.getOrDefault(typeName)
   if d == nil or d.kind != dkType: return ""
   let s = ctx.shapeOf(Type(kind: tkNamed, name: typeName))
   if s.kind notin {skEnum, skSum}: return ""
@@ -43,7 +43,7 @@ proc asVariantCall(ctx: var CCodegenCtx, e: Expr): string =
 proc namedType(ctx: var CCodegenCtx, e: Expr): Type =
   ## The type a callee names, nil when it names none.
   if e.callee.kind != exkVar or e.callee.name in ctx.locals: return nil
-  let d = ctx.prog.typeDecls.getOrDefault(e.callee.name)
+  let d = ctx.res.typeDecls.getOrDefault(e.callee.name)
   if d == nil:
     if primOf(e.callee.name) == "": return nil
   elif d.kind == dkType and d.generics.len > 0: return ctx.res.typeFor(e)

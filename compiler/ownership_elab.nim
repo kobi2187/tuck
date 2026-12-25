@@ -24,18 +24,16 @@
 import tables, sets, strutils
 import ast, ast_ops, ast_query
 import resolution
+import type_layout
+export type_layout
 import ownership_rules
 from ssa_ir import rootOf
-from twin_shape import genericBaseBody
 
 type ConsumeMemo* = object
   ## Rule P's answers so far, and the questions being answered (a recursive
   ## call into one reads as "borrows").
   known: Table[string, bool]
   busy: HashSet[string]
-
-proc owning*(res: Resolution, m: Module, t: Type, strShared = false): bool
-  ## Rule G (below): does a value of `t` own storage?
 
 proc calleeOf*(res: Resolution, m: Module, call: Expr): Decl =
   ## The fn a call reaches: as the checker resolved it, else by name (calls
@@ -202,143 +200,30 @@ type
 # else is walked whole (cpDeep, `dropDeep`: the Odin runtime's `tuckCopy`
 # and `tuckDrop`, read off the type at the point of use).
 
-const PlainNames = ["int", "i8", "i16", "i32", "i64", "u8", "u16", "u32",
-                    "u64", "usize", "f32", "f64", "float", "bool", "char",
-                    "void", "unit",
-                    "Lease"]   # its buffer's address; system_lease.nim owns its lifetime
-
-proc ownsNothing(res: Resolution, m: Module, t: Type, depth = 0,
-                 strShared = false): bool
-
-proc allOwnNothing(res: Resolution, m: Module, ts: seq[Type], depth: int,
-                   strShared: bool): bool =
-  for t in ts:
-    if not res.ownsNothing(m, t, depth, strShared): return false
-  true
-
-proc fieldsOwnNothing(res: Resolution, m: Module, fs: seq[FieldDef],
-                      depth: int, strShared: bool): bool =
-  for f in fs:
-    if not res.ownsNothing(m, f.typ, depth, strShared): return false
-  true
-
-proc bodyOwnsNothing(res: Resolution, m: Module, d: Decl, depth: int,
-                     strShared: bool): bool =
-  ## A declared type's body: its fields, its variants' payloads, its alias;
-  ## or a registry's events.
-  if d != nil and d.kind == dkRegistry:
-    for v in d.variants:
-      if not res.fieldsOwnNothing(m, v.fields, depth, strShared): return false
-    return true
-  if d != nil and d.kind == dkObject:
-    return res.fieldsOwnNothing(m, d.objFields, depth, strShared)
-  if d == nil or d.kind != dkType or d.typeBody == nil: return false
-  let b = d.typeBody
-  case b.kind
-  of tkRecord: res.fieldsOwnNothing(m, b.fields, depth, strShared)
-  of tkSum:
-    for v in b.variants:
-      if not res.fieldsOwnNothing(m, v.fields, depth, strShared): return false
-    true
-  of tkNamed, tkApp, tkTuple, tkFunc, tkUnion, tkEffect, tkRename:
-    res.ownsNothing(m, b, depth, strShared)
-
-proc isHandle(res: Resolution, name: string): bool =
-  ## A reference a slab, an arena or a pool hands out, or a resource's
-  ## handle: an index into storage someone else owns, never storage itself.
-  for s in res.slabNames.keys:
-    if slabRefName(s) == name: return true
-  for a in res.arenaNames.keys:
-    if arenaRefName(a) == name: return true
-  for p in res.poolNames.keys:
-    if poolHandleName(p) == name: return true
-  name.endsWith("Handle")      # resourceHandleName: `udp` hands out UdpHandle
-
-proc namedOwnsNothing(res: Resolution, m: Module, t: Type, depth: int,
-                      strShared: bool): bool =
-  ## A type named bare: a scalar, `str`, a declared type, a registry or a
-  ## handle.
-  if t.name in PlainNames: return true
-  if t.name == "str": return strShared
-  var d = res.declForType(t)
-  if d == nil: d = m.findDecl(dkType, t.name)
-  if d == nil: d = res.registryNames.getOrDefault(t.name)
-  if d == nil: return res.isHandle(t.name)
-  if d.kind == dkType and d.generics.len > 0: return false
-  res.bodyOwnsNothing(m, d, depth + 1, strShared)
-
-proc appOwnsNothing(res: Resolution, m: Module, t: Type, depth: int,
-                    strShared: bool): bool =
-  ## A type applied to arguments: a Seq owns; `?T`, `!T` and `Array[T, N]`
-  ## own what their arguments do; a declared generic, what its body does.
-  if seqElem(t) != nil: return false
-  let base = if t.base != nil and t.base.kind == tkNamed: t.base.name else: ""
-  if base in ["!", "?", "!?", "Array"]:
-    return res.allOwnNothing(m, t.args, depth + 1, strShared)
-  var d = if t.base != nil: res.declForType(t.base) else: nil
-  if d == nil and base.len > 0: d = m.findDecl(dkType, base)
-  if d == nil and res.isHandle(base): return true   # `FrameRef[Header]`
-  res.allOwnNothing(m, t.args, depth + 1, strShared) and
-    res.bodyOwnsNothing(m, d, depth + 1, strShared)
-
-proc ownsNothing(res: Resolution, m: Module, t: Type, depth = 0,
-                 strShared = false): bool =
-  ## Does a value of `t` provably own no storage? `strShared`: a `str` is
-  ## immutable and shared by every copy (D), so it owns nothing a copy needs.
-  if t == nil or depth > 8: return false
-  case t.kind
-  of tkNamed: res.namedOwnsNothing(m, t, depth, strShared)
-  of tkApp: res.appOwnsNothing(m, t, depth, strShared)
-  of tkRecord: res.fieldsOwnNothing(m, t.fields, depth + 1, strShared)
-  of tkSum:
-    for v in t.variants:
-      if not res.fieldsOwnNothing(m, v.fields, depth + 1, strShared): return false
-    true
-  of tkTuple: res.allOwnNothing(m, t.elems, depth + 1, strShared)
-  of tkFunc, tkEffect: true
-  of tkUnion, tkRename: false
-
-proc owning*(res: Resolution, m: Module, t: Type, strShared = false): bool =
-  ## Rule G: does a value of `t` own storage (or might it)? Nil (no type
-  ## known) owns nothing the rules can name.
-  t != nil and not res.ownsNothing(m, t, strShared = strShared)
-
 proc comparedDeep*(res: Resolution, m: Module, t: Type): bool =
   ## Must `==` on two values of `t` look inside storage they own? Not for a
   ## `str`, which every backend compares itself.
   t != nil and not isStr(t) and res.owning(m, t)
 
-proc copyKindOf*(res: Resolution, m: Module, t: Type,
-                  strShared = false): CopyKind =
+proc copyKindOf*(res: Resolution, m: Module, t: Type): CopyKind =
   ## How a copy of an owning value of `t` is made.
-  if isStr(t): cpStatic
-  elif seqElem(t) != nil and
-       res.ownsNothing(m, seqElem(t), strShared = strShared): cpSeq
+  let l = res.layoutOf(m, t)
+  if l.kind == lyStr: cpStatic
+  elif l.kind == lySeq and not res.owning(m, l.elem): cpSeq
   else: cpDeep
 
 proc dropsDeep*(res: Resolution, m: Module, t: Type): bool =
   ## Is dropping a value of `t` more than freeing one buffer of plain values?
   res.copyKindOf(m, t) != cpSeq
 
-proc recordBody(res: Resolution, m: Module, t: Type): Type =
-  ## The record a type is, or nil: inline, declared, or a generic one's
-  ## declared body.
-  var b = t
-  if b.kind == tkApp: b = genericBaseBody(m, b)
-  if b != nil and b.kind == tkNamed:
-    var d = res.declForType(b)
-    if d == nil: d = m.findDecl(dkType, b.name)
-    b = if d != nil and d.kind == dkType: d.typeBody else: nil
-  if b != nil and b.kind == tkRecord: b else: nil
-
 proc slotTypes*(res: Resolution, m: Module, t: Type): seq[(string, Type)] =
   ## What a value of type `t` owns, slot by slot, each with its type: a
   ## record's owning fields by name, or "" (the value itself) for anything
-  ## else that owns.
+  ## else that owns. An object's members see it whole, so it moves whole.
   if not res.owning(m, t): return
-  let rec = res.recordBody(m, t)
-  if rec == nil: return @[("", t)]
-  for f in rec.fields:
+  let l = res.layoutOf(m, t)
+  if l.kind != lyRecord or (l.decl != nil and l.decl.kind == dkObject): return @[("", t)]
+  for f in l.fields:
     if res.owning(m, f.typ): result.add (f.name, f.typ)
 
 proc slotsOf*(res: Resolution, m: Module, t: Type): seq[string] =

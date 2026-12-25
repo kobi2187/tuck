@@ -24,7 +24,7 @@
 # copy, wherever the construction is printed.
 import std/[strutils, sets]
 import ast, ast_ops, ast_query, resolution
-import twin_shape
+import type_layout
 
 proc changesNothing(res: Resolution, m: Module, c: Expr): bool =
   ## Can this call change a local? Only an object's member can, through its
@@ -64,7 +64,7 @@ proc rootTaken(res: Resolution, m: Module, v: Expr): string =
   ## The name a field value hands on whole — `out`, or `r` for `r.nodes` —
   ## when what it hands on owns heap storage; "" for anything else.
   let p = pathOf(v)
-  if p.len == 0 or not ownsHeap(m, res.typeFor(v)): return ""
+  if p.len == 0 or not res.owning(m, res.typeFor(v)): return ""
   let dot = p.find('.')
   if dot < 0: p else: p[0 ..< dot]
 

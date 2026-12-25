@@ -4,7 +4,7 @@
 # the statement form (`final switch`) and the expression form.
 
 import std/[strutils, tables]
-import ../../[ast, resolution, ast_query, codegen_common]
+import ../../[ast, resolution, ast_query, codegen_common, type_layout]
 import ./d_ctx
 import ./d_literals, ./d_stmts
 
@@ -29,7 +29,7 @@ proc dPatternStr(ctx: var DCodegenCtx, pat: Pattern): string =
 proc isFloatMatch(ctx: DCodegenCtx, e: Expr): bool =
   ## Is the subject a float? D's `switch` takes integers, strings and enums
   ## only, so such a match switches on the matching arm's NUMBER (#264).
-  isFloatType(ctx.module, ctx.res.typeFor(e.subject))
+  ctx.res.isFloat(ctx.module, ctx.res.typeFor(e.subject))
 
 proc dArmLabel(ctx: var DCodegenCtx, e: Expr, i: int): string =
   ## Arm `i`'s case label: its pattern, or its number in a float match.

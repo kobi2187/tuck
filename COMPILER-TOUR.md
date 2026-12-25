@@ -557,6 +557,9 @@ and a test can assert on it. The decisions come from the ownership rules
 (`thoughts/shared/plans/2026-10-05-ownership-rules-proposal.md`):
 - rule U (`ownership_rules`) classifies every read of an owning value as a
   borrow or a sink;
+- what a type is made of (`type_layout`): its fields, elements or variants, one
+  level down, seen through aliases, generics and `+ Record`. Whether a value
+  owns storage is read off it, and so are the C backend's structs;
 - the elaborator (`ownership_elab`) answers rules P (which parameters a fn
   consumes), S (which sinks copy), D and M (where each owned place is dropped
   and reset) and G (what owning, dropping and copying a type means);

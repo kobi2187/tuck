@@ -4,7 +4,7 @@
 # casts.
 
 import std/[sets]
-import ../../[bounds_guard, ast, resolution, ast_query, codegen_common]
+import ../../[bounds_guard, ast, resolution, ast_query, codegen_common, type_layout]
 import ./d_ctx
 
 proc dBinOp(op: BinOp): string =
@@ -55,9 +55,8 @@ proc genDSatWide(ctx: var DCodegenCtx, e: Expr): string =
 
 proc isFloatArith(ctx: var DCodegenCtx, e: Expr): bool =
   ## `+ - * /f` on floats.
-  let t = ctx.res.typeFor(e)
-  e.binOp in {boAdd, boSub, boMul, boDivFloat} and t != nil and
-    t.kind == tkNamed and t.name in ["f32", "f64", "float"]
+  e.binOp in {boAdd, boSub, boMul, boDivFloat} and
+    ctx.res.isFloat(ctx.module, ctx.res.typeFor(e))
 
 proc dFloatOperand(ctx: var DCodegenCtx, e: Expr): string =
   ## An operand of float arithmetic; a literal goes through `rt.tuckFlt`, so

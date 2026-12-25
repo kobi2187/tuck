@@ -62,7 +62,7 @@
 #
 # WHAT IS NOT HERE: emitting. Each backend prints differently and that is the
 # point of having three; `prepare` ends where the printing starts.
-import tables, sets, times, os, strutils
+import tables, sets, times, os, strutils, sequtils
 import ast, ast_ops, tree_clone
 import modules
 import resolution
@@ -82,6 +82,7 @@ import ownership_rules
 import ownership_dump
 import by_ref
 import library_reach
+import type_layout
 import actor_reads
 import pipeline
 import verbose
@@ -186,6 +187,7 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution,
   if usedOnly: dropUnreached(result.mods)      #    a build takes what it uses
   for lm in result.mods[0 ..< result.mods.high]:
     result.real[lm.id] = lm.m
+  semLayer.indexTypes(result.mods.mapIt(it.m))
   let t0 = vBegin(psLowering)
   for lm in result.mods.mitems: askActors(semLayer, lm.m)
                                          #    another actor's text is asked for

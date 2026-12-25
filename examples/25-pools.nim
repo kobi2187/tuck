@@ -32,17 +32,13 @@ proc tuckˑfnˑdrainOnce*(): int =
     if true:
       return 0
   var tuckˑvˑdst = tuckPoolAddr(tuckˑpoolˑRxBuffers, tuckˑvˑb.value)
-  defer: tuckDrop(tuckˑvˑdst)
   dmaFill(tuckˑvˑdst, 1, 512)
   var tuckˑvˑrx = tuckPoolRead(tuckˑpoolˑRxBuffers, tuckˑvˑb.value)
-  defer: tuckDrop(tuckˑvˑrx)
   tuckPoolRelease(tuckˑpoolˑRxBuffers, tuckˑvˑb.value)
   if not tuckˑvˑrx.ok:
     if true:
       return 0
-  var tuckˑvˑbytes = tuckMove(tuckˑvˑrx.value)
-  defer: tuckDrop(tuckˑvˑbytes)
-  tuckReset(tuckˑvˑrx.value)
+  var tuckˑvˑbytes = tuckˑvˑrx.value
   if (tuck_rt.tuckArrayAt(tuckˑvˑbytes, 511) != 1'u8):
     if true:
       return 0

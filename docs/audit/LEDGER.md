@@ -215,6 +215,9 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | A number that does not fit its new type became something else on each backend, or did not build (#353) | A397 | `lowering_conversions.nim`: `~T` and a call of a number type are one node that says keep, low bits, stop or clamp; four printers |
 | A const was another module's on Odin, D and C, and a slab two imports away did not build on Nim (#354) | A398 | `scope.nim`: one order for every lookup of a name; the Nim entry imports what it names, in one place |
 | A value from C skipped its invariant on D and C, and on Odin when imported; a C `push` was the runtime's (#355) | A399 | `foreignInvariant`, `isForeign`: asked of the call's declaration |
+| An object's list from `+ Record` was shared by its copies on Odin, D and C, and freed twice (#357) | A400 | `type_layout.nim`: what a type is made of, one answer for ownership, field order, floats and C's structs |
+| A type parameter named `...Handle` leaked what it stood for (#358) | A401 | `isRefType`: a reference is one because a declaration hands it out |
+| An imported object lost the fields `+ Record` brings (#359) | A402 | `injectImportedTypes`: composed where the object is written |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |
