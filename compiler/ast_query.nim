@@ -62,13 +62,24 @@ proc isFixedArray*(t: Type): bool =
   t != nil and t.kind == tkApp and t.base != nil and
     t.base.kind == tkNamed and t.base.name == "Array"
 
+const EdgeName* = "tuckEdge"
+  ## The container `lowering_recursive` gives a recursive sum's edge: a Seq of
+  ## exactly one to every rule about values (`seqElem`), and to the emitters a
+  ## type of its own, which C and Odin print as a pointer (#205). No type of a
+  ## program has the name: theirs are mangled.
+
+proc isEdge*(t: Type): bool =
+  t != nil and t.kind == tkApp and t.base != nil and
+    t.base.kind == tkNamed and t.base.name == EdgeName
+
 proc seqElem*(t: Type): Type =
   ## The element type of a `Seq[T]`, or nil for anything else. One predicate
   ## for the several places that used to re-test `tkApp and base.name ==
   ## "Seq"` by hand — the D backend's own type mapping, declaration types,
   ## `.len`/`.dup` decisions, and lowering_d's Seq-copy marking pass.
   if t != nil and t.kind == tkApp and t.base != nil and
-     t.base.kind == tkNamed and t.base.name == "Seq" and t.args.len == 1:
+     t.base.kind == tkNamed and t.base.name in ["Seq", EdgeName] and
+     t.args.len == 1:
     t.args[0]
   else: nil
 

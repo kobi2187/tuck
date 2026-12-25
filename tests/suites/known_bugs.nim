@@ -15336,4 +15336,75 @@ fn main() -> int [io]:
   t.bugFixed LatestKind
   t.emits "A375: ...only the event is kept", r"var latesttuckˑregistryˑEv\*: tuckˑregistryˑEvKind\n"
 
+  # A376 (#329): Odin laid out `Leaf | Node(...)` bigger than the size it
+  # allocates when the variant was reached first, so each store of a tree ran
+  # past its block. No variant of a recursive sum is empty there.
+  t.src """
+type Tree:
+  | Leaf
+  | Node({left: Tree, right: Tree})
+
+type Plain:
+  | None
+  | Some({v: int})
+
+fn depth({t: Tree}) -> int:
+  match t:
+    Leaf: return 0
+    Node: return 1 + {t: t.left} depth
+
+fn main() -> int:
+  let one = Tree.Node {left: Tree.Leaf, right: Tree.Leaf}
+  let two = Tree.Node {left: one, right: one}
+  return {t: two} depth
+"""
+  t.quietly: t.emitsOdin("A376: a recursive sum has no empty variant on Odin",
+                         r"tuckˑtypeˑTree_Leaf :: struct \{_: u8\}")
+  t.bugFixed "A376: a recursive sum has no empty variant on Odin"
+  t.emitsOdin "A376: ...and any other sum's stays empty", r"tuckˑtypeˑPlain_None :: struct \{\}"
+  t.quietly: t.hostRuns("A376: ...and the tree runs", 2)
+  t.bugFixed "A376: ...and the tree runs"
+
+  # A377 (#330): the equality of an imported sum was called without its package.
+  t.src """
+import shapes
+
+fn mirror({t: Tree}) -> Tree:
+  match t:
+    Leaf: return t
+    Node:
+      let l = {t: t.right} mirror
+      let r = {t: t.left} mirror
+      return Tree.Node {left: l, label: t.label + "!", right: r}
+
+fn main() -> int:
+  let leaf = Tree.Leaf
+  let one = Tree.Node {left: leaf, label: "a" + "b", right: leaf}
+  let two = Tree.Node {left: one, label: "c", right: one}
+  let m = {t: two} mirror
+  var n = {t: m} depth
+  if m != two:
+    n = n + 10
+  match m:
+    Leaf: return 0
+    Node: return n + m.label.len * 10
+"""
+  t.addFile "shapes.tuck", """
+type Tree:
+  | Leaf
+  | Node({left: Tree, label: str, right: Tree})
+
+fn depth({t: Tree}) -> int:
+  match t:
+    Leaf: return 0
+    Node: return 1 + {t: t.left} depth + {t: t.right} depth
+"""
+  const ImportedEq = "A377: `!=` on an imported recursive sum runs, and frees what it built"
+  t.quietly: t.hostRuns ImportedEq, 33
+  t.bugFixed ImportedEq
+  t.quietly: t.odinTracked ImportedEq, 33
+  t.bugFixed ImportedEq
+  t.quietly: t.dTracked ImportedEq, 33
+  t.bugFixed ImportedEq
+
   t.finish()

@@ -57,8 +57,16 @@ proc variantTagList*(d: Decl, withValues = false): string =
 proc genVariantStruct*(ctx: var OdinCodegenCtx, d: Decl, v: VariantDef,
                       ind: string): string =
   ## One variant of a payload union, as its own struct.
+  ##
+  ## In a RECURSIVE sum no variant is empty (#329). Odin gives a union with one
+  ## sized variant that variant's own LLVM type, padded to the union's size;
+  ## reaching the union through the variant, which is then still being made, it
+  ## takes it for 0 bytes and pads too much, and every store of the union runs
+  ## past its block. With two sized variants it uses the size it knows.
   let vName = d.name & "_" & v.name
-  if v.fields.len == 0: return ind & vName & " :: struct {}\n"
+  if v.fields.len == 0:
+    let body = if d.typeBody.recursive: "_: u8" else: ""
+    return ind & vName & " :: struct {" & body & "}\n"
   var fieldLines: seq[string]
   for f in v.fields:
     fieldLines.add(ind & "\t" & f.name & ": " & ctx.odinType(f.typ) & ",")
@@ -112,6 +120,11 @@ proc odinFieldNeq(ctx: OdinCodegenCtx, f: FieldDef, ind: string,
   if elem == nil and ctx.res.comparedDeep(ctx.module, f.typ):
     return ind & "if !rt.tuckEqual(av." & f.name & ", bv." & f.name &
            ") { return false }\n"
+  if f.typ.isEdge:
+    let (a, b) = ("av." & f.name & ".at^", "bv." & f.name & ".at^")
+    let same = if elem.name in sums: elem.name & "_eq(" & a & ", " & b & ")"
+               else: "rt.tuckEqual(" & a & ", " & b & ")"
+    return ind & "if !" & same & " { return false }\n"
   if elem == nil:
     return ind & "if av." & f.name & " != bv." & f.name & " { return false }\n"
   result = ind & "if len(av." & f.name & ") != len(bv." & f.name &

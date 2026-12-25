@@ -167,6 +167,7 @@ tuckHasHeap :: proc(ti: ^runtime.Type_Info) -> bool {
 	case runtime.Type_Info_Enumerated_Array:
 		return tuckHasHeap(v.elem)
 	case runtime.Type_Info_Struct:
+		if edgeElem(v) != nil do return true
 		for i in 0 ..< int(v.field_count) {
 			if tuckHasHeap(v.types[i]) do return true
 		}
@@ -228,6 +229,14 @@ tuckDropAt :: proc(p: rawptr, ti: ^runtime.Type_Info) {
 			tuckDropAt(rawptr(uintptr(p) + uintptr(i * v.elem_size)), v.elem)
 		}
 	case runtime.Type_Info_Struct:
+		if elem := edgeElem(v); elem != nil {
+			at := (^rawptr)(p)
+			if at^ == nil do return
+			tuckDropAt(at^, elem)
+			runtime.mem_free_with_size(at^, elem.size, context.allocator)
+			at^ = nil
+			return
+		}
 		for i in 0 ..< int(v.field_count) {
 			tuckDropAt(rawptr(uintptr(p) + v.offsets[i]), v.types[i])
 		}
@@ -273,6 +282,15 @@ tuckCopyAt :: proc(p: rawptr, ti: ^runtime.Type_Info) {
 			tuckCopyAt(rawptr(uintptr(p) + uintptr(i * v.elem_size)), v.elem)
 		}
 	case runtime.Type_Info_Struct:
+		if elem := edgeElem(v); elem != nil {
+			at := (^rawptr)(p)
+			if at^ == nil do return
+			bytes, _ := runtime.mem_alloc_non_zeroed(elem.size, elem.align, context.allocator)
+			runtime.mem_copy_non_overlapping(raw_data(bytes), at^, elem.size)
+			at^ = raw_data(bytes)
+			tuckCopyAt(at^, elem)
+			return
+		}
 		for i in 0 ..< int(v.field_count) {
 			tuckCopyAt(rawptr(uintptr(p) + v.offsets[i]), v.types[i])
 		}
@@ -338,7 +356,35 @@ tuckAt_dyn :: proc(items: [dynamic]$T, index: int, loc := #caller_location) -> T
 	return tuckAt_slice(items[:], index, loc)
 }
 
-tuckAt :: proc{tuckAt_slice, tuckAt_dyn}
+// A recursive sum's edge (`| Node({left: Tree})`): the subtree, in a block of
+// its own. It owns that block, as a Seq of one would, in a pointer's room.
+// `owned` takes none; it tells the walks below from a struct with a pointer,
+// which nothing follows.
+TuckOwned :: struct {}
+TuckEdge :: struct($T: typeid) {
+	at:    ^T,
+	owned: TuckOwned,
+}
+
+tuckEdge :: proc($T: typeid, value: T) -> TuckEdge(T) {
+	bytes, _ := runtime.mem_alloc_non_zeroed(size_of(T), align_of(T), context.allocator)
+	at := (^T)(raw_data(bytes))
+	at^ = value
+	return TuckEdge(T){at = at}
+}
+
+// What an edge points at, or nil when `v` is any other struct.
+@(private)
+edgeElem :: #force_inline proc(v: runtime.Type_Info_Struct) -> ^runtime.Type_Info {
+	if v.field_count != 2 || v.types[1].id != typeid_of(TuckOwned) do return nil
+	return v.types[0].variant.(runtime.Type_Info_Pointer).elem
+}
+
+tuckAt_edge :: #force_inline proc(edge: TuckEdge($T), index: int, loc := #caller_location) -> T {
+	return edge.at^
+}
+
+tuckAt :: proc{tuckAt_slice, tuckAt_dyn, tuckAt_edge}
 
 at :: proc{tuckAt_slice, tuckAt_dyn}
 
@@ -355,7 +401,13 @@ tuckSetAt_dyn :: proc(items: [dynamic]$T, index: int, value: T, loc := #caller_l
 	tuckSetAt_slice(items[:], index, value, loc)
 }
 
-tuckSetAt :: proc{tuckSetAt_slice, tuckSetAt_dyn}
+tuckSetAt_edge :: proc(edge: TuckEdge($T), index: int, value: T, loc := #caller_location) {
+	old := edge.at^
+	edge.at^ = value
+	tuckDrop(old)
+}
+
+tuckSetAt :: proc{tuckSetAt_slice, tuckSetAt_dyn, tuckSetAt_edge}
 
 setAt :: proc{tuckSetAt_slice, tuckSetAt_dyn}
 
@@ -432,6 +484,9 @@ tuckEqualAt :: proc(a, b: rawptr, ti: ^runtime.Type_Info) -> bool {
 	case runtime.Type_Info_Enumerated_Array:
 		return tuckEqualRun(a, b, v.count, v.elem)
 	case runtime.Type_Info_Struct:
+		if elem := edgeElem(v); elem != nil {
+			return tuckEqualAt((^rawptr)(a)^, (^rawptr)(b)^, elem)
+		}
 		for i in 0 ..< int(v.field_count) {
 			at := v.offsets[i]
 			if !tuckEqualAt(rawptr(uintptr(a) + at), rawptr(uintptr(b) + at), v.types[i]) do return false

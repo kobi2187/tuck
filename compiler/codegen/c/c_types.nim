@@ -10,7 +10,7 @@ import ./c_ctx
 
 type
   ShapeKind* = enum
-    skVoid, skInt, skFloat, skBool, skStr, skSeq, skArray, skRecord, skEnum,
+    skVoid, skInt, skFloat, skBool, skStr, skSeq, skEdge, skArray, skRecord, skEnum,
     skSum, skCarrier, skIface, skFn, skRaw
 
   ShapeField* = object
@@ -29,7 +29,7 @@ type
     kind*: ShapeKind
     key*: string       ## unique per closed type; helpers are named by it
     c*: string         ## the C type
-    elem*: Type        ## Seq, Array, carrier (nil: it carries nothing)
+    elem*: Type        ## Seq, edge, Array, carrier (nil: it carries nothing)
     count*: int        ## Array
     signed*: bool
     fields*: seq[ShapeField]
@@ -333,6 +333,8 @@ proc appShape(ctx: var CCodegenCtx, s: Shape, t: Type) =
   case t.base.name
   of "Seq":
     s.kind = skSeq; s.c = "tk_seq"; s.elem = t.args[0]
+  of EdgeName:             # untyped: the element holds one of these itself
+    s.kind = skEdge; s.c = "void *"; s.elem = t.args[0]
   of "!?":
     s.kind = skCarrier
     s.elem = if t.args[0].isVoid: nil else: t.args[0]

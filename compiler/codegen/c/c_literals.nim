@@ -126,6 +126,10 @@ proc genItems(ctx: var CCodegenCtx, e: Expr, s: Shape): string =
     var want: seq[Shape]
     for _ in e.items: want.add elem
     return "(" & s.c & "){{" & ctx.genOperands(e.items, want).join(", ") & "}}"
+  if s.kind == skEdge:
+    result = ctx.temp(s, "tk_alloc(sizeof(" & elem.c & "))")
+    ctx.line("*(" & elem.c & " *)" & result & " = " & ctx.genAs(e.items[0], elem) & ";")
+    return
   if e.items.len == 0: return "(tk_seq){0}"
   let n = $e.items.len
   result = ctx.temp(s, "{tk_alloc(" & n & " * sizeof(" & elem.c & ")), " & n & ", " & n & "}")
@@ -157,7 +161,7 @@ proc genAs*(ctx: var CCodegenCtx, e: Expr, want: Shape): string =
   ## `e` where a `want` belongs. A literal is built as one; a record of the
   ## same fields under another name is carried over field by field.
   if e.kind == exkStruct and want.kind == skRecord: return ctx.genFields(want, e.fields)
-  if e.kind == exkList and want.kind in {skSeq, skArray}: return ctx.genItems(e, want)
+  if e.kind == exkList and want.kind in {skSeq, skEdge, skArray}: return ctx.genItems(e, want)
   result = ctx.genCExpr(e)
   if want.kind != skRecord: return
   let t = ctx.typeAt(e)

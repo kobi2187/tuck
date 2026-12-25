@@ -561,12 +561,12 @@ fn main() -> int:
 """
   t.emitsOdin "a payload sum gets a drop derived from its type",
               r"tuckˑtypeˑTree_drop :: proc\(x: tuckˑtypeˑTree\)"
-  t.emitsOdin "...its edge is dropped by calling it", r"for &tuckEl in v\.left \{ tuckˑtypeˑTree_drop\(tuckEl\)"
+  t.emitsOdin "...its edge is dropped by calling it", r"tuckˑtypeˑTree_drop\(v\.left\.at\^\); free\(v\.left\.at\)"
   t.emitsOdin "...and a value of the sum by calling it",
               r"defer tuckˑtypeˑTree_drop\(tuckˑvˑt\)"
   t.omitsOdin "...with no walk of type information left for it",
               r"rt\.tuckDrop\(tuckˑvˑt\)"
-  t.emitsOdin "a Seq literal is one exact allocation", r"rt\.tuckSeqFrom\(\[1\]tuckˑtypeˑTree\{"
+  t.emitsOdin "an edge is one block of its element", r"rt\.tuckEdge\(tuckˑtypeˑTree, "
   t.hostRuns("...and the tree is built, counted and freed", 7)
 
   # The commonest bound of all, `xs.len`, qualifies: reading a length is not a
@@ -587,5 +587,12 @@ fn main() -> int:
 """
   t.emits "a bound that is a Seq's length reserves its room", r"tuckReserve\(tuckˑvˑout, \(getLength\(xs\) - 0\)\)"
   t.hostRuns("...and the doubled Seq is right", 12)
+
+  t.src """
+fn main() -> int:
+  let xs = [3, 4]
+  return xs[0] + xs[1]
+"""
+  t.emitsOdin "a Seq literal is one exact allocation", r"rt\.tuckSeqFrom\(\[2\]int\{3, 4\}\)"
 
   t.finish()

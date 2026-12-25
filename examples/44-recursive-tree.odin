@@ -8,11 +8,11 @@ tuckˑtypeˑExpr_Num :: struct {
 	value: int,
 }
 tuckˑtypeˑExpr_Neg :: struct {
-	operand: [dynamic]tuckˑtypeˑExpr,
+	operand: rt.TuckEdge(tuckˑtypeˑExpr),
 }
 tuckˑtypeˑExpr_Add :: struct {
-	left: [dynamic]tuckˑtypeˑExpr,
-	right: [dynamic]tuckˑtypeˑExpr,
+	left: rt.TuckEdge(tuckˑtypeˑExpr),
+	right: rt.TuckEdge(tuckˑtypeˑExpr),
 }
 tuckˑtypeˑExpr :: union {tuckˑtypeˑExpr_Num, tuckˑtypeˑExpr_Neg, tuckˑtypeˑExpr_Add}
 
@@ -30,10 +30,7 @@ tuckˑtypeˑExpr_eq :: proc(a, b: tuckˑtypeˑExpr) -> bool {
     bv, bok := b.(tuckˑtypeˑExpr_Neg)
     _ = bv
     if !bok { return false }
-    if len(av.operand) != len(bv.operand) { return false }
-    for i := 0; i < len(av.operand); i += 1 {
-      if !tuckˑtypeˑExpr_eq(av.operand[i], bv.operand[i]) { return false }
-    }
+    if !tuckˑtypeˑExpr_eq(av.operand.at^, bv.operand.at^) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑExpr_Add); aok {
@@ -41,14 +38,8 @@ tuckˑtypeˑExpr_eq :: proc(a, b: tuckˑtypeˑExpr) -> bool {
     bv, bok := b.(tuckˑtypeˑExpr_Add)
     _ = bv
     if !bok { return false }
-    if len(av.left) != len(bv.left) { return false }
-    for i := 0; i < len(av.left); i += 1 {
-      if !tuckˑtypeˑExpr_eq(av.left[i], bv.left[i]) { return false }
-    }
-    if len(av.right) != len(bv.right) { return false }
-    for i := 0; i < len(av.right); i += 1 {
-      if !tuckˑtypeˑExpr_eq(av.right[i], bv.right[i]) { return false }
-    }
+    if !tuckˑtypeˑExpr_eq(av.left.at^, bv.left.at^) { return false }
+    if !tuckˑtypeˑExpr_eq(av.right.at^, bv.right.at^) { return false }
     return true
   }
   return false
@@ -72,10 +63,10 @@ tuckˑtypeˑExpr_is_Add :: proc(x: tuckˑtypeˑExpr) -> bool {
 tuckˑtypeˑExpr_drop :: proc(x: tuckˑtypeˑExpr) {
   #partial switch v in x {
   case tuckˑtypeˑExpr_Neg:
-    { for &tuckEl in v.operand { tuckˑtypeˑExpr_drop(tuckEl) }; delete(v.operand) }
+    if v.operand.at != nil { tuckˑtypeˑExpr_drop(v.operand.at^); free(v.operand.at) }
   case tuckˑtypeˑExpr_Add:
-    { for &tuckEl in v.left { tuckˑtypeˑExpr_drop(tuckEl) }; delete(v.left) }
-    { for &tuckEl in v.right { tuckˑtypeˑExpr_drop(tuckEl) }; delete(v.right) }
+    if v.left.at != nil { tuckˑtypeˑExpr_drop(v.left.at^); free(v.left.at) }
+    if v.right.at != nil { tuckˑtypeˑExpr_drop(v.right.at^); free(v.right.at) }
   }
 }
 
@@ -108,9 +99,9 @@ tuckˑfnˑdepth :: proc (e: tuckˑtypeˑExpr) -> int {
 tuckˑfnˑmain :: proc () -> int {
   tuckˑvˑthree: tuckˑtypeˑExpr = tuckˑtypeˑExpr_Num{value = 3}
   tuckˑvˑfour: tuckˑtypeˑExpr = tuckˑtypeˑExpr_Num{value = 4}
-  tuckˑvˑsum: tuckˑtypeˑExpr = tuckˑtypeˑExpr_Add{left = rt.tuckSeqFrom([1]tuckˑtypeˑExpr{tuckˑvˑthree}), right = rt.tuckSeqFrom([1]tuckˑtypeˑExpr{tuckˑvˑfour})}
-  tuckˑvˑneg: tuckˑtypeˑExpr = tuckˑtypeˑExpr_Neg{operand = rt.tuckSeqFrom([1]tuckˑtypeˑExpr{rt.tuckCopy(tuckˑvˑsum)})}
-  tuckˑvˑwhole: tuckˑtypeˑExpr = tuckˑtypeˑExpr_Add{left = rt.tuckSeqFrom([1]tuckˑtypeˑExpr{tuckˑvˑsum}), right = rt.tuckSeqFrom([1]tuckˑtypeˑExpr{tuckˑvˑneg})}
+  tuckˑvˑsum: tuckˑtypeˑExpr = tuckˑtypeˑExpr_Add{left = rt.tuckEdge(tuckˑtypeˑExpr, tuckˑvˑthree), right = rt.tuckEdge(tuckˑtypeˑExpr, tuckˑvˑfour)}
+  tuckˑvˑneg: tuckˑtypeˑExpr = tuckˑtypeˑExpr_Neg{operand = rt.tuckEdge(tuckˑtypeˑExpr, rt.tuckCopy(tuckˑvˑsum))}
+  tuckˑvˑwhole: tuckˑtypeˑExpr = tuckˑtypeˑExpr_Add{left = rt.tuckEdge(tuckˑtypeˑExpr, tuckˑvˑsum), right = rt.tuckEdge(tuckˑtypeˑExpr, tuckˑvˑneg)}
   defer tuckˑtypeˑExpr_drop(tuckˑvˑwhole)
   return rt.tuckArith(rt.tuckArith(tuckˑfnˑeval(tuckˑvˑwhole), tuckˑfnˑdepth(tuckˑvˑwhole), .Add, .Trap, "int"), 4, .Sub, .Trap, "int")
 }

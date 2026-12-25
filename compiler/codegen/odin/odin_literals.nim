@@ -103,6 +103,8 @@ proc genList*(ctx: var OdinCodegenCtx, e: Expr): string =
   var parts: seq[string]
   for item in e.items: parts.add(ctx.genOdinExpr(item))
   let t = ctx.res.typeFor(e)
+  if t.isEdge:
+    return "rt.tuckEdge(" & ctx.odinType(seqElem(t)) & ", " & parts[0] & ")"
   let prefix = if t == nil or (seqElem(t) == nil and not isFixedArray(t)): ""
                else: ctx.odinType(t)
   # A non-empty Seq is built by one allocation of exactly its elements: the

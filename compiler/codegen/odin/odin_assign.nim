@@ -33,6 +33,8 @@ proc genOdinAssignTarget*(ctx: var OdinCodegenCtx, e: Expr): string =
   if not hasBracketBase(e) and not ctx.throughPayload(e): return ctx.genOdinExpr(e)
   case e.kind
   of exkBracket:
+    if ctx.res.typeFor(e.brReceiver).isEdge:
+      return ctx.genOdinAssignTarget(e.brReceiver) & ".at^"
     ctx.genOdinAssignTarget(e.brReceiver) & "[" &
       ctx.genOdinExpr(e.brArgs[0]) & "]"
   of exkField:

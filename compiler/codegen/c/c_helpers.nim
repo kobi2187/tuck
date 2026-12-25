@@ -10,7 +10,7 @@ import ./c_ctx, ./c_types
 proc owns*(ctx: var CCodegenCtx, s: Shape): bool =
   ## Can a value of this type hold a block somebody frees?
   case s.kind
-  of skStr, skSeq: true
+  of skStr, skSeq, skEdge: true
   of skArray: ctx.owns(ctx.elemShape(s))
   of skCarrier: s.elem != nil and ctx.owns(ctx.elemShape(s))
   of skRecord:
@@ -45,6 +45,10 @@ proc dropBody(ctx: var CCodegenCtx, s: Shape): string =
     let e = ctx.elemShape(s)
     eachElement("v->len", ctx.dropStmt(e, "((" & e.c & " *)v->p)[i]")) &
       "  tk_seq_free(v);\n"
+  of skEdge:
+    let e = ctx.elemShape(s)
+    "  if (*v == NULL) return;\n  " & ctx.dropStmt(e, "*(" & e.c & " *)*v") &
+      "\n  tk_free(*v);\n  *v = NULL;\n"
   of skArray:
     eachElement($s.count, ctx.dropStmt(ctx.elemShape(s), "v->a[i]"))
   of skCarrier: "  " & ctx.dropStmt(ctx.elemShape(s), "v->value") & "\n"
@@ -82,6 +86,10 @@ proc copyBody(ctx: var CCodegenCtx, s: Shape): string =
     let slot = "((" & e.c & " *)r.p)[i]"
     "  tk_seq r = tk_seq_dup(v, sizeof(" & e.c & "));\n" &
       eachElement("r.len", slot & " = " & ctx.copyText(e, slot) & ";") & "  return r;\n"
+  of skEdge:
+    let e = ctx.elemShape(s)
+    "  if (v == NULL) return v;\n  " & e.c & " *r = tk_alloc(sizeof(" & e.c & "));\n" &
+      "  *r = " & ctx.copyText(e, "*(" & e.c & " *)v") & ";\n  return r;\n"
   of skArray:
     eachElement($s.count, "v.a[i] = " & ctx.copyText(ctx.elemShape(s), "v.a[i]") & ";") &
       "  return v;\n"
@@ -126,6 +134,9 @@ proc eqBody(ctx: var CCodegenCtx, s: Shape): string =
     "  if (a.len != b.len) return false;\n" &
       eachElement("a.len", "if (!" & ctx.eqText(e, at % "a", at % "b") & ") return false;") &
       "  return true;\n"
+  of skEdge:
+    let e = ctx.elemShape(s)
+    "  return " & ctx.eqText(e, "*(" & e.c & " *)a", "*(" & e.c & " *)b") & ";\n"
   of skArray:
     eachElement($s.count, "if (!" & ctx.eqText(ctx.elemShape(s), "a.a[i]", "b.a[i]") &
       ") return false;") & "  return true;\n"
@@ -154,7 +165,7 @@ proc eqText*(ctx: var CCodegenCtx, s: Shape, a, b: string): string =
   of skInt, skFloat, skBool, skEnum, skFn, skRaw: return "(" & a & " == " & b & ")"
   of skVoid: return "true"
   of skStr: return "tk_str_eq(" & a & ", " & b & ")"
-  of skSeq, skArray, skCarrier, skRecord, skSum, skIface: discard
+  of skSeq, skEdge, skArray, skCarrier, skRecord, skSum, skIface: discard
   let name = "eqˑ" & s.key
   let sig = "bool " & name & "(" & s.c & " a, " & s.c & " b)"
   if ctx.begin(name, sig): ctx.finish(sig, ctx.eqBody(s))
@@ -181,5 +192,5 @@ proc valueText*(ctx: var CCodegenCtx, s: Shape, value: string): string =
   of skBool: "tk_bool_text(" & value & ")"
   of skStr: "tk_str_copy(" & value & ")"
   of skEnum: ctx.enumText(s, value)
-  of skVoid, skSeq, skArray, skRecord, skSum, skCarrier, skIface, skFn, skRaw:
+  of skVoid, skSeq, skEdge, skArray, skRecord, skSum, skCarrier, skIface, skFn, skRaw:
     cUnsupported("the text of a " & s.key)

@@ -141,6 +141,7 @@ proc genCCast*(ctx: var CCodegenCtx, e: Expr): string =
 proc indexText*(ctx: var CCodegenCtx, s: Shape, recv, index: string, op = "at"): string =
   ## `recv[index]`, checked, as a place: it can be read, written or addressed.
   let e = ctx.elemShape(s)
+  if s.kind == skEdge: return "(*(" & e.c & " *)" & recv & ")"
   if s.kind == skArray:
     return "(" & recv & ").a[tk_index(" & index & ", " & $s.count & ", \"" & op & "\")]"
   "(*(" & e.c & " *)tk_at(" & recv & ", " & index & ", sizeof(" & e.c & "), \"" & op & "\"))"

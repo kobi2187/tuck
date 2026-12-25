@@ -190,6 +190,8 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | A record literal in a send, a task call or a raise did not build on Nim, Odin and D (#326) | A373 | `recordArg`, `settleMessagePayload`, `raiseArgs` in `lowering.nim` |
 | A send's fields (Odin, D) and a raise's (Nim, Odin, D) were passed in the order written (#327) | A374 | as A373 |
 | A raise kept its payload as the registry's latest: a leak per raise on Nim, freed texts on Odin and D (#328) | A375 | `latestSet` in the three `*_registry.nim` |
+| Odin wrote a recursive sum with one data-carrying variant past the end of its block: 168 bytes into 88 (#329) | A376 | `genVariantStruct`: no variant of a recursive sum is empty |
+| `==` on an imported sum with data did not build on Odin (#330) | A377 | `genDeepEquality` names the package |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

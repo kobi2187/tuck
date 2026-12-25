@@ -14,6 +14,7 @@
 # sharing this one, and deliberately so — per nim_expr.nim's header rule:
 # share the logic, never share the syntax. `uint32` vs `u32` IS the target
 # language, not incidental duplication.
+import ../../ast_query
 import std/strutils
 import ../../[ast, resolution]   # slabOfRefType: every `<Slab>Ref` is the runtime's SlabRef
 
@@ -67,7 +68,7 @@ proc nimPrimitive*(name: string): string =
   of "f32": "float32"
   of "f64": "float64"
   of "usize": "uint"
-  of "Seq": "seq"
+  of "Seq", EdgeName: "seq"
   of "Array": "array"
   of "fn": "auto"  # fn slot: generic param — Nim monomorphizes per bake
   else: widenOddWidth(name)

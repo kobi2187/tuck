@@ -212,6 +212,7 @@ proc odinAppType*(ctx: var OdinCodegenCtx, t: Type): string =
         let inner = ctx.odinType(t.args[0])
         return "rt.TuckResult(" &
                (if inner == "void": "rt.TuckUnit" else: inner) & ")"
+    of EdgeName: return "rt.TuckEdge(" & ctx.odinType(t.args[0]) & ")"
     of "Seq":
       var parts: seq[string]
       for a in t.args: parts.add(ctx.odinType(a))

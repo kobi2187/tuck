@@ -60,7 +60,7 @@ proc genDeepEquality(ctx: var OdinCodegenCtx, e: Expr): string =
   if sumName == "":
     let seqEq = ctx.seqEquality(e)
     if seqEq != "": return seqEq
-  let fn = if sumName != "": sumName & "_eq"
+  let fn = if sumName != "": ctx.importPrefix(sumName) & sumName & "_eq"
            elif ctx.res.comparedDeep(ctx.module, ctx.res.typeFor(e.right)): "rt.tuckEqual"
            else: return ""
   let call = fn & "(" & ctx.genOdinExpr(e.left) & ", " & ctx.genOdinExpr(e.right) & ")"
