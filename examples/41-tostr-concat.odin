@@ -15,6 +15,12 @@ tuckˑtypeˑJar_drop :: proc(x: tuckˑtypeˑJar) {
   rt.tuckDrop(x.label)
 }
 
+tuckˑtypeˑJar_eq :: proc(a, b: tuckˑtypeˑJar) -> bool {
+  if !(a.count == b.count) { return false }
+  if !(a.label == b.label) { return false }
+  return true
+}
+
 tuckˑfnˑmain :: proc () {
   tuckˑvˑn := 99
   tuckOwnTmp1 := tuckˑmodˑstr.toStr(tuckˑvˑn)

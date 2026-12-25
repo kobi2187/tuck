@@ -4,7 +4,7 @@
 
 import std/[strutils]
 import ../../[bounds_guard, ast, resolution, ast_query, codegen_common]
-import ./odin_ctx
+import ./odin_ctx, ./odin_memory
 
 proc odinBinOp(op: BinOp): string =
   ## Odin's `/` follows the operand type (integer operands give integer
@@ -28,18 +28,6 @@ proc odinBinOp(op: BinOp): string =
   of boXor: "!="          # Odin's `~` is integer-only; on two bools, xor IS !=
   of boRangeIncl: "..="   # Odin spells inclusive ranges ..=
   of boRangeExcl: "..<"
-from ../../ownership_elab import comparedDeep
-
-proc seqEquality(ctx: var OdinCodegenCtx, e: Expr): string =
-  ## `==` / `!=` on two Seqs of plain elements: Odin cannot compare a dynamic
-  ## array, so the runtime does (length, then elements).
-  if e.binOp notin {boEq, boNeq}: return ""
-  let lt = ctx.res.typeFor(e.left)
-  if lt == nil or seqElem(lt) == nil or seqElem(seqElem(lt)) != nil: return ""
-  let call = "rt.tuckSeqEq(" & ctx.genOdinExpr(e.left) & ", " &
-             ctx.genOdinExpr(e.right) & ")"
-  if e.binOp == boEq: call else: "(!" & call & ")"
-
 proc genSatWide(ctx: var OdinCodegenCtx, e: Expr): string =
   ## A stored `[saturating]` chain on its 64-bit intermediate, which itself
   ## saturates, so no step of it can wrap (lowering_saturating).
@@ -52,19 +40,13 @@ proc genDeepEquality(ctx: var OdinCodegenCtx, e: Expr): string =
   ## `==` / `!=` on what Odin's own operator does not compare, or "" for any
   ## other expression.
   if e.binOp notin {boEq, boNeq}: return ""
-  # A payload sum is a union, and Odin refuses to compare one that is not
-  # "simply comparable" — which any recursive sum is not, its edges being
-  # dynamic arrays. Odin has no operator overloading, so the comparison is a
-  # generated PROC (genSumEqProc) and the call site routes to it.
-  let sumName = payloadSumTypeName(ctx.module, ctx.res.typeFor(e.left))
-  if sumName == "":
-    let seqEq = ctx.seqEquality(e)
-    if seqEq != "": return seqEq
-  let fn = if sumName != "": ctx.importPrefix(sumName) & sumName & "_eq"
-           elif ctx.res.comparedDeep(ctx.module, ctx.res.typeFor(e.right)): "rt.tuckEqual"
-           else: return ""
-  let call = fn & "(" & ctx.genOdinExpr(e.left) & ", " & ctx.genOdinExpr(e.right) & ")"
-  if e.binOp == boEq: call else: "(!" & call & ")"
+  # Odin refuses to compare a union that is not "simply comparable" (any
+  # recursive sum) or anything that holds a dynamic array, and it has no
+  # operator overloading, so the comparison is a call (`odinEq`).
+  let t = ctx.res.typeFor(e.left)
+  let same = ctx.odinEq(if t == nil: ctx.res.typeFor(e.right) else: t,
+                        ctx.genOdinExpr(e.left), ctx.genOdinExpr(e.right))
+  if same.startsWith("("): "" elif e.binOp == boEq: same else: "(!" & same & ")"
 
 proc genBinary*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## rt.tuckConcat — `concat` was the Beef runtime's name and never existed in

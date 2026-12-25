@@ -13,6 +13,12 @@ tuckˑtypeˑEthernetFrame_drop :: proc(x: tuckˑtypeˑEthernetFrame) {
   rt.tuckDrop(x.bytes)
 }
 
+tuckˑtypeˑEthernetFrame_eq :: proc(a, b: tuckˑtypeˑEthernetFrame) -> bool {
+  if !(a.len == b.len) { return false }
+  if !rt.tuckEqual(a.bytes, b.bytes) { return false }
+  return true
+}
+
 tuckˑtypeˑHeader :: struct {
 	len: int,
 	frame: rt.SlabRef,

@@ -616,6 +616,67 @@ fn makeLabel({n: int}) -> Label:
   t.hostRuns("...with the same answer everywhere", 38)
   t.odinTracked("...and every block freed", 38)
 
+  # `==` on Odin comes from the type (`odinEq`): each field here differs in one
+  # row only, so a field the comparison skips changes the answer.
+  t.src """
+import label
+import seq
+
+type Kind:
+  | Plain({n: int})
+  | Tagged({tag: Label, more: Seq[Label]})
+
+type Row = {id: int, w: f64, tag: Label, kinds: Seq[Kind], grid: Seq[Seq[int]], own: Kind}
+
+fn row({id: int, w: f64, name: int, last: int, cell: int}) -> Row:
+  let tag = {n: name} makeLabel
+  let l1 = {n: 1} makeLabel
+  let l2 = {n: last} makeLabel
+  let l3 = {n: 5} makeLabel
+  let k1 = Kind.Plain {n: 3}
+  let k2 = Kind.Tagged {tag: l1, more: [l2]}
+  let own = Kind.Tagged {tag: l3, more: []}
+  return {id: id, w: w, tag: tag, kinds: [k1, k2], grid: [[1], [2, cell]], own: own} Row
+
+fn differ({a: Row, b: Row, bit: int}) -> int:
+  let apart = a != b
+  if a == b: return 0
+  if apart: return bit
+  return 100
+
+fn main() -> int:
+  let a = {id: 1, w: 0.5, name: 2, last: 3, cell: 4} row
+  let same = {id: 1, w: 0.5, name: 2, last: 3, cell: 4} row
+  let b = {id: 9, w: 0.5, name: 2, last: 3, cell: 4} row
+  let c = {id: 1, w: 0.75, name: 2, last: 3, cell: 4} row
+  let d = {id: 1, w: 0.5, name: 9, last: 3, cell: 4} row
+  let e = {id: 1, w: 0.5, name: 2, last: 9, cell: 4} row
+  let f = {id: 1, w: 0.5, name: 2, last: 3, cell: 9} row
+  let r0 = {a: a, b: same, bit: 64} differ
+  let r1 = {a: a, b: b, bit: 1} differ
+  let r2 = {a: a, b: c, bit: 2} differ
+  let r3 = {a: a, b: d, bit: 4} differ
+  let r4 = {a: a, b: e, bit: 8} differ
+  let r5 = {a: a, b: f, bit: 16} differ
+  let rows = [a, b]
+  let twin = [same, b]
+  let r6 = if rows == twin: 32 else: 0
+  return r0 + r1 + r2 + r3 + r4 + r5 + r6
+"""
+  t.addFile "label.tuck", """
+import str
+
+type Label = {text: str, marks: Seq[int]}
+
+fn makeLabel({n: int}) -> Label:
+  let s = n.toStr
+  return {text: s, marks: [n]} Label
+"""
+  t.emitsOdin "Odin: a record's == is a procedure of its own", r"tuckˑtypeˑRow_eq\("
+  t.omitsOdin "...and asks no type information", r"rt.tuckEqual\(a.(tag|own|kinds)"
+  t.hostRuns("...that sees every field, at every depth", 63)
+  t.odinTracked("...and frees what it compared", 63)
+
   # The element pushed last is kept in a local (fill_last): through the Seq,
   # each turn waited for the store of the one before it. Only where the text
   # says the index is the last one, and nothing writes an element.

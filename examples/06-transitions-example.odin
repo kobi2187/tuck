@@ -11,12 +11,22 @@ tuckˑtypeˑConfig_drop :: proc(x: tuckˑtypeˑConfig) {
   rt.tuckDrop(x.url)
 }
 
+tuckˑtypeˑConfig_eq :: proc(a, b: tuckˑtypeˑConfig) -> bool {
+  if !(a.url == b.url) { return false }
+  return true
+}
+
 tuckˑtypeˑFeed :: struct {
 	title: string,
 }
 
 tuckˑtypeˑFeed_drop :: proc(x: tuckˑtypeˑFeed) {
   rt.tuckDrop(x.title)
+}
+
+tuckˑtypeˑFeed_eq :: proc(a, b: tuckˑtypeˑFeed) -> bool {
+  if !(a.title == b.title) { return false }
+  return true
 }
 
 tuckˑtypeˑPodcastPlayerLifecycle_Unloaded :: struct {
@@ -47,7 +57,7 @@ tuckˑtypeˑPodcastPlayerLifecycle_eq :: proc(a, b: tuckˑtypeˑPodcastPlayerLif
     bv, bok := b.(tuckˑtypeˑPodcastPlayerLifecycle_Unloaded)
     _ = bv
     if !bok { return false }
-    if !rt.tuckEqual(av.config, bv.config) { return false }
+    if !tuckˑtypeˑConfig_eq(av.config, bv.config) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑPodcastPlayerLifecycle_Loading); aok {
@@ -55,8 +65,8 @@ tuckˑtypeˑPodcastPlayerLifecycle_eq :: proc(a, b: tuckˑtypeˑPodcastPlayerLif
     bv, bok := b.(tuckˑtypeˑPodcastPlayerLifecycle_Loading)
     _ = bv
     if !bok { return false }
-    if !rt.tuckEqual(av.config, bv.config) { return false }
-    if av.progress != bv.progress { return false }
+    if !tuckˑtypeˑConfig_eq(av.config, bv.config) { return false }
+    if !(av.progress == bv.progress) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑPodcastPlayerLifecycle_Ready); aok {
@@ -64,8 +74,8 @@ tuckˑtypeˑPodcastPlayerLifecycle_eq :: proc(a, b: tuckˑtypeˑPodcastPlayerLif
     bv, bok := b.(tuckˑtypeˑPodcastPlayerLifecycle_Ready)
     _ = bv
     if !bok { return false }
-    if !rt.tuckEqual(av.config, bv.config) { return false }
-    if !rt.tuckEqual(av.feed, bv.feed) { return false }
+    if !tuckˑtypeˑConfig_eq(av.config, bv.config) { return false }
+    if !tuckˑtypeˑFeed_eq(av.feed, bv.feed) { return false }
     return true
   }
   return false

@@ -490,6 +490,15 @@ tuckSeqEq :: proc(a, b: [dynamic]$T) -> bool {
 	return true
 }
 
+// ...whose elements have a comparison generated from their type.
+tuckSeqEqBy :: proc(a, b: [dynamic]$T, $same: proc(a, b: T) -> bool) -> bool {
+	if len(a) != len(b) { return false }
+	for i in 0 ..< len(a) {
+		if !same(a[i], b[i]) { return false }
+	}
+	return true
+}
+
 tuckEqualAt :: proc(a, b: rawptr, ti: ^runtime.Type_Info) -> bool {
 	// Do two values of one type hold the same thing, at any depth? The walk
 	// tuckDropAt and tuckCopyAt make, asking instead of changing.

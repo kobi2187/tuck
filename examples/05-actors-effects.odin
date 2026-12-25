@@ -20,6 +20,12 @@ tuckˑtypeˑFeed_drop :: proc(x: tuckˑtypeˑFeed) {
   rt.tuckDrop(x.title)
 }
 
+tuckˑtypeˑFeed_eq :: proc(a, b: tuckˑtypeˑFeed) -> bool {
+  if !(a.title == b.title) { return false }
+  if !(a.episodeCount == b.episodeCount) { return false }
+  return true
+}
+
 tuckˑactorˑCounterMsgKind :: enum { msgIncrement, msgReset }
 tuckˑactorˑCounterMsg :: struct {
 	tuckTag: tuckˑactorˑCounterMsgKind,

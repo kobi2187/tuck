@@ -22,7 +22,7 @@ tuckˑtypeˑExpr_eq :: proc(a, b: tuckˑtypeˑExpr) -> bool {
     bv, bok := b.(tuckˑtypeˑExpr_Num)
     _ = bv
     if !bok { return false }
-    if av.value != bv.value { return false }
+    if !(av.value == bv.value) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑExpr_Neg); aok {

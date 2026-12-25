@@ -1695,3 +1695,16 @@ saves 0.013-0.018 s here, and would keep memory a program has finished with.
 Tried on Nim, and no help: a wider tag (so there is no padding to copy),
 `.noinit.` results, arms without their `if true:`, and forcing the fn inline,
 which doubled the time.
+
+## Comparing records that own storage (2026-12-25, #206)
+
+Ten million pairs of `==` on a record of an int, two texts and a list: Odin
+took 0.54 s where Nim took 0.087, D 0.041 and `--c` 0.058, because
+`rt.tuckEqual` walks Odin's type information. A record that owns storage now
+gets `R_eq` beside its `R_drop`, and `odinEq` picks the comparison from the type
+for fields, Seqs and edges. The same loop now takes 0.007 s, most of which is
+the optimiser seeing that the answer never changes; read it as "no longer the
+slow one", not as a rate.
+
+Copying such a record was measured too (`rt.tuckCopy`, also a walk): 0.135 s for
+three million, the same as `--c`'s 0.136, so it stays.

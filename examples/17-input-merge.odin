@@ -21,6 +21,13 @@ tuckˑtypeˑEpisode_drop :: proc(x: tuckˑtypeˑEpisode) {
   rt.tuckDrop(x.title)
 }
 
+tuckˑtypeˑEpisode_eq :: proc(a, b: tuckˑtypeˑEpisode) -> bool {
+  if !(a.title == b.title) { return false }
+  if !(a.duration == b.duration) { return false }
+  if !(a.playSpeed == b.playSpeed) { return false }
+  return true
+}
+
 tuckˑtypeˑPlayerPrefs :: struct {
 	volume: int,
 	speed: f64,

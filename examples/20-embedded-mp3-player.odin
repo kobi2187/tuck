@@ -97,7 +97,7 @@ tuckˑtypeˑPlayerState_eq :: proc(a, b: tuckˑtypeˑPlayerState) -> bool {
     bv, bok := b.(tuckˑtypeˑPlayerState_Decoding)
     _ = bv
     if !bok { return false }
-    if av.sampleRate != bv.sampleRate { return false }
+    if !(av.sampleRate == bv.sampleRate) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑPlayerState_Paused); aok {
