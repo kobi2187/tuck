@@ -30,7 +30,7 @@ const
 const Attacks: seq[Attack] = @[
   ("a text message handled before the login", "mumblesession.tuck", BeforeLogin,
    "              _: return nothing\n" &
-   "          TextMessage: return {c: self.c, session: m.session, channel: m.channel, message: m.message} sendText\n" &
+   "          TextMessage: return {c: self.c, sessions: m.sessions, channels: m.channels, trees: m.trees, message: m.message} sendText\n" &
    "          _: return nothing\n",
    "TK-SC02",
    "              _: return nothing\n" &
@@ -70,11 +70,13 @@ const Attacks: seq[Attack] = @[
    "    match self.c:\n      Authenticated: self.c = {c: self.c, tokens: tokens} setTokens\n      _: discard\n"),
   ("a handler that forgets the login check", "mumblesession.tuck", EndOfTable,
    "fn whisper({c: Conn, dest: int, text: str}) -> Effect:\n" &
-   "  let m = {actorId: c.session, session: dest, channel: 0, message: text} Msg.TextMessage\n" &
+   "  let nowhere: Seq[int] = []\n" &
+   "  let m = {actorId: c.session, sessions: [dest], channels: nowhere, trees: nowhere, message: text} Msg.TextMessage\n" &
    "  return {dest: dest, m: m} Effect.Send\n\nfn one({e: Effect})",
    "TK-SC01",
    "fn whisper({c: Conn.Authenticated, dest: int, text: str}) -> Effect:\n" &
-   "  let m = {actorId: c.session, session: dest, channel: 0, message: text} Msg.TextMessage\n" &
+   "  let nowhere: Seq[int] = []\n" &
+   "  let m = {actorId: c.session, sessions: [dest], channels: nowhere, trees: nowhere, message: text} Msg.TextMessage\n" &
    "  return {dest: dest, m: m} Effect.Send\n\nfn one({e: Effect})"),
   # Beyond the list: the other promises the port makes.
   ("a password accepted by someone other than check", "mumblelogin.tuck", "fn refuse(",

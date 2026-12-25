@@ -1,0 +1,171 @@
+# wirecheck — the 27 messages against bytes that Google's Protocol Buffers wrote.
+#
+# The bytes are the test vectors of mumble-port-nim (tests/data/messages.txt):
+# every field of every message filled in, each with a value of its own, so a
+# wrong field number or a swapped pair shows. Prints what was read, then checks
+# that writing it back reads the same, and that broken bytes stop nothing.
+#
+# Part of the port of Mumble's server. Copyright (C) The Mumble Developers; see
+# LICENSE.mumble.
+import console
+import str
+import seq
+import mumblemsg
+import mumbleframe
+import mumblewire
+
+fn vectors() -> Seq[str]:
+  return [
+    "08ff8b0412047331c3a91a047332c3a922047333c3a9288380fc95d08040",   # 0 Version
+    "0a1020010404040404040404040404040404",   # 1 UDPTunnel
+    "0a047335c3a912047336c3a91a047337c3a91a047338c3a920f7ffffffffffffffff0120f6ffffffffffffffff012801",   # 2 Authenticate
+    "088c808080808080808001108d8080800f188e8080800f208f8080800f28908080800f30918080800f38928080800f4500009c414d0000a441550000ac415d0000b441",   # 3 Ping
+    "08081205733234c3a9",   # 4 Reject
+    "08998080800f109a8080800f1a05733237c3a9209c808080808080808001",   # 5 ServerSync
+    "089d8080800f",   # 6 ChannelRemove
+    "089e8080800f109f8080800f1a05733332c3a920a18080800f20a28080800f2a05733335c3a930a48080800f30a58080800f38a68080800f38a78080800f400148d7ffffffffffffffff01521020012a2a2a2a2a2a2a2a2a2a2a2a2a2a58ab8080800f60016801",   # 7 ChannelState
+    "08ae8080800f10af8080800f1a05733438c3a92001",   # 8 UserRemove
+    "08b28080800f10b38080800f1a05733532c3a920b58080800f28b68080800f300138014001480150015a1020013c3c3c3c3c3c3c3c3c3c3c3c3c3c621020013d3d3d3d3d3d3d3d3d3d3d3d3d3d6a05733632c3a97205733633c3a97a05733634c3a9820110200141414141414141414141414141418a011020014242424242424242424242424242900101980101a20105733639c3a9a20105733730c3a9a801c78080800fa801c88080800fb001c98080800fb001ca8080800f",   # 9 UserState
+    "0a3a0a1020014c4c4c4c4c4c4c4c4c4c4c4c4c4c10cd8080800f1a05733738c3a92205733739c3a92a05733830c3a93205733831c3a938d28080800f0a3a0a102001545454545454545454545454545410d58080800f1a05733836c3a92205733837c3a92a05733838c3a93205733839c3a938da8080800f1001",   # 10 BanList
+    "08dc8080800f10dd8080800f10de8080800f18df8080800f18e08080800f20e18080800f20e28080800f2a05733939c3a9",   # 11 TextMessage
+    "08e48080800f10e58080800f18e68080800f220673313033c3a9280d320673313035c3a9",   # 12 PermissionDenied
+    "08ea8080800f10001a320a0673313039c3a910001800200028f18080800f28f28080800f30f38080800f30f48080800f38f58080800f38f68080800f1a320a0673313230c3a910001800200028fc8080800f28fd8080800f30fe8080800f30ff8080800f38808180800f38818180800f222008001000180020868180800f2a0673313335c3a930888180800f38898180800f2220080010001800208e8180800f2a0673313433c3a930908180800f38918180800f2801",   # 13 ACL
+    "08938180800f08948180800f120673313439c3a9120673313530c3a9",   # 14 QueryUsers
+    "0a10200197979797979797979797979797971210200198989898989898989898989898981a1020019999999999999999999999999999",   # 15 CryptSetup
+    "0a0673313534c3a9120673313535c3a9189c8180800f2001",   # 16 ContextActionModify
+    "089e8180800f109f8180800f1a0673313630c3a9",   # 17 ContextAction
+    "0a1c08a28180800f120673313633c3a91a0673313634c3a920a58180800f0a1c08a78180800f120673313638c3a91a0673313639c3a920aa8180800f",   # 18 UserList
+    "08ab8180800f121e08ad8180800f08ae8180800f10af8180800f1a0673313736c3a920012801121e08b48180800f08b58180800f10b68180800f1a0673313833c3a920012801",   # 19 VoiceTarget
+    "08ba8180800f10bb8180800f1801",   # 20 PermissionQuery
+    "08c3feffffffffffffff0110c2feffffffffffffff0118002001",   # 21 CodecVersion
+    "08c18180800f10011a102001c3c3c3c3c3c3c3c3c3c3c3c3c3c31a102001c4c4c4c4c4c4c4c4c4c4c4c4c4c4221808c68180800f10c78180800f18c88180800f20c98180800f2a1808cb8180800f10cc8180800f18cd8180800f20ce8180800f30cf8180800f38d08180800f45008051434d0080524355008053435d00805443622408ff8b04120673323134c3a91a0673323135c3a9220673323136c3a9289080b096d0804068a7feffffffffffffff0168a6feffffffffffffff0172102001dbdbdbdbdbdbdbdbdbdbdbdbdbdb78dc8180800f8001dd8180800f8801de8180800f900101980101",   # 22 UserStats
+    "08e18180800f08e28180800f10e38180800f10e48180800f18e58180800f18e68180800f",   # 23 RequestBlob
+    "08e78180800f120673323332c3a9180120ea8180800f28eb8180800f30ec8180800f3801",   # 24 ServerConfig
+    "08ff8b041001180120a7808c97d08040",   # 25 SuggestConfig
+    "08f08180800f120af18180800ff28180800f1a102001f3f3f3f3f3f3f3f3f3f3f3f3f3f3220673323434c3a9"    # 26 PluginDataTransmission
+  ]
+
+# --- text to bytes and values to text ---------------------------------------------
+
+fn digit({c: u8}) -> int:
+  let n = c ^int
+  if n >= 97:
+    return n - 87                 # a to f
+  return n - 48
+
+fn unhex({t: str}) -> Seq[u8]:
+  var out: Seq[u8] = []
+  for i in 0 ..< ({t: t} byteCount) /i 2:
+    let high = {t: t, index: 2 * i} byteAt
+    let low = {t: t, index: 2 * i + 1} byteAt
+    let n = {c: high} digit * 16 + {c: low} digit
+    out = {items: out, value: n ~u8} push
+  return out
+
+fn idText({value: int?}) -> str:
+  if value.ok:
+    return value.value.toStr
+  return "-"
+
+fn nameText({value: str?}) -> str:
+  if value.ok:
+    return value.value
+  return "-"
+
+fn yes({value: bool?}) -> str:
+  if not value.ok:
+    return "-"
+  if value.value:
+    return "yes"
+  return "no"
+
+fn list({items: Seq[int]}) -> str:
+  var t = ""
+  for n in items:
+    t = t + " " + n.toStr
+  return "[" + t + " ]"
+
+fn texts({items: Seq[str]}) -> str:
+  var t = ""
+  for one in items:
+    t = t + " " + one
+  return "[" + t + " ]"
+
+fn show({m: Msg}) -> str:
+  match m:
+    Version: return "Version " + m.number.toStr + " " + m.release
+    UDPTunnel: return "UDPTunnel " + m.packet.len.toStr + " bytes"
+    Authenticate: return "Authenticate " + m.username + " " + m.password + " " + {items: m.tokens} texts
+    Ping: return "Ping " + m.timestamp.toStr
+    Reject: return "Reject " + ({kind: m.kind} rejectNumber).toStr + " " + m.reason
+    ServerSync: return "ServerSync " + m.session.toStr + " " + m.maxBandwidth.toStr + " " + m.welcome
+    ChannelRemove: return "ChannelRemove " + m.channel.toStr
+    ChannelState: return "ChannelState " + {value: m.channel} idText + " " + {value: m.parent} idText + " " + {value: m.name} nameText
+    UserRemove: return "UserRemove " + m.session.toStr + " " + {value: m.actorId} idText + " " + m.reason + " ban " + {value: m.ban} yes
+    UserState: return "UserState " + {value: m.session} idText + " " + {value: m.name} nameText + " " + {value: m.channel} idText + " mute " + {value: m.selfMute} yes + " deaf " + {value: m.selfDeaf} yes
+    BanList: return "BanList " + {value: m.query} yes
+    TextMessage: return "TextMessage " + {value: m.actorId} idText + " " + {items: m.sessions} list + " " + {items: m.channels} list + " " + {items: m.trees} list + " " + m.message
+    PermissionDenied: return "PermissionDenied " + {value: m.session} idText + " " + m.reason
+    ACL: return "ACL " + m.channel.toStr + " " + {value: m.query} yes
+    QueryUsers: return "QueryUsers " + {items: m.ids} list + " " + {items: m.names} texts
+    CryptSetup: return "CryptSetup " + {value: m.clientNonce} nonceText
+    ContextActionModify: return "ContextActionModify " + m.action
+    ContextAction: return "ContextAction " + m.action
+    UserList: return "UserList " + m.users.len.toStr + " users"
+    VoiceTarget: return "VoiceTarget " + m.id.toStr
+    PermissionQuery: return "PermissionQuery " + {value: m.channel} idText + " " + m.permissions.toStr
+    CodecVersion: return "CodecVersion opus " + {value: m.opus} yes
+    UserStats: return "UserStats " + {value: m.session} idText
+    RequestBlob: return "RequestBlob " + {items: m.textures} list + " " + {items: m.comments} list + " " + {items: m.descriptions} list
+    ServerConfig: return "ServerConfig " + m.maxUsers.toStr + " " + m.messageLength.toStr
+    SuggestConfig: return "SuggestConfig " + {value: m.pushToTalk} yes
+    PluginDataTransmission: return "PluginData " + {value: m.sender} idText + " " + {items: m.receivers} list + " " + m.data.len.toStr + " bytes " + m.dataId
+
+fn nonceText({value: Seq[u8]?}) -> str:
+  if value.ok:
+    return value.value.len.toStr + " bytes"
+  return "-"
+
+# --- the checks -------------------------------------------------------------------
+
+# Whatever was read is written as something that reads the same.
+fn survives({frame: Frame}) -> bool:
+  let m = {frame: frame} decode
+  if not m.ok:
+    return true
+  let again = {m: m.value} encode
+  let back = {frame: again} decode
+  if not back.ok:
+    return false
+  return back.value == m.value
+
+# Cut short after any byte, and with any byte made another.
+fn sturdy({frame: Frame}) -> bool:
+  var start: Seq[u8] = []
+  for i in 0 ..< frame.payload.len:
+    let cut = {kind: frame.kind, payload: start} Frame
+    var bad = frame.payload
+    bad[i] = 255 - bad[i]
+    let turned = {kind: frame.kind, payload: bad} Frame
+    if not {frame: cut} survives or not {frame: turned} survives:
+      return false
+    start = {items: start, value: frame.payload[i]} push
+  return true
+
+fn main() -> int [io: console]:
+  var wrong = 0
+  for kind, hex in vectors:
+    let payload = {t: hex} unhex
+    let frame = {kind: kind, payload: payload} Frame
+    let m = {frame: frame} decode
+    if m.ok:
+      let line = {m: m.value} show
+      {text: line} printLine
+    if not {frame: frame} survives or not {frame: frame} sturdy:
+      wrong += 1
+  let stranger = {kind: 27, payload: []} Frame
+  let unknown = {frame: stranger} decode
+  if unknown.ok:
+    wrong += 1
+  {text: "wrong: " + wrong.toStr} printLine
+  return wrong

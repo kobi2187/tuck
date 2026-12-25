@@ -4,6 +4,7 @@ alice logs in
   to alice: ChannelState 1 Den
   to alice: UserState 1 alice in 0 mute no
   to alice: ServerSync 1: Welcome to Tuck
+  to alice: ServerConfig: 3 users
 bob logs in
   to bob: CodecVersion
   to bob: ChannelState 0 Root
@@ -12,6 +13,7 @@ bob logs in
   to bob: UserState 2 bob in 0 mute no
   to bob: UserState 1 alice in 0 mute no
   to bob: ServerSync 2: Welcome to Tuck
+  to bob: ServerConfig: 3 users
 mallory sends every message before logging in
   (nothing)
 mallory tries alice's name, with a guess
@@ -28,6 +30,7 @@ mallory comes back as a guest
   to guest: UserState 1 alice in 0 mute no
   to guest: UserState 2 bob in 0 mute no
   to guest: ServerSync 4: Welcome to Tuck
+  to guest: ServerConfig: 3 users
 a guest's text says who sent it, whatever it claims
   to alice: TextMessage from 4: hi, alice here
   to bob: TextMessage from 4: hi, alice here
@@ -42,6 +45,10 @@ bob goes to the Den; the Root's talk stays there
   to bob: UserState 2 bob in 1 mute no
   to guest: UserState 2 bob in 1 mute no
   to guest: TextMessage from 1: who is left?
+bob mutes himself, and that is all that changes
+  to alice: UserState 2 bob in 1 mute yes
+  to bob: UserState 2 bob in 1 mute yes
+  to guest: UserState 2 bob in 1 mute yes
 the server is full
   to carol: Reject: Server is full
 alice kicks mallory, who says one more thing
@@ -55,8 +62,9 @@ alice again, from another device
   to alice's phone: ChannelState 1 Den
   to bob: UserState 6 alice in 0 mute no
   to alice's phone: UserState 6 alice in 0 mute no
-  to alice's phone: UserState 2 bob in 1 mute no
+  to alice's phone: UserState 2 bob in 1 mute yes
   to alice's phone: ServerSync 6: Welcome to Tuck
+  to alice's phone: ServerConfig: 3 users
 read-only: talk goes on, a new login does not
   to bob: TextMessage from 6: just you
   to dave: Reject: The server is read-only

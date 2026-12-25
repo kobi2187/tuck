@@ -14,12 +14,17 @@ import mumblesession
 
 type Channel:
   id: int
-  parent: int
+  parent: int?          # the root has none
   name: str
 
 type Letter:
   link: int
   m: Msg
+
+const MaxBandwidth = 128000     # bits a second, one client's voice
+
+fn stateOf({who: Member}) -> Msg:
+  return {session: who.session, name: who.name, channel: who.channel, selfMute: who.selfMute, selfDeaf: who.selfDeaf} Msg.UserState
 
 object Server:
   mode: Mode
@@ -89,15 +94,17 @@ object Server:
       self.post {link: link, m: room}
     let me = {session: session, name: name, userId: userId, channel: 0, selfMute: false, selfDeaf: false} Member
     self.members = {items: self.members, value: me} push
-    let hello = {session: session, name: name, channel: 0, selfMute: false, selfDeaf: false} Msg.UserState
+    let hello = {who: me} stateOf
     self.postAll {m: hello}
     for i in 0 ..< self.members.len:
       let who = self.members[i]
       if who.session != session:
-        let state = {session: who.session, name: who.name, channel: who.channel, selfMute: who.selfMute, selfDeaf: who.selfDeaf} Msg.UserState
+        let state = {who: who} stateOf
         self.post {link: link, m: state}
-    let sync = {session: session, welcome: self.welcome} Msg.ServerSync
+    let sync = {session: session, maxBandwidth: MaxBandwidth, welcome: self.welcome} Msg.ServerSync
     self.post {link: link, m: sync}
+    let limits = {maxUsers: self.maxUsers, messageLength: MaxText} Msg.ServerConfig
+    self.post {link: link, m: limits}
 
   fn hasChannel({self: Self, id: int}) -> bool:
     for i in 0 ..< self.channels.len:
@@ -105,17 +112,22 @@ object Server:
         return true
     return false
 
-  fn move({self: Self, session: int, channel: int, selfMute: bool, selfDeaf: bool}) -> void:
-    let real = self.hasChannel {id: channel}
+  # What was left out stays as it is.
+  fn move({self: Self, session: int, channel: int?, selfMute: bool?, selfDeaf: bool?}) -> void:
     for i in 0 ..< self.members.len:
       if self.members[i].session == session:
         var who = self.members[i]
-        if real:
-          who.channel = channel
-        who.selfMute = selfMute or selfDeaf      # who cannot hear does not speak
-        who.selfDeaf = selfDeaf
+        if channel.ok:
+          if self.hasChannel {id: channel.value}:
+            who.channel = channel.value
+        if selfDeaf.ok:
+          who.selfDeaf = selfDeaf.value
+          who.selfMute = who.selfMute or selfDeaf.value    # who cannot hear does not speak
+        if selfMute.ok:
+          who.selfMute = selfMute.value
+          who.selfDeaf = who.selfDeaf and selfMute.value   # ...and who speaks can hear
         self.members[i] = who
-        let state = {session: session, name: who.name, channel: who.channel, selfMute: who.selfMute, selfDeaf: who.selfDeaf} Msg.UserState
+        let state = {who: who} stateOf
         self.postAll {m: state}
 
   fn nameTaken({self: Self, name: str}) -> bool:
