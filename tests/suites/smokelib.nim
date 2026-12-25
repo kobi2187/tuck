@@ -41,6 +41,16 @@ proc caseDir*(name: string): string =
   removeDir(result)
   createDir(result)
 
+proc dropCase*(dir: string) =
+  ## Delete a passed case's directory. One that cannot be deleted fails the
+  ## case and names what is left in it: those files say who was still writing.
+  try: removeDir(dir)
+  except OSError as e:
+    var left: seq[string]
+    for p in walkDirRec(dir): left.add p
+    fail "cleaning up: " & e.msg.splitLines.join(" ") & "; " & $left.len &
+         " files left: " & left[0 ..< min(5, left.len)].join(", ")
+
 proc write*(dir, fname, code: string): string =
   ## Write a .tuck source into the case directory, returning its path.
   result = dir / fname
@@ -80,7 +90,7 @@ proc mustAbort*(binary, needle: string) =
   ## The binary must FAIL, and say why. Two halves of one assertion: an abort
   ## with the wrong message is as much a regression as no abort at all.
   ##
-  ## KNOWN FLAKE (seen 2026-08-14): this can fail with rc != 0 and outp EMPTY —
+  ## KNOWN FLAKE (seen 2026-08-14, before closeOnce): this could fail with rc != 0 and outp EMPTY —
   ## "aborted without /X/: " with nothing after the colon. The binary did abort
   ## correctly; the output capture came back blank under parallel load. Same
   ## family as the `Bad file descriptor` IOError this harness occasionally
@@ -132,7 +142,7 @@ proc worker(sh: ptr Shared) {.thread.} =
     release sh.lock
     try:
       item.body(item)
-    except SmokeFail as e:
+    except CatchableError as e:   # any of them is this case's, not the run's
       acquire sh.lock
       echo "FAIL: " & item.name & ": " & e.msg
       sh.failed.inc

@@ -112,7 +112,7 @@ fn main() -> void:
   return
 """), d / "out5")
   mustContain(d / "out5" / "ext.nim", "validate(")
-  removeDir(d)
+  dropCase(d)
 
 proc caseTdl(w: Work) =
   ## type-directed lowering: record var as whole payload explodes to params
@@ -130,7 +130,7 @@ fn main() -> void:
 """), d / "out")
   mustContain(d / "out" / "p.nim", "advance(tuckˑvˑp.position, tuckˑvˑp.step)")
   mustExit(d / "out" / "p", 0)
-  removeDir(d)
+  dropCase(d)
 
 proc caseChaintail(w: Work) =
   ## `..` chain as the fn's tail: mutate a local copy, which is the chain's
@@ -158,7 +158,7 @@ fn main() -> void [io]:
   c.n sys::exit
 """), d / "out")
   mustExit(d / "out" / "t", 42)
-  removeDir(d)
+  dropCase(d)
 
 proc caseErrmatch(w: Work) =
   ## match over r.err: arms compile to hashed code constants, branch correctly
@@ -184,7 +184,7 @@ fn main() -> void [io]:
     TooLong: 7 sys::exit
 """), d / "out")
   mustExit(d / "out" / "t", 42)
-  removeDir(d)
+  dropCase(d)
 
 proc caseTour123(w: Work) =
   ## toStr + string concat + list literals + for loops (tour gaps 1-3)
@@ -215,7 +215,7 @@ fn main() -> void [io]:
     if l.strip() == "42": sawBare42 = true
   if not sawBare42: fail "toStr output"
   if rc != 42: fail "list/for sum exit " & $rc & ", want 42"
-  removeDir(d)
+  dropCase(d)
 
 proc caseErrname(w: Work) =
   ## unhandled report names the error via the reverse table (debug builds)
@@ -240,7 +240,7 @@ fn main() -> void [io]:
   let (_, outp) = exec(d / "out" / "t")
   if not outp.contains("TUCK ERROR NAME: t/ParseError.Empty"):
     fail "unhandled report missing error name"
-  removeDir(d)
+  dropCase(d)
 
 proc caseLib(w: Work) =
   ## top-level statements are declarations-only violations; library builds
@@ -255,7 +255,7 @@ proc caseLib(w: Work) =
   if not lout.contains("library (no fn main)"): fail "library build message missing"
   if not fileExists(d / "out" / "libmod.nim"): fail "library did not emit Nim"
   if fileExists(d / "out" / "libmod"): fail "library build produced a binary"
-  removeDir(d)
+  dropCase(d)
 
   # (the Beef backend was removed in 7c84d1f; its --beef check lived here and
   # went with it. It had been unreachable anyway — the err-match check above
@@ -289,7 +289,7 @@ fn main() -> int:
 """), d / "out")
   mustExit(d / "out" / "cf", 17)
   mustContain(d / "out" / "cf.nim", "{.inline.}")
-  removeDir(d)
+  dropCase(d)
 
 proc caseValuetype(w: Work) =
   ## records are VALUE types (spec §7.1): == compares fields, not identity, a
@@ -327,7 +327,7 @@ fn main() -> int:
 """), d / "out")
   mustExit(d / "out" / "t", 22)
   mustContain(d / "out" / "t.nim", "= object")
-  removeDir(d)
+  dropCase(d)
 
 proc caseNullary(w: Work) =
   ## spec 2.3: a bare name IS a call — a zero-arg fn referenced bare must be
@@ -346,7 +346,7 @@ fn main() -> int:
   return a + b
 """), d / "out")
   mustExit(d / "out" / "t", 12)
-  removeDir(d)
+  dropCase(d)
 
 proc caseMatchret(w: Work) =
   ## a trailing `match subject:` IS the fn's result — its value arms carry no
@@ -368,7 +368,7 @@ fn main() -> int:
   return {t: Light.Green} code
 """), d / "out")
   mustExit(d / "out" / "t", 9)
-  removeDir(d)
+  dropCase(d)
 
 proc caseSeqat(w: Work) =
   ## std/seq: indexed read/write as named fns (`at`/`setAt`), not `[]` sugar.
@@ -395,7 +395,7 @@ fn main() -> int:
   return {items: xs, index: 7} seq::at
 """), d / "oout")
   mustAbort(d / "oout" / "oob", "out of bounds for seq of length 3")
-  removeDir(d)
+  dropCase(d)
 
 proc caseIndex(w: Work) =
   ## bracket sugar: xs[i] reads, xs[i] = v writes, xs[i] += v compounds.
@@ -471,7 +471,7 @@ fn main() -> int:
   let (rc, outp) = check(bad)
   if rc == 0: fail "indexing an int was accepted"
   if not outp.contains("not indexable"): fail "wrong non-indexable error"
-  removeDir(d)
+  dropCase(d)
 
 proc casePool(w: Work) =
   ## spec 7.2 pools: declaration diagnostics, and a real acquire/release cycle.
@@ -522,7 +522,7 @@ fn main() -> int:
   return 42
 """), d / "out")
   mustExit(d / "out" / "t", 42)
-  removeDir(d)
+  dropCase(d)
 
 proc example(w: Work) =
   ## The `case_eNN` family: build one example and check its exit code. Nine
@@ -530,7 +530,7 @@ proc example(w: Work) =
   let d = caseDir(w.name)
   buildOk(w.src, d / "out")
   mustExit(d / "out" / w.binary, w.want)
-  removeDir(d)
+  dropCase(d)
 
 proc caseEffects(w: Work) =
   ## Effects cross the module boundary, from source AND from the cached index.
@@ -567,7 +567,7 @@ fn main() -> void [io]:
       fail "wrong error for imported [io] on " & pass & " cache"
   if sh(@["./tuck", "ch", good, "--root:" & d]).rc != 0:
     fail "good case broke after index warm"
-  removeDir(d)
+  dropCase(d)
 
 proc caseManifest(w: Work) =
   ## The effect manifest (#63): a committed file of every callable's declared
@@ -592,7 +592,7 @@ proc caseManifest(w: Work) =
   if rc == 0: fail "a fn that gained [io: console] passed the manifest check"
   if not outp.contains("+ lib.step  fn  [io: console]"):
     fail "the check does not name the changed line: " & outp
-  removeDir(d)
+  dropCase(d)
 
 proc caseMock(w: Work) =
   ## The mock surface (#70): `tuck mock` lists exactly the externs reachable
@@ -628,7 +628,7 @@ fn main() -> int:
     let (xrc, xout) = sh(@[d / "out" / ("app" & suffix)])
     if xrc != 4 or not xout.contains("dial invoked"):
       fail "--mock " & flag & " binary: exit " & $xrc & ", output " & xout
-  removeDir(d)
+  dropCase(d)
 
 proc caseSlabIndex(w: Work) =
   ## A module declaring a pool or a slab is resolved BY NAME (`Ints.new`,
@@ -675,7 +675,7 @@ fn main() -> int:
     if brc == 0 or not boutp.contains("TK-AC08"):
       fail "an actor reaching a slab through an import not refused on the " &
            pass & " cache"
-  removeDir(d)
+  dropCase(d)
 
 proc caseBytype(w: Work) =
   ## Payload fields matched to params BY TYPE, with a struct LITERAL receiver.
@@ -701,7 +701,7 @@ fn main() -> void [io]:
 """), d / "out")
   mustContain(d / "out" / "t.nim", "tuckˑfnˑpick(42, \"x\", true)")
   mustExit(d / "out" / "t", 42)
-  removeDir(d)
+  dropCase(d)
 
 # --- the suite -------------------------------------------------------------
 
@@ -983,7 +983,7 @@ fn main() -> int:
       t.no "tuck ch fails fast", "no file:line:col prefix"
       t.finish()
       return
-    removeDir(d)
+    dropCase(d)
 
   let cases = {
     "case_inv": caseInv, "case_tdl": caseTdl, "case_chaintail": caseChaintail,

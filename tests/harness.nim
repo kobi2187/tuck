@@ -28,6 +28,7 @@
 ## The assertions look identical at the call site; `phase` is what differs.
 
 import std/[os, osproc, strutils, strformat, tables, sets, re, streams, monotimes, times, locks]
+from std/posix import nil
 
 type
   Verb* = enum
@@ -773,6 +774,16 @@ proc spawn(argv: seq[string]): Process {.gcsafe.} =
       result = startProcess(argv[0], args = argv[1 .. ^1],
                             options = {poUsePath, poStdErrToStdOut})
 
+proc closeOnce(child: Process) =
+  ## The parent's two pipe ends, each closed ONCE. `Process.close` closes the
+  ## output pipe twice under `poStdErrToStdOut` (its `errHandle` is a copy of
+  ## `outHandle`), and between the two another thread's file can get the
+  ## number: its read then fails with "Bad file descriptor" (#31), and a
+  ## directory it was listing seems to end early, so `removeDir` found it
+  ## "not empty" and took the whole CI run down (2026-12-25).
+  child.outputStream.close()
+  discard posix.close(cint(child.inputHandle))
+
 proc shOnce(argv: seq[string]): tuple[rc: int, output: string, ebadf: string]
            {.gcsafe.} =
   ## Runs `argv` to completion, capturing stdout and stderr together. A pipe
@@ -805,7 +816,7 @@ proc shOnce(argv: seq[string]): tuple[rc: int, output: string, ebadf: string]
   except IOError, OSError:
     readFailed = getCurrentExceptionMsg()
   let rc = child.waitForExit()
-  child.close()
+  child.closeOnce()
   {.cast(gcsafe).}:
     if getEnv("TUCK_TEST_PROFILE").len > 0:
       # Beside the pool's lines, marked `sh`: these run outside the pool, so
@@ -823,7 +834,8 @@ proc sh*(argv: seq[string]): tuple[rc: int, output: string] {.gcsafe.} =
   ## shape, and expressing ~100 sequential dependencies as pool edges would
   ## obscure rather than parallelize it.
   ##
-  ## RETRIED ONCE ON EBADF, because everything structural has been ruled out.
+  ## RETRIED ONCE ON EBADF. The cause was found on 2026-12-25 (`closeOnce`), so
+  ## this should not fire again; what follows is what was known before.
   ## The failure was hunted on 2026-09-12: it happens with the suite's collect
   ## passes running strictly sequentially and no pool alive, so it is not a
   ## race between our own children; the fd count is flat at 4 across all 40
