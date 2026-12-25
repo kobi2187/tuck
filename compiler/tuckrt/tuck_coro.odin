@@ -83,6 +83,7 @@ Coroutine :: struct {
 	entryPoint: proc(),
 	state:      CoroutineState,
 	ctx:        runtime.Context,
+	nextIdle:   ^Coroutine, // a library's: the next one waiting for a condition
 }
 
 // PER THREAD, not per program. Each actor runs on its own OS thread with its
@@ -112,6 +113,9 @@ isFinished :: proc(c: ^Coroutine) -> bool {
 trampoline :: proc "c" (mc: ^McoCoro) {
 	co := cast(^Coroutine)mco_get_user_data(mc)
 	context = co.ctx
+	// A library's may be made by a caller, whose own temporary memory goes with
+	// its thread; it runs on the library's (tuck_lib.odin).
+	when TUCK_LIB { context.temp_allocator = runtime.default_context().temp_allocator }
 	if co.entryPoint != nil {
 		co.entryPoint()
 	}
@@ -193,9 +197,11 @@ Scheduler :: struct {
 	inited:      bool,
 }
 
-@(private)
-@(thread_local)
-globalScheduler: Scheduler   // per thread — see activeCoroutine above
+when TUCK_LIB {
+	@(private) globalScheduler: Scheduler   // the library's, under its gate (tuck_lib.odin)
+} else {
+	@(private, thread_local) globalScheduler: Scheduler   // per thread — see activeCoroutine above
+}
 
 @(private)
 initScheduler :: proc() {
@@ -255,6 +261,7 @@ runNext :: proc() -> bool {
 	}
 
 	globalScheduler.currentCoro = coro
+	when TUCK_LIB { tuck_gate_touch() }
 	resume(coro)
 	globalScheduler.currentCoro = nil
 
@@ -367,6 +374,10 @@ unwatch :: proc(fd: linux.Fd, isTimer: bool) {
 // tuck_async.nim, which explains it.
 @(private)
 tuckLendUntil :: proc(fd: int, write: bool, timeoutMs: int) -> bool {
+	when TUCK_LIB {
+		if tuckSlDriving > 0 do tuckSlCannotPark()
+		return waitOutside(fd, write, timeoutMs)
+	}
 	initLoop()
 	start := time.tick_now()
 	pfd := [1]linux.Poll_Fd{{fd = linux.Fd(fd), events = write ? {.OUT} : {.IN}}}
@@ -469,7 +480,10 @@ runOnce :: proc(timeoutMs: int = 100) -> bool {
 	initLoop()
 	if timeoutMs != 0 do aboutToSleep()
 	events: [64]linux.EPoll_Event
+	// A library's thread: the callers have the gate while it sleeps.
+	when TUCK_LIB { if timeoutMs != 0 do tuck_gate_sleep() }
 	n, err := linux.epoll_wait(gLoop.epfd, &events[0], 64, i32(timeoutMs))
+	when TUCK_LIB { if timeoutMs != 0 do tuck_gate_woke() }
 	if err != nil || n <= 0 do return false
 
 	// A read racing a timeout can land BOTH sides in one batch, so a
@@ -611,7 +625,9 @@ ensureBlockingThread :: proc() {
 // and parking would deadlock.
 tuckSubmitBlocking :: proc(fn: BlockingFn, arg: rawptr) {
 	if activeCoroutine == nil {
+		when TUCK_LIB { tuckLibLeave() }   // the caller's own thread blocks
 		fn(arg)
+		when TUCK_LIB { tuckLibEnter() }
 		return
 	}
 	initLoop()
@@ -1098,7 +1114,7 @@ tuckWaitOn :: proc(handle: rawptr, pred: proc() -> bool, reads: ..string) {
 	when TUCK_ACTORS_SINGLE {
 		// One thread: re-test between scheduler passes, which run the actors.
 		for !pred() {
-			if inCoroutine() { coroYield() } else { pumpOnce() }
+			when TUCK_LIB { tuckGiveWay() } else { if inCoroutine() { coroYield() } else { pumpOnce() } }
 		}
 		return
 	}
@@ -1143,6 +1159,10 @@ tuckWaitOn :: proc(handle: rawptr, pred: proc() -> bool, reads: ..string) {
 @(private)
 answerStep :: proc() {
 	// One step of a client waiting on the actor: let something else run.
+	when TUCK_LIB {
+		tuckGiveWay(1)
+		return
+	}
 	answerWhileWaiting()
 	if inCoroutine() {
 		coroYield()
@@ -1336,6 +1356,10 @@ tuckAwaitRoom :: proc(handle: rawptr, actor: string) {
 	}
 	when TUCK_ACTORS_BATCH { tuckFlushStaged() }
 	tuckNotifySend(handle)
+	when TUCK_LIB {
+		tuckGiveWay()
+		return
+	}
 	answerWhileWaiting()
 	if inCoroutine() {
 		coroYield()   // re-queues the caller before it suspends
@@ -1354,6 +1378,10 @@ tuckAwaitRoom :: proc(handle: rawptr, actor: string) {
 // name became misleading once actors got their own threads.
 runTasksUntil :: proc(pred: proc() -> bool) {
 	for !pred() {
+		when TUCK_LIB {
+			tuckGiveWay(10)
+			continue
+		}
 		if inCoroutine() {
 			coroYield()
 		} else {
@@ -1442,6 +1470,7 @@ newAsyncResult :: proc($T: typeid) -> ^TuckAsyncResult(T) {
 }
 
 awaitResult :: proc(slot: ^TuckAsyncResult($T)) -> T {
+	when TUCK_LIB { for !slot.done do tuckGiveWay() }
 	for !slot.done {
 		if inCoroutine() {
 			coroYield()
@@ -1466,8 +1495,7 @@ awaitResult :: proc(slot: ^TuckAsyncResult($T)) -> T {
 // wait) to a pooled WORKER coroutine, resumed at once. A statement that never
 // waits finishes there and the stage carries on; one that waits parks the
 // worker through the reactor, and the worker queues the frame when done.
-// Odin procs cannot capture, so a fresh worker finds its record through
-// slStartingWorker, set just before its first resume.
+// Odin procs cannot capture, so a worker finds its record in its context.
 @(private)
 TuckSlWorker :: struct {
 	co:     ^Coroutine,
@@ -1477,12 +1505,15 @@ TuckSlWorker :: struct {
 	parked: bool,
 }
 
-@(private, thread_local) slIdleWorkers: [dynamic]^TuckSlWorker
-@(private, thread_local) slStartingWorker: ^TuckSlWorker
+when TUCK_LIB {
+	@(private) slIdleWorkers: [dynamic]^TuckSlWorker   // the library's, as the frames
+} else {
+	@(private, thread_local) slIdleWorkers: [dynamic]^TuckSlWorker
+}
 
 @(private)
 slWorkerMain :: proc() {
-	w := slStartingWorker
+	w := (^TuckSlWorker)(context.user_ptr)
 	for {
 		w.body(w.frame)
 		w.done = true
@@ -1499,13 +1530,20 @@ tuckSlOnStack :: proc(f: ^TuckFrameHdr, next: TuckStageFn, body: proc(env: rawpt
 		w = pop(&slIdleWorkers)
 	} else {
 		w = new(TuckSlWorker)
+		context.user_ptr = w
 		w.co = newCoroutine(slWorkerMain)
-		slStartingWorker = w
 	}
 	w.body = body
 	w.frame = f
 	w.done = false
 	w.parked = false
+	when TUCK_LIB {
+		if tuck_gate_ours() == 0 {   // a stack runs on the library's thread alone
+			w.parked = true
+			ready(w.co)
+			return TuckHop{}
+		}
+	}
 	resume(w.co)
 	if w.done do return TuckHop{next, f}
 	w.parked = true

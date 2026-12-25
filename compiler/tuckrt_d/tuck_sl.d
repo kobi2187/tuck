@@ -10,6 +10,7 @@
 module tuck_sl;
 
 import tuck_say : tuckSay;
+import tuck_gate : tuckLib, tuck_gate_touch;
 import core.stdc.stdlib : exit;
 
 alias TuckStageFn = TuckHop function(void* env);
@@ -35,7 +36,10 @@ struct TuckSlot(T)
     TuckFrameHdr* waiter;
 }
 
-private TuckFrameHdr* slHead, slTail;   // thread-local (D's default), as tuck_sl.nim says
+// A library's are the whole library's, under its gate; a program's are
+// thread-local (D's default), as tuck_sl.nim says.
+version (TuckLib) private __gshared TuckFrameHdr* slHead, slTail;
+else private TuckFrameHdr* slHead, slTail;
 
 /// How many drivers are running stages on this thread: a blocking wait made
 /// inside a stage (tuckLendUntil) checks it, see tuckSlCannotPark.
@@ -70,6 +74,7 @@ bool tuckSlRunOne()
     if (f is null) return false;
     slHead = f.next;
     if (slHead is null) slTail = null;
+    static if (tuckLib) tuck_gate_touch();
     tuckSlDrive(TuckHop(f.stage, f));
     return true;
 }

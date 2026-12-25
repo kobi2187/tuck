@@ -442,7 +442,9 @@ ways from its twins:
   builds it, since TinyCC cannot hide a symbol. With tasks or actors it is
   compiled with `TUCK_LIB`: `tuck_task.c` then has one lock, taken by each
   exported function and given up around waits and host functions, and a thread of
-  its own for what runs between calls.
+  its own for what runs between calls. The lock and the thread are
+  `tuck_gate.c`, which the other three link as well (`tuck_lib.nim`,
+  `tuck_lib.odin`, the end of `tuck_coro.d`).
 
 - **A board links another runtime under the same calls.** `--board:` compiles
   `tuck_metal.c` in place of `tuck_task.c` and `tuck_sys.c`: frames from a fixed

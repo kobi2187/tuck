@@ -16,6 +16,7 @@
 ## parking extern blocks its thread exactly as `main` does.
 import ./tuck_mem
 import ./tuck_say   # tuckSay: stderr, logcat on Android, the console on metal
+when defined(tuckLib): import ./tuck_gate
 import std/volatile   # the ISR slot: a polled flag must never be cached
 
 proc tuckEventPost*(tag: uint8, val: uint32)  # forward; defined below
@@ -72,6 +73,9 @@ const tuckNoStep* = TuckHop()
 when defined(freestanding):
   var slHead, slTail: ptr TuckFrameHdr
     ## Single thread on bare metal: no threadvar, no TLS read_tp.
+elif defined(tuckLib):
+  var slHead, slTail: ptr TuckFrameHdr
+    ## The whole library's: guarded by its gate (tuck_lib.nim).
 else:
   var slHead {.threadvar.}, slTail {.threadvar.}: ptr TuckFrameHdr
     ## Per THREAD: a thread-mode actor's handler that spawns a task queues its
@@ -122,6 +126,7 @@ proc tuckSlRunOne*(): bool =
     tuckIrqOn(saved)
   if f == nil: return false
   tuckEventPost(2'u8, cast[uint32](cast[int](f)))
+  when defined(tuckLib): tuckGateTouch()
   tuckSlDrive(TuckHop(fn: f.stage, env: f))
   true
 
@@ -273,7 +278,12 @@ when defined(freestanding):
 # --- frames ---------------------------------------------------------------------
 proc tuckSlFreeList[T](_: typedesc[T]): ptr ptr TuckFrameHdr {.inline.} =
   ## One freelist per frame type: a generic's global is per instantiation.
-  var head {.global, threadvar.}: ptr TuckFrameHdr
+  ## A library's frame may start on one thread and end on another, so there
+  ## the list is shared, under the gate.
+  when defined(tuckLib):
+    var head {.global.}: ptr TuckFrameHdr
+  else:
+    var head {.global, threadvar.}: ptr TuckFrameHdr
   addr head
 
 proc tuckSlAlloc*[T](_: typedesc[T]): ptr T {.inline.} =

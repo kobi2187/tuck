@@ -130,7 +130,7 @@ used it in practice.
 | Failure | a Tuck fn that can fail makes the Kotlin call throw `TuckException`. |
 | Annotation | pure + non-blocking + numbers only → `@CriticalNative`; other exports → `@FastNative`. |
 | Blocking fns | a Kotlin `suspend fun` on `Dispatchers.IO`, so it cannot freeze the UI thread (ANR). |
-| Threads | any exported fn may be called from any thread. A host fn may be called on a thread of the library's (an actor's handler), and may call back in. |
+| Threads | any exported fn may be called from any thread. The call's own code runs on that thread, any waiting included; tasks and actors run on the library's one thread. So a host fn is called on the caller's thread by the call's own code, and on the library's by a task or an actor's handler. It may call back in. |
 | Android | `minSdk 26` (Android 8.0, required by `@CriticalNative`). |
 | ABIs (v1) | `arm64-v8a`, `x86_64` (emulator). `armeabi-v7a` later. |
 | Backends | Nim first; Odin and D in step 9 (built: same ABI, same bindings). |
@@ -540,13 +540,23 @@ JNI glue are unchanged; only the library's own entry differs:
   statically, so the library needs no D install.
 - **C** (`compiler/codegen/c/c_lib.nim`): wrappers in the one emitted file,
   built `-shared` with hidden visibility by gcc or clang, or the NDK's clang.
-  A library with tasks or actors has one lock, held wherever its Tuck code
-  runs and given up while a thread waits or is in a host fn; `_init` starts
-  one thread, which runs the actors, the timers and the tasks that wait,
-  and sleeps when there is nothing to do. One without them has neither.
-- `lib_build` calls one such library from many threads on all four backends.
-  On Nim, Odin and D a task that a call leaves behind waits for its thread to
-  wait again (#316).
+- **Threads, on all four** (#316). A library with tasks or actors has one
+  lock, held wherever its Tuck code runs and given up while a thread waits or
+  is in a host fn. `_init` starts one thread, which runs the actors, the
+  timers and the tasks that wait, and sleeps when there is nothing to do; so a
+  task that a call leaves behind goes on by itself. A library without tasks or
+  actors has neither lock nor thread.
+  - One thread runs Tuck code at a time, so actors and tasks need no locks of
+    their own and `--actors:thread` / `batch` are refused with `--lib`. A
+    host fn, a sleep and a file read hold nobody up.
+  - A call that awaits a task waits on its own thread while the library's runs
+    the task. The task never moves to the caller: it may outlive the call (a
+    `timeout`), and a stack cannot change threads halfway.
+  - The lock and the thread are `compiler/tuckrt_c/tuck_gate.c`, one file for
+    the four backends. Each has a small scheduler over it: `tuck_lib.nim`,
+    `tuckrt/tuck_lib.odin`, the end of `tuckrt_d/tuck_coro.d`, `tuck_task.c`.
+- `lib_build` calls one such library from many threads on all four backends,
+  and checks which thread each call back into the app arrives on.
 - Odin and D: a host import has no runtime forwarder in a `--lib` build
   (`codegen_common.libHostImports`); the entry defines it over its slot.
 - **Android, Odin:** `-target:linux_arm64|linux_amd64 -subtarget:android`,

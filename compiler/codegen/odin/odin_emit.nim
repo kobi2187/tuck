@@ -300,7 +300,18 @@ proc entryTail(ctx: OdinCodegenCtx, m: Module, tracks, mainReturns: bool): strin
   if mainReturns: result.add("\tos.exit(mainRc)\n")
   result.add("}\n")
 
-proc genEntryPoint*(ctx: OdinCodegenCtx, m: Module, body, mains: string): string =
+proc entryHead(lib: bool): string =
+  if metalBuild: metalEntryHead()
+  elif lib: "tuckLibBegin :: proc() {\n"
+  else: "main :: proc() {\n"
+
+proc runMain(m: Module, mainReturns: bool): string =
+  ## A value-returning `fn main` IS the process exit code (mirrors tuck.nim).
+  let mainFn = mainDecl(m)
+  if mainFn == nil: return ""
+  (if mainReturns: "\tmainRc := " else: "\t") & mainFn.name & "()\n"
+
+proc genEntryPoint*(ctx: OdinCodegenCtx, m: Module, body, mains: string, lib = false): string =
   ## Tuck's `fn main` is a plain proc; Odin's entry point calls it. Static
   ## asserts fold into the same entry (Odin has #assert for compile-time, but
   ## these are runtime-checked, as on the other backends).
@@ -308,7 +319,9 @@ proc genEntryPoint*(ctx: OdinCodegenCtx, m: Module, body, mains: string): string
   ## Runtime boot mirrors the Nim entry (tuck.nim): init the scheduler and
   ## reactor, start every actor's drain coroutine, run main, then drive the
   ## loop so spawned tasks and actors get to finish.
-  result = if metalBuild: metalEntryHead() else: "main :: proc() {\n"
+  ## A library has no main: `tuck_<m>_init` (compiler/lib_odin.nim) runs the
+  ## same up to there.
+  result = entryHead(lib)
   # Allocation tracking, for a program that uses the runtime or allocates.
   #
   # Odin rejects an unused import, so the header carries `rt` only when the
@@ -341,13 +354,11 @@ proc genEntryPoint*(ctx: OdinCodegenCtx, m: Module, body, mains: string): string
   let bootPkgs = actorBootModules(m, ctx.realModules)
   result.add(ctx.bootLines(m, actorNames, hasTasks, bootPkgs))
   if mains != "": result.add(mains & "\n")
-  # A value-returning `fn main` IS the process exit code (mirrors tuck.nim).
+  if lib: return result & "}\n"
   let mainFn = mainDecl(m)
   let mainReturns = mainFn != nil and mainFn.returnsValue
   result.add(metalBindInit())
-  if mainFn != nil:
-    result.add(if mainReturns: "\tmainRc := " & mainFn.name & "()\n"
-               else: "\t" & mainFn.name & "()\n")
+  result.add(runMain(m, mainReturns))
   # Drive the loop only when TASKS exist. Actors are daemons whose drain loops
   # never finish, so running the scheduler for them would spin forever —
   # tuck.nim gates on hasTasks for exactly this reason.
@@ -365,7 +376,7 @@ proc odinPackage(): string = odinFeatures() & "package main\n\n"
 
 proc emitOdin*(m: Module, res: Resolution,
                realModules = initTable[ModuleId, Module](),
-               moduleName = "main", shapes: ShapePool = nil): string =
+               moduleName = "main", shapes: ShapePool = nil, lib = false): string =
   ## `res` is the semantic layer typechecking produced. Taking it as an
   ## argument is the point: this stage cannot run before the one that fills
   ## it, and now the signature says so instead of a comment on checkOrDie.
@@ -378,7 +389,7 @@ proc emitOdin*(m: Module, res: Resolution,
   result = odinPackage()
   # The entry point reaches through modules too (boot, register, slab release),
   # so it is written before the header that imports them.
-  let entry = ctx.genEntryPoint(m, body, mains)
+  let entry = ctx.genEntryPoint(m, body, mains, lib)
   let imports = ctx.odinImports(m, body, mains, realModules)
   if imports.len > 0:
     result.add(imports.join("\n") & "\n\n")

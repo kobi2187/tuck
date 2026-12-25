@@ -181,11 +181,7 @@ int main(void) {
   tuck_t_init();
   tuck_t_install(&h);
   if (tuck_t_addUp(100) != 10100) return 1;
-#ifdef TASKS_GO_ON
   tuck_t_later(5);
-#else
-  tuck_t_note(5);
-#endif
   for (int i = 0; tuck_t_logged() == 0; i++) {
     if (i == 500) return 2;                 /* nothing runs between calls */
     usleep(10000);
@@ -202,6 +198,101 @@ int main(void) {
   return 0;
 }
 """
+# Which thread each call back into the app arrives on (#316): the call's own code
+# on the thread that made the call, also after a wait; a task's or an actor's on
+# the library's. A task that waits for what never comes takes no processor time.
+const WhereLib = """
+import time
+
+public:
+  direct
+  waits
+  leaves
+  never
+
+extern:
+  fn mark({n: int}) -> void [io]
+
+actor Log:
+  count: int = 0
+  on add({n: int}) [io]:
+    count += n
+    {n: 40} mark
+
+fn many() -> bool:
+  return Log.count > 1000
+
+task work({n: int}) -> {v: int} [io]:
+  {n: n} mark
+  {ms: 5} time::sleepMs
+  {n: n + 1} mark
+  return {v: n}
+
+task waiter() [io]:
+  Log.waitUntil {pred: :many}
+
+fn direct() [io]:
+  {n: 1} mark
+  {ms: 5} time::sleepMs
+  {n: 2} mark
+  Log send add {n: 1}
+
+fn waits() -> int [io]:
+  let r = {n: 10} work
+  let v = r.v
+  {n: 12} mark
+  return v
+
+fn leaves() [io]:
+  {n: 20} work
+  {n: 22} mark
+
+fn never() [io]:
+  waiter
+"""
+const WhereC = """
+#define _GNU_SOURCE
+#include "t.h"
+#include <pthread.h>
+#include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
+static pthread_t app, lib;
+static int app_said[64], lib_said[64];      /* times each mark was made there */
+static void on_mark(int64_t n) {
+  if (pthread_equal(pthread_self(), app)) { __atomic_add_fetch(&app_said[n], 1, __ATOMIC_SEQ_CST); return; }
+  if (__atomic_load_n(&lib_said[10], __ATOMIC_SEQ_CST) == 0) lib = pthread_self();
+  if (!pthread_equal(pthread_self(), lib)) exit(9);   /* the library has one */
+  __atomic_add_fetch(&lib_said[n], 1, __ATOMIC_SEQ_CST);
+}
+static int only(int *here, int *there, int n) {
+  for (int i = 0; __atomic_load_n(&here[n], __ATOMIC_SEQ_CST) == 0; i++) {
+    if (i == 500) return 0;
+    usleep(10000);
+  }
+  return here[n] == 1 && there[n] == 0;
+}
+int main(void) {
+  tuck_t_Host h = {.mark = on_mark};
+  app = pthread_self();
+  tuck_t_init();
+  tuck_t_install(&h);
+  if (tuck_t_waits() != 10) return 1;
+  if (!only(lib_said, app_said, 10) || !only(lib_said, app_said, 11)) return 2;
+  if (!only(app_said, lib_said, 12)) return 3;
+  tuck_t_direct();
+  if (!only(app_said, lib_said, 1) || !only(app_said, lib_said, 2)) return 4;
+  if (!only(lib_said, app_said, 40)) return 5;
+  tuck_t_leaves();
+  if (!only(app_said, lib_said, 22)) return 6;
+  if (!only(lib_said, app_said, 20) || !only(lib_said, app_said, 21)) return 7;
+  tuck_t_never();
+  clock_t before = clock();
+  usleep(400000);
+  if (clock() - before > CLOCKS_PER_SEC / 10) return 8;
+  return 0;
+}
+"""
 
 proc buildAndCall(t: var T, name, callerC: string, args = "", stops = "",
                   cMode = "") =
@@ -209,8 +300,7 @@ proc buildAndCall(t: var T, name, callerC: string, args = "", stops = "",
   ## header, compile `callerC` against both with every warning an error,
   ## and run it (with `args`): it exits with the number of its first failed
   ## check. With `stops`, the call must instead END the process and say
-  ## `stops` on stderr. `cMode` is a flag for the C build alone,
-  ## whose caller is compiled with TASKS_GO_ON.
+  ## `stops` on stderr. `cMode` is a flag for the C build alone.
   let dir = t.curDir
   writeFile(dir / "main.c", callerC)
   for b in libBackends():
@@ -227,7 +317,7 @@ proc buildAndCall(t: var T, name, callerC: string, args = "", stops = "",
       "test -f " & o & "/libt.so || { cat build" & o & ".log; exit 91; }; " &
       quoteShell(t.root / "tuck") & " gen t.tuck --with:c-header -o:" & o & " --root:" &
       quoteShell(t.root) & " >gen.log 2>&1 || { cat gen.log; exit 93; }; " &
-      "cc -std=c11 -Wall -Wextra -Werror -I" & o & " -o caller" & o & " main.c " & (if cMode != "" and b.flag == "--c": "-DTASKS_GO_ON " else: "") & "-L" & o & " -lt -lpthread " &
+      "cc -std=c11 -Wall -Wextra -Werror -I" & o & " -o caller" & o & " main.c -L" & o & " -lt -lpthread " &
       "-Wl,-rpath,\"$PWD/" & o & "\" || exit 92; " &
       (if stops == "": "./caller" & o & " " & args
        else: "if ./caller" & o & " " & args & " 2>err" & o & ".txt; then exit 95; fi; " &
@@ -339,9 +429,11 @@ fn less({i: int}) -> int:
   t.src PanicLib
   t.buildAndCall "--lib: an overflow inside an export stops and says why", PanicC,
     "less", "verflow"
-  # C has the one mode, so it is named for a run in the other. A task left by
-  # a call goes on by itself on C alone so far (#316).
+  # C has the one mode, so it is named for a run in the other.
   t.src AsyncLib
   t.buildAndCall "--lib: tasks and an actor, called from many threads", AsyncC,
+    cMode = " --concurrency:stackless"
+  t.src WhereLib
+  t.buildAndCall "--lib: a call's code runs on its thread, tasks and actors on the library's", WhereC,
     cMode = " --concurrency:stackless"
   t.finish()

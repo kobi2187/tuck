@@ -72,7 +72,8 @@ proc valueOut(expr: string, t: JsonNode): string =
   of "bool": expr
   else: "cast(" & cSide(t) & ") " & expr
 
-proc exportWrapper(e: JsonNode, mangled: string): string =
+proc exportWrapper(e: JsonNode, mangled: string, gated: bool): string =
+  ## One export's C function; `gated` as in compiler/lib_target.nim.
   let sym = e["symbol"].getStr
   let res = e["result"]
   let fails = e["fails"].getBool
@@ -87,7 +88,8 @@ proc exportWrapper(e: JsonNode, mangled: string): string =
   let ret = if fails: "int" elif void: "void" else: cSide(res)
   let call = mangled & "(" & args.join(", ") & ")"
   result = "extern(C) export " & ret & " " & sym & "(" & params.join(", ") &
-    ") {\n    try {\n" & pre
+    ") {\n" &
+    (if gated: "    rt.tuckLibEnter();\n    scope(exit) rt.tuckLibLeave();\n" else: "") & "    try {\n" & pre
   if fails:
     result.add "        auto tuckR = " & call & ";\n" & post &
       "        if (tuckR.status != rt.TuckStatus.Ok)\n" &
@@ -160,17 +162,20 @@ proc hostArg(name: string, t: JsonNode): string =
   of "bool": name
   else: "cast(" & cSide(t) & ") " & name
 
-proc hostResult(call: string, res: JsonNode): string =
-  case res["kind"].getStr
-  of "void": "    " & call & ";\n"
-  of "bool": "    return " & call & ";\n"
-  of "str", "bytes":
-    let conv = if res["kind"].getStr == "str": "tuckLibStrIn" else: "tuckLibBytesIn"
-    "    import core.stdc.stdlib : free;\n    auto tuckR = " & call &
-      ";\n    scope(exit) free(cast(void*) tuckR.data);\n    return " & conv & "(tuckR);\n"
-  else: "    return cast(" & dType(res["spelled"].getStr) & ") " & call & ";\n"
+proc hostResult(call: string, res: JsonNode, gated: bool): string =
+  ## The call, outside the library's gate, and its result as Tuck's.
+  const Freed = "    import core.stdc.stdlib : free;\n    scope(exit) free(cast(void*) tuckR.data);\n"
+  let leave = if gated: "    rt.tuckLibLeave();\n" else: ""
+  let back = if gated: "    rt.tuckLibEnter();\n" else: ""
+  if res["kind"].getStr == "void": return leave & "    " & call & ";\n" & back
+  leave & "    auto tuckR = " & call & ";\n" & back &
+    (case res["kind"].getStr
+     of "bool": "    return tuckR;\n"
+     of "str": Freed & "    return tuckLibStrIn(tuckR);\n"
+     of "bytes": Freed & "    return tuckLibBytesIn(tuckR);\n"
+     else: "    return cast(" & dType(res["spelled"].getStr) & ") tuckR;\n")
 
-proc hostFn(i: JsonNode, install: string): string =
+proc hostFn(i: JsonNode, install: string, gated: bool): string =
   let n = i["name"].getStr
   let res = i["result"]
   var params, args: seq[string]
@@ -182,9 +187,9 @@ proc hostFn(i: JsonNode, install: string): string =
   ret & " " & n & "(" & params.join(", ") & ") {\n" &
     "    if (tuckLibHost." & n & " is null)\n        tuckLibPanic(\"" & n &
     "\", \"called before the app installed it (" & install & ")\");\n" &
-    hostResult("tuckLibHost." & n & "(" & args.join(", ") & ")", res) & "}\n\n"
+    hostResult("tuckLibHost." & n & "(" & args.join(", ") & ")", res, gated) & "}\n\n"
 
-proc hostSection(report: JsonNode): string =
+proc hostSection(report: JsonNode, gated: bool): string =
   let install = report["lifecycle"]{"install"}.getStr
   if install == "": return ""
   result = "extern(C) struct tuckLibHostTable {\n"
@@ -198,10 +203,12 @@ proc hostSection(report: JsonNode): string =
     "extern(C) export void " & install & "(const(tuckLibHostTable)* h) {\n" &
     "    tuckLibHost = *h;\n}\n\n"
   for i in report["imports"]:
-    if i["provider"].getStr == "host": result.add hostFn(i, install)
+    if i["provider"].getStr == "host": result.add hostFn(i, install, gated)
 
-proc libDEntry*(report: JsonNode, mangledOf: proc (name: string): string): string =
-  ## The D appended to the entry module for a `--lib --dlang` build.
+proc libDEntry*(report: JsonNode, mangledOf: proc (name: string): string,
+                gated: bool): string =
+  ## The D appended to the entry module for a `--lib --dlang` build. `gated`:
+  ## the library has tasks or actors (tuckrt_d/tuck_coro.d, at its end).
   let m = report["module"].getStr
   let initSym = report["lifecycle"]["init"].getStr
   result = Prelude &
@@ -209,9 +216,11 @@ proc libDEntry*(report: JsonNode, mangledOf: proc (name: string): string): strin
     "    import core.runtime : rt_init;\n" &
     "    if (tuckLibStarted) return;\n" &
     "    if (!rt_init()) tuckLibPanic(\"" & initSym & "\", \"druntime did not start\");\n" &
-    "    tuckLibStarted = true;\n    tuckLibBegin();\n}\n\n" &
+    "    tuckLibStarted = true;\n" &
+    (if gated: "    rt.tuckLibEnter();\n" else: "") & "    tuckLibBegin();\n" &
+    (if gated: "    rt.tuckLibStart();\n    rt.tuckLibLeave();\n" else: "") & "}\n\n" &
     "extern(C) export void tuck_" & m & "_free(void* p) {\n" &
     "    import core.stdc.stdlib : free;\n    free(p);\n}\n\n"
   for e in report["exports"]:
-    result.add exportWrapper(e, mangledOf(e["name"].getStr))
-  result.add hostSection(report)
+    result.add exportWrapper(e, mangledOf(e["name"].getStr), gated)
+  result.add hostSection(report, gated)

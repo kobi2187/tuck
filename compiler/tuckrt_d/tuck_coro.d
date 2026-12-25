@@ -21,6 +21,7 @@ module tuck_coro;
 import tuck_say : tuckSay;
 import tuck_arena;
 import tuck_sl;   // stackless frames are ready work too (#216)
+import tuck_gate;
 import core.stdc.stdlib : abort;
 import core.sys.posix.unistd : read, write, close, pipe2, pipe;
 import core.sys.posix.fcntl : fcntl, F_SETFL, O_NONBLOCK;
@@ -98,6 +99,7 @@ struct Coroutine
     void delegate() entryPoint;
     CoroutineState state;
     bool ownsEntry;      /// the entry's closure frame is this coroutine's alone
+    Coroutine* nextIdle; /// a library's: the next one waiting for a condition
 }
 
 // PER THREAD, not per program. Each actor runs on its own OS thread with its
@@ -206,21 +208,26 @@ void destroyCoroutine(Coroutine* c)
 // stack path entirely. (Nim disables its stack-walker for the same reason —
 // tuck_async.nim's mandatory --stackTrace:off; Odin has no GC and needs
 // neither.)
-private Coroutine** readyQueue;
-private size_t readyHead;   /// next to run
-private size_t readyTail;   /// next free slot
-private size_t readyCap;
+private struct ReadyRing
+{
+    Coroutine** items;
+    size_t head;   /// next to run
+    size_t tail;   /// next free slot
+    size_t cap;
+}
+version (TuckLib) private __gshared ReadyRing ring;   // the library's, under its gate
+else private ReadyRing ring;
 private bool stopped;
 
 private void growQueue()
 {
     import core.stdc.stdlib : realloc;
-    size_t newCap = readyCap == 0 ? 64 : readyCap * 2;
-    auto p = cast(Coroutine**) realloc(readyQueue,
+    size_t newCap = ring.cap == 0 ? 64 : ring.cap * 2;
+    auto p = cast(Coroutine**) realloc(ring.items,
                                        newCap * (Coroutine*).sizeof);
     if (p is null) tuckCoroFail("out of memory growing the run queue");
-    readyQueue = p;
-    readyCap = newCap;
+    ring.items = p;
+    ring.cap = newCap;
 }
 
 /// Ready coroutines, plus one when stackless frames (#216) are ready: they
@@ -228,33 +235,33 @@ private void growQueue()
 /// runs them (tuck_coro.nim's runNext says why).
 private size_t readyCount() { return coroCount + (tuckSlHasReady() ? 1 : 0); }
 /// Ready COROUTINES alone: what the ring buffer holds.
-private size_t coroCount() { return readyTail - readyHead; }
+private size_t coroCount() { return ring.tail - ring.head; }
 
 /// Put a coroutine on the run queue.
 void schedule(Coroutine* c)
 {
     if (c is null || c.state == CoroutineState.Finished) return;
-    if (readyTail == readyCap)
+    if (ring.tail == ring.cap)
     {
         // Reclaim the consumed prefix before growing: a long-running program
         // would otherwise walk the buffer forever.
-        if (readyHead > 0)
+        if (ring.head > 0)
         {
             import core.stdc.string : memmove;
-            memmove(readyQueue, readyQueue + readyHead,
+            memmove(ring.items, ring.items + ring.head,
                     coroCount * (Coroutine*).sizeof);
-            readyTail -= readyHead;
-            readyHead = 0;
+            ring.tail -= ring.head;
+            ring.head = 0;
         }
-        if (readyTail == readyCap) growQueue();
+        if (ring.tail == ring.cap) growQueue();
     }
-    readyQueue[readyTail++] = c;
+    ring.items[ring.tail++] = c;
 }
 
 private Coroutine* takeReady()
 {
     if (coroCount == 0) return null;
-    return readyQueue[readyHead++];
+    return ring.items[ring.head++];
 }
 
 /// Create a coroutine for `fn` and queue it. The Tuck-facing spawn.
@@ -438,6 +445,11 @@ private bool tuckLendUntil(int fd, bool write, long timeoutMs)
 {
     import core.sys.posix.poll : pollfd, poll, POLLIN, POLLOUT;
     import core.time : MonoTime;
+    static if (tuckLib)
+    {
+        if (tuckSlDriving > 0) tuckSlCannotPark();
+        return waitOutside(fd, write, timeoutMs);
+    }
     initLoop();
     immutable start = MonoTime.currTime;
     pollfd pfd = pollfd(fd, write ? POLLOUT : POLLIN, 0);
@@ -538,7 +550,10 @@ private bool runOnce(int timeoutMs = 100)
     initLoop();
     if (timeoutMs != 0) aboutToSleep();
     epoll_event[64] events;
+    // A library's thread: the callers have the gate while it sleeps.
+    static if (tuckLib) if (timeoutMs != 0) tuck_gate_sleep();
     int n = epoll_wait(gLoop.epfd, events.ptr, 64, timeoutMs);
+    static if (tuckLib) if (timeoutMs != 0) tuck_gate_woke();
     if (n <= 0) return false;
 
     // A read racing a timeout can land BOTH sides in one batch, so a
@@ -568,6 +583,7 @@ private void stepOne()
 {
     if (tuckSlRunOne()) return;
     auto c = takeReady();
+    static if (tuckLib) tuck_gate_touch();
     resume(c);
     if (c.state == CoroutineState.Finished) destroyCoroutine(c);
 }
@@ -616,8 +632,8 @@ private void startDeaf(Thread t)
 
 void tuckAsyncInit()
 {
-    readyHead = 0;
-    readyTail = 0;
+    ring.head = 0;
+    ring.tail = 0;
     stopped = false;
     initLoop();
 }
@@ -716,7 +732,9 @@ void tuckSubmitBlocking(BlockingFn fn, void* arg)
 {
     if (activeCoroutine is null)
     {
+        static if (tuckLib) tuckLibLeave();   // the caller's own thread blocks
         fn(arg);
+        static if (tuckLib) tuckLibEnter();
         return;
     }
     initLoop();
@@ -782,7 +800,8 @@ void spawnResult(T, F, Args...)(TuckAsyncResult!T slot, F fn, Args args)
 T tuckSlAwaitMain(T)(TuckSlot!T* s)
 {
     initLoop();
-    while (!s.done)
+    static if (tuckLib) while (!s.done) tuckGiveWay();
+    else while (!s.done)
     {
         if (readyCount > 0) { stepOne(); continue; }
         if (gLoop.waiters.count == 0)
@@ -799,7 +818,8 @@ T awaitResult(T)(TuckAsyncResult!T slot)
 {
     while (!slot.done)
     {
-        if (inCoroutine())
+        static if (tuckLib) tuckGiveWay();
+        else if (inCoroutine())
             tuckYield();
         else
         {
@@ -1326,7 +1346,8 @@ void tuckWaitOn(void* handle, bool function() pred, scope string[] reads...)
         // One thread: re-test between scheduler passes, which run the actors.
         while (!pred())
         {
-            if (inCoroutine()) tuckYield();
+            static if (tuckLib) tuckGiveWay();
+            else if (inCoroutine()) tuckYield();
             else pumpOnce();
         }
     }
@@ -1505,7 +1526,8 @@ void tuckAwaitRoom(void* handle, string actor)
     static if (tuckBatchMode) tuckFlushStaged();
     tuckNotifySend(handle);
     answerWhileWaiting();
-    if (inCoroutine()) tuckYield();          // re-queues the caller first
+    static if (tuckLib) tuckGiveWay();
+    else if (inCoroutine()) tuckYield();     // re-queues the caller first
     else if (readyCount > 0) stepOne();
     else static if (tuckSingle) runOnce(1);
     else Thread.yield();
@@ -1551,7 +1573,8 @@ long tuckPingNs(void* handle, long withinMs)
 private void answerStep()
 {
     answerWhileWaiting();
-    if (inCoroutine()) tuckYield();
+    static if (tuckLib) tuckGiveWay(1);
+    else if (inCoroutine()) tuckYield();
     else if (readyCount > 0) stepOne();
     else static if (tuckSingle) runOnce(1);
     else Thread.yield();
@@ -1631,7 +1654,8 @@ bool tuckAlive(void* handle, long withinMs)
 /// declares `on_full: drop`.
 void runTasksUntil(bool function() pred)
 {
-    while (!pred())
+    static if (tuckLib) while (!pred()) tuckGiveWay(10);
+    else while (!pred())
     {
         // Nothing queued and nothing parked on the reactor: no progress
         // possible, and spinning further would never make pred() true.
@@ -1660,7 +1684,8 @@ private struct TuckSlWorker
     bool done, parked;
 }
 
-private TuckSlWorker*[] slIdleWorkers;   // thread-local, as the frames
+version (TuckLib) private __gshared TuckSlWorker*[] slIdleWorkers;   // the library's, as the frames
+else private TuckSlWorker*[] slIdleWorkers;                          // thread-local, as the frames
 
 TuckHop tuckSlOnStack(TuckFrameHdr* f, TuckStageFn next, void function(void*) body)
 {
@@ -1690,6 +1715,12 @@ TuckHop tuckSlOnStack(TuckFrameHdr* f, TuckStageFn next, void function(void*) bo
     w.frame = f;
     w.done = false;
     w.parked = false;
+    static if (tuckLib) if (tuck_gate_ours() == 0)   // a stack runs on the library's thread alone
+    {
+        w.parked = true;
+        schedule(w.co);
+        return TuckHop.init;
+    }
     resume(w.co);
     if (w.done) return TuckHop(next, f);
     w.parked = true;
@@ -1703,4 +1734,128 @@ void* tuckStartActorFrame(DrainProc drain, string name = "")
 {
     static if (tuckSingle) return startSingle(drain, true);
     else return tuckStartActor(drain, name);
+}
+
+// ---------------------------------------------------------------------------
+// a library with tasks or actors (issue #316)
+// ---------------------------------------------------------------------------
+// The twin of compiler/tuck_lib.nim, which explains it. A call runs on the
+// thread that made it; what a call leaves behind runs on the library's own
+// thread. The ready frames and coroutines are the whole library's, guarded by
+// the gate (compiler/tuckrt_c/tuck_gate.c). A caller runs ready frames itself
+// and never resumes a coroutine: a stack goes on where it started, so
+// coroutines and the reactor are the library's thread's alone.
+static if (tuckLib)
+{
+    private enum napMs = 10;                    /// between two looks, when nothing says to look
+    private __gshared Coroutine* idleFirst, idleLast;   /// waiting for a condition
+    private __gshared bool progress;            /// has anything moved since they last looked
+    private __gshared bool hadProgress;         /// ...as it was before the coroutine now running
+    private __gshared uint steps;
+
+    private int workLeft()
+    {
+        if (readyCount > 0) return gateReady;
+        return idleFirst !is null ? gateLooking : 0;
+    }
+
+    /// Tuck code follows: at the start of an export, and after the app's own code.
+    void tuckLibEnter() { tuck_gate_take(); }
+    /// None does: at the end of an export, and before the app's own code.
+    void tuckLibLeave() { tuck_gate_give(workLeft()); }
+
+    /// Run one piece of ready work. A task that looks at its condition and finds
+    /// it unchanged is no progress (tuckGiveWay puts `progress` back).
+    private bool step()
+    {
+        if (tuckSlRunOne()) return progress = true;
+        if (coroCount == 0) return false;
+        hadProgress = progress;
+        progress = true;
+        stepOne();
+        return true;
+    }
+
+    /// One step, or a turn for the idle; false when there is neither.
+    private bool turn()
+    {
+        if (step())
+        {
+            if (gLoop.waiters.count > 0 && (++steps & 63) == 0) runOnce(0);
+            return true;
+        }
+        if (idleFirst is null) return false;
+        if (gLoop.waiters.count > 0 || !progress) runOnce(progress ? 0 : napMs);
+        progress = false;
+        while (idleFirst !is null)
+        {
+            auto c = idleFirst;
+            idleFirst = c.nextIdle;
+            schedule(c);
+        }
+        idleLast = null;
+        return true;
+    }
+
+    /// One step of waiting for something other Tuck code will do, for at most
+    /// about `ms` (-1: until something moves). The caller then looks again.
+    void tuckGiveWay(int ms = -1)
+    {
+        if (auto me = activeCoroutine)
+        {
+            progress = hadProgress;
+            me.nextIdle = null;
+            if (idleLast is null) idleFirst = me; else idleLast.nextIdle = me;
+            idleLast = me;
+            suspend();
+        }
+        else if (tuck_gate_ours() == 0) { if (!tuckSlRunOne()) tuck_gate_wait(ms, workLeft()); }
+        else if (!turn()) runOnce(ms > 0 && ms < napMs ? ms : napMs);
+    }
+
+    /// A caller waits for `fd` on its own thread, outside the gate: the
+    /// library's thread runs the tasks meanwhile.
+    private bool waitOutside(int fd, bool write, long timeoutMs)
+    {
+        import core.stdc.errno : errno, EINTR;
+        import core.sys.posix.poll : pollfd, poll, POLLIN, POLLOUT;
+        import core.time : MonoTime;
+        immutable start = MonoTime.currTime;
+        auto pfd = pollfd(fd, write ? POLLOUT : POLLIN, 0);
+        tuckLibLeave();
+        scope (exit) tuckLibEnter();
+        for (;;)
+        {
+            immutable spent = (MonoTime.currTime - start).total!"msecs";
+            immutable left = timeoutMs < 0 ? -1 : spent >= timeoutMs ? 0 : timeoutMs - spent;
+            immutable got = poll(&pfd, 1, cast(int) left);
+            if (got >= 0 || errno != EINTR) return got > 0;   // a signal is no answer
+        }
+    }
+
+    /// The library's thread, entered with the gate taken.
+    private extern (C) void runForever()
+    {
+        initLoop();
+        epoll_event ev;
+        ev.events = EPOLLIN;
+        ev.data.fd = tuck_gate_bell();
+        epoll_ctl(gLoop.epfd, EPOLL_CTL_ADD, ev.data.fd, &ev);
+        for (;;)
+        {
+            if (!turn()) runOnce(-1);
+            else if (tuck_gate_crowded())
+            {
+                tuckLibLeave();
+                tuckLibEnter();
+            }
+        }
+    }
+
+    /// Start the library's thread: the end of `tuck_<m>_init`.
+    void tuckLibStart()
+    {
+        if (tuck_gate_start(&runForever, signalsAwaited) == 0)
+            tuckCoroFail("the library's own thread could not be started");
+    }
 }

@@ -21,6 +21,7 @@ import std/tables
 import ./tuck_mem
 import ./tuck_say   # tuckSay: stderr, logcat on Android, the console on metal
 import ./tuck_sl   # stackless frames are ready work too (#216)
+when defined(tuckLib): import ./tuck_gate
 
 # ===========================================================================
 # from arsenal/minicoro.nim
@@ -322,6 +323,8 @@ type
     entryPoint: CoroutineProc
     ownsEntry: bool      ## the closure's environment is this coroutine's alone
     backend: UnifiedBackend
+    nextIdle*: ptr CoroutineObj   ## a library's: the next one waiting for a
+                                  ## condition (tuck_lib.nim)
 
 type
   Coroutine* = ptr CoroutineObj
@@ -558,8 +561,12 @@ type
     readyHead, readyTail, readyCap: int   ## next-to-run, next-free-slot, capacity
     currentCoro: Coroutine
 
-var globalScheduler {.threadvar.}: Scheduler
-  ## Thread-local scheduler instance
+when defined(tuckLib):
+  var globalScheduler: Scheduler
+    ## The whole library's, guarded by its gate (tuck_lib.nim).
+else:
+  var globalScheduler {.threadvar.}: Scheduler
+    ## Thread-local scheduler instance
 
 proc readyCount(s: Scheduler): int {.inline.} =
   ## How many coroutines are queued to run: the live span of the ring
@@ -629,6 +636,7 @@ proc runNext*(): bool =
     return globalScheduler.readyCount > 0
 
   globalScheduler.currentCoro = coro
+  when defined(tuckLib): tuckGateTouch()
   dbg "[Scheduler] Resuming coroutine..."
   coro.resume()
   dbg "[Scheduler] Coroutine returned/suspended."
@@ -860,13 +868,20 @@ var beforeSleep*: proc () {.nimcall, gcsafe.}
 proc aboutToSleep*() =
   if beforeSleep != nil: beforeSleep()
 
+proc selectReady(loop: EventLoop, timeoutMs: int): seq[ReadyKey] =
+  ## Wait for I/O events (std/selectors, cross-platform). In a library this is
+  ## its own thread: the callers have the gate while it sleeps.
+  if timeoutMs == 0: return loop.selector.select(0)
+  aboutToSleep()
+  when defined(tuckLib): tuckGateSleep()
+  result = loop.selector.select(timeoutMs)
+  when defined(tuckLib): tuckGateWoke()
+
 proc runOnce*(loop: EventLoop, timeoutMs: int = 100): bool =
   ## Process one batch of I/O events. Returns true if any events were processed.
   ## timeoutMs: How long to wait for events (default 100ms)
 
-  if timeoutMs != 0: aboutToSleep()
-  # Use std/selectors to wait for I/O events (cross-platform)
-  var readyKeys = loop.selector.select(timeoutMs)
+  var readyKeys = loop.selectReady(timeoutMs)
   defer: tuckDrop(readyKeys)         # `select` hands back a fresh seq each time
 
   if readyKeys.len == 0:

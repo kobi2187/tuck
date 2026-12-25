@@ -31,8 +31,11 @@ TuckSlot :: struct($T: typeid) {
 	waiter: ^TuckFrameHdr,
 }
 
-@(private, thread_local)
-slHead, slTail: ^TuckFrameHdr // per thread, as tuck_sl.nim says
+when TUCK_LIB {
+	@(private) slHead, slTail: ^TuckFrameHdr // the library's, under its gate (tuck_lib.odin)
+} else {
+	@(private, thread_local) slHead, slTail: ^TuckFrameHdr // per thread, as tuck_sl.nim says
+}
 
 // How many drivers are running stages on this thread: a blocking wait made
 // inside a stage (tuckLendUntil) checks it, see tuckSlCannotPark.
@@ -64,6 +67,7 @@ tuckSlRunOne :: proc() -> bool {
 	if f == nil do return false
 	slHead = f.next
 	if slHead == nil do slTail = nil
+	when TUCK_LIB { tuck_gate_touch() }
 	tuckSlDrive(TuckHop{f.stage, f})
 	return true
 }
@@ -121,6 +125,10 @@ tuckSlAwait :: proc(f: ^TuckFrameHdr, s: ^TuckSlot($T), next: TuckStageFn) -> Tu
 // to the scheduler — frames, coroutines (the helper stacks of statements that
 // wait) and the reactor — until the slot is done, as awaitResult does.
 tuckSlAwaitMain :: proc(s: ^TuckSlot($T)) -> T {
+	when TUCK_LIB {
+		for !s.done do tuckGiveWay()
+		return s.value
+	}
 	initLoop()
 	for !s.done {
 		if runNext() do continue

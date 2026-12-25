@@ -35,12 +35,26 @@ fn main() -> int [io]:
   t.cScript "a coroutine per task is refused", absolutePath("./tuck") &
             " c t.tuck --c --concurrency:stackful -o:o --root:" & t.root, 1,
             "C backend does not yet support tasks under --concurrency:stackful"
-  t.cScript "a thread per actor in a library is refused", absolutePath("./tuck") &
-            " b t.tuck --c --lib --actors:thread -o:o --root:" & t.root, 1,
-            "does not yet support --actors:thread"
-  t.cScript "...and with batched sends", absolutePath("./tuck") &
-            " b t.tuck --c --lib --actors:batch -o:o --root:" & t.root, 1,
-            "does not yet support --actors:batch"
+  # One thread runs Tuck code at a time in a library, so an actor has none of
+  # its own, on any backend (#316).
+  for mode in ["thread", "batch"]:
+    for flag in ["", " --odin", " --dlang", " --c"]:
+      t.cScript "--lib" & flag & " --actors:" & mode & " is refused",
+        absolutePath("./tuck") & " b t.tuck --lib" & flag & " --actors:" & mode &
+        " -o:o --root:" & t.root, 1,
+        "a library runs its actors on one thread of its own, so it takes no --actors:" & mode
+  # A release build has an allocator of its own; the app keeps its own `malloc`.
+  t.src """
+public:
+  twice
+
+fn twice({n: int}) -> int:
+  return n * 2
+"""
+  for flag in ["", " --odin", " --dlang", " --c"]:
+    t.cScript "--lib --release" & flag & " does not replace the app's malloc",
+      absolutePath("./tuck") & " b t.tuck --lib --release" & flag & " -o:o --root:" & t.root &
+      " > log 2>&1 || { cat log; exit 99; }; nm -D --defined-only o/libt*.so | grep -wE 'malloc|free|calloc|realloc'; [ $? = 1 ]"
   # An actor in a long handler: main goes on, and a ping says it is busy. Under
   # `single` the handler would run inside the ping. Nothing is left unfreed.
   t.src """

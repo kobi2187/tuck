@@ -64,6 +64,7 @@ import compiler/complexity
 import compiler/typecheck
 import compiler/mangle
 import compiler/codegen_common  # nimEntryStem: the ENTRY module's file stem
+from compiler/ast_query import programHasTasks
 import compiler/shape_pool
                                  # needs the same shadowing check an import
                                  # already gets — see the outName fix below
@@ -160,7 +161,7 @@ run). Writes beside the source file, or into -o:DIR if given.
   --report-narrowing  list every `x ~T` cast: where, the types, and whether
                  the value was confirmed to fit or the risk is the author's
   --actors:MODE  how actors get their CPU: thread (default), single, batch
-                 (--c: single by default)
+                 (--c, --lib: single by default)
   --batch-count:N, --batch-timeout:MS  when a staged batch flushes
                  (--actors:batch only)
   --concurrency:MODE  how tasks pause: stackless (default), stackful (#216)
@@ -539,7 +540,9 @@ options:
                           over in groups. Faster under load; a message
                           arrives when its batch flushes, not when sent.
                 With --c `single` is the default: a thread per actor needs
-                clang or gcc, which build more slowly than tcc.
+                clang or gcc, which build more slowly than tcc. With --lib
+                it is the only one: the actors run on the library's own
+                thread, and one thread runs Tuck code at a time.
                 See compiler/actor_mode.nim for the full trade.
   --concurrency:MODE (compile/build) how a task pauses (#216). The same
                 pauses, the same order, the same results in both modes.
@@ -621,6 +624,14 @@ proc ensureMinicoro(): string =
     die("tuck: could not build the coroutine runtime from " & vendor)
   moveFile(work / "minicoro.a", result)
   removeDir(work)
+
+proc buildGate(android: AndroidAbi, dest: string) =
+  ## The library lock (compiler/tuckrt_c/tuck_gate.c) as the object an Odin or D
+  ## library with tasks or actors links. Nim and C compile it themselves.
+  let cc = if android != aaNone: quoteShell(ndkClang(androidNdk(), android)) else: "cc"
+  let src = getAppDir() / "compiler" / "tuckrt_c" / "tuck_gate.c"
+  if execShellCmd(cc & " -O2 -fPIC -c " & quoteShell(src) & " -o " & quoteShell(dest)) != 0:
+    die("tuck: could not build the library runtime from " & src)
 
 proc dieSyntax(err: ref SyntaxError) {.noreturn.} =
   ## Print a front-end rejection the way the lexer and parser used to print it
@@ -1722,12 +1733,13 @@ when isMainModule:
       die("tuck: no such actor mode: '" & name & "'\n" &
           "  available: " & actorModeNames())
     actorPolicy.mode = m
-    if "--c" in opts and m != amSingle and "--lib" in opts:
-      die("tuck: a C library runs its actors on one thread of its own; " &
-          "it does not yet support --actors:" & $m)
+    if "--lib" in opts and m != amSingle:
+      die("tuck: a library runs its actors on one thread of its own, " &
+          "so it takes no --actors:" & $m)
   # C's default is the mode its fastest compiler can build: TinyCC has no
-  # thread-local variables, which a thread per actor needs.
-  if "--c" in opts and not opts.anyIt(it.startsWith("--actors:")): actorPolicy.mode = amSingle
+  # thread-local variables, which a thread per actor needs. A library's is the
+  # same on every backend: one thread runs Tuck code at a time (#316).
+  if ("--c" in opts or "--lib" in opts) and not opts.anyIt(it.startsWith("--actors:")): actorPolicy.mode = amSingle
   var batchKnobGiven = false
   for o in opts:
     for (flag, isCount) in [("--batch-count:", true), ("--batch-timeout:", false)]:
@@ -2183,6 +2195,9 @@ when isMainModule:
     var realModules = initTable[ModuleId, Module]()
     for lm in prog[0 ..< prog.high]:
       realModules[lm.id] = lm.m
+    # A library with tasks or actors has a lock and a thread of its own (#316).
+    let libGated = libBuild and (programHasTasks(prog[^1].m, realModules) or
+                                 programRunsActors(prog[^1].m, realModules))
     # Mangling runs ONCE over the WHOLE IMPORT CLOSURE and the shared
     # Resolution, BEFORE the per-backend copies. Whole-program because a
     # qualified reference names a decl in another module — `http::get` is a
@@ -2298,14 +2313,14 @@ when isMainModule:
           vSub(lm.name, ts)
         let tsEntry = epochTime()
         let odPath = outDir / (base & ".odin")
-        writeFile(odPath, trimFeatures(emitOdin(odProg[^1].m, semLayer, odReal, base, shapes)) &
+        writeFile(odPath, trimFeatures(emitOdin(odProg[^1].m, semLayer, odReal, base, shapes, lib = libBuild)) &
                   tuckSourceTrailer(absolutePath(odProg[^1].path)))
         echo "wrote ", odPath
         if libBuild:
           # A second file of the package: the C interface (lib_odin.nim).
           let libPath = outDir / (base & "_lib.odin")
           writeFile(libPath, libOdinFile(libReport,
-            proc (n: string): string = mangleName(n, nkFn)))
+            proc (n: string): string = mangleName(n, nkFn), libGated))
           echo "wrote ", libPath
         let shapesOdin = emitOdinShapes(shapes)
         if shapesOdin != "":
@@ -2338,6 +2353,7 @@ when isMainModule:
                                  rtDst / "minicoro.a"):
             die("tuck: building minicoro.a for " & $androidTargetOf(opts) & " failed")
         else: copyFile(ensureMinicoro(), rtDst / "minicoro.a")
+        if libGated: buildGate(androidTargetOf(opts), rtDst / "tuck_gate.o")
       # C sources an extern block binds with `lib: "path/to.c"`. Nim takes the
       # .c directly via {.compile.}; Odin cannot compile C, so it links the
       # object — build it here, next to where the emitted `foreign import`
@@ -2381,7 +2397,7 @@ when isMainModule:
         let dPath = outDir / (base & ".d")
         writeFile(dPath, emitD(dProg[^1].m, semLayer, dReal, base, shapes, lib = libBuild) &
                   (if libBuild: libDEntry(libReport,
-                     proc (n: string): string = mangleName(n, nkFn)) else: "") &
+                     proc (n: string): string = mangleName(n, nkFn), libGated) else: "") &
                   tuckSourceTrailer(absolutePath(dProg[^1].path)))
         echo "wrote ", dPath
         if libBuild: writeFile(outDir / "exports.map", libExportsMap(libReport["module"].getStr))
@@ -2428,6 +2444,7 @@ when isMainModule:
         writeFile(outDir / "tuck_logtag.d", tuckLogTagModule(base.replace("-", "_")))
         writeFile(outDir / "ldc-android.conf", ldcAndroidConf(dAndroid))
       else: copyFile(ensureMinicoro(), outDir / "minicoro.a")
+      if libGated: buildGate(dAndroid, outDir / "tuck_gate.o")
     of bkC:
       # The whole program is one C file: C has no modules, and a C compiler
       # drops nothing across files.
@@ -2446,7 +2463,7 @@ when isMainModule:
       echo "wrote ", cPath
       vEnd(psEmitting, t0)
       for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c", "tuck_store.h", "tuck_store.c",
-                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c", "tuck_threads.h",
+                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c", "tuck_gate.c", "tuck_threads.h",
                 "tuck_metal.c"]:
         copyFile(getAppDir() / "compiler" / "tuckrt_c" / f, outDir / f)
       copyFile(getAppDir() / "compiler" / "vendor" / "minicoro" / "minicoro.h",
@@ -2633,7 +2650,7 @@ when isMainModule:
           # then the exports (compiler/lib_target.nim).
           writeFile(mainNim, readFile(mainNim) &
             libEntry(libReport, proc (n: string): string = mangleName(n, nkFn),
-                     registerCalls & asyncInit & boot))
+                     registerCalls & asyncInit & boot, libGated))
         elif kernel != ktNone:
           # A kernel module: main is the init, `unload` (when declared) the
           # exit; the platform glue calls both (compiler/kernel_target.nim).
@@ -2813,6 +2830,8 @@ when isMainModule:
         # says a defect on stderr, which on Android goes nowhere.
         let panicFlag = if libBuild: "" else: "--panics:on "
         let nimOpts = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & panicFlag & nimFlags & asyncFlags & osDefine(emittedNim) &
+                     # The gate makes the shared scheduler safe, which Nim cannot see.
+                     (if libGated: " -d:tuckLib --threadAnalysis:off" else: "") &
                      systemSlotFlags &
                      nimDefinesFor(actorPolicy) & invFlag &
                      speedFlags &
@@ -2874,6 +2893,7 @@ when isMainModule:
                          else: " -out:" & quoteShell(odinBin)) &
                         (if noInvariants: " -define:tuckNoInvariants=true" else: "") &
                         odinDefinesFor(actorPolicy) &
+                        (if libGated: " -define:TUCK_LIB=true" else: "") &
                         " " & getEnv("TUCK_ODIN_EXTRA")
           let odT0 = epochTime()
           let odRc = execShellCmd(odinCmd)
@@ -2961,7 +2981,8 @@ when isMainModule:
           # dmd -i pulls in tuck_coro.d, whose extern(C) declarations this
           # resolves.
           let mcoA = outDir / "minicoro.a"
-          let mcoArg = if fileExists(mcoA): " " & quoteShell(mcoA) else: ""
+          let mcoArg = (if fileExists(mcoA): " " & quoteShell(mcoA) else: "") &
+                       (if libGated: " " & quoteShell(outDir / "tuck_gate.o") else: "")
           # `impl: d "..."` modules. Unlike Nim's `import ./shim/x` or
           # Odin's `import "./shim"` (both a path baked into the import
           # itself), a D `import` is a bare module name resolved only
@@ -2989,6 +3010,7 @@ when isMainModule:
             writeFile(outDir / "tuck_batch.d", dBatchModule(actorPolicy))
           let dInv = (if noInvariants: " -version=tuckNoInvariants" else: "") &
                      dDefinesFor(actorPolicy) &
+                     (if libGated: " -version=TuckLib" else: "") &
                      " " & getEnv("TUCK_DMD_EXTRA")
           let dCmd = quoteShell(dmdExe) & " -i" & dOpt & dInv &
                      (if libBuild: " -shared -fPIC" else: "") &

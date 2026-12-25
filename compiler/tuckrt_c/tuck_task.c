@@ -60,14 +60,18 @@ OWN tk_co *running;                   /* null: the thread's own stack */
 static tk_actor *on_main;             /* the frame actor in its drain */
 #endif
 #ifdef TUCK_LIB
+#define GATE_FN static
+#include "tuck_gate.c"                /* a library's lock and its own thread */
 enum { LIB = 1, NAP = 10 };           /* NAP: ms between looks when nothing says when */
-static _Thread_local bool ours;       /* this is the runtime's own thread */
+#define TOUCH() tuck_gate_touch()
 #elif defined TUCK_THREADS
 enum { LIB = 0, NAP = 10 };
 #else
 enum { LIB = 0, NAP = 1 };
 #endif
-OWN bool dirty;                       /* Tuck code ran since a library's lock was taken */
+#ifndef TOUCH
+#define TOUCH() ((void)0)
+#endif
 OWN co_queue ready_cos, idle_cos;  /* idle: asked to be run again, later */
 
 static void co_put(co_queue *q, tk_co *c) {
@@ -96,7 +100,7 @@ static tk_co *co_new(void (*fn)(void *), void *arg) {
 }
 static void co_resume(tk_co *c) {
   tk_co *outer = running;
-  dirty = true;
+  TOUCH();
   running = c;
   if (mco_resume(c->mc) != MCO_SUCCESS) die(70, "tuck: a task's stack could not be resumed");
   running = outer;
@@ -129,7 +133,7 @@ static bool run_frame(void) {
   tk_frame *f = first;
   tk_hop h;
   if (!f) return false;
-  dirty = true;
+  TOUCH();
   if (!(first = f->next)) last = 0;
   h = (tk_hop){f->stage, f};
   driving++;
@@ -184,34 +188,9 @@ tk_hop tk_on_stack(tk_frame *f, tk_stage next, void (*body)(void *)) {
 }
 
 #ifdef TUCK_LIB
-#include <errno.h>
-#include <sys/eventfd.h>
-#include <time.h>
-/* --- a library's lock ----------------------------------------------------------------
- * First come, first served: the runtime's thread takes it again and again, and
- * a plain mutex would let it starve the callers. */
-static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t my_turn = PTHREAD_COND_INITIALIZER, changed;
-static uint64_t tickets, now_served, changes;
-static int wanting_change, wake_fd = -1;
-static bool asleep;                   /* the runtime's thread is in epoll */
-
-static void gate_take(void) {
-  uint64_t mine = __atomic_fetch_add(&tickets, 1, __ATOMIC_RELAXED);   /* run_forever peeks */
-  while (now_served != mine) pthread_cond_wait(&my_turn, &gate);
-}
-static void gate_give(void) {
-  if (asleep && !ours && (first || ready_cos.head || (dirty && idle_cos.head))) {
-    uint64_t one = 1;
-    asleep = false;
-    if (write(wake_fd, &one, sizeof one) < 0) die(70, "tuck: the runtime's thread cannot be woken");
-  }
-  if (dirty) {
-    changes++;
-    if (wanting_change) pthread_cond_broadcast(&changed);
-  }
-  dirty = false;
-  if (++now_served != tickets) pthread_cond_broadcast(&my_turn);
+/* --- letting go of the gate ------------------------------------------------------------ */
+static int work_left(void) {
+  return (first || ready_cos.head ? GATE_READY : 0) | (idle_cos.head ? GATE_LOOKING : 0);
 }
 static tk_held set_down(void) {
   tk_held h = {running, on_main, driving};
@@ -225,44 +204,19 @@ static void pick_up(tk_held h) {
   on_main = h.on_main;
   driving = h.driving;
 }
-void tk_lib_take(void) {
-  pthread_mutex_lock(&gate);
-  gate_take();
-  pthread_mutex_unlock(&gate);
-  dirty = true;
-}
+void tk_lib_take(void) { tuck_gate_take(); }
 tk_held tk_lib_let_go(void) {
   tk_held h = set_down();
-  pthread_mutex_lock(&gate);
-  gate_give();
-  pthread_mutex_unlock(&gate);
+  tuck_gate_give(work_left());
   return h;
 }
 void tk_lib_take_back(tk_held h) {
-  tk_lib_take();
+  tuck_gate_take();
   pick_up(h);
 }
-/* A caller with nothing to run: until Tuck code has run on another thread, or
- * `ms` have passed (-1: no limit). */
 static void wait_change(int64_t ms) {
-  struct timespec end;
   tk_held h = set_down();
-  clock_gettime(CLOCK_MONOTONIC, &end);
-  if (ms >= 0) {
-    end.tv_nsec += (long)(ms % 1000) * 1000000;
-    end.tv_sec += (time_t)(ms / 1000) + end.tv_nsec / 1000000000;
-    end.tv_nsec %= 1000000000;
-  }
-  pthread_mutex_lock(&gate);
-  gate_give();
-  uint64_t seen = changes;
-  wanting_change++;
-  while (changes == seen)
-    if (ms < 0) pthread_cond_wait(&changed, &gate);
-    else if (pthread_cond_timedwait(&changed, &gate, &end) == ETIMEDOUT) break;
-  wanting_change--;
-  gate_take();
-  pthread_mutex_unlock(&gate);
+  tuck_gate_wait(ms, work_left());
   pick_up(h);
 }
 #endif
@@ -279,9 +233,6 @@ typedef struct wait {                 /* one stack parked, on that stack */
 OWN int epfd = -1, fds_cap, timers_n, timers_cap, waiting;
 OWN wait **fds, **timers;             /* by descriptor; a heap, the soonest first */
 
-#ifdef TUCK_LIB
-#define BELL_FD wake_fd
-#endif
 #ifdef TUCK_THREADS
 /* A thread's bell. Whoever rings has first made its change visible; whoever is
  * rung looks again after `heard`. So a change is seen by the look before the
@@ -442,18 +393,20 @@ static void react(int64_t ms) {
   heard();
 #elif defined TUCK_LIB
   if (ms != 0) {
-    asleep = true;
-    tk_held h = tk_lib_let_go();
+    tk_held h = set_down();
+    tuck_gate_sleep();
     n = epoll_wait(epfd, (struct epoll_event *)got, 64, (int)ms);
-    tk_lib_take_back(h);
-    dirty = asleep = false;
+    tuck_gate_woke();
+    pick_up(h);
   } else
     n = epoll_wait(epfd, (struct epoll_event *)got, 64, (int)ms);
 #else
   n = epoll_wait(epfd, (struct epoll_event *)got, 64, (int)ms);
 #endif
   for (int i = 0; i < n; i++)
-#ifdef BELL_FD
+#ifdef TUCK_LIB
+    if (got[i].fd != bell)            /* its ring was heard already */
+#elif defined TUCK_THREADS
     if (got[i].fd == BELL_FD) {
       uint64_t times;
       if (read(BELL_FD, &times, sizeof times) < 0) continue;   /* already taken */
@@ -468,14 +421,16 @@ static void react(int64_t ms) {
 }
 
 /* --- running --------------------------------------------------------------------------- */
-OWN bool stopped, progress;
+OWN bool stopped, progress, had_progress;
 
 static bool step(void) {              /* one piece of ready work */
   tk_co *c;
   if (run_frame()) return progress = true;
   if (!(c = co_take(&ready_cos))) return false;
+  had_progress = progress;            /* looking again and finding nothing is none */
+  progress = true;
   co_resume(c);
-  return progress = true;
+  return true;
 }
 /* One step, or a turn for those that asked to be run again. They look at
  * something another task or the kernel changes, so when nothing has moved
@@ -501,6 +456,7 @@ static void give_way(int64_t ms) {
   answer_asks();                      /* two actors that read each other both finish */
 #endif
   if (running) {
+    progress = had_progress;
     co_put(&idle_cos, running);
     co_suspend();
   }
@@ -778,31 +734,17 @@ void tk_task_init(void) {
 }
 
 #ifdef TUCK_LIB
-static void *run_forever(void *arg) {
-  (void)arg;
-  ours = true;
-  tk_lib_take();
+static void run_forever(void) {
   for (;;) {
     if (!turn()) react(INT32_MAX);
-    else if (__atomic_load_n(&tickets, __ATOMIC_RELAXED) != now_served + 1)
-      tk_lib_take_back(tk_lib_let_go());
+    else if (tuck_gate_crowded()) tk_lib_take_back(tk_lib_let_go());
   }
-  return 0;
 }
 void tk_lib_start(void) {
-  pthread_condattr_t steady;
-  pthread_t t;
-  event e = {0};
-  pthread_condattr_init(&steady);
-  pthread_condattr_setclock(&steady, CLOCK_MONOTONIC);
-  pthread_cond_init(&changed, &steady);
-  wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   if (epfd < 0) epfd = epoll_create1(EPOLL_CLOEXEC);
-  e.events = EPOLLIN;
-  e.fd = wake_fd;
-  if (epoll_ctl(epfd, EPOLL_CTL_ADD, wake_fd, (struct epoll_event *)&e) != 0 ||
-      !start_deaf(&t, run_forever, 0))
+  bool ok = tuck_gate_start(run_forever, tk_signals_awaited);
+  event e = {.events = EPOLLIN, .fd = bell};
+  if (!ok || epoll_ctl(epfd, EPOLL_CTL_ADD, bell, (struct epoll_event *)&e) != 0)
     die(70, "tuck: the library's own thread could not be started");
-  pthread_detach(t);
 }
 #endif
