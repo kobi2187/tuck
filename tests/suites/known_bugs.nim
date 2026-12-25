@@ -15604,6 +15604,8 @@ fn main() -> int [io]:
   t.hostRuns "A386: ...and finish before the program does", 0, "(ended[\\s\\S]*){3}"
 
   # A `recv` in another task hears of a `shutdown`, where a `close` left it.
+  # A fixed port stays below 32768: from there up the system gives them to
+  # outgoing connections, and one of those made this `listen` fail in CI.
   t.src """
 import net
 import time
@@ -15620,10 +15622,10 @@ task ends({fd: int}) -> void [io]:
   {fd: fd} shutdown
 
 fn main() -> int [io]:
-  let l = {port: 45873} listen
+  let l = {port: 25873} listen
   if not l.ok:
     return 1
-  let mine = {host: "127.0.0.1", port: 45873} connect
+  let mine = {host: "127.0.0.1", port: 25873} connect
   let theirs = {fd: l.value.fd} accept
   if not mine.ok:
     return 2
@@ -15641,10 +15643,10 @@ import net
 import time
 
 fn main() -> int [io]:
-  let l = {port: 45874} listen
+  let l = {port: 25874} listen
   if not l.ok:
     return 1
-  let mine = {host: "127.0.0.1", port: 45874} connect
+  let mine = {host: "127.0.0.1", port: 25874} connect
   let theirs = {fd: l.value.fd} accept
   if not mine.ok:
     return 2
@@ -15891,7 +15893,7 @@ task asks({fd: int, rounds: int}) -> int [io]:
   return heard
 
 fn main() -> int [io]:
-  var port = 45876
+  var port = 25876
   var fd = -1
   for fd < 0 and port < 45976:             # the first that is free
     port += 1

@@ -282,10 +282,10 @@ fn done() -> bool:
   return Result.ready
 
 fn main() -> int [io]:
-  let l = {port: 34599} net::listen
+  let l = {port: 24599} net::listen
   if l.ok:
     {lfd: l.value.fd} serve
-    {port: 34599} client
+    {port: 24599} client
     Result.waitUntil {pred: :done}
     {fd: l.value.fd} net::close
     {} scheduler::stop

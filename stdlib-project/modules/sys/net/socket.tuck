@@ -128,7 +128,7 @@ task clientSide({port: int}) -> void [io, io: net]:
     return
   {s: back.value.next} hangUp
   # nothing listens on this port
-  let nobody = {host: "127.0.0.1", port: 38418} dial
+  let nobody = {host: "127.0.0.1", port: 28418} dial
   if nobody.ok:
     Outcome send report {code: 23}
     return
