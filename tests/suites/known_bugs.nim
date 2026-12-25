@@ -15469,4 +15469,53 @@ fn main() -> int:
 """
   t.hostRuns "...a named one, and a record written in place, still work", 7
 
+  # A385: a plain value into a member's `T?` parameter passed the check and no
+  # backend built it: the call that is printed was not the one that was wrapped.
+  t.src """
+import str
+import seq
+
+interface Sink:
+  fn put({self: Self, value: int?}) -> int
+
+object Out:
+  satisfies Sink
+  total: int
+  fn put({self: Self, value: int?}) -> int:
+    if value.ok:
+      return value.value + self.total
+    return 0
+
+type Named:
+  | A({t: str})
+  | B
+
+fn sizeOf({name: str, other: str?}) -> int:
+  if other.ok:
+    return name.len + other.value.len
+  return name.len
+
+fn through({s: Sink}) -> int:
+  return s.put {value: 5}
+
+fn inArm({m: Named}) -> int:
+  let ab = "ab"
+  match m:
+    A: return ab.sizeOf {other: m.t}
+    B: return 0
+
+fn main() -> int:
+  let o = {total: 10} Out
+  let c = true
+  let a = o.put {value: if c: 1 else: none}
+  let n = o.put {value: none}
+  let list: Seq[int?] = []
+  let longer = list.push {value: 6}
+  let m = {t: "four"} Named.A
+  let t = {s: o} through
+  return a + n + longer.len + {m: m} inArm + t
+"""
+  t.quietly: t.hostRuns "A385: a plain value into a member's optional parameter", 33
+  t.bugFixed "A385: a plain value into a member's optional parameter is wrapped"
+
   t.finish()

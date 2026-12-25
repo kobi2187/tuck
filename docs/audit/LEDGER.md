@@ -199,6 +199,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | Memory freed on another thread than the one that asked for it was never used again (#334, Nim release, Odin, D) | A382 | the depot in `tuck_malloc.c`, `tuck_arena.odin`, `tuck_arena.d` |
 | A Nim `--lib --release` exported its own `malloc` and `free`, in place of the app's | A383 | `tuck_mem.nim` leaves `tuck_malloc.c` out of a library |
 | On a board an `i64` became a 32-bit `int` without a word: cut on C, the target compiler's error on Nim, Odin and D (#322) | A384 | `numericCanon`, `canLose` in `typecheck_util.nim`; `synthRange` |
+| A plain value into a member's `T?` parameter (`o.put {value: 5}`) passed the check and no backend built it (#336) | A385 | `lowerMarkedValues` in `lowering_optional.nim`: the stamped call too |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |
