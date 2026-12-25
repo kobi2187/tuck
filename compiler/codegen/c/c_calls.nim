@@ -303,6 +303,8 @@ proc asIntrinsic(ctx: var CCodegenCtx, e: Expr, name: string): string =
   ## A callee the emitter itself answers for, or "".
   case name
   of "tuckAt", "tuckSetAt", "tuckArrayAt", "tuckArraySetAt": ctx.genIndexCall(e, name)
+  of "tuckTurn": "tk_turn()"
+  of "tuckTurnEnds": "tk_turn_ends()"
   else:
     if name notin ctx.providers: ""
     else: ctx.providers[name] & "(" & ctx.genOperands(ctx.callArgs(e), @[]).join(", ") & ")"

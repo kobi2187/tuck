@@ -31,6 +31,9 @@ slHead, slTail: ^TuckFrameHdr
 
 tuckSlDriving: int
 
+tuckTurn :: proc() {} // nothing here is on a stack of its own
+tuckTurnEnds :: proc() {}
+
 tuckSlReady :: proc "contextless" (f: ^TuckFrameHdr) {
 	saved := tuck_irq_save()
 	f.next = nil
@@ -92,12 +95,6 @@ tuckSlFinish :: proc(slot: ^TuckSlot($T), dest: ^T, v: T) {
 	}
 }
 
-tuckSlYield :: proc(f: ^TuckFrameHdr, next: TuckStageFn) -> TuckHop {
-	f.stage = next
-	tuckSlReady(f)
-	return TuckHop{}
-}
-
 tuckSlAwait :: proc(f: ^TuckFrameHdr, s: ^TuckSlot($T), next: TuckStageFn) -> TuckHop {
 	f.stage = next
 	if s.done do return TuckHop{next, f}
@@ -119,7 +116,8 @@ tuckSlAwaitMain :: proc(s: ^TuckSlot($T)) -> T {
 tuckSlOnStack :: proc(f: ^TuckFrameHdr, next: TuckStageFn, body: proc(env: rawptr)) -> TuckHop {
 	f.stage = next
 	body(rawptr(f))
-	return TuckHop{next, f}
+	tuckSlReady(f) // the others next: it may have taken any time
+	return TuckHop{}
 }
 
 // The hosted entry boots a reactor and drives it after main; a board has

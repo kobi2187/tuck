@@ -348,13 +348,7 @@ proc genFieldAccess*(ctx: var CodegenCtx, e: Expr, ind: string): string =
   ctx.genExpr(e.receiver) & "." & nimField(e)
 
 proc genCallExpr*(ctx: var CodegenCtx, e: Expr): string =
-  ## An [io] call is a suspend point (the effect marker IS the async
-  ## annotation). Cooperative-yield first cut: yield so other tasks progress,
-  ## then perform the call. (Real fd-await lands with the async externs.)
-  let base = ctx.genConstruction(e)
-  if ctx.res.isAsync(e) and ctx.inTask and
-     not (e.id.isSet and e.id in ctx.preYielded): "(tuckYield(); " & base & ")"
-  else: base
+  ctx.genConstruction(e)
 
 proc genCallResolved*(ctx: var CodegenCtx, e: Expr): string =
   ## Indexing resolved to an at() call; a type application never reaches

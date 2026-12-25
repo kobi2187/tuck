@@ -245,11 +245,39 @@ currentCoroutine :: proc() -> ^Coroutine {
 	return globalScheduler.currentCoro
 }
 
+@(private) LOOK_EVERY :: 64
+@(private, thread_local) sinceLook: int   // since this thread looked at its reactor
+@(private, thread_local) framed: bool // the last step was a frame's
+
+// Counts a statement that may wait. True: the one running has had its turn.
+@(private)
+takesTurn :: proc() -> bool {
+	if !tuckTurnOver() do return false
+	sinceLook = LOOK_EVERY // a long one: see what came meanwhile
+	return true
+}
+
+// Ahead of a statement that may wait, in code on a stack of its own (turns.nim).
+tuckTurn :: proc() {
+	if activeCoroutine != nil && takesTurn() do tuckYield()
+}
+
+@(private)
+lookAround :: proc() {
+	sinceLook = 0
+	if gLoop.inited && len(gLoop.waiters) > 0 do runOnce(0)
+}
+
+// Frames and coroutines go by turns, and the reactor is looked at now and then:
+// work that is always ready kept the rest from ever running (#360).
 runNext :: proc() -> bool {
 	initScheduler()
+	sinceLook += 1
+	if sinceLook >= LOOK_EVERY do lookAround()
 	// Stackless frames (#216) are ready work too: every loop that waits by
 	// stepping the scheduler must run them (tuck_coro.nim's runNext).
-	if tuckSlRunOne() do return true
+	framed = !(framed && queue.len(globalScheduler.readyQueue) > 0) && tuckSlRunOne()
+	if framed do return true
 	if queue.len(globalScheduler.readyQueue) == 0 do return false
 
 	coro := queue.pop_front(&globalScheduler.readyQueue)
@@ -263,6 +291,7 @@ runNext :: proc() -> bool {
 
 	globalScheduler.currentCoro = coro
 	when TUCK_LIB { tuck_gate_touch() }
+	tuckCalls = 0
 	resume(coro)
 	globalScheduler.currentCoro = nil
 
@@ -402,6 +431,13 @@ tuckLendUntil :: proc(fd: int, write: bool, timeoutMs: int) -> bool {
 	}
 }
 
+// Would a read of `fd` find something, or its end, without waiting?
+tuckReadyNow :: proc(fd: int) -> bool {
+	pfd := [1]linux.Poll_Fd{{fd = linux.Fd(fd), events = {.IN}}}
+	n, _ := linux.poll(pfd[:], 0)
+	return n > 0
+}
+
 // Suspend until `fd` is readable.
 tuckAwaitRead :: proc(fd: int) {
 	initLoop()
@@ -426,7 +462,9 @@ tuckAwaitWrite :: proc(fd: int) {
 }
 
 // Cooperative sleep: suspend this coroutine for `ms`, driven by the reactor.
+// None at all is no wait.
 tuckSleep :: proc(ms: int) {
+	if ms <= 0 do return
 	initLoop()
 	if activeCoroutine == nil {
 		tuckLendUntil(-1, false, ms)
@@ -443,6 +481,7 @@ tuckSleep :: proc(ms: int) {
 // primitive (spec §9.3). Whichever side loses the race is torn down here;
 // leaving it registered would later wake a coroutine that has moved on.
 tuckAwaitReadOrTimeout :: proc(fd: int, timeoutMs: int) -> bool {
+	if tuckReadyNow(fd) do return true
 	initLoop()
 	if activeCoroutine == nil do return tuckLendUntil(fd, false, timeoutMs)
 	rfd := linux.Fd(fd)
@@ -1408,7 +1447,7 @@ tuckAwaitRoom :: proc(handle: rawptr, actor: string) {
 	slot := (^ActorSlot)(handle)
 	selfSend := gMySlot == slot && gHandling && !inCoroutine()
 	when TUCK_ACTORS_SINGLE {
-		selfSend = (inCoroutine() && activeCoroutine == slot.co) || gFrameActor == slot
+		selfSend = activeCoroutine == slot.co if inCoroutine() else gFrameActor == slot
 	}
 	if selfSend {
 		tuckMailboxFull(actor, "it sent to itself, and the actor that would make room is the one waiting. Declare `on_full: drop` or a larger `queue`")
@@ -1605,8 +1644,12 @@ tuckSlOnStack :: proc(f: ^TuckFrameHdr, next: TuckStageFn, body: proc(env: rawpt
 			return TuckHop{}
 		}
 	}
-	resume(w.co)
-	if w.done do return TuckHop{next, f}
+	if takesTurn() {
+		ready(w.co)
+	} else {
+		resume(w.co)
+		if w.done do return TuckHop{next, f}
+	}
 	w.parked = true
 	return TuckHop{}
 }

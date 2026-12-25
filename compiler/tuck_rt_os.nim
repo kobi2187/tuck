@@ -270,7 +270,6 @@ proc accept*(fd: int): TuckResult[tuple[fd: int]] =
   ## Suspends on the listening fd until a client arrives. The loop re-parks on
   ## a spurious wake (another coroutine took the connection first).
   while true:
-    tuckAwaitRead(fd)
     let c = cint(posix.accept(posix.SocketHandle(fd), nil, nil))
     if c >= 0:
       setNonBlocking(c)
@@ -278,6 +277,7 @@ proc accept*(fd: int): TuckResult[tuple[fd: int]] =
     let e = osLastError().int32
     if e != posix.EAGAIN and e != posix.EWOULDBLOCK:
       return netErr[tuple[fd: int]](classifyErrno())
+    tuckAwaitRead(fd)
 
 proc connect*(host: string, port: int): TuckResult[tuple[fd: int]] =
   ## Non-blocking connect: the syscall returns posix.EINPROGRESS immediately and the
@@ -321,6 +321,8 @@ proc connect*(host: string, port: int): TuckResult[tuple[fd: int]] =
         else: nekIoFailed)
   tok((fd: fd.int))
 
+var MSG_DONTWAIT {.importc, header: "<sys/socket.h>".}: cint
+
 type ReadBuffer = object
   at: pointer
   size: int
@@ -347,13 +349,13 @@ proc recv*(fd: int, max: int): TuckResult[tuple[data: string]] =
   ## test `.data.len == 0` rather than matching a variant.
   if max <= 0: return tok((data: ""))
   while true:
-    tuckAwaitRead(fd)
-    let n = posix.recv(posix.SocketHandle(fd), roomToRead(max), max, 0)
+    let n = posix.recv(posix.SocketHandle(fd), roomToRead(max), max, MSG_DONTWAIT)
     if n > 0: return tok((data: arrived(n)))
     if n == 0: return tok((data: ""))
     let e = osLastError().int32
     if e != posix.EAGAIN and e != posix.EWOULDBLOCK:
       return netErr[tuple[data: string]](classifyErrno())
+    tuckAwaitRead(fd)
 
 proc send*(fd: int, data: string): TuckResult[tuple[sent: int]] =
   ## Sends ALL of it, suspending on write-readiness whenever the kernel buffer
@@ -479,7 +481,7 @@ proc fdRead*(fd: int, max: int): tuple[data: string] =
   ## closed it).
   if max <= 0: return (data: "")
   while true:
-    tuckAwaitRead(fd)
+    if not tuckReadyNow(fd): tuckAwaitRead(fd)   # a read here may block
     let n = posix.read(cint(fd), roomToRead(max), max)
     if n > 0: return (data: arrived(n))
     if n == 0: return (data: "")

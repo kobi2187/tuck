@@ -26,6 +26,7 @@ openSource :: proc(ms: int) -> tuckˑmodˑshapes_30_async_read.TRec_fd(int) {
 
 tuckˑtaskˑreadOrGiveUp :: proc(fd: int) -> tuckˑmodˑshapes_30_async_read.TRec_code(int) {
   tuckˑvˑcode := 0
+  rt.tuckTurn()
   if rt.tuckAwaitReadOrTimeout(fd, int(tuckˑmodˑtime.tuckˑfnˑms(u32(100)))) {
     tuckˑvˑcode = 1
   } else {
@@ -35,6 +36,7 @@ tuckˑtaskˑreadOrGiveUp :: proc(fd: int) -> tuckˑmodˑshapes_30_async_read.TRe
 }
 
 tuckˑfnˑmain :: proc () -> int {
+  rt.tuckTurn()
   tuckˑvˑsrc := openSource(5)
   env0 := new(Env_tuckˑtaskˑreadOrGiveUp)
   env0.fd = tuckˑvˑsrc.fd

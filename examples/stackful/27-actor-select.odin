@@ -56,9 +56,12 @@ tuckˑfnˑready :: proc () -> bool {
 
 tuckˑfnˑmain :: proc () -> int {
   for tuckˑvˑi in (1 ..= 10) {
+      rt.tuckTurn()
       sendAdd_tuckˑactorˑAccumulator(&tuckˑactorˑAccumulatorSingleton, tuckˑvˑi)
   }
+  rt.tuckTurn()
   sendFinish_tuckˑactorˑAccumulator(&tuckˑactorˑAccumulatorSingleton)
+  rt.tuckTurn()
   rt.tuckWaitOn(tuckˑactorˑAccumulatorSlot, tuckˑfnˑready)
   return tuckˑactorˑAccumulatorSingleton.total
 }

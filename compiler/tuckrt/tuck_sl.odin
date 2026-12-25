@@ -52,6 +52,26 @@ tuckSlReady :: proc(f: ^TuckFrameHdr) {
 	slTail = f
 }
 
+// --- whose turn it is ---------------------------------------------------------
+// A statement that may wait runs at once. Every one is counted, and the one after
+// TUCK_TURN of them in a row goes to the back of the queue first: a task whose
+// calls never have to wait would otherwise keep the thread (tuck_sl.nim).
+TUCK_TURN :: #config(TUCK_TURN, 16)
+
+when TUCK_LIB {
+	tuckCalls: int
+} else {
+	@(thread_local) tuckCalls: int // since the scheduler ran this one
+}
+
+tuckTurnOver :: proc() -> bool {
+	tuckCalls += 1
+	return tuckCalls > TUCK_TURN
+}
+
+// Ahead of a call into the user's own foreign code, which may take any time.
+tuckTurnEnds :: proc() {tuckCalls = TUCK_TURN}
+
 tuckSlHasReady :: proc() -> bool {return slHead != nil}
 
 tuckSlDrive :: proc(h: TuckHop) {
@@ -68,6 +88,7 @@ tuckSlRunOne :: proc() -> bool {
 	slHead = f.next
 	if slHead == nil do slTail = nil
 	when TUCK_LIB { tuck_gate_touch() }
+	tuckCalls = 0
 	tuckSlDrive(TuckHop{f.stage, f})
 	return true
 }
@@ -104,13 +125,6 @@ tuckSlFinish :: proc(slot: ^TuckSlot($T), dest: ^T, v: T) {
 	} else {
 		tuckDrop(v) // a task nobody awaits: its result has no other owner
 	}
-}
-
-// The [io] yield before a call in a task body: requeue, let others run.
-tuckSlYield :: proc(f: ^TuckFrameHdr, next: TuckStageFn) -> TuckHop {
-	f.stage = next
-	tuckSlReady(f)
-	return TuckHop{}
 }
 
 // Continue at `next` once the task behind `s` is done: at once if it is.

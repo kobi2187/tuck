@@ -38,6 +38,7 @@ proc registerActortuckˑactorˑSink*() =
   tuckˑactorˑSinkSlot = tuckStartActor(draintuckˑactorˑSink)
 
 proc tuckˑtaskˑfire*(): void =
+  tuckTurn()
   sendWaiting(tuckˑactorˑSinkSingleton.mailbox, tuckˑactorˑSinkMsg(tuckTag: msgPing, n: 5), tuckˑactorˑSinkSlot, "Sink")
   tuckNotifySend(tuckˑactorˑSinkSlot)
   return
@@ -47,7 +48,9 @@ proc tuckˑfnˑdone*(): bool =
 
 proc tuckˑfnˑmain*(): int =
   tuckSpawnJob(tuckˑtaskˑfire)
+  tuckTurn()
   tuckWaitOn(tuckˑactorˑSinkSlot, tuckˑfnˑdone)
+  tuckTurn()
   tuckˑmodˑscheduler.stop()
   return tuckˑactorˑSinkSingleton.hits
 

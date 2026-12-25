@@ -615,15 +615,32 @@ proc takeReady(): Coroutine =
   result = globalScheduler.readyQueue[globalScheduler.readyHead]
   inc globalScheduler.readyHead
 
+const LookEvery = 64
+var steps {.threadvar.}: int       ## since this thread looked at its reactor
+var framed {.threadvar.}: bool     ## the last step was a frame's
+
+proc lookAround()                  ## what became ready meanwhile, if anything waits
+
+proc takesTurn*(): bool =
+  ## Counts a statement that may wait. True: the one running has had its turn.
+  result = tuckTurnOver()
+  if result: steps = LookEvery     # a long one: see what came meanwhile
+
 proc runNext*(): bool =
   ## Run the next coroutine in the ready queue.
   ## Returns false if no coroutines are ready.
+  ##
+  ## Frames and coroutines go by turns, and the reactor is looked at now and
+  ## then: work that is always ready kept the rest from ever running (#360).
   ##
   ## Stackless frames (#216) are ready work too: every loop that waits by
   ## stepping the scheduler — `main` awaiting, lending its thread to an fd,
   ## waiting for an actor — must run them, or a frame nobody awaits by slot
   ## never runs at all. A build without frames has an empty list here.
-  if tuckSlRunOne(): return true
+  inc steps
+  if steps >= LookEvery: lookAround()
+  framed = not (framed and globalScheduler.readyCount > 0) and tuckSlRunOne()
+  if framed: return true
   let coro = takeReady()
   if coro == nil:
     return false
@@ -637,6 +654,7 @@ proc runNext*(): bool =
 
   globalScheduler.currentCoro = coro
   when defined(tuckLib): tuckGateTouch()
+  tuckCalls = 0
   dbg "[Scheduler] Resuming coroutine..."
   coro.resume()
   dbg "[Scheduler] Coroutine returned/suspended."
@@ -970,6 +988,11 @@ proc getEventLoop*(): EventLoop =
   if globalEventLoop.isNil:
     globalEventLoop = newEventLoop()
   globalEventLoop
+
+proc lookAround() =
+  steps = 0
+  if not globalEventLoop.isNil and globalEventLoop.waiters.len > 0:
+    discard globalEventLoop.runOnce(0)
 
 # =============================================================================
 # Note on Backend Implementation

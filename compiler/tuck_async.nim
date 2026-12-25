@@ -92,6 +92,10 @@ proc tuckYield*() =
     schedule(self)
     coroYield()
 
+proc tuckTurn*() =
+  ## Ahead of a statement that may wait, in code on a stack of its own (`turns`).
+  if inCoroutine() and takesTurn(): tuckYield()
+
 # --- stackless: a statement that may park, on a helper stack (#216) ----------
 # A stackless frame has no stack to park on, but the runtime's waiting calls
 # (an fd read, a sleep, an offloaded file read, `on select`, a send into a
@@ -141,8 +145,10 @@ proc tuckSlOnStack*(f: ptr TuckFrameHdr, next: TuckStageFn,
       w.parked = true
       schedule(w.co)
       return tuckNoStep
-  resume(w.co)
-  if w.done: return TuckHop(fn: next, env: f)
+  if takesTurn(): schedule(w.co)
+  else:
+    resume(w.co)
+    if w.done: return TuckHop(fn: next, env: f)
   w.parked = true
   tuckNoStep
 
@@ -212,6 +218,11 @@ proc tuckLendUntil(fd: int, events: cshort, timeoutMs: int): bool =
       return tuckposix.poll(addr p, 1, cint(left)) > 0
     discard threadLoop().runOnce(1)
 
+proc tuckReadyNow*(fd: TuckFd): bool =
+  ## Would a read of `fd` find something, or its end, without waiting?
+  var p = tuckposix.TPollfd(fd: cint(fd), events: tuckposix.POLLIN)
+  tuckposix.poll(addr p, 1, 0) > 0
+
 proc tuckAwaitRead*(fd: TuckFd) =
   ## Suspend the current task until `fd` is readable (an [io] yield point).
   if running() == nil: discard tuckLendUntil(fd.int, tuckposix.POLLIN, -1)
@@ -225,12 +236,14 @@ proc tuckAwaitWrite*(fd: TuckFd) =
 proc tuckAwaitReadOrTimeout*(fd: TuckFd, timeoutMs: int): bool =
   ## Suspend until `fd` is readable OR timeoutMs elapses. true = readable,
   ## false = timed out. The operation-timeout primitive (spec §9.3).
+  if tuckReadyNow(fd): return true
   if running() == nil: tuckLendUntil(fd.int, tuckposix.POLLIN, timeoutMs)
   else: threadLoop().waitForReadOrTimeout(fd, timeoutMs)
 
 proc tuckSleep*(ms: int) =
   ## Cooperative sleep: suspend this coroutine for `ms`, driven by the reactor.
-  ## From main, the scheduler runs for the duration instead.
+  ## From main, the scheduler runs for the duration instead. None at all is no wait.
+  if ms <= 0: return
   if running() == nil: discard tuckLendUntil(-1, 0, ms)
   else: threadLoop().waitTimer(ms)
 
@@ -1437,7 +1450,8 @@ proc pumpOnce(): bool   # forward: tuckWaitOn drives main's own tasks
 proc isHandlerWaiting(slot: ptr ActorSlot): bool =
   ## Is the caller a handler of the very actor it waits for? A task that the
   ## actor started is not: it steps aside, and the actor makes the room.
-  when TuckActorsSingle: (inCoroutine() and running() == slot.co) or gFrameActor == slot
+  when TuckActorsSingle:
+    if inCoroutine(): running() == slot.co else: gFrameActor == slot
   else: gMySlot == slot and gHandling and not inCoroutine()
 
 proc tuckAwaitRoom*(handle: pointer, actor: string) =

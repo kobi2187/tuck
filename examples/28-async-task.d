@@ -48,25 +48,7 @@ rt.TuckHop TuckSˑtuckˑtaskˑcomputeˑ0(void* env)
     auto tuckF = cast(TuckFˑtuckˑtaskˑcompute*) env;
     with (*tuckF)
     {
-        return rt.tuckSlYield(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑcomputeˑ1);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑcomputeˑ1(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑcompute*) env;
-    with (*tuckF)
-    {
         tuckˑvˑa = tuckˑfnˑstepIo(base);
-        return rt.tuckSlYield(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑcomputeˑ2);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑcomputeˑ2(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑcompute*) env;
-    with (*tuckF)
-    {
         tuckˑvˑb = tuckˑfnˑstepIo(base);
         return TuckRetˑtuckˑtaskˑcompute(tuckF, TRec_r!(long)(r: rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑvˑa.v, tuckˑvˑb.v, "int")));
     }

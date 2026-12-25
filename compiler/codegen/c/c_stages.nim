@@ -108,7 +108,6 @@ proc genTerm(ctx: var CCodegenCtx, f: Stages, t: Term) =
   of tkGoto:
     for c in f.leaving(t.leaves): ctx.line(c)
     ctx.line(f.jump(t.next))
-  of tkYield: ctx.line("return tk_yield_to(&tuckF->tk_hdr, " & f.stage(t.next) & ");")
   of tkBranch:
     ctx.line("if (" & ctx.genCExpr(t.cond) & ") " & f.jump(t.thenS))
     ctx.line(f.jump(t.elseS))

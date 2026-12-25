@@ -54,17 +54,17 @@ static inline tk_hop tk_return_from(tk_frame *f) {
   if (!f->embedded) tk_frame_free(f);
   return h;
 }
-static inline tk_hop tk_yield_to(tk_frame *f, tk_stage next) {
-  f->stage = next;
-  tk_ready(f);
-  return (tk_hop){0, 0};
-}
 static inline tk_hop tk_await(tk_frame *f, tk_slot *s, tk_stage next) {
   f->stage = next;
   if (s->done) return (tk_hop){next, f};
   s->waiter = f;
   return (tk_hop){0, 0};
 }
+#ifndef TK_TURN                     /* statements that may wait, in one turn */
+#define TK_TURN 16
+#endif
+void tk_turn(void);                /* before one, in code on a stack of its own */
+void tk_turn_ends(void);           /* before a call into foreign code */
 /* Run `body(f)`, which may wait, on a helper stack; then go on at `next`. */
 tk_hop tk_on_stack(tk_frame *f, tk_stage next, void (*body)(void *));
 

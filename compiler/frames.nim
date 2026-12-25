@@ -6,13 +6,11 @@
 # tests/suites/frames.nim pins it, so that the splitting in Phase 2 starts
 # from a colouring that has already been checked.
 #
-# THE RULES, which keep today's stackful semantics:
+# THE RULES, the same as a stackful task's:
 #   * Roots are the bodies the scheduler runs: tasks, actor `on` handlers
 #     and `on select` arms. A root is always a frame.
 #   * A PAUSE SITE is somewhere the stackful runtime can switch away:
-#       - in a TASK body, every [io] call: codegen emits
-#         `(tuckYield(); call)` there today;
-#       - anywhere, a call to an [io] extern, which may park inside the
+#       - a call to an [io] extern, which may park inside the
 #         runtime (fd I/O, sleep, the offloaded blocking calls);
 #       - a call to a fn that itself pauses (a frame call);
 #       - `on select` inside a body, a send into an actor whose `on_full` is
@@ -28,10 +26,10 @@ import std/[tables, sets, strutils, algorithm, hashes]
 from name_prefix import ActorWaits
 import ast, ast_ops, ast_query, resolution, modules
 from codegen_common import actorOnFull, OnFull
+from concurrency import helperDecls
 
 type
   PauseKind* = enum
-    pkYieldCall   ## [io] call in a task body: yield, then call
     pkExtern      ## [io] extern call: may park inside the runtime
     pkFrameCall   ## call to a fn that pauses
     pkSelect      ## `on select` in a body
@@ -186,7 +184,7 @@ proc site(kind: PauseKind, n: Expr, what: string): PauseSite =
 proc calleeBodyPauses(a: Analysis, callee: Decl): bool =
   callee != nil and a.byDecl.hasKey(callee) and a.pauses.getOrDefault(a.byDecl[callee])
 
-proc isIoExtern(callee: Decl): bool =
+proc isIoExtern*(callee: Decl): bool =
   callee != nil and callee.kind == dkFn and callee.isExtern and hasIo(callee.fnEffects)
 
 proc taskCallSite(a: Analysis, i: int, c: Expr): seq[PauseSite] =
@@ -212,9 +210,7 @@ proc callSite(a: Analysis, i: int, c: Expr, callee: Decl): seq[PauseSite] =
   ## The pause one call makes, if any (see the rules at the top).
   let name = callKey(c.callee)
   if callee != nil and callee.kind == dkTask: return a.taskCallSite(i, c)
-  if a.bodies[i].role == frTask and a.res.isAsync(c):
-    result.add site(pkYieldCall, c, name)
-  elif a.bodies[i].decl.isGeneric and a.res.isAsync(c) and not callee.isIoExtern:
+  if a.bodies[i].decl.isGeneric and a.res.isAsync(c) and not callee.isIoExtern:
     # A generic body's call edges are not to be trusted: a call through a
     # group requirement (`{self: s} pull` with `s: S`) runs whichever
     # implementation the instantiation picks, not the one the checker saw.
@@ -429,7 +425,6 @@ proc planFrames*(res: Resolution, prog: seq[LoadedModule]): FramePlan =
 
 proc describe(p: PauseSite): string =
   case p.kind
-  of pkYieldCall: "yield, then call " & p.what
   of pkExtern: "call " & p.what & " (extern, may park)"
   of pkFrameCall: "call " & p.what & " (frame)"
   of pkSelect: "on select"
@@ -465,3 +460,46 @@ proc render*(plan: FramePlan): string =
       for r in plan.heapReasons: result.add "  " & r & "\n"
   if plan.frames.len == 0 and plan.nativeRoots.len == 0:
     result.add "no frames: nothing runs on the scheduler\n"
+
+# --- where a statement may wait ------------------------------------------------
+
+proc dispatchMayWait(res: Resolution, m: Module, n: Expr): bool =
+  ## A call through an interface value runs whichever satisfier the value
+  ## holds, chosen at run time: no call edge reaches any of them, so none is
+  ## coloured a frame. If a satisfier's member does I/O it may wait, so the
+  ## statement runs whole on a helper stack, as any call resolved only at
+  ## run time does (audit C9: `o.run` with an [io] member waited on the
+  ## frame's own stack and the runtime stopped).
+  for arm in n.dispatchArms:
+    if arm.call == nil: continue
+    let d = calleeDecl(res, m, arm.call)
+    if d == nil or hasIo(d.fnEffects): return true
+  false
+
+proc isActorWait(n: Expr): bool =
+  n.kind == exkField and n.receiver != nil and n.receiver.kind == exkActorRef and
+    n.fieldName in ActorWaits
+
+proc mayWait*(res: Resolution, m: Module, n: Expr): bool =
+  ## Does this node wait inside the runtime's own code (phase 4)? An [io]
+  ## extern (an fd, a timer, an offloaded file read), `on select`, a send
+  ## (into a full mailbox it waits), an actor wait. Such a statement runs
+  ## on a helper stack: the frame has none to park on.
+  case n.kind
+  of exkSelect, exkSend: true
+  of exkIfaceCall: res.dispatchMayWait(m, n)
+  else:
+    if isActorWait(n): return true
+    let c = callOf(res, n)     # a member's call may be written `x.m`, a field
+    if c == nil: return false
+    let callee = calleeDecl(res, m, c)
+    # an [io] extern; a fn that may wait and has no frame of its own; or an
+    # [io] call resolved only at run time — a group requirement, a fnsig
+    # value — whose waiting nothing here can see
+    callee.isIoExtern or (callee != nil and callee.id.isSet and callee.id in helperDecls) or
+      (callee.isUnseen and res.isAsync(c))
+
+proc waitsIn*(res: Resolution, m: Module, e: Expr): bool =
+  if e == nil: return false
+  for n in e.nodes:
+    if res.mayWait(m, n): return true

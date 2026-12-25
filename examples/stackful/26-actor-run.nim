@@ -44,8 +44,10 @@ proc tuckˑfnˑsumReady*(): bool =
 proc tuckˑfnˑmain*(): int =
   for tuckˑvˑi in (1 .. 10):
     if true:
+      tuckTurn()
       sendWaiting(tuckˑactorˑCounterSingleton.mailbox, tuckˑactorˑCounterMsg(tuckTag: msgAdd, n: tuckˑvˑi), tuckˑactorˑCounterSlot, "Counter")
       tuckNotifySend(tuckˑactorˑCounterSlot)
+  tuckTurn()
   tuckWaitOn(tuckˑactorˑCounterSlot, tuckˑfnˑsumReady)
   return tuckˑactorˑCounterSingleton.total
 

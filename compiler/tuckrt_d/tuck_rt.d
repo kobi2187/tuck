@@ -2265,7 +2265,7 @@ R fdRead(R)(long fd, long max)
     if (max <= 0) { r.data = ""; return r; }
     for (;;)
     {
-        tuckAwaitRead(fd);
+        if (!tuckReadyNow(fd)) tuckAwaitRead(fd);   // a read here may block
         auto buf = roomToRead(cast(size_t) max);
         auto n = read(cast(int) fd, buf.ptr, buf.length);
         if (n > 0) { r.data = buf[0 .. n].idup; return r; }
@@ -2604,7 +2604,6 @@ R accept(R)(long fd)
     alias P = typeof(R.value);
     for (;;)
     {
-        tuckAwaitRead(fd);
         int c = sock.accept(cast(int) fd, null, null);
         if (c >= 0)
         {
@@ -2614,6 +2613,7 @@ R accept(R)(long fd)
         auto e = errno_.errno;
         if (e != errno_.EAGAIN && e != errno_.EWOULDBLOCK)
             return terr!P(netErrnoCode(e));
+        tuckAwaitRead(fd);
     }
 }
 
@@ -2674,6 +2674,10 @@ private char[] roomToRead(size_t size)
     return buffer[0 .. size];
 }
 
+/// MSG_DONTWAIT, which druntime does not declare.
+version (linux) private enum DontWait = 0x40;
+else private enum DontWait = 0x80;
+
 /// An EMPTY result means the peer closed cleanly - not an error, so callers
 /// test `.data.length == 0` rather than matching a variant.
 R recv(R)(long fd, long max)
@@ -2682,14 +2686,14 @@ R recv(R)(long fd, long max)
     if (max <= 0) return tok(tuckRec!(P, "data")(""));
     for (;;)
     {
-        tuckAwaitRead(fd);
         auto buf = roomToRead(cast(size_t) max);
-        auto n = sock.recv(cast(int) fd, buf.ptr, buf.length, 0);
+        auto n = sock.recv(cast(int) fd, buf.ptr, buf.length, DontWait);
         if (n > 0) return tok(tuckRec!(P, "data")(buf[0 .. n].idup));
         if (n == 0) return tok(tuckRec!(P, "data")(""));
         auto e = errno_.errno;
         if (e != errno_.EAGAIN && e != errno_.EWOULDBLOCK)
             return terr!P(netErrnoCode(e));
+        tuckAwaitRead(fd);
     }
 }
 

@@ -112,6 +112,27 @@ proc tuckSlDrive*(h: TuckHop) {.inline.} =
   while h.fn != nil: h = h.fn(h.env)
   dec tuckSlDriving
 
+# --- whose turn it is -----------------------------------------------------------
+# A statement that may wait runs at once. Every one is counted, and the one after
+# TuckTurn of them in a row goes to the back of the queue first: a task whose
+# calls never have to wait would otherwise keep the thread. The rule and the
+# number are the same in every runtime.
+when not defined(freestanding):
+  const TuckTurn* {.intdefine.} = 16
+
+  when defined(tuckLib):
+    var tuckCalls*: int                     ## since the scheduler ran this one
+  else:
+    var tuckCalls* {.threadvar.}: int
+
+  proc tuckTurnOver*(): bool {.inline.} =
+    inc tuckCalls
+    tuckCalls > TuckTurn
+
+  proc tuckTurnEnds*() {.inline.} =
+    ## Ahead of a call into the user's own foreign code, which may take any time.
+    tuckCalls = TuckTurn
+
 proc tuckSlHasReady*(): bool {.inline.} = slHead != nil
 
 proc tuckSlRunOne*(): bool =
@@ -127,6 +148,7 @@ proc tuckSlRunOne*(): bool =
   if f == nil: return false
   tuckEventPost(2'u8, cast[uint32](cast[int](f)))
   when defined(tuckLib): tuckGateTouch()
+  when not defined(freestanding): tuckCalls = 0
   tuckSlDrive(TuckHop(fn: f.stage, env: f))
   true
 
@@ -273,7 +295,13 @@ when defined(freestanding):
     ## which do not park a coroutine — they complete before returning.
     f.stage = next
     body(cast[pointer](f))
-    TuckHop(fn: next, env: f)
+    ## Then the others: it may have taken any time, and nothing else can run
+    ## during a call here.
+    tuckSlReady(f)
+    tuckNoStep
+
+  proc tuckTurn*() = discard        # nothing here is on a stack of its own
+  proc tuckTurnEnds*() = discard
 
 # --- frames ---------------------------------------------------------------------
 proc tuckSlFreeList[T](_: typedesc[T]): ptr ptr TuckFrameHdr {.inline.} =
@@ -330,12 +358,6 @@ proc tuckSlFinishVoid*(slot: ptr TuckSlot[bool]) {.inline.} =
   if slot != nil: tuckSlComplete(slot, true)
 
 # --- pauses ---------------------------------------------------------------------
-proc tuckSlYield*(f: ptr TuckFrameHdr, next: TuckStageFn): TuckHop {.inline.} =
-  ## The `[io]` yield before a call in a task body: requeue, let others run.
-  f.stage = next
-  tuckSlReady(f)
-  tuckNoStep
-
 proc tuckSlAwait*[T](f: ptr TuckFrameHdr, s: ptr TuckSlot[T],
                      next: TuckStageFn): TuckHop {.inline.} =
   ## Continue at `next` once the task behind `s` is done: at once if it is.

@@ -421,6 +421,7 @@ void tk_offload(void (*fn)(void *), void *arg) {
 }
 void tk_sleep_ms(uint32_t ms) {
   fflush(stdout);
+  if (ms == 0) return;                /* no time is no wait */
   tk_wait(-1, false, ms);
 }
 uint64_t tk_os_seed(void) {

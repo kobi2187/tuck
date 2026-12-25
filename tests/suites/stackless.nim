@@ -3,7 +3,7 @@
 ## minicoro coroutines, with the SAME semantics. So the assertion here is a
 ## differential one: each program is built under both flags and must exit
 ## with the same code and print the same lines in the same order. Order is
-## the strict part: it is the scheduler's interleaving, and a yield moved
+## the strict part: it is the scheduler's interleaving, and a pause moved
 ## by one statement shows up as a reordered line.
 ##
 ## The programs (tests/stackless/): `order` interleaves four tasks with
@@ -222,11 +222,8 @@ proc run*(t: var T) =
   ## Registers the stackless assertions: each program the same under both
   ## flags, on every backend, and the not-yet-built shapes refused.
   ##
-  ## The REFERENCE is Nim stackful: it yields before every [io] call in a
-  ## task body, as spec §9.2 says. Odin and D stackful do not (their task
-  ## bodies run straight through), so their interleaving differs; their
-  ## stackless builds go through the shared splitter and match the
-  ## reference, which is what is asserted for them.
+  ## The REFERENCE is Nim stackful. Every backend pauses by the same rule
+  ## under both flags (spec 9.2), so each must match it line for line.
   let others = t.toolchains()
   for p in Programs:
     t.src readFile(p)
@@ -235,8 +232,9 @@ proc run*(t: var T) =
     t.same("Nim: same output and exit under both flags: " & name,
            reference, t.buildRun("stackless"))
     for b in others:
-      t.same(b.label & " stackless matches the Nim reference: " & name,
-             reference, t.buildRun("stackless", b))
+      for mode in (if b.label == "C": @["stackless"] else: @["stackless", "stackful"]):
+        t.same(b.label & " " & mode & " matches the Nim reference: " & name,
+               reference, t.buildRun(mode, b))
   t.actorThreads()
   t.actorFrames()
   t.actorModes(others)

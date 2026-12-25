@@ -67,33 +67,44 @@ sendPut_tuckˑactorˑResult :: proc(self: ^tuckˑactorˑResult, c: int) {
 }
 
 tuckˑtaskˑserve :: proc(lfd: int) {
+  rt.tuckTurn()
   tuckˑvˑc := tuckˑmodˑnet.accept(lfd)
   if (tuckˑvˑc.status == .Ok) {
+      rt.tuckTurn()
       tuckOwnTmp1 := tuckˑmodˑnet.recv(tuckˑvˑc.value.fd, 256)
       defer rt.tuckDrop(tuckOwnTmp1)
       _ = tuckOwnTmp1
+      rt.tuckTurn()
       _ = tuckˑmodˑnet.send(tuckˑvˑc.value.fd, "pong")
+      rt.tuckTurn()
       tuckˑmodˑnet.close(tuckˑvˑc.value.fd)
   }
   return
 }
 
 tuckˑtaskˑclient :: proc(port: int) {
+  rt.tuckTurn()
   tuckˑvˑc := tuckˑmodˑnet.connect("127.0.0.1", port)
   if (tuckˑvˑc.status == .Ok) {
+      rt.tuckTurn()
       _ = tuckˑmodˑnet.send(tuckˑvˑc.value.fd, "ping")
+      rt.tuckTurn()
       tuckˑvˑr := tuckˑmodˑnet.recv(tuckˑvˑc.value.fd, 256)
       defer rt.tuckDrop(tuckˑvˑr)
+      rt.tuckTurn()
       tuckˑmodˑnet.close(tuckˑvˑc.value.fd)
       if (tuckˑvˑr.status == .Ok) {
           if (tuckˑvˑr.value.data == "pong") {
+              rt.tuckTurn()
               sendPut_tuckˑactorˑResult(&tuckˑactorˑResultSingleton, 42)
               return
           }
       }
+      rt.tuckTurn()
       sendPut_tuckˑactorˑResult(&tuckˑactorˑResultSingleton, 3)
       return
   }
+  rt.tuckTurn()
   sendPut_tuckˑactorˑResult(&tuckˑactorˑResultSingleton, 4)
   return
 }
@@ -103,6 +114,7 @@ tuckˑfnˑdone :: proc () -> bool {
 }
 
 tuckˑfnˑmain :: proc () -> int {
+  rt.tuckTurn()
   tuckˑvˑl := tuckˑmodˑnet.listen(34593)
   if (tuckˑvˑl.status == .Ok) {
       env0 := new(SpawnEnv_tuckˑtaskˑserve)
@@ -117,8 +129,11 @@ tuckˑfnˑmain :: proc () -> int {
       context.user_ptr = env1
       rt.tuckSpawn(spawn_tuckˑtaskˑclient)
       context.user_ptr = savedCtx1
+      rt.tuckTurn()
       rt.tuckWaitOn(tuckˑactorˑResultSlot, tuckˑfnˑdone)
+      rt.tuckTurn()
       tuckˑmodˑnet.close(tuckˑvˑl.value.fd)
+      rt.tuckTurn()
       tuckˑmodˑscheduler.stop()
       return tuckˑactorˑResultSingleton.code
   }

@@ -474,6 +474,14 @@ private bool tuckLendUntil(int fd, bool write, long timeoutMs)
     }
 }
 
+/// Would a read of `fd` find something, or its end, without waiting?
+bool tuckReadyNow(long fd)
+{
+    import core.sys.posix.poll : poll, pollfd, POLLIN;
+    auto p = pollfd(cast(int) fd, POLLIN);
+    return poll(&p, 1, 0) > 0;
+}
+
 /// Suspend until `fd` is readable.
 void tuckAwaitRead(long fd)
 {
@@ -496,8 +504,10 @@ void tuckAwaitWrite(long fd)
 }
 
 /// Cooperative sleep: suspend this coroutine for `ms`, driven by the reactor.
+/// None at all is no wait.
 void tuckSleep(long ms)
 {
+    if (ms <= 0) return;
     initLoop();
     if (activeCoroutine is null) { tuckLendUntil(-1, false, ms); return; }
     int tfd;
@@ -512,6 +522,7 @@ void tuckSleep(long ms)
 /// registered would later wake a coroutine that has moved on.
 bool tuckAwaitReadOrTimeout(long fd, long timeoutMs)
 {
+    if (tuckReadyNow(fd)) return true;
     initLoop();
     if (activeCoroutine is null) return tuckLendUntil(cast(int) fd, false, timeoutMs);
     auto rfd = cast(int) fd;
@@ -579,11 +590,38 @@ private bool runOnce(int timeoutMs = 100)
 }
 
 /// Run one coroutine off the ready queue, reaping it if it finished.
+private enum LookEvery = 64;
+private int sinceLook;              // since this thread looked at its reactor
+private bool framed;            // the last step was a frame's
+
+/// Counts a statement that may wait. True: the one running has had its turn.
+private bool takesTurn()
+{
+    if (!tuckTurnOver()) return false;
+    sinceLook = LookEvery;          // a long one: see what came meanwhile
+    return true;
+}
+
+/// Ahead of a statement that may wait, in code on a stack of its own (turns.nim).
+void tuckTurn()
+{
+    if (activeCoroutine !is null && takesTurn()) tuckYield();
+}
+
+/// Frames and coroutines go by turns, and the reactor is looked at now and then:
+/// work that is always ready kept the rest from ever running (#360).
 private void stepOne()
 {
-    if (tuckSlRunOne()) return;
+    if (++sinceLook >= LookEvery)
+    {
+        sinceLook = 0;
+        if (gLoop.inited && gLoop.waiters.length > 0) runOnce(0);
+    }
+    framed = !(framed && coroCount > 0) && tuckSlRunOne();
+    if (framed) return;
     auto c = takeReady();
     static if (tuckLib) tuck_gate_touch();
+    tuckCalls = 0;
     resume(c);
     if (c.state == CoroutineState.Finished) destroyCoroutine(c);
 }
@@ -1573,7 +1611,7 @@ void tuckAwaitRoom(void* handle, string actor)
         tuckMailboxFull(actor, "the actor was never started, so nothing drains it");
     auto slot = cast(ActorSlot*) handle;
     static if (tuckSingle)
-        immutable selfSend = (inCoroutine() && running() is slot.co) || gFrameActor is slot;
+        immutable selfSend = inCoroutine() ? running() is slot.co : gFrameActor is slot;
     else
         immutable selfSend = gMySlot is slot && gHandling && !inCoroutine();
     if (selfSend)
@@ -1782,8 +1820,12 @@ TuckHop tuckSlOnStack(TuckFrameHdr* f, TuckStageFn next, void function(void*) bo
         schedule(w.co);
         return TuckHop.init;
     }
-    resume(w.co);
-    if (w.done) return TuckHop(next, f);
+    if (takesTurn()) schedule(w.co);
+    else
+    {
+        resume(w.co);
+        if (w.done) return TuckHop(next, f);
+    }
     w.parked = true;
     return TuckHop.init;
 }

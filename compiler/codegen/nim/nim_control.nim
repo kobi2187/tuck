@@ -249,10 +249,7 @@ proc genValueIf(ctx: var CodegenCtx, e: Expr, condStr: string): string =
 proc standsApart(ctx: CodegenCtx, e: Expr): bool =
   ## Must this `if` stay a statement of its own? A task's pause goes ahead of
   ## the condition it runs for, and so does a line's marker.
-  if ctx.lineInfo: return true
-  if ctx.inTask:
-    for n in e.cond.nodes:
-      if ctx.res.isAsync(n): return true
+  ctx.lineInfo
 
 proc genIf*(ctx: var CodegenCtx, e: Expr, ind: string): string =
   ## An `if`: an if-expression in value position, otherwise a statement with

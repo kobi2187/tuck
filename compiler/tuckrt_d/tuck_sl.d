@@ -68,6 +68,19 @@ void tuckSlDrive(TuckHop h)
 }
 
 /// Run the first ready frame until it pauses or finishes; false when none.
+// --- whose turn it is ---------------------------------------------------------
+// A statement that may wait runs at once. Every one is counted, and the one after
+// TuckTurn of them in a row goes to the back of the queue first: a task whose
+// calls never have to wait would otherwise keep the thread (tuck_sl.nim).
+enum TuckTurn = 16;
+version (TuckLib) __gshared int tuckCalls;
+else int tuckCalls;             /// since the scheduler ran this one
+
+/// Ahead of a call into the user's own foreign code, which may take any time.
+void tuckTurnEnds() { tuckCalls = TuckTurn; }
+
+bool tuckTurnOver() { return ++tuckCalls > TuckTurn; }
+
 bool tuckSlRunOne()
 {
     auto f = slHead;
@@ -75,6 +88,7 @@ bool tuckSlRunOne()
     slHead = f.next;
     if (slHead is null) slTail = null;
     static if (tuckLib) tuck_gate_touch();
+    tuckCalls = 0;
     tuckSlDrive(TuckHop(f.stage, f));
     return true;
 }
@@ -108,14 +122,6 @@ void tuckSlFinish(T)(TuckSlot!T* slot, T* dest, T v)
 {
     if (slot !is null) tuckSlComplete(slot, v);
     else if (dest !is null) *dest = v;
-}
-
-/// The [io] yield before a call in a task body: requeue, let others run.
-TuckHop tuckSlYield(TuckFrameHdr* f, TuckStageFn next)
-{
-    f.stage = next;
-    tuckSlReady(f);
-    return TuckHop.init;
 }
 
 /// Continue at `next` once the task behind `s` is done: at once if it is.

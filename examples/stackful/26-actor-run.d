@@ -53,8 +53,10 @@ bool tuckˑfnˑsumReady() {
 
 long tuckˑfnˑmain() {
     foreach (tuckˑvˑi; 1L .. 10L + 1) {
+        rt.tuckTurn();
         sendAdd_tuckˑactorˑCounter(tuckˑactorˑCounterSingleton, tuckˑvˑi);
     }
+    rt.tuckTurn();
     rt.tuckWaitOn(tuckˑactorˑCounterSlot, &tuckˑfnˑsumReady);
     return tuckˑactorˑCounterSingleton.total;
 }

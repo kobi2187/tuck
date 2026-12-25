@@ -715,7 +715,8 @@ const RtSelfByRef* = ["alloc", "reset", "enqueue", "dequeue", "hasRoom",
 const RtByValue = ["at", "setAt", "takeOut", "swap", "tuckAt", "tuckSetAt", "tuckPutAt",
                    "tuckArrayAt", "toStr", "tuckConcat", "errCode", "push", "joinStr",
                    "fromBytes", "bitAnd", "bitOr", "bitXor", "bitNot",
-                   "shiftLeft", "shiftRight", "tuckReportUnhandled"]
+                   "shiftLeft", "shiftRight", "tuckReportUnhandled", "tuckTurn",
+                   "tuckTurnEnds"]
   ## ...and those that take every argument as it is.
 
 type CallForm* = enum

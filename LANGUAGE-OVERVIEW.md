@@ -1497,8 +1497,8 @@ false while it runs and true after, on all three backends
 
 ```tuck
 task compute({base: int}) -> {r: int} [io]:
-  let a = {n: base} stepIo      # [io] -> yield point
-  let b = {n: base} stepIo      # [io] -> yield point
+  let a = {n: base} stepIo      # [io] -> may pause here
+  let b = {n: base} stepIo      # [io] -> may pause here
   return {r: a.v + b.v}
 
 fn main() -> int:
@@ -1512,6 +1512,12 @@ From `examples/28:1`:
 > effect marker IS the async annotation, no async/await keyword. Calling a task
 > schedules it; **binding its result awaits completion.** It looks exactly like
 > a synchronous call.
+
+**A call pauses the task only when it cannot finish now:** nothing has arrived on
+the socket, the sleep is longer than 0, the mailbox is full. Otherwise the task
+runs straight on. After 16 such calls in a row that did not wait, the task goes to
+the back of the queue once, so the others are not starved. Do not count on two
+tasks taking turns call by call. Spec §9.2 has the whole rule.
 
 **Fire-and-forget vs awaited is decided by binding:**
 
@@ -2305,7 +2311,7 @@ native form: Nim `defer:`, Odin `defer { }`, D `scope(exit)`.
 loop:                # infinite
 for n > 0:           # while-style
 for i in 0 .. 3:     # inclusive
-for i in 0 ..< 3:    # exclusive
+for i in 0 ..< 3:    # exclusive; both ends are read once, before the loop
 for idx, item in xs: # indexed
 ```
 

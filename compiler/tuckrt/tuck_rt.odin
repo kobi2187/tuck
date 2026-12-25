@@ -1329,11 +1329,11 @@ accept :: proc(fd: int) -> TuckResult(NetFd) {
 	// Suspends on the listening fd until a client arrives. Re-parks on a
 	// spurious wake (another coroutine took the connection first).
 	for {
-		tuckAwaitRead(fd)
 		sa: linux.Sock_Addr_In
 		c, err := linux.accept(linux.Fd(fd), &sa, {.NONBLOCK})
 		if err == .NONE do return tok(NetFd{fd = int(c)})
 		if err != .EAGAIN do return terr(NetFd, netErrCode(classifyErrno(err)))
+		tuckAwaitRead(fd)
 	}
 }
 
@@ -1396,14 +1396,14 @@ recv :: proc(fd: int, max: int) -> TuckResult(NetData) {
 	// test `.data` for emptiness rather than matching a variant.
 	if max <= 0 do return tok(NetData{data = ""})
 	for {
-		tuckAwaitRead(fd)
 		buf := roomToRead(max)
-		n, err := linux.recv(linux.Fd(fd), buf[:], {})
+		n, err := linux.recv(linux.Fd(fd), buf[:], {.DONTWAIT})
 		if err == .NONE {
 			if n == 0 do return tok(NetData{data = ""})
 			return tok(NetData{data = strings.clone(string(buf[:n]))})
 		}
 		if err != .EAGAIN do return terr(NetData, netErrCode(classifyErrno(err)))
+		tuckAwaitRead(fd)
 	}
 }
 
@@ -1555,7 +1555,7 @@ fdRead :: proc(fd: int, max_: int) -> NetData {
 	buf := make([]u8, max_, context.allocator)
 	defer delete(buf)
 	for {
-		tuckAwaitRead(fd)
+		if !tuckReadyNow(fd) do tuckAwaitRead(fd) // a read here may block
 		n, err := linux.read(linux.Fd(fd), buf[:])
 		if err == .NONE {
 			if n == 0 do return NetData{data = ""}

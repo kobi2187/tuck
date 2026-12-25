@@ -11,6 +11,7 @@ tuckˑmodˑshapes_30_async_read.TRec_fd!(long) openSource(long ms) {
 
 tuckˑmodˑshapes_30_async_read.TRec_code!(long) tuckˑtaskˑreadOrGiveUp(long fd) {
     long tuckˑvˑcode = 0L;
+    rt.tuckTurn();
     if (rt.tuckAwaitReadOrTimeout(fd, tuckˑmodˑtime.tuckˑfnˑms(cast(uint)100))) {
         tuckˑvˑcode = 1L;
     } else {
@@ -20,6 +21,7 @@ tuckˑmodˑshapes_30_async_read.TRec_code!(long) tuckˑtaskˑreadOrGiveUp(long f
 }
 
 long tuckˑfnˑmain() {
+    rt.tuckTurn();
     tuckˑmodˑshapes_30_async_read.TRec_fd!(long) tuckˑvˑsrc = openSource(5L);
     auto tuckSlot1 = rt.newAsyncResult!(tuckˑmodˑshapes_30_async_read.TRec_code!(long))();
     rt.spawnResult(tuckSlot1, &tuckˑtaskˑreadOrGiveUp, tuckˑvˑsrc.fd);

@@ -121,6 +121,8 @@ void tk_complete(tk_slot *s) {
   if (s->waiter) tk_ready(s->waiter);
   s->waiter = 0;
 }
+void tk_turn(void) {}
+void tk_turn_ends(void) {}
 static bool run_frame(void) {
   unsigned saved = tuck_irq_save();
   tk_frame *f = first;
@@ -139,7 +141,8 @@ void tk_task_init(void) {}
 tk_hop tk_on_stack(tk_frame *f, tk_stage next, void (*body)(void *)) {
   f->stage = next;
   body(f);
-  return (tk_hop){next, f};
+  tk_ready(f);                             /* it may have taken any time */
+  return (tk_hop){0, 0};
 }
 void tk_await_main(tk_slot *s) {
   while (!s->done)

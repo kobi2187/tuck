@@ -119,12 +119,10 @@ output is byte-identical.
   `ast_query.calleeDecl` edges. This is a fixpoint over the call graph; no
   callee name is re-derived. Because a fn that reaches an `[io]` call must
   declare `[io]`, "suspends implies `[io]`" holds without a new check.
-* **Pause semantics are today's:**
-  * In a **task body**, an `[io]` call site yields first and then calls.
-    This is today's `(tuckYield(); call)` split at the semicolon.
-  * In any other frame fn, an `[io]` call is a frame call that pauses only
-    if the callee parks, the way today a park deep inside a call suspends
-    the coroutine.
+* **One pause rule, everywhere** (since 2026-12-25, spec §9.2): an `[io]` call
+  runs at once and pauses only if it parks. Task bodies, frame fns and actor
+  handlers are the same. Until then a task body yielded before every `[io]`
+  call, on some backends and not on others.
 * **A frame fn called from a non-frame fn** (from `main`, or from a native
   fn) gets a native stub. The stub allocates the root frame (from the heap
   for now; on the stack once #219 lands) and runs the scheduler until the frame finishes: today's
@@ -132,8 +130,7 @@ output is byte-identical.
 * **Later refinement, after measuring:** stagelane's purity. An `[io]` fn
   whose `[io]` calls reach no parking extern (a fn that only prints) stays
   native. This needs the runtime's externs tagged as park or no-park.
-  Semantics do not change, because the task-body yield before the call
-  stays.
+  Such a fn would then have to count its own calls for the turn rule below.
 
 ### 2. Splitting the body into stages
 
@@ -227,9 +224,9 @@ How it was built, where the plan above left room:
   `stages.nim`, so the backends cannot disagree on where a task pauses.
 * **Frame fields:** every local declared in a list that is split, with no
   liveness demotion yet. Liveness can come later as a size optimisation.
-* **Yield placement:** a yield goes before the **statement** that holds the
-  `[io]` call. The statement has not started yet, so nothing observable
-  moves across the yield.
+* **Where a turn ends:** before the **statement** that holds the `[io]`
+  call. The statement has not started yet, so nothing observable moves
+  across the pause.
 * **`defer`:** a stage's `return` is not a scope exit. Each `defer` in a
   split list is armed by a flag in the frame and runs at its scope's real
   exit: the jump out of a branch, or the frame's end (`tuckSlExit`, armed
@@ -250,7 +247,7 @@ How it was built, where the plan above left room:
   * an index for a named Seq, with the element a template **view**
     `xs[idx]` (no copy, as Nim's `for` gives);
   * nothing extra for `for cond:` / `loop:`, which re-test at a head stage
-    that yields first for an `[io]` call in the condition, every iteration.
+    that runs a condition which may wait on a helper, every iteration.
 * **A `match` whose arms pause** is printed as the backend's own `case`,
   each arm's body replaced by a jump to that arm's stage chain.
 * **`break` and `continue`** become jumps, both as statements and inside an
@@ -278,12 +275,9 @@ print the same `StagePlan` the Nim printer does:
   places as Nim's: Odin's `runNext`/`hasPending`, and D's
   `readyCount`/`stepOne`.
 
-**A difference this exposed.** Odin and D *stackful* do not yield before an
-`[io]` call in a task body: their task bodies run straight through, unlike
-Nim's and unlike spec §9.2. Their *stackless* builds go through the shared
-splitter, so they do yield. So the suite compares every backend's stackless
-run against the **Nim stackful** reference, and all of them match it. Under
-stackful, `order` and `loops` interleave differently on Odin than on Nim.
+**A difference this exposed.** Odin and D *stackful* did not yield before an
+`[io]` call in a task body, and Nim's did. Since the one pause rule, all of them
+interleave alike under both flags, and the suite asserts it.
 
 **Phase 4, statements that wait.** The runtime's waiting calls park in the
 middle of their own code:
@@ -301,7 +295,8 @@ on a **helper stack**:
   environment.
 * **The worker:** the runtime (`tuckSlOnStack` in `tuck_async.nim`,
   `tuck_coro.odin` and `tuck_coro.d`) hands the statement to a pooled
-  worker coroutine and resumes it at once.
+  worker coroutine and resumes it at once, or, when the task has had its
+  turn, queues it behind the others.
 * **If it doesn't wait:** the statement finishes there and the stage
   carries straight on, as stackful does.
 * **If it waits:** the worker parks through the ordinary reactor. The frame
@@ -320,8 +315,20 @@ way):
   and workers are reused.
 
 Measured:
-* 1M clock reads from a task loop take 68–70 ms stackless against 85–90 ms
-  stackful. Each read costs a yield plus a helper round trip.
+* **The turn rule** (`compiler/turns.nim`, `TuckTurn` in each runtime). Two
+  tasks read the clock without pause for 300 ms while a third sleeps 5 ms,
+  twenty times (release builds). The worst sleep and the reads per busy task:
+
+  | | sleep before | sleep now | reads before | reads now |
+  |---|---|---|---|---|
+  | Nim | 300 ms | 5.07 ms | 555k | 1.21M |
+  | D | 300 ms | 5.10 ms | 415k | 1.08M |
+  | C | 301 ms | 5.03 ms | 559k | 1.21M |
+  | Odin | 300 ms | 5.08 ms | 243k | 500k |
+
+* **Why 16:** with 100 busy tasks (on C) the worst 5 ms sleep is 5.2 ms at a
+  turn of 1 to 16, 5.4 at 32, 5.6 and up at 64, 6.2 at 128 and 12 to 14 at 1024.
+  The reads go from about 10k per task at 1 to 31k at 16 and level off near 42k.
 * Example 42 (real sockets) and examples 29 and 30 (`on select` racing a
   read and a timeout) run the same as the Nim reference on all three
   backends.

@@ -518,6 +518,9 @@ void tuckSlDrive(TuckHop h)
     while (h.fn !is null) h = h.fn(h.env);
 }
 
+void tuckTurn() {}              // nothing here is on a stack of its own
+void tuckTurnEnds() {}
+
 bool tuckSlRunOne()
 {
     immutable saved = tuck_irq_save();
@@ -559,13 +562,6 @@ void tuckSlFinish(T)(TuckSlot!T* slot, T* dest, T v)
     else if (dest !is null) *dest = v;
 }
 
-TuckHop tuckSlYield(TuckFrameHdr* f, TuckStageFn next)
-{
-    f.stage = next;
-    tuckSlReady(f);
-    return TuckHop.init;
-}
-
 TuckHop tuckSlAwait(T)(TuckFrameHdr* f, TuckSlot!T* s, TuckStageFn next)
 {
     f.stage = next;
@@ -586,7 +582,8 @@ TuckHop tuckSlOnStack(TuckFrameHdr* f, TuckStageFn next, void function(void*) bo
 {
     f.stage = next;
     body(cast(void*) f);
-    return TuckHop(next, cast(void*) f);
+    tuckSlReady(f);             // the others next: it may have taken any time
+    return TuckHop.init;
 }
 
 void tuckAsyncInit() {}

@@ -48,8 +48,10 @@ tuckˑfnˑsumReady :: proc () -> bool {
 
 tuckˑfnˑmain :: proc () -> int {
   for tuckˑvˑi in (1 ..= 10) {
+      rt.tuckTurn()
       sendAdd_tuckˑactorˑCounter(&tuckˑactorˑCounterSingleton, tuckˑvˑi)
   }
+  rt.tuckTurn()
   rt.tuckWaitOn(tuckˑactorˑCounterSlot, tuckˑfnˑsumReady)
   return tuckˑactorˑCounterSingleton.total
 }

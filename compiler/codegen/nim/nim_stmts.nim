@@ -93,32 +93,9 @@ proc genLineWrapped(ctx: CodegenCtx; s: Expr; code, ind: string;
       let stripped = if ln.startsWith(base): ln[base.len .. ^1] else: ln
       result.add ind & "    " & stripped & "\n"
 
-proc yieldsBefore(ctx: var CodegenCtx, s: Expr): int =
-  ## In a task, the [io] calls statement `s` makes itself — not those of the
-  ## bodies it holds, which are statements of their own, nor a loop's
-  ## condition, which yields on every test — each noted as already yielded.
-  ## The yield goes BEFORE the statement, as stackless puts it: inline,
-  ## `x + (tuckYield(); f())` was a statement-list expression, which Nim
-  ## evaluates ahead of the whole expression, so `x` was read after the
-  ## pause where Odin, D and stackless read it first (audit C7).
-  if not ctx.inTask: return 0
-  let own = case s.kind
-            of exkIf: s.cond
-            of exkMatch: s.subject
-            of exkWhile, exkFor, exkBlock, exkSelect: nil
-            else: s
-  if own == nil: return 0
-  for n in own.nodes:
-    if n.kind == exkCall and ctx.res.isAsync(n) and n.id.isSet:
-      ctx.preYielded.incl n.id
-      inc result
-
 proc genStmt*(ctx: var CodegenCtx, s: Expr, ind: string): string =
   ## One statement of a block, indented unless it lays itself out.
-  let yields = ctx.yieldsBefore(s)
-  result = ctx.genStmtCode(s, ind)
-  if yields > 0 and result != "":
-    result = (ind & "  tuckYield()\n").repeat(yields) & result
+  ctx.genStmtCode(s, ind)
 
 proc genStmtCode(ctx: var CodegenCtx, s: Expr, ind: string): string =
   ## The statement's own code (see genStmt).

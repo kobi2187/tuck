@@ -16245,4 +16245,91 @@ object Bag:
 """)
   t.hostRuns "A402: an imported object keeps its composed fields", 124
 
+  # A403 (#360): a task whose calls never wait ends its turn now and then, so a
+  # sleeping one wakes on time. Two busy tasks kept a 5 ms sleep for 300 ms. The
+  # bound is loose: a loaded machine may be late, by far less than that.
+  t.src """
+import time
+
+actor Seen:
+  worst: u64 = 0
+
+  on slept({ns: u64}):
+    if ns > worst:
+      worst = ns
+
+task busy({ms: u64}) -> void [io]:
+  let start = monoNs
+  var now = start.ns
+  for now < start.ns + ms * 1000000:
+    let t = monoNs
+    now = t.ns
+
+task tick({n: int}) -> {done: int} [io]:
+  for i in 1 .. n:
+    let a = monoNs
+    {ms: 5} sleepMs
+    let b = monoNs
+    Seen send slept {ns: b.ns - a.ns}
+  return {done: n}
+
+fn main() -> int [io]:
+  {ms: 300} busy
+  {ms: 300} busy
+  let t = {n: 10} tick
+  {ms: 5} sleepMs
+  if Seen.worst > 150000000:
+    return 1
+  return t.done
+"""
+  t.hostRuns "A403: a busy task lets a sleeping one wake", 10
+
+  # A406 (#363): a counted loop reads its range once, whatever the body does to
+  # it. Odin worked the end out on every turn; Nim read a plain name again, past
+  # the end the bounds guard had checked.
+  t.src """
+import seq
+
+fn half({n: int}) -> int:
+  "half" echo
+  return n /i 2
+
+fn grown({start: int}) -> int:
+  var turns = 0
+  var n = start
+  for j in 0 ..< n:
+    n += 1
+    turns += 1
+  for j in 1 .. n - start:
+    n += 1
+    turns += 1
+  return turns
+
+fn pushed({start: Seq[int]}) -> int:
+  var xs = start
+  var turns = 0
+  for i in 0 ..< {items: xs} count:
+    xs = {items: xs, value: i} push
+    turns += 1
+  for i in 0 ..< xs.len:
+    xs = {items: xs, value: i} push
+    turns += 1
+  return turns
+
+fn main() -> int:
+  var total = 0
+  for j in 0 .. {n: 6} half:
+    total += j
+  let xs: Seq[int] = [1, 2, 3]
+  var n = 3
+  for i in 0 ..< n:
+    total += xs[i]
+    if n < 2000000:
+      n += 1000
+  let g = {start: 3} grown
+  let p = {start: xs} pushed
+  return total * 10 + g + p
+"""
+  t.hostRuns "A406: a loop's range is read once", 135, r"\A\s*half\s*\z"
+
   t.finish()

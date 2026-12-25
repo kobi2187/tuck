@@ -111,6 +111,26 @@ static void co_suspend(void) { mco_yield(running->mc); }
 OWN tk_frame *first, *last;
 OWN int driving;                      /* stages below on main's own stack */
 
+/* --- whose turn it is ---------------------------------------------------------------
+ * A statement that may wait runs at once. Every one is counted, and the one after
+ * TK_TURN of them in a row goes to the back of the queue first: a task whose calls
+ * never have to wait would otherwise keep the thread. */
+OWN int calls;                        /* since the scheduler ran this one */
+OWN unsigned steps;                   /* since it looked at the kernel */
+enum { LOOK_EVERY = 64 };
+static bool over(void) {
+  if (++calls <= TK_TURN) return false;
+  steps = LOOK_EVERY;                 /* a long turn: see what came meanwhile */
+  return true;
+}
+/* Ahead of a call into the user's own foreign code, which may take any time. */
+void tk_turn_ends(void) { calls = TK_TURN; }
+void tk_turn(void) {
+  if (!running || !over()) return;
+  co_put(&ready_cos, running);
+  co_suspend();
+}
+
 void *tk_frame_new(void *at, size_t size, tk_stage stage) {
   tk_frame *f = at ? at : tk_alloc(size);
   memset(f, 0, size);
@@ -181,8 +201,11 @@ tk_hop tk_on_stack(tk_frame *f, tk_stage next, void (*body)(void *)) {
     return (tk_hop){0, 0};
   }
 #endif
-  co_resume(w->co);
-  if (w->done) return (tk_hop){next, f};
+  if (over()) co_put(&ready_cos, w->co);
+  else {
+    co_resume(w->co);
+    if (w->done) return (tk_hop){next, f};
+  }
   w->parked = true;
   return (tk_hop){0, 0};
 }
@@ -424,8 +447,10 @@ static void react(int64_t ms) {
 OWN bool stopped, progress, had_progress;
 
 static bool step(void) {              /* one piece of ready work */
+  OWN bool framed;
   tk_co *c;
-  if (run_frame()) return progress = true;
+  calls = 0;                          /* the frames and the stacks by turns */
+  if ((framed = !(framed && ready_cos.head) && run_frame())) return progress = true;
   if (!(c = co_take(&ready_cos))) return false;
   had_progress = progress;            /* looking again and finding nothing is none */
   progress = true;
@@ -437,8 +462,7 @@ static bool step(void) {              /* one piece of ready work */
  * since they last looked, sleep a moment first. */
 static bool turn(void) {
   if (step()) {
-    OWN unsigned n;
-    if (waiting && (++n & 63) == 0) react(0);
+    if (waiting && ++steps >= LOOK_EVERY) { steps = 0; react(0); }
     return true;
   }
   if (!idle_cos.head) return false;

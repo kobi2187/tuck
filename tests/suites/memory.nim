@@ -830,7 +830,8 @@ fn main() -> int:
   t.omits "a loop that reads its own Seq's length reserves nothing", r"tuckReserve"
   t.hostRuns("...and sees the length so far", 5)
 
-  # A bound that calls something is evaluated once, by the loop alone.
+  # A bound that calls something is evaluated once, ahead of the loop (A406),
+  # and the room is reserved from what it gave.
   t.src """
 import seq
 
@@ -847,7 +848,9 @@ fn main() -> int:
   let xs = {k: 3} calls
   return xs.len
 """
-  t.omits "a bound that is a call reserves nothing", r"tuckReserve"
+  t.emits "a bound that is a call reserves from its one answer",
+          r"var (tuck\w+) = [^\n]*bound\([\s\S]*tuckReserve\([^\n]*\1"
+  t.omits "...and does not call it to reserve", r"tuckReserve\([^\n]*bound"
   t.hostRuns("...and the loop still runs it once", 5)
 
   # Odin drops a payload sum by a procedure derived from the type (#206), not

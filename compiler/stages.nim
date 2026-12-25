@@ -10,10 +10,7 @@
 # It runs on a backend's lowered, mangled copy, just before printing, so it
 # sees the simple statements lowering leaves behind.
 #
-# THE CUTS keep today's stackful semantics:
-#   * in a TASK body, an [io] call yields first and then calls. The yield
-#     goes before the STATEMENT holding the call: the statement has not
-#     started, so nothing observable moves across it;
+# THE CUTS pause where a stackful task would:
 #   * a call to a frame fn ends the stage; the caller resumes in the next
 #     one, reading the result the callee wrote through its destination;
 #   * a binding that awaits a task ends the stage; the next one starts by
@@ -41,8 +38,8 @@
 # waits is computed there into a frame field first. A pause inside `defer`
 # is refused by name.
 import std/[tables, sets, strutils, hashes]
-from name_prefix import ActorWaits
 import ast, ast_ops, ast_query, resolution, concurrency
+from turns import turnEnds
 import frames   # callOf: the one answer to "which call is this node"
 from twin_calls import markBuilt
 from typecheck_util import typeName
@@ -51,7 +48,6 @@ type
   TermKind* = enum
     tkFall    ## the body's end: a void frame finishes
     tkGoto    ## continue in `next`, directly
-    tkYield   ## requeue, continue in `next`
     tkBranch  ## `if cond`: `thenS`, else `elseS`
     tkCall    ## call frame fn `call`, continue in `next`
     tkAwait   ## spawn task `call` into slot field `slot`, park until done
@@ -125,7 +121,6 @@ type
     decl: Decl              ## the frame fn or task being split
     res: Resolution
     m: Module
-    isTask: bool
     plan: StagePlan
     fieldIdx: Table[string, int]
     open: seq[int]          ## the scope ids open here, outermost first
@@ -159,50 +154,7 @@ proc noteAwaits(sp: var Splitter, body: Expr) =
        n.assignVal.id.isSet:
       sp.awaited.incl n.assignVal.id
 
-proc yieldsAt(sp: Splitter, n: Expr): bool =
-  ## Does the task body yield before this node's statement?
-  if not sp.isTask: return false
-  let c = sp.callOf(n)
-  c != nil and sp.res.isAsync(c)
-
-proc isIoExtern(d: Decl): bool =
-  d != nil and d.kind == dkFn and d.isExtern and hasIo(d.fnEffects)
-
-proc dispatchMayWait(sp: Splitter, n: Expr): bool =
-  ## A call through an interface value runs whichever satisfier the value
-  ## holds, chosen at run time: no call edge reaches any of them, so none is
-  ## coloured a frame. If a satisfier's member does I/O it may wait, so the
-  ## statement runs whole on a helper stack, as any call resolved only at
-  ## run time does (audit C9: `o.run` with an [io] member waited on the
-  ## frame's own stack and the runtime stopped).
-  for arm in n.dispatchArms:
-    if arm.call == nil: continue
-    let d = calleeDecl(sp.res, sp.m, arm.call)
-    if d == nil or hasIo(d.fnEffects): return true
-  false
-
-proc isActorWait(n: Expr): bool =
-  n.kind == exkField and n.receiver != nil and n.receiver.kind == exkActorRef and
-    n.fieldName in ActorWaits
-
-proc parksAt(sp: Splitter, n: Expr): bool =
-  ## Does this node wait inside the runtime's own code (phase 4)? An [io]
-  ## extern (an fd, a timer, an offloaded file read), `on select`, a send
-  ## (into a full mailbox it waits), an actor wait. Such a statement runs
-  ## on a helper stack: the frame has none to park on.
-  case n.kind
-  of exkSelect, exkSend: true
-  of exkIfaceCall: sp.dispatchMayWait(n)
-  else:
-    if isActorWait(n): return true
-    let c = sp.callOf(n)     # a member's call may be written `x.m`, a field
-    if c == nil: return false
-    let callee = calleeDecl(sp.res, sp.m, c)
-    # an [io] extern; a fn that may wait and has no frame of its own; or an
-    # [io] call resolved only at run time — a group requirement, a fnsig
-    # value — whose waiting nothing here can see
-    callee.isIoExtern or (callee != nil and callee.id.isSet and callee.id in helperDecls) or
-      (callee.isUnseen and sp.res.isAsync(c))
+proc parksAt(sp: Splitter, n: Expr): bool = sp.res.mayWait(sp.m, n)
 
 proc isCut(sp: Splitter, n: Expr): bool =
   ## A pause that must end a stage of this frame: a frame call or an await.
@@ -210,8 +162,8 @@ proc isCut(sp: Splitter, n: Expr): bool =
   c != nil and sp.frameCallee(c) != nil
 
 proc isPause(sp: Splitter, n: Expr): bool =
-  ## Any pause at this node: a yield, a frame call or task await, a park.
-  sp.yieldsAt(n) or sp.isCut(n) or sp.parksAt(n)
+  ## Any pause at this node: a frame call or task await, a park.
+  sp.isCut(n) or sp.parksAt(n)
 
 proc pausesIn(sp: Splitter, e: Expr): bool =
   if e == nil: return false
@@ -226,13 +178,7 @@ proc framePausesIn(sp: Splitter, e: Expr): bool =
     if sp.isCut(n): return true
 
 proc parksIn(sp: Splitter, e: Expr): bool =
-  if e == nil: return false
-  for n in e.nodes:
-    if sp.parksAt(n): return true
-
-proc yieldCount(sp: Splitter, e: Expr): int =
-  for n in e.nodes:
-    if sp.yieldsAt(n): inc result
+  sp.res.waitsIn(sp.m, e)
 
 # --- stages and fields -----------------------------------------------------------
 
@@ -288,9 +234,6 @@ proc endWith(sp: var Splitter, cur: int, t: Term): int =
   t.next = result
   sp.plan.stages[cur].term = t
 
-proc emitYields(sp: var Splitter, cur: var int, n: int) =
-  for _ in 0 ..< n: cur = sp.endWith(cur, Term(kind: tkYield))
-
 proc callTerm(sp: var Splitter, s: Expr, c: Expr, callee: Decl, target: Expr): Term =
   let embed = embeds(sp.decl, callee)
   if embed and callee notin sp.plan.subs: sp.plan.subs.add callee
@@ -309,6 +252,7 @@ proc onStack(sp: var Splitter, cur: var int, s: Expr) =
     if n.kind in {exkReturn, exkRaise, exkBreak, exkContinue}:
       sp.fail(s, "a `return`, `err`, `break` or `continue` in a statement that waits")
     if n != s and sp.isCut(n): sp.fail(s, "a frame call inside a statement that waits")
+  sp.plan.stages[cur].stmts.add sp.res.turnEnds(sp.m, s)
   cur = sp.endWith(cur, Term(kind: tkOnStack, stmt: s, site: sp.sites))
   inc sp.sites
 
@@ -486,11 +430,10 @@ proc hoistNested(sp: var Splitter, cur: var int, s: Expr) =
     else: sp.hoistCuts(cur, child)
 
 proc simpleStmt(sp: var Splitter, cur: var int, s: Expr) =
-  ## A statement with no nested body: yields before it, then it runs, or it
+  ## A statement with no nested body: it runs, or it
   ## IS a frame call / task await that ends the stage. A frame call nested
   ## deeper is hoisted out into a temp first; a `return` whose value waits
   ## computes it on a helper stack first.
-  sp.emitYields(cur, sp.yieldCount(s))
   if s.kind == exkCall: sp.hoistChildren(cur, s)
   else: sp.hoistNested(cur, s)
   let (v, target) = valueCall(s)
@@ -551,7 +494,6 @@ proc jumpsIn(sp: var Splitter, e: Expr) =
 # --- if, match, block -------------------------------------------------------------
 
 proc ifStmt(sp: var Splitter, cur: var int, s: Expr) =
-  sp.emitYields(cur, sp.yieldCount(s.cond))
   sp.hoistCuts(cur, s.cond)
   let cond = sp.hoisted(cur, s.cond, boolType())
   let join = sp.newStage()
@@ -563,7 +505,6 @@ proc ifStmt(sp: var Splitter, cur: var int, s: Expr) =
 proc matchStmt(sp: var Splitter, cur: var int, s: Expr) =
   ## The backend prints its own `case` on the subject; each arm's body is a
   ## jump carrier sending control to that arm's chain.
-  sp.emitYields(cur, sp.yieldCount(s.subject))
   sp.hoistCuts(cur, s.subject)
   if sp.parksIn(s.subject):
     var t = sp.res.typeFor(s.subject)
@@ -631,12 +572,10 @@ proc loopState(sp: var Splitter, s: Expr, kind: LoopKind, k: int): Loop =
   of lkWhile: discard
 
 proc whileHead(sp: var Splitter, k: int, s: Expr) =
-  ## A `for cond:` re-tests at its head, yielding first for an [io] call in
-  ## the condition, every iteration; a `loop:` just goes round.
+  ## A `for cond:` re-tests at its head, every iteration; a `loop:` just goes round.
   var head = sp.plan.loops[k].head
   var cond = s.whileCond
   if cond != nil:
-    sp.emitYields(head, sp.yieldCount(cond))
     sp.hoistCuts(head, s.whileCond)   # a frame call: run first, every iteration
     cond = sp.hoisted(head, s.whileCond, boolType())   # waits: on a helper
   let lp = sp.plan.loops[k]
@@ -677,7 +616,6 @@ proc nameIterable(sp: var Splitter, cur: int, s: Expr) =
 
 proc beforeWalk(sp: var Splitter, cur: var int, s: Expr, kind: LoopKind) =
   ## What a loop evaluates once, ahead of its first turn.
-  sp.emitYields(cur, sp.yieldCount(s.iterable))
   if s.iterable.kind == exkBinary:
     sp.hoistCuts(cur, s.iterable.left)       # a range's ends, once
     sp.hoistCuts(cur, s.iterable.right)
@@ -726,12 +664,10 @@ proc nestedStmt(sp: var Splitter, cur: var int, s: Expr) =
     if sp.branchesPause(s) or sp.parksIn(s.cond) or sp.framePausesIn(s.cond):
       sp.ifStmt(cur, s)
     else:
-      sp.emitYields(cur, sp.yieldCount(s.cond))   # only the condition yields
       sp.inline(cur, s)
   of exkSelect:
     # A task's `on select` waits inside the runtime: the whole statement
     # runs on a helper, its one-line arms writing the frame's locals.
-    sp.emitYields(cur, sp.yieldCount(s))
     sp.onStack(cur, s)
   of exkMatch: sp.matchStmt(cur, s)
   of exkFor, exkWhile: sp.loopStmt(cur, s)
@@ -750,7 +686,7 @@ proc splitList(sp: var Splitter, stmts: seq[Expr], cur: var int) =
 
 proc planStages*(res: Resolution, m: Module, d: Decl): StagePlan =
   ## The stages of frame fn or task `d` (its lowered, mangled copy).
-  var sp = Splitter(decl: d, res: res, m: m, isTask: d.kind == dkTask)
+  var sp = Splitter(decl: d, res: res, m: m)
   var cur = sp.newStage()
   let body = d.fnBody
   if body != nil:

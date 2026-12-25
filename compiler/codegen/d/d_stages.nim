@@ -177,8 +177,6 @@ proc genTerm(ctx: var DCodegenCtx, d: Decl, plan: StagePlan, t: Term): string =
   of tkGoto:
     for c in leaveCalls(d, plan, t.leaves): result.add "        " & c & "\n"
     result.add "        " & jump(d, t.next) & "\n"
-  of tkYield:
-    result = "        return rt.tuckSlYield(&tuckF.tuckHdr, &" & stageName(d.name, t.next) & ");\n"
   of tkBranch:
     result = "        if (" & ctx.genDExpr(t.cond) & ") " & jump(d, t.thenS) & "\n" &
              "        " & jump(d, t.elseS) & "\n"

@@ -1,4 +1,4 @@
 frame task fetchFeed  (14-task:8)
-  9:20  yield, then call http::get
+  9:20  call http::get (resolved at run time, may wait)
 --frames:static would refuse:
   14-task:9: in fetchFeed, 'http::get' waits inside the runtime, on a helper stack

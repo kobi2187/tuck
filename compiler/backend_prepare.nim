@@ -3,7 +3,7 @@
 # GETTING A TREE READY FOR ONE BACKEND — the stage between checking and
 # emitting, in one place.
 #
-# Seven steps, always the same seven, always in this order:
+# Nine steps, always the same nine, always in this order:
 #
 #   1. CLONE. Each backend lowers its own copy (`tree_clone`), because lowering and the
 #      emitters both mutate the tree in place. Sharing one would hand the
@@ -33,6 +33,9 @@
 #      parameters (`exkDrop` in a `deferReleases` defer, `dropsOld`, rules D
 #      and P), and the resets after a move on some paths (`exkReset`, rule M).
 #      Rule V (`ownership_check`, TUCK_DEBUG_OWN=verify) then checks it.
+#   8. PASS BY REFERENCE a consumed record that comes back (`passByReference`).
+#   9. SAY WHO GOES NEXT (`turns`): ahead of each statement that may wait, in
+#      code on a stack of its own, a call that counts it (spec 9.2).
 #
 # ONE TREE, THREE PRINTERS. Every step but 2 takes no backend
 # (`prepareCommon`): a copy, a drop or a reset is the same fact on all three
@@ -76,6 +79,7 @@ import ownership_nodes
 from ownership_elab import uniqueNames
 import cond_statements
 import append_fill, fill_last, bounds_guard, arith_fits
+import range_ends
 import ownership_check
 import ownership_write
 import ownership_rules
@@ -83,6 +87,7 @@ import ownership_dump
 import by_ref
 import library_reach
 import type_layout
+import turns
 import actor_reads
 import pipeline
 import verbose
@@ -215,6 +220,7 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution,
     # re-deciding from a predicate.
     splitConditions(semLayer, lm.m)            # one that builds a text (#275)
     uniqueNames(semLayer, lm.m)                # a shadowing local is renamed
+    bindRangeEnds(semLayer, lm.m)              # a loop's range is read once
     materializeAppends(semLayer, lm.m)
     markFills(semLayer, lm.m)                  # a counted loop that pushes (#210)
     carryLastPushed(semLayer, lm.m)            # `xs[i - 1]` it just pushed
@@ -229,12 +235,16 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution,
   # 8. A CONSUMED RECORD THAT COMES BACK goes by reference. After the rules,
   # because it reads their moves; it adds fns, so not in the loop above.
   for lm in result.mods.mitems: passByReference(semLayer, lm.m)
+  # 9. Who goes next, once every statement that may wait is in its place.
+  let turns = result.mods.mapIt(it.m).hasTurns
+  for lm in result.mods:
+    if turns: writeTurns(semLayer, lm.m)
   vEnd(psLowering, t0)
 
 proc prepare*(prog: seq[LoadedModule], backend: Backend,
               semLayer: Resolution, outDir: string,
               usedOnly = false): BackendTree =
-  ## Steps 1-7, for one backend. The checked program goes in; a private,
+  ## Steps 1-9, for one backend. The checked program goes in; a private,
   ## lowered copy with its ownership written in comes out. Everything but
   ## step 2 is the same for every backend (`prepareCommon`). `usedOnly` leaves
   ## out the library fns the program does not reach.

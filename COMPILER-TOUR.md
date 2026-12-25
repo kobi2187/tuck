@@ -590,7 +590,13 @@ and a test can assert on it. The decisions come from the ownership rules
   parameters;
 - rule V (`ownership_check`) walks the Odin tree and confirms that every
   owned value is moved or dropped exactly once on every path, and that
-  nothing is read after it moved. It reads only the nodes.
+  nothing is read after it moved. It reads only the nodes;
+- `range_ends`: a counted loop reads its range once. An end the body could change, or that calls something, is bound to a name ahead of the loop (the hosts disagree on when they read it).
+- `turns` comes last. An `[io]` call pauses only when it has to wait (spec
+  §9.2), so the runtime counts the calls that might have, and ends a task's
+  turn after 16 of them. Under stackless the helper stack counts; ahead of a
+  statement that runs on a stack of its own, this pass writes the counting
+  call. `frames.mayWait` is the one answer to which calls those are.
 
 `TUCK_DEBUG_OWN=uses|params|drops|copies|verify` prints each rule's answers
 (`ownership_dump`).

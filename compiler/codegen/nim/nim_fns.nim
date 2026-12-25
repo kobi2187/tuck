@@ -273,9 +273,8 @@ proc genFrameDecl*(ctx: var CodegenCtx, d: Decl): string =
   ctx.retAbsentCapable = false
 
 proc genTaskDecl*(ctx: var CodegenCtx, d: Decl): string =
-  ## A task is a fn whose body runs on the scheduler: inside it, [io] calls
-  ## become async yields (ctx.inTask), which is the only reason it is not
-  ## just genFnDecl. Under stackless it is a frame and stages instead.
+  ## A task is a fn whose body runs on the scheduler: as a coroutine of its
+  ## own. Under stackless it is a frame and stages instead.
   if d.isFrameDecl: return ctx.genFrameDecl(d)
   ctx.currentParams = paramFields(d)
   var params: seq[string]
@@ -287,14 +286,11 @@ proc genTaskDecl*(ctx: var CodegenCtx, d: Decl): string =
   let oldVars = ctx.definedVars
   for p in d.fnParams: ctx.definedVars.incl(p.name)
   let oldIndent = ctx.indent
-  let oldInTask = ctx.inTask
   (ctx.retWrapped, ctx.retInnerNim, ctx.retInnerT) = bangInfo(d.fnReturnType)
   ctx.retAbsentCapable = absentCapable(d.fnReturnType)
-  ctx.inTask = true
   # A task lowers to a proc, so its body needs no scope of its own either.
   let bodyStr = adoptedParams(d, "  ".repeat(ctx.indent + 1)) &
                 ctx.genFnBody(d.fnBody, "  ".repeat(ctx.indent))
-  ctx.inTask = oldInTask
   ctx.indent = oldIndent
   ctx.retWrapped = false
   ctx.retAbsentCapable = false

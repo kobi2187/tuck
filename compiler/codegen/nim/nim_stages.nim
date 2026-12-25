@@ -180,7 +180,6 @@ proc genTerm(ctx: var CodegenCtx, d: Decl, plan: StagePlan, t: Term): string =
   case t.kind
   of tkFall: genFall(d)
   of tkGoto: genGoto(d, plan, t)
-  of tkYield: "  return tuckSlYield(addr tuckF.tuckHdr, " & stageName(d.name, t.next) & ")\n"
   of tkBranch:
     "  if " & ctx.genExpr(t.cond) & ": " & jump(d, t.thenS) & "\n" &
     "  else: " & jump(d, t.elseS) & "\n"
@@ -303,10 +302,9 @@ proc genFrameForm*(ctx: var CodegenCtx, d: Decl): string =
     stderr.writeLine "tuck: " & d.name & ", " & plan.error
     quit 1
   result = ctx.genFrameType(d, plan) & "\n" & genForwards(d, plan) & genFrameNew(d) & "\n"
-  let saved = (ctx.inTask, ctx.frameVar, ctx.definedVars, ctx.indent, ctx.frameJumps)
-  ctx.inTask = false        # the yields are cuts now, not tuckYield calls
+  let saved = (ctx.frameVar, ctx.definedVars, ctx.indent, ctx.frameJumps)
   ctx.frameVar = "tuckF"
   ctx.frameJumps.clear()
   for node, j in plan.jumps: ctx.frameJumps[cast[pointer](node)] = jumpCode(d, plan, j)
   result.add ctx.genBodies(d, plan)
-  (ctx.inTask, ctx.frameVar, ctx.definedVars, ctx.indent, ctx.frameJumps) = saved
+  (ctx.frameVar, ctx.definedVars, ctx.indent, ctx.frameJumps) = saved

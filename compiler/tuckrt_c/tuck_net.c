@@ -43,7 +43,6 @@ int tk_net_listen(int64_t port, int64_t *out) {
 }
 int tk_net_accept(int64_t fd, int64_t *out) {
   for (;;) {
-    tk_wait(fd, false, -1);
     int c = accept((int)fd, 0, 0);
     if (c >= 0) {
       non_blocking(c);
@@ -51,6 +50,7 @@ int tk_net_accept(int64_t fd, int64_t *out) {
       return TK_NET_OK;
     }
     if (!not_ready()) return failed(errno);
+    tk_wait(fd, false, -1);
   }
 }
 /* A dotted address only: looking a name up would block. */
@@ -81,9 +81,9 @@ int tk_net_recv(int64_t fd, int64_t max, tk_str *out) {
   if (max <= 0) return TK_NET_OK;
   char *buf = tk_alloc((size_t)max);
   for (;;) {
-    tk_wait(fd, false, -1);
-    n = recv((int)fd, buf, (size_t)max, 0);
+    n = recv((int)fd, buf, (size_t)max, MSG_DONTWAIT);
     if (n >= 0 || !not_ready()) break;
+    tk_wait(fd, false, -1);
   }
   int e = errno;
   if (n > 0) *out = tk_str_copy((tk_str){buf, n, 0});

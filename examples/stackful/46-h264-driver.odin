@@ -236,6 +236,7 @@ tuckˑfnˑVideo_DecodeError :: proc (code: u8) {
 }
 
 tuckˑfnˑfeed :: proc (nal: tuckˑtypeˑNalKind, midFrame: bool) {
+  rt.tuckTurn()
   sendNal_tuckˑactorˑPipeline(&tuckˑactorˑPipelineSingleton, nal, midFrame)
   return
 }
@@ -264,6 +265,7 @@ tuckˑfnˑmain :: proc () -> int {
   tuckˑvˑf := __validated_tuckˑtypeˑFrame(tuckˑtypeˑFrame{width = 1920, height = 1080, bytes = 4096})
   _ = tuckˑvˑf
   tuckˑfnˑstream()
+  rt.tuckTurn()
   rt.tuckWaitOn(tuckˑactorˑPipelineSlot, tuckˑfnˑdrained)
   return rt.tuckArith(rt.tuckArith(tuckˑactorˑPipelineSingleton.decoded, 10, .Mul, .Trap, "int"), tuckˑactorˑPipelineSingleton.dropped, .Add, .Trap, "int")
 }
