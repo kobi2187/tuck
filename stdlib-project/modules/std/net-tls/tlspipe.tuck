@@ -1,0 +1,200 @@
+# std.net-tls (module `tlspipe`): TLS without a socket.
+#
+# A `TlsPipe` stands between the two: what the socket read goes in at `arrived`,
+# and the peer's own bytes come out; what is to be said goes in at `say`, and
+# `leaving` is what the socket has to send. So one task may read, another write,
+# and nothing in here ever waits.
+#
+#   let ctx = {pem: pem} tlsServer          # once; -1: no key and certificate
+#   var tls = {ctx: ctx} openPipe           # per connection
+#   let plain = tls.arrived {data: got.value.data}
+#   tls.say {data: answer}
+#   let out = tls.leaving                   # send this, handshake included
+#
+# `openssl` in this package dials and waits, for a tool that has one connection.
+import seq
+import str
+import iter
+
+errors [policy: strict]
+
+extern [impl: nim "./shim/pipe/tlspipe_shim", odin "./shim/pipe", d "./shim/pipe/tlspipe_shim", c "./shim/pipe/tlspipe_shim"]:
+  # A new key and a certificate it signs itself, in one PEM text.
+  fn newIdentity({name: str, days: int}) -> Seq[u8] [io: net]
+  # What a server's connections share, from such a text (a chain may follow).
+  fn tlsServer({pem: str}) -> int [io: net]
+  # A client that checks no certificate: for a peer that is known already.
+  fn tlsAnyClient() -> int [io: net]
+  fn pipeOpen({ctx: int}) -> int [io: net]
+  fn pipeFeed({p: int, data: str}) -> void [io: net]
+  fn pipeTake({p: int}) -> Seq[u8] [io: net]
+  fn pipeState({p: int}) -> int [io: net]
+  fn pipeRead({p: int}) -> Seq[u8] [io: net]
+  fn pipeWrite({p: int, data: Seq[u8]}) -> void [io: net]
+  fn pipeEnd({p: int}) -> void [io: net]
+  fn pipeFree({p: int}) -> void [io: net]
+
+const StillShaking = 0
+const IsOpen = 1
+
+# Only what is `Sealed` carries the peer's bytes and ours.
+type Secrecy:
+  | Shaking
+  | Sealed
+  | Over
+  transitions:
+    Shaking -> Sealed
+    Shaking -> Over
+    Sealed -> Over
+
+# All the peer has said by now; the pipe gives it a piece at a time.
+fn plainBytes({p: int}) -> Seq[u8] [io: net]:
+  var all: Seq[u8] = []
+  var piece = {p: p} pipeRead
+  for piece.len > 0:
+    all = {items: all, other: piece} append
+    piece = {p: p} pipeRead
+  return all
+
+object TlsPipe:
+  p: int
+  state: Secrecy
+
+  fn settle({self: Self}) -> void [io: net]:
+    let now = {p: self.p} pipeState
+    match self.state:
+      Shaking:
+        if now == IsOpen:
+          self.state = Secrecy.Sealed
+        elif now != StillShaking:
+          self.state = Secrecy.Over
+      Sealed:
+        if now != IsOpen:
+          self.state = Secrecy.Over
+      Over: discard
+
+  # What the socket read; the peer's own bytes in it, once there are any.
+  fn arrived({self: Self, data: str}) -> Seq[u8] [io: net]:
+    {p: self.p, data: data} pipeFeed
+    self.settle
+    var plain: Seq[u8] = []
+    if self.isSealed:
+      plain = {p: self.p} plainBytes
+      self.settle                     # the read finds out that the peer is done
+    return plain
+
+  # `false` before the handshake is done, and after the end: nothing was said.
+  fn say({self: Self, data: Seq[u8]}) -> bool [io: net]:
+    if not self.isSealed:
+      return false
+    {p: self.p, data: data} pipeWrite
+    return true
+
+  # What the socket has to send, in every state: a handshake and a goodbye too.
+  fn leaving({self: Self}) -> str [io: net]:
+    let out = {p: self.p} pipeTake
+    return {bytes: out} fromBytes
+
+  fn isSealed({self: Self}) -> bool:
+    match self.state:
+      Sealed: return true
+      _: return false
+
+  fn isOver({self: Self}) -> bool:
+    match self.state:
+      Over: return true
+      _: return false
+
+  # Say goodbye; `leaving` has it. The pipe reads and says nothing more.
+  fn finishTls({self: Self}) -> void [io: net]:
+    {p: self.p} pipeEnd
+    match self.state:
+      Over: discard
+      _: self.state = Secrecy.Over
+
+  fn freeTls({self: Self}) -> void [io: net]:
+    {p: self.p} pipeFree
+
+fn openPipe({ctx: int}) -> TlsPipe [io: net]:
+  let p = {ctx: ctx} pipeOpen
+  return {p: p, state: Secrecy.Shaking} TlsPipe
+
+# --- self-check: both ends in one program, no socket ------------------------------
+
+fn bytesOf({t: str}) -> Seq[u8]:
+  var out: Seq[u8] = []
+  for i in 0 ..< {t: t} byteCount:
+    let b = {t: t, index: i} byteAt
+    out = {items: out, value: b} push
+  return out
+
+type Talk:
+  heard: str
+  answered: str
+  secret: bool
+
+# A client and a server take turns until neither has anything to send.
+fn talk({ctx: int}) -> Talk [io: net]:
+  let any = tlsAnyClient
+  var client = {ctx: any} openPipe
+  var server = {ctx: ctx} openPipe
+  var heard = ""
+  var answered = ""
+  var asked = false
+  let hello = client.arrived {data: ""}
+  for turn in 0 ..< 10:
+    if client.isSealed and not asked:
+      let question = {t: "how are you?"} bytesOf
+      asked = client.say {data: question}
+    let up = server.arrived {data: client.leaving}
+    if up.len > 0:
+      heard = heard + ({bytes: up} fromBytes)
+      let answer = {t: "well"} bytesOf
+      server.say {data: answer} discard
+    let down = client.arrived {data: server.leaving}
+    answered = answered + ({bytes: down} fromBytes)
+  let secret = client.isSealed and server.isSealed and hello.len == 0
+  client.finishTls
+  let last = server.arrived {data: client.leaving}
+  let ended = server.isOver and last.len == 0
+  client.freeTls
+  server.freeTls
+  return {heard: heard, answered: answered, secret: secret and ended} Talk
+
+fn checkTalk({pem: str}) -> int [io: net]:
+  let ctx = {pem: pem} tlsServer
+  if ctx < 0:
+    return 1
+  for round in 0 ..< 3:
+    let t = {ctx: ctx} talk
+    if not t.secret:
+      return 2
+    if t.heard != "how are you?" or t.answered != "well":
+      return 3
+  return 0
+
+# One that speaks no TLS ends its own connection and no other.
+fn checkNoise({pem: str}) -> int [io: net]:
+  let ctx = {pem: pem} tlsServer
+  var stranger = {ctx: ctx} openPipe
+  let got = stranger.arrived {data: "GET / HTTP/1.1\r\n\r\n"}
+  if got.len != 0 or not stranger.isOver:
+    return 10
+  let word = {t: "x"} bytesOf
+  if stranger.say {data: word}:
+    return 11
+  stranger.freeTls
+  let t = {ctx: ctx} talk
+  if not t.secret or t.answered != "well":
+    return 12
+  return 0
+
+fn main() -> int [io: net]:
+  if {pem: "no key"} tlsServer >= 0:
+    return 20
+  let made = {name: "localhost", days: 3650} newIdentity
+  let pem = {bytes: made} fromBytes
+  let rc = {pem: pem} checkTalk
+  if rc != 0:
+    return rc
+  return {pem: pem} checkNoise

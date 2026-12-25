@@ -15889,11 +15889,15 @@ task asks({fd: int, rounds: int}) -> int [io]:
   return heard
 
 fn main() -> int [io]:
-  let l = {port: 45876} listen
-  if not l.ok:
-    return 1
-  let mine = {host: "127.0.0.1", port: 45876} connect
-  let theirs = {fd: l.value.fd} accept
+  var port = 45876
+  var fd = -1
+  for fd < 0 and port < 45976:             # the first that is free
+    port += 1
+    let l = {port: port} listen
+    if l.ok:
+      fd = l.value.fd
+  let mine = {host: "127.0.0.1", port: port} connect
+  let theirs = {fd: fd} accept
   if not mine.ok:
     return 2
   if not theirs.ok:

@@ -2,6 +2,7 @@
 // X509 and SSL pointers stay in these tables; Tuck holds handles.
 module openssl_shim;
 
+import core.sys.posix.signal : signal, SIGPIPE, SIG_IGN;
 import std.socket : TcpSocket, InternetAddress, Socket;
 
 pragma(lib, "ssl");
@@ -120,6 +121,7 @@ long tlsConnect(string host, long port, long verify)
     {
         return -1;
     }
+    signal(SIGPIPE, SIG_IGN);   // OpenSSL writes to the socket itself: a peer that left is an error, not a kill
     auto ctx = SSL_CTX_new(TLS_client_method());
     if (ctx is null) return -2;
     SSL_CTX_set_default_verify_paths(ctx);

@@ -13,43 +13,7 @@ import mumblemsg
 import mumblelogin
 import mumblesession
 import mumbleserver
-
-fn flag({on0: bool}) -> str:
-  if on0:
-    return "yes"
-  return "no"
-
-fn idText({id: int?}) -> str:
-  if id.ok:
-    return id.value.toStr
-  return "-"
-
-fn nameText({name: str?}) -> str:
-  if name.ok:
-    return name.value
-  return "-"
-
-fn flagText({value: bool?}) -> str:
-  if value.ok:
-    return value.value.flag
-  return "-"
-
-fn show({m: Msg}) -> str:
-  match m:
-    Reject: return "Reject: " + m.reason
-    ServerSync: return "ServerSync " + m.session.toStr + ": " + m.welcome
-    CodecVersion: return "CodecVersion"
-    ServerConfig: return "ServerConfig: " + m.maxUsers.toStr + " users"
-    ChannelState: return "ChannelState " + ({id: m.channel} idText) + " " + ({name: m.name} nameText)
-    UserState: return "UserState " + ({id: m.session} idText) + " " + ({name: m.name} nameText) + " in " + ({id: m.channel} idText) + " mute " + ({value: m.selfMute} flagText)
-    UserRemove: return "UserRemove " + m.session.toStr + " by " + ({id: m.actorId} idText) + ": " + m.reason
-    TextMessage: return "TextMessage from " + ({id: m.actorId} idText) + ": " + m.message
-    PermissionDenied: return "PermissionDenied: " + m.reason
-    Ping: return "Ping " + m.timestamp.toStr
-    QueryUsers: return "QueryUsers: " + m.names.len.toStr + " found"
-    UserStats: return "UserStats " + ({id: m.session} idText)
-    PluginDataTransmission: return "Plugin data from " + ({id: m.sender} idText) + ": " + m.dataId
-    _: return "?"
+import mumbleshow
 
 fn everyMessage() -> Seq[Msg]:
   let noTokens: Seq[str] = []

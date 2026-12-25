@@ -4,7 +4,7 @@
 # text and milliseconds-since-epoch. Names are the CommonName (CN), which is
 # what a hostname is matched against.
 {.passL: "-lssl -lcrypto".}
-import std/net
+import std/[net, posix]
 
 proc BIO_new_mem_buf(buf: pointer, len: cint): pointer {.importc, cdecl.}
 proc BIO_free(b: pointer): cint {.importc, cdecl.}
@@ -92,6 +92,7 @@ proc tlsConnect*(host: string, port: int, verify: int): int =
     sock.connect(host, Port(port))
   except CatchableError:
     return -1
+  signal(SIGPIPE, SIG_IGN)   # OpenSSL writes to the socket itself: a peer that left is an error, not a kill
   let ctx = SSL_CTX_new(TLS_client_method())
   if ctx == nil: return -2
   discard SSL_CTX_set_default_verify_paths(ctx)

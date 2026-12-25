@@ -1,0 +1,208 @@
+# doorcheck — the whole server at work: its door, and clients that come in.
+#
+# Everything is as in murmurd: sockets, TLS, tasks and the one actor. Only the
+# clients are ours, and they live in this program. Each one ends what it does
+# with a ping: the door answers in turn, so what comes back before the answer
+# is all that the server had to say so far.
+#
+# Part of the port of Mumble's server. Copyright (C) The Mumble Developers; see
+# LICENSE.mumble.
+import console
+import net
+import seq
+import str
+import sys
+import tlspipe
+import mumblemsg
+import mumblelogin
+import mumblesession
+import mumbleserver
+import mumbleframe
+import mumblewire
+import mumbledoor
+import mumbleshow
+
+const Port = 47638
+
+object Client:
+  name: str
+  fd: int
+  tls: TlsPipe
+  inbox: Inbox
+  pings: u64
+  cutOff: bool
+
+  # What the pipe has for the socket, sent.
+  fn flush({self: Self}) -> void [io: net]:
+    let data = self.tls.leaving
+    if data != "":
+      let sent = {fd: self.fd, data: data} send
+      if not sent.ok:
+        self.cutOff = true
+
+  # Waits for bytes from the server: the messages that came whole.
+  fn hear({self: Self}) -> Seq[Frame] [io: net]:
+    let got = {fd: self.fd, max: 16384} recv
+    var data = ""
+    if got.ok:
+      data = got.value.data
+    if data == "":
+      self.cutOff = true
+    let plain = self.tls.arrived {data: data}
+    self.inbox.feed {data: plain}
+    return self.inbox.takeFrames
+
+  fn shake({self: Self}) -> void [io: net]:
+    let hello = self.tls.arrived {data: ""}
+    self.flush
+    for not self.tls.isSealed and not self.cutOff:
+      let early = self.hear
+      self.flush
+
+  fn tell({self: Self, m: Msg}) -> void [io: net]:
+    let f = {m: m} encode
+    let bytes = {f: f} frameBytes
+    self.tls.say {data: bytes} discard
+    self.flush
+
+  fn login({self: Self, user: str, password: str}) -> void [io: net]:
+    let noTokens: Seq[str] = []
+    let m = {username: user, password: password, tokens: noTokens} Msg.Authenticate
+    self.tell {m: m}
+
+  fn say({self: Self, text: str}) -> void [io: net]:
+    let nobody: Seq[int] = []
+    let root = [0]
+    let m = {actorId: none, sessions: nobody, channels: root, trees: nobody, message: text} Msg.TextMessage
+    self.tell {m: m}
+
+  # Prints what came, and whether it was the answer to our last ping.
+  fn note({self: Self, f: Frame}) -> bool [io: console]:
+    let got = {frame: f} decode
+    if not got.ok:
+      return false
+    match got.value:
+      Ping: return got.value.timestamp == self.pings
+      _:
+        let line = {m: got.value} show
+        {text: "  " + self.name + " hears " + line} printLine
+        return false
+
+  # Everything the server has said to us until now.
+  fn listenIn({self: Self}) -> void [io]:
+    self.pings += 1
+    let ping = {timestamp: self.pings} Msg.Ping
+    self.tell {m: ping}
+    var all = false
+    for not all and not self.cutOff:
+      let frames = self.hear
+      for f in frames:
+        if self.note {f: f}:
+          all = true
+    if self.cutOff:
+      {text: "  " + self.name + " is shown the door"} printLine
+
+  fn hangUp({self: Self}) -> void [io: net]:
+    self.tls.finishTls
+    self.flush
+    self.tls.freeTls
+    {fd: self.fd} close
+
+fn title({text: str}) -> void [io: console]:
+  {text: text} printLine
+
+fn enter({name: str, tls: int}) -> Client? [io: net]:
+  let c = {host: "127.0.0.1", port: Port} connect
+  if not c.ok:
+    return none
+  let pipe = {ctx: tls} openPipe
+  let inbox = openInbox
+  var client = {name: name, fd: c.value.fd, tls: pipe, inbox: inbox, pings: 0, cutOff: false} Client
+  client.shake
+  return client
+
+fn openDoor() -> bool [io]:
+  let made = {name: "murmurd", days: 1} newIdentity
+  let pem = {bytes: made} fromBytes
+  let tls = {pem: pem} tlsServer
+  if tls < 0:
+    return false
+  let l = {port: Port} listen
+  if not l.ok:
+    return false
+  let alice = {id: 1, name: "alice", password: "wonder", admin: true} Account
+  let root = {id: 0, parent: none, name: "Root"} Channel
+  let den = {id: 1, parent: 0, name: "Den"} Channel
+  let server = {accounts: [alice], channels: [root, den], maxUsers: 3} openServer
+  Door send opens {s: server, tls: tls}
+  {lfd: l.value.fd} admits
+  return true
+
+# A stranger that speaks no TLS: the server hangs up, and no one else notices.
+fn stranger() -> void [io]:
+  let c = {host: "127.0.0.1", port: Port} connect
+  if not c.ok:
+    return
+  let sent = {fd: c.value.fd, data: "GET / HTTP/1.1\r\n\r\n"} send
+  if sent.ok:
+    var open = true
+    for open:
+      let got = {fd: c.value.fd, max: 4096} recv
+      open = false
+      if got.ok:
+        open = got.value.data != ""
+    {text: "  the stranger is shown the door"} printLine
+  {fd: c.value.fd} close
+
+task visit({a: Client, b: Client, tls: int}) -> int [io]:
+  var alice = a
+  var bob = b
+  {text: "alice logs in"} title
+  alice.login {user: "alice", password: "wonder"}
+  alice.listenIn
+
+  {text: "bob talks too early, then logs in as a guest"} title
+  bob.say {text: "hello?"}
+  bob.login {user: "bob", password: ""}
+  bob.listenIn
+  alice.listenIn
+
+  {text: "bob talks"} title
+  bob.say {text: "hello, alice"}
+  bob.listenIn
+  alice.listenIn
+
+  {text: "a stranger speaks HTTP"} title
+  stranger
+
+  {text: "mallory guesses alice's password"} title
+  let m = {name: "mallory", tls: tls} enter
+  if not m.ok:
+    return 3
+  var mallory = m.value
+  mallory.login {user: "alice", password: "guess"}
+  mallory.listenIn
+  mallory.hangUp
+
+  {text: "alice kicks bob"} title
+  let kick = {session: 2, actorId: none, reason: "out", ban: false} Msg.UserRemove
+  alice.tell {m: kick}
+  alice.listenIn
+  bob.listenIn
+  bob.hangUp
+  alice.hangUp
+  return 0
+
+fn main() -> int [io]:
+  if not openDoor:
+    {text: "cannot open the door"} printError
+    return 1
+  let tls = tlsAnyClient
+  let alice = {name: "alice", tls: tls} enter
+  let bob = {name: "bob", tls: tls} enter
+  if not alice.ok:
+    return 2
+  if not bob.ok:
+    return 2
+  let rc = {a: alice.value, b: bob.value, tls: tls} visit
+  {code: rc} exit                # the door would stay open for as long as we live

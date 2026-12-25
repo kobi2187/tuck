@@ -1,4 +1,5 @@
 alice logs in
+  to alice: Version of Tuck
   to alice: CodecVersion
   to alice: ChannelState 0 Root
   to alice: ChannelState 1 Den
@@ -6,6 +7,7 @@ alice logs in
   to alice: ServerSync 1: Welcome to Tuck
   to alice: ServerConfig: 3 users
 bob logs in
+  to bob: Version of Tuck
   to bob: CodecVersion
   to bob: ChannelState 0 Root
   to bob: ChannelState 1 Den
@@ -15,12 +17,13 @@ bob logs in
   to bob: ServerSync 2: Welcome to Tuck
   to bob: ServerConfig: 3 users
 mallory sends every message before logging in
-  (nothing)
+  to mallory: Version of Tuck
 mallory tries alice's name, with a guess
   to mallory: Reject: Wrong certificate or password for existing user
 ...and the refused connection is dead, right password or not
   (nothing)
 mallory comes back as a guest
+  to guest: Version of Tuck
   to guest: CodecVersion
   to guest: ChannelState 0 Root
   to guest: ChannelState 1 Den
@@ -50,13 +53,16 @@ bob mutes himself, and that is all that changes
   to bob: UserState 2 bob in 1 mute yes
   to guest: UserState 2 bob in 1 mute yes
 the server is full
+  to carol: Version of Tuck
   to carol: Reject: Server is full
 alice kicks mallory, who says one more thing
   to alice: UserRemove 4 by 1: out
   to bob: UserRemove 4 by 1: out
   to guest: UserRemove 4 by 1: out
 alice again, from another device
+  to alice's phone: Version of Tuck
   to alice: UserRemove 1 by 0: You connected to the server from another device
+  to bob: UserRemove 1 by -: 
   to alice's phone: CodecVersion
   to alice's phone: ChannelState 0 Root
   to alice's phone: ChannelState 1 Den
@@ -67,6 +73,7 @@ alice again, from another device
   to alice's phone: ServerConfig: 3 users
 read-only: talk goes on, a new login does not
   to bob: TextMessage from 6: just you
+  to dave: Version of Tuck
   to dave: Reject: The server is read-only
 bob sends every message; what stage 1 does not do is counted
   to bob: Ping 666

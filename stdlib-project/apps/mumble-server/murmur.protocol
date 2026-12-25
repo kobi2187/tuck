@@ -16,7 +16,7 @@ fn      mumblelogin.check  ({l: Login.Asked}) -> Login.Accepted | Login.Refused
 fn      mumblelogin.refuse  ({l: Login.Asked}) -> Login.Refused
 fn      mumblesession.Session.handle  ({self: Session})
 fn      mumblesession.Session.hangUp  ({self: Session})
-fn      mumblesession.Session.liveSession  ({self: Session})
+fn      mumblesession.Session.isOver  ({self: Session})
 fn      mumblesession.Session.receive  ({self: Session})
 fn      mumblesession.Session.turnAway  ({self: Session})
 fn      mumblesession.Session.verdict  ({self: Session, l: Login.Accepted | Login.Refused})

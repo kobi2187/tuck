@@ -399,6 +399,9 @@ const Cases: seq[AppCase] = @[
   # hostile, and everything each is sent
   ("mumble-server", "murmur", "", "",
    staticRead("../../stdlib-project/apps/mumble-server/murmur.out"), 0),
+  # ...and the whole server, over sockets and TLS, with clients of its own
+  ("mumble-server", "doorcheck", "", "",
+   staticRead("../../stdlib-project/apps/mumble-server/doorcheck.out"), 0),
   # its 27 messages against the bytes Google's Protocol Buffers wrote for them
   ("mumble-server", "wirecheck", "", "",
    staticRead("../../stdlib-project/apps/mumble-server/wirecheck.out"), 0),

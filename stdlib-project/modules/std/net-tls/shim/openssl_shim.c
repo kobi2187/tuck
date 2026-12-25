@@ -6,6 +6,7 @@
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
+#include <signal.h>
 #include <stdio.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -86,6 +87,7 @@ int64_t tuck_tlsConnect(tk_str host, int64_t port, int64_t verify) {
   Conn c = {0, 0, dial(name, port)};
   int64_t r = -1;
   if (c.fd >= 0) {
+    signal(SIGPIPE, SIG_IGN);  /* OpenSSL writes to the socket itself: a peer that left is an error, not a kill */
     c.ctx = SSL_CTX_new(TLS_client_method());
     r = c.ctx ? handshake(c, name, verify == 1) : -2;
     if (r < 0) {

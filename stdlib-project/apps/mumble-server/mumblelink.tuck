@@ -1,0 +1,120 @@
+# mumblelink — one client's socket: secrecy, whole messages, and one writer.
+#
+# After ServerUser and Connection in Mumble's src/murmur (commit d6a6f5e).
+# Copyright (C) The Mumble Developers; see LICENSE.mumble.
+#
+# A link does no waiting. What the socket read goes in at `hear`, a message for
+# the client at `tell`, and `next` says what the socket has to do about it. So
+# the rules of closing are all here: nothing is cut off that was still to be
+# sent, and an fd is given back only when nobody reads or writes it any more.
+import seq
+import str
+import tlspipe
+import mumbleframe
+
+const MaxWaiting = 1048576     # bytes a client may be behind before it is dropped
+
+type Life:
+  | Open
+  | Ending         # we are done with it, once what waits is sent
+  | Ended          # the socket is shut down; its reader will hear of it
+  | Left           # nobody reads it any more
+  | Closed
+  transitions:
+    Open -> Ending
+    Open -> Ended
+    Ending -> Ended
+    Open -> Left
+    Ending -> Left
+    Ended -> Left
+    Left -> Closed
+
+type Step:
+  | Rest
+  | Write({data: str})
+  | ShutDown
+  | Close
+
+object Link:
+  fd: int
+  life: Life
+  tls: TlsPipe
+  inbox: Inbox
+  unsaid: Seq[Frame]      # messages from before the handshake was done
+  waiting: str            # bytes for the socket
+  writing: bool           # some are on their way: the next wait for them
+
+  # The socket read `data`: the whole messages in it.
+  fn hear({self: Self, data: str}) -> Seq[Frame] [io: net]:
+    let plain = self.tls.arrived {data: data}
+    self.inbox.feed {data: plain}
+    if self.tls.isOver or not self.inbox.sound:
+      self.finish
+    return self.inbox.takeFrames
+
+  fn tell({self: Self, f: Frame}) -> void:
+    self.unsaid = {items: self.unsaid, value: f} push
+
+  # Our side is done with the client.
+  fn finish({self: Self}) -> void:
+    match self.life:
+      Open: self.life = Life.Ending
+      _: discard
+
+  # Its reader has ended: the peer hung up, was silent too long, or we were done.
+  fn leave({self: Self}) -> void:
+    match self.life:
+      Open: self.life = Life.Left
+      Ending: self.life = Life.Left
+      Ended: self.life = Life.Left
+      Left: discard
+      Closed: discard
+
+  # Messages become bytes for the socket, as soon as there is a secret to keep.
+  fn seal({self: Self}) -> void [io: net]:
+    if self.tls.isSealed:
+      for f in self.unsaid:
+        let bytes = {f: f} frameBytes
+        self.tls.say {data: bytes} discard
+      self.unsaid = []
+    self.waiting = self.waiting + self.tls.leaving
+
+  fn write({self: Self}) -> Step:
+    let data = self.waiting
+    self.waiting = ""
+    self.writing = true
+    return {data: data} Step.Write
+
+  # What the socket has to do now. Asked after every change.
+  fn next({self: Self}) -> Step [io: net]:
+    self.seal
+    let behind = {t: self.waiting} byteCount
+    match self.life:
+      Open:
+        if behind > MaxWaiting:            # it does not read: waiting is no use
+          self.life = Life.Ended
+          return Step.ShutDown
+        if behind > 0 and not self.writing:
+          return self.write
+        return Step.Rest
+      Ending:
+        if self.writing:
+          return Step.Rest
+        if behind > 0:
+          return self.write
+        self.life = Life.Ended
+        return Step.ShutDown
+      Ended: return Step.Rest
+      Left:
+        if self.writing:
+          return Step.Rest
+        self.life = Life.Closed
+        self.tls.freeTls
+        return Step.Close
+      Closed: return Step.Rest
+
+fn openLink({fd: int, ctx: int}) -> Link [io: net]:
+  let tls = {ctx: ctx} openPipe
+  let inbox = openInbox
+  let unsaid: Seq[Frame] = []
+  return {fd: fd, life: Life.Open, tls: tls, inbox: inbox, unsaid: unsaid, waiting: "", writing: false} Link

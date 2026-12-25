@@ -1,0 +1,125 @@
+# mumbledoor — where the clients come in: the sockets around the server's core.
+#
+# After Server's sockets in Mumble's src/murmur/Server.cpp (commit d6a6f5e).
+# Copyright (C) The Mumble Developers; see LICENSE.mumble.
+#
+# One actor owns the server and every link, so nothing is shared and nothing is
+# locked. It never waits: for each client one task reads, and one more writes
+# while there is something to write. A client that is slow, silent or gone holds
+# up its own tasks and nobody else.
+import net
+import time
+import seq
+import mumblemsg
+import mumblelogin
+import mumblesession
+import mumbleserver
+import mumbleframe
+import mumblewire
+import mumblelink
+
+const Silence: u32 = 30000     # ms; a client that is there pings every few seconds
+
+fn nobody() -> Server:
+  let accounts: Seq[Account] = []
+  let channels: Seq[Channel] = []
+  return {accounts: accounts, channels: channels, maxUsers: 0} openServer
+
+actor Door [queue: 256]:
+  server: Server = nobody
+  ctx: int = 0
+  links: Seq[Link] = []        # by the server's own number for it
+
+  on opens({s: Server, tls: int}):
+    server = s
+    ctx = tls
+
+  on arrived({fd: int}) [io: net]:
+    let link = server.connect
+    let l = {fd: fd, ctx: ctx} openLink
+    links = {items: links, value: l} push
+    {link: link, fd: fd} reads
+    carryOut
+
+  on heard({link: int, data: str}) [io: net]:
+    var l = links[link]
+    let frames = l.hear {data: data}
+    links[link] = l
+    for f in frames:
+      let m = {frame: f} decode
+      if m.ok:
+        server.deliver {link: link, m: m.value}
+    carryOut
+    {link: link} attend
+
+  on wrote({link: int}) [io: net]:
+    links[link].writing = false
+    {link: link} attend
+
+  on left({link: int}) [io: net]:
+    var l = links[link]
+    l.leave
+    links[link] = l
+    server.gone {link: link}
+    carryOut
+    {link: link} attend
+
+  # What the server decided reaches the sockets, mail before goodbyes.
+  fn carryOut() -> void [io: net]:
+    let mail = server.takeMail
+    for letter in mail:
+      var l = links[letter.link]
+      let f = {m: letter.m} encode
+      l.tell {f: f}
+      links[letter.link] = l
+      {link: letter.link} attend
+    let dropped = server.takeDropped
+    for link in dropped:
+      var l = links[link]
+      l.finish
+      links[link] = l
+      {link: link} attend
+
+  fn attend({link: int}) -> void [io: net]:
+    var l = links[link]
+    let step = l.next
+    links[link] = l
+    match step:
+      Write: {link: link, fd: l.fd, data: step.data} writes
+      ShutDown: {fd: l.fd} shutdown
+      Close: {fd: l.fd} close
+      Rest: discard
+
+task writes({link: int, fd: int, data: str}) -> void [io: net]:
+  let sent = {fd: fd, data: data} send
+  if not sent.ok:
+    {fd: fd} shutdown          # its reader ends, and so the link
+  Door send wrote {link: link}
+
+# Whether there is something to read, before the client has been silent too long.
+task speaks({fd: int}) -> bool [io: net]:
+  var spoke = false
+  on select:
+    | read fd -> {}: spoke = true
+    | timeout {Silence.ms} -> {}: discard
+  return spoke
+
+task reads({link: int, fd: int}) -> void [io: net]:
+  for true:
+    let spoke = {fd: fd} speaks
+    if not spoke:
+      break
+    let got = {fd: fd, max: 16384} recv
+    if not got.ok:
+      break
+    if got.value.data == "":
+      break
+    Door send heard {link: link, data: got.value.data}
+  Door send left {link: link}
+
+# Every client that arrives, for as long as the program lives.
+task admits({lfd: int}) -> void [io: net]:
+  for true:
+    let c = {fd: lfd} accept
+    if c.ok:
+      Door send arrived {fd: c.value.fd}

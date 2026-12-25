@@ -311,11 +311,10 @@ object Session:
   fn hangUp({self: Self}) -> void:
     self.c = Conn.Rejected
 
-  # The session id of a client that is logged in.
-  fn liveSession({self: Self}) -> int?:
+  fn isOver({self: Self}) -> bool:
     match self.c:
-      Authenticated: return self.c.session
-      _: return none
+      Rejected: return true
+      _: return false
 
 fn openSession({link: int}) -> Session:
   let c = {link: link} Conn.Connected
