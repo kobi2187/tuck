@@ -93,8 +93,8 @@ proc sumVariantCtor(ctx: var CodegenCtx, typeName, variantName: string,
   var parts: seq[string]
   for (name, value) in payloadInDeclOrder(v, payload):
     parts.add(name & ": " & (if value == nil: "" else: ctx.genExpr(value)))
-  typeName & "(kind: " & variantName & ", " &
-    sumPayloadField(variantName) & ": " & sumPayloadType(typeName, variantName) &
+  "tuckSum(" & typeName & ", " & variantName & ", " &
+    sumPayloadField(variantName) & ", " & sumPayloadType(typeName, variantName) &
     "(" & parts.join(", ") & "))"
 
 proc bangInfo*(t: Type): tuple[wrapped: bool, inner: string, innerT: Type] =

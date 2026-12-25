@@ -162,6 +162,18 @@ proc tuckStore*[T](dst: var T, src: T) {.inline.} =
   ## Nim would write copies it again, and loses the original.
   fastCopy(addr dst, unsafeAddr src, sizeof(T))
 
+template tuckSum*(T: typedesc, tag, field, payload: untyped): untyped =
+  ## A variant of a sum type, built. A small one is cleared first: a variant
+  ## smaller than the largest leaves the rest of the value unset, and where the
+  ## arms of a `match` each build another one, clang joined their stores into
+  ## one with a computed address, which keeps the value in memory
+  ## (benches/game, scheduler: twice the time). One that owns storage is
+  ## cleared by Nim itself.
+  when supportsCopyMem(T) and sizeof(T) <= 64:
+    (var built = T(kind: tag); built.field = payload; built)
+  else:
+    T(kind: tag, field: payload)
+
 proc tuckReplace*[T](dst: var T, src: T) {.inline.} =
   ## An overwrite that drops the old value (rule D). `src` is already built.
   mixin tuckDrop

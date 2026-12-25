@@ -2917,7 +2917,14 @@ when isMainModule:
           # -O -release is the fast-code build, default is the fast build.
           # -inline: dmd inlines nothing across modules without it, and every
           # `xs[i]` is a call into tuck_rt.d (benches/game, SCORES.md).
+          # -flto: every emitted fn is public to D, so LDC cannot tell that one
+          # is called from a single place and leaves it a call. It needs gold,
+          # whose plugin LDC ships.
+          let ldcLto = wantRelease and not libBuild and hostOS == "linux" and
+                       not extractFilename(dmdExe).startsWith("dmd") and
+                       findExe("ld.gold") != ""
           let dOpt = (if wantRelease: " -O -release -inline" else: "") &
+                     (if ldcLto: " -flto=full" else: "") &
                      (if "--native" in opts and wantRelease: " -mcpu=native" else: "") &
                      (if wantRelease or libBuild or not extractFilename(dmdExe).startsWith("dmd"): ""
                       else: dmdFastLinker())

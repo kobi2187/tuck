@@ -1672,3 +1672,21 @@ compared with writes over one array, so part of the gap is the program's own.
 
 Not done: keeping freed blocks (`M_TRIM_THRESHOLD`) halves the page faults and
 saves 0.013-0.018 s here, and would keep memory a program has finished with.
+
+## Sum types through a call (2026-12-25)
+
+`scheduler` passes a sum type to one fn and stores what comes back.
+
+- **D, 0.79 -> 0.21 s.** Every emitted fn is public to D, so LDC cannot see that
+  one is called from a single place and leaves the call. A release build now
+  links with `-flto=full` (LDC, where gold is installed; about a second more to
+  build). It also helps `hashmap` 0.32 -> 0.17, `knucleotide` 0.42 -> 0.29,
+  `regexredux` 0.29 -> 0.22 and `levenshtein` 0.052 -> 0.044.
+- **Nim, 0.39 -> 0.245 s.** A variant smaller than the largest left the rest of
+  the value unset; clang joined the arms' different stores into one with a
+  computed address, which keeps the value on the stack. `tuckSum` clears a small
+  sum first, and the clearing itself is optimised away.
+
+Tried on Nim, and no help: a wider tag (so there is no padding to copy),
+`.noinit.` results, arms without their `if true:`, and forcing the fn inline,
+which doubled the time.

@@ -125,12 +125,12 @@ proc transitionTo*(self: var tuckˑtypeˑMqttSession, target: tuckˑtypeˑMqttSe
 proc tuckˑfnˑmain*(): void =
   var tuckˑvˑconfig = tuckˑtypeˑConfig(url: tuckCopy("https://example.com"))
   var tuckˑvˑfeed = tuckˑtypeˑFeed(title: tuckCopy("Deep Dive"))
-  var tuckˑvˑp = tuckˑtypeˑPlayerState(kind: Ready, tuckˑvariantˑready: tuckˑtypeˑPlayerState_Ready(config: tuckMove(tuckˑvˑconfig), feed: tuckMove(tuckˑvˑfeed)))
+  var tuckˑvˑp = tuckSum(tuckˑtypeˑPlayerState, Ready, tuckˑvariantˑready, tuckˑtypeˑPlayerState_Ready(config: tuckMove(tuckˑvˑconfig), feed: tuckMove(tuckˑvˑfeed)))
   defer: tuckDrop(tuckˑvˑp)
   var tuckˑvˑfresh = tuckˑtypeˑMqttSession(kind: Disconnected)
   defer: tuckDrop(tuckˑvˑfresh)
   var tuckˑvˑsocket = tuckˑtypeˑSocket(fd: 3)
-  var tuckˑvˑsession = tuckˑtypeˑMqttSession(kind: Connected, tuckˑvariantˑconnected: tuckˑtypeˑMqttSession_Connected(socket: tuckˑvˑsocket, keepalive: 60'u16))
+  var tuckˑvˑsession = tuckSum(tuckˑtypeˑMqttSession, Connected, tuckˑvariantˑconnected, tuckˑtypeˑMqttSession_Connected(socket: tuckˑvˑsocket, keepalive: 60'u16))
   defer: tuckDrop(tuckˑvˑsession)
   return
 

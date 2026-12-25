@@ -514,6 +514,57 @@ fn main() -> int:
   t.hostRuns("...and one that changes its own Seq walks the old one", 126)
   t.odinTracked("...without losing a block on Odin", 126)
 
+  # A variant smaller than the largest is built whole on Nim (tuckSum), so an
+  # arm's value stays out of memory; one that owns a text is built as before.
+  t.src """
+type Job:
+  | Idle({ticks: int})
+  | Pair({a: int, b: int})
+  | Named({name: str, n: int})
+
+type Small:
+  | One({x: int})
+  | Two({x: int, y: int})
+  | Off
+
+fn step({s: Small, i: int}) -> Small:
+  match s:
+    One:
+      let t = Small.Two {x: s.x + 1, y: i}
+      return t
+    Two:
+      let t = Small.One {x: s.x + s.y}
+      return t
+    Off:
+      let t = Small.One {x: i}
+      return t
+
+fn weigh({j: Job}) -> int:
+  match j:
+    Idle: return j.ticks
+    Pair: return j.a + j.b
+    Named: return j.n + j.name.len
+
+fn main() -> int:
+  var s = Small.Off
+  for i in 0 ..< 6:
+    s = {s: s, i: i} step
+  let same = Small.Two {x: 7, y: 5}
+  if s != same: return 1
+  let half = "ab"
+  let word = half + "cd"
+  let j1 = Job.Idle {ticks: 1}
+  let j2 = Job.Pair {a: 2, b: 3}
+  let j3 = Job.Named {name: word, n: 30}
+  let w1 = {j: j1} weigh
+  let w2 = {j: j2} weigh
+  let w3 = {j: j3} weigh
+  return w1 + w2 + w3
+"""
+  t.emits "a variant is built through the runtime", r"tuckSum\(tuckˑtypeˑSmall, Two, "
+  t.hostRuns("...with the fields, equality and text it was given", 40)
+  t.odinTracked("...without losing a block on Odin", 40)
+
   # The element pushed last is kept in a local (fill_last): through the Seq,
   # each turn waited for the store of the one before it. Only where the text
   # says the index is the last one, and nothing writes an element.

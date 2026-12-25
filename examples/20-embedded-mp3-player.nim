@@ -199,12 +199,12 @@ proc handleMsg*(self: tuckˑactorˑDecoder, msg: tuckˑactorˑDecoderMsg) =
       (case self.state.kind
       of Idle:
         if true:
-          self.state = tuckˑtypeˑPlayerState(kind: Decoding, tuckˑvariantˑdecoding: tuckˑtypeˑPlayerState_Decoding(sampleRate: rate))
+          self.state = tuckSum(tuckˑtypeˑPlayerState, Decoding, tuckˑvariantˑdecoding, tuckˑtypeˑPlayerState_Decoding(sampleRate: rate))
           raise_tuckˑregistryˑSystemEvents_PlaybackStarted()
           tuckˑregisterˑDAC_CR_EN_set(true)
       of Paused:
         if true:
-          self.state = tuckˑtypeˑPlayerState(kind: Decoding, tuckˑvariantˑdecoding: tuckˑtypeˑPlayerState_Decoding(sampleRate: rate))
+          self.state = tuckSum(tuckˑtypeˑPlayerState, Decoding, tuckˑvariantˑdecoding, tuckˑtypeˑPlayerState_Decoding(sampleRate: rate))
           raise_tuckˑregistryˑSystemEvents_PlaybackStarted()
           tuckˑregisterˑDAC_CR_EN_set(true)
       of Decoding:

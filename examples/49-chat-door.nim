@@ -137,8 +137,8 @@ proc tuckˑfnˑcheckKey*(l: tuckˑtypeˑLogin, key: int): tuckˑtypeˑLogin =
   defer: tuckDrop(l)
   if (key != 42):
     if true:
-      return tuckˑtypeˑLogin(kind: Refused, tuckˑvariantˑrefused: tuckˑtypeˑLogin_Refused(link: l.tuckˑvariantˑasked.link))
-  var tuckOwnTmp1 = tuckˑtypeˑLogin(kind: Accepted, tuckˑvariantˑaccepted: tuckˑtypeˑLogin_Accepted(link: l.tuckˑvariantˑasked.link, name: tuckMove(l.tuckˑvariantˑasked.name), user: 7))
+      return tuckSum(tuckˑtypeˑLogin, Refused, tuckˑvariantˑrefused, tuckˑtypeˑLogin_Refused(link: l.tuckˑvariantˑasked.link))
+  var tuckOwnTmp1 = tuckSum(tuckˑtypeˑLogin, Accepted, tuckˑvariantˑaccepted, tuckˑtypeˑLogin_Accepted(link: l.tuckˑvariantˑasked.link, name: tuckMove(l.tuckˑvariantˑasked.name), user: 7))
   tuckReset(l.tuckˑvariantˑasked.name)
   return tuckMove(tuckOwnTmp1)
 
@@ -149,7 +149,7 @@ proc tuckˑfnˑfinishLogin*(c: tuckˑtypeˑConn, l: tuckˑtypeˑLogin): tuckˑty
       if (l.tuckˑvariantˑaccepted.link != c.tuckˑvariantˑopen.link):
         if true:
           return tuckˑtypeˑConn(kind: Closed)
-      return tuckˑtypeˑConn(kind: Authed, tuckˑvariantˑauthed: tuckˑtypeˑConn_Authed(link: c.tuckˑvariantˑopen.link, user: l.tuckˑvariantˑaccepted.user))
+      return tuckSum(tuckˑtypeˑConn, Authed, tuckˑvariantˑauthed, tuckˑtypeˑConn_Authed(link: c.tuckˑvariantˑopen.link, user: l.tuckˑvariantˑaccepted.user))
   else:
     return tuckˑtypeˑConn(kind: Closed))
 
@@ -157,7 +157,7 @@ proc tuckˑfnˑlogin*(c: tuckˑtypeˑConn, key: int): tuckˑtypeˑConn =
   (case c.kind
   of Open:
     if true:
-      var tuckˑvˑasked = tuckˑtypeˑLogin(kind: Asked, tuckˑvariantˑasked: tuckˑtypeˑLogin_Asked(link: c.tuckˑvariantˑopen.link, name: tuckCopy("ann")))
+      var tuckˑvˑasked = tuckSum(tuckˑtypeˑLogin, Asked, tuckˑvariantˑasked, tuckˑtypeˑLogin_Asked(link: c.tuckˑvariantˑopen.link, name: tuckCopy("ann")))
       var tuckˑvˑverdict = tuckˑfnˑcheckKey(tuckMove(tuckˑvˑasked), key)
       defer: tuckDrop(tuckˑvˑverdict)
       return tuckˑfnˑfinishLogin(c, tuckˑvˑverdict)
@@ -185,8 +185,8 @@ proc tuckˑobjectˑServerˑadmit*(self: var tuckˑobjectˑServer, i: int, key: i
 
 
 proc tuckˑfnˑmain*(): int =
-  var tuckˑvˑa = tuckˑtypeˑConn(kind: Open, tuckˑvariantˑopen: tuckˑtypeˑConn_Open(link: 1))
-  var tuckˑvˑb = tuckˑtypeˑConn(kind: Open, tuckˑvariantˑopen: tuckˑtypeˑConn_Open(link: 2))
+  var tuckˑvˑa = tuckSum(tuckˑtypeˑConn, Open, tuckˑvariantˑopen, tuckˑtypeˑConn_Open(link: 1))
+  var tuckˑvˑb = tuckSum(tuckˑtypeˑConn, Open, tuckˑvariantˑopen, tuckˑtypeˑConn_Open(link: 2))
   var tuckˑvˑsa = tuckˑtypeˑSession(conn: tuckˑvˑa, said: 0)
   var tuckˑvˑsb = tuckˑtypeˑSession(conn: tuckˑvˑb, said: 0)
   var tuckˑvˑs = tuckˑobjectˑServer(waiting: @[TuckResult[tuckˑtypeˑSession](status: tsOk, value: tuckˑvˑsa), TuckResult[tuckˑtypeˑSession](status: tsOk, value: tuckˑvˑsb)], active: @[])
