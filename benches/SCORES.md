@@ -1687,6 +1687,11 @@ saves 0.013-0.018 s here, and would keep memory a program has finished with.
   computed address, which keeps the value on the stack. `tuckSum` clears a small
   sum first, and the clearing itself is optimised away.
 
+- **Odin, 0.365 -> 0.245 s.** `xs[i] = v` drops the element it replaces, and for
+  a struct or a union the runtime can only ask while running whether there is
+  anything to drop. The compiler knows: it emits `tuckPutAt`, a plain store, for
+  an element that provably owns nothing.
+
 Tried on Nim, and no help: a wider tag (so there is no padding to copy),
 `.noinit.` results, arms without their `if true:`, and forcing the fn inline,
 which doubled the time.

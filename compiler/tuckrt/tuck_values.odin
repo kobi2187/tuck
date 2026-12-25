@@ -432,6 +432,12 @@ tuckSetAt :: proc{tuckSetAt_slice, tuckSetAt_dyn, tuckSetAt_edge}
 
 setAt :: proc{tuckSetAt_slice, tuckSetAt_dyn}
 
+// `xs[i] = v` where the compiler knows an element owns nothing: a store.
+tuckPutAt :: proc(items: [dynamic]$T, index: int, value: T, loc := #caller_location) {
+	if index < 0 || index >= len(items) { tuckOutOfBounds(index, len(items), "setAt", loc) }
+	items[index] = value
+}
+
 // std/seq's `takeOut`: the element at `index`, moved out; `none` is left. By
 // value, as `setAt`: the length does not change.
 takeOut :: proc(items: [dynamic]TuckResult($T), index: int, loc := #caller_location) -> TuckResult(T) {

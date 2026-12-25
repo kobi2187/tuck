@@ -565,6 +565,57 @@ fn main() -> int:
   t.hostRuns("...with the fields, equality and text it was given", 40)
   t.odinTracked("...without losing a block on Odin", 40)
 
+  # Odin: a store over an element drops the old one, unless the compiler knows it
+  # owns nothing. An imported type's body is looked up, not assumed plain.
+  t.src """
+import label
+import seq
+
+type Point = {x: int, y: int}
+
+type Mark:
+  | Blank
+  | Text({words: Label})
+
+fn main() -> int:
+  let p = {x: 1, y: 2} Point
+  let q = {x: 30, y: 4} Point
+  var ps: Seq[Point] = [p, p]
+  ps[1] = q
+  var ls: Seq[Label] = []
+  var ms: Seq[Mark] = []
+  for i in 0 ..< 3:
+    let l = {n: i} makeLabel
+    ls = {items: ls, value: l} push
+    let k = {n: i} makeLabel
+    let m = Mark.Text {words: k}
+    ms = {items: ms, value: m} push
+  let fresh = {n: 7} makeLabel
+  ls[1] = fresh
+  let other = {n: 8} makeLabel
+  let again = Mark.Text {words: other}
+  ms[2] = again
+  ms[0] = Mark.Blank
+  let l1 = ls[1]
+  let p1 = ps[1]
+  return p1.x + p1.y + l1.text.len
+"""
+  t.addFile "label.tuck", """
+import str
+
+type Label = {text: str}
+
+fn makeLabel({n: int}) -> Label:
+  let s = n.toStr
+  let t = "no " + s
+  return {text: t} Label
+"""
+  t.emitsOdin "a store over plain elements is only a store", r"tuckPutAt\(tuckˑvˑps"
+  t.emitsOdin "...and one over an imported type that owns text drops it", r"tuckSetAt\(tuckˑvˑls"
+  t.emitsOdin "...inside a sum too", r"tuckSetAt\(tuckˑvˑms"
+  t.hostRuns("...with the same answer everywhere", 38)
+  t.odinTracked("...and every block freed", 38)
+
   # The element pushed last is kept in a local (fill_last): through the Seq,
   # each turn waited for the store of the one before it. Only where the text
   # says the index is the last one, and nothing writes an element.
