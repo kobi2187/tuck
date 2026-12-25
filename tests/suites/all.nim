@@ -16,6 +16,7 @@ import auto_alias
 import bare_variant
 import by_ref
 import c_backend
+import c_sanitizers
 import cli_smoke
 import complexity
 import containers_bench
@@ -128,6 +129,7 @@ let registry: seq[Entry] = @[
   ("bare_variant",        SuiteProc(bare_variant.run),        true),
   ("by_ref",              SuiteProc(by_ref.run),              false),
   ("c_backend",           SuiteProc(c_backend.run),           false),
+  ("c_sanitizers",        SuiteProc(c_sanitizers.run),        false),
   ("cli_smoke",           SuiteProc(cli_smoke.run),           false),
   ("complexity",          SuiteProc(complexity.run),          true),
   ("containers_bench",    SuiteProc(containers_bench.run),    false),
