@@ -81,6 +81,7 @@ import ownership_write
 import ownership_rules
 import ownership_dump
 import by_ref
+import library_reach
 import actor_reads
 import pipeline
 import verbose
@@ -184,7 +185,8 @@ proc relinkCalls(res: Resolution, mods: seq[Module]) =
       for n in b.nodes:
         if res.hasCall(n): res.relinkInto(own, res.call(n))
 
-proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
+proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution,
+                   usedOnly: bool): BackendTree =
   ## Steps 1 and 3-7: the program every backend prints, lowered and with its
   ## ownership written in as nodes. It takes no backend: a copy, a drop, a
   ## reset or a named temporary is the same fact on all three, and each
@@ -193,6 +195,7 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
   for lm in prog:                                                   # 1. clone
     result.mods.add LoadedModule(name: lm.name, path: lm.path,
                                  m: clone(lm.m))
+  if usedOnly: dropUnreached(result.mods)      #    a build takes what it uses
   var cloned: seq[Module]
   for lm in result.mods: cloned.add lm.m
   relinkCalls(semLayer, cloned)                #    ...and its calls share it
@@ -242,15 +245,17 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
   vEnd(psLowering, t0)
 
 proc prepare*(prog: seq[LoadedModule], backend: Backend,
-              semLayer: Resolution, outDir: string): BackendTree =
+              semLayer: Resolution, outDir: string,
+              usedOnly = false): BackendTree =
   ## Steps 1-7, for one backend. The checked program goes in; a private,
   ## lowered copy with its ownership written in comes out. Everything but
-  ## step 2 is the same for every backend (`prepareCommon`).
+  ## step 2 is the same for every backend (`prepareCommon`). `usedOnly` leaves
+  ## out the library fns the program does not reach.
   doAssert not preparedOnce,
     "backend_prepare: a second backend prepared in one process would read " &
     "the first one's twin decisions (keyed by node id)"
   preparedOnce = true
-  result = prepareCommon(prog, semLayer)
+  result = prepareCommon(prog, semLayer, usedOnly)
   for i, lm in result.mods:                                        # 2. rebase
     # Relative to where THIS module's file is written: Odin emits an imported
     # module as the package `mod_<name>/`, a directory below the entry (A82).

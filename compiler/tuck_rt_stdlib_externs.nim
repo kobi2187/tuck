@@ -491,6 +491,21 @@ proc readLine*(): TuckResult[tuple[line: string]] =
   of iosIoFailed, iosNotFound, iosAccessDenied:
     terr[tuple[line: string]](errCode("console/IoError.IoFailed"))
 
+# The command line is not in the OS half: every tool reads it, and most open
+# nothing else.
+from std/cmdline import paramCount, paramStr
+
+proc argCount*(): tuple[total: int] =
+  ## How many command-line arguments were passed, not counting the program.
+  ## `total`, not `count`: std/seq's fn `count` would make a `count` field
+  ## unreadable in any module importing both (A83).
+  (total: paramCount())
+proc argAt*(index: int): tuple[arg: string] =
+  ## Command-line argument `index` (1-based; 0 is the program); "" outside
+  ## 0 .. argCount, as on Odin and D (A85) — paramStr raises instead.
+  if index < 0 or index > paramCount(): return (arg: "")
+  (arg: paramStr(index))
+
 when not defined(tuckNoOs):
   include "tuck_rt_os"
 

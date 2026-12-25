@@ -469,6 +469,17 @@ proc resolveImport*(importerPath, module: string): string =
   raise newException(ModuleError,
     "imported module '" & module & "' not found: tried " & candidates.join(", "))
 
+proc inLibrary*(path: string): bool =
+  ## Is this module file part of a standard library: the selected one, or a
+  ## `std/` that `resolveImport` looks in?
+  var roots = @[getAppDir() / "std", getAppDir() / ".." / "std"]
+  if stdlibRoot != "": roots.add stdlibRoot
+  if projectRoot != "": roots.add projectRoot / "std"
+  if getEnv("TUCK_STDLIB") != "": roots.add getEnv("TUCK_STDLIB")
+  let file = absolutePath(path).normalizedPath
+  for r in roots:
+    if file.startsWith(absolutePath(r).normalizedPath & DirSep): return true
+
 # Imported TYPES are visible unqualified in the importer (user ruling —
 # composition must read clean: `type Player = Playback + Cache`). Inject
 # imported type decls into each importer, marked so codegen skips re-emitting

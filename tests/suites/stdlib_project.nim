@@ -125,6 +125,56 @@ fn main() -> int:
         if rc == 0: t.ok title
         else: t.no title, "exit " & $rc & "\n" & outp
 
+  # --- a build takes the library fns it reaches (library_reach) ---------------
+  # `toUpperAscii` is only ever a value; `upperByte` only its helper.
+  t.addFile "reach.tuck", """
+import text
+
+fnsig Change = {t: str} -> str
+
+fn apply({t: str, change: Change}) -> str:
+  return {t: t} change
+
+fn main() -> int:
+  let a = {t: " hi "} trim
+  let b = {t: a, change: :toUpperAscii} apply
+  if b == "HI": return 7
+  return 1
+"""
+  proc reachScript(t: T, verb, flag, bin: string): string =
+    ## Emit or build, then list the library's own fns; a build runs first.
+    let dir = t.curDir / "reach-" & verb & flag
+    let ran = if verb == "b": " && { " & dir / bin & "; echo exit $?; }" else: ""
+    tuckAbs(t) & " " & verb & " " & t.curDir / "reach.tuck" & " " & flag & " -o:" & dir &
+      " " & stdlibArg(t) & " --root:" & t.root & " > /dev/null 2>&1" & ran &
+      "; find " & dir & " -path '*nimcache*' -prune -o -type f" &
+      " '(' -name 'text.nim' -o -name 'text.odin' -o -name 'mod_text.d' ')' -exec cat {} +"
+  var reached: seq[(string, int)]
+  for (label, flag, bin) in [("Nim", "", "reach"), ("Odin", "--odin", "reach_odin"),
+                             ("D", "--dlang", "reach_d")]:
+    if label == "D" and not haveD: continue
+    reached.add (label, t.needCmd(@["sh", "-c", t.reachScript("b", flag, bin)], verb = vRun))
+  let emitted = t.needCmd(@["sh", "-c", t.reachScript("c", "", "")], verb = vRun)
+  let ownFile = t.needCmd(@["sh", "-c", tuckAbs(t) & " b " &
+      t.root / "stdlib-project/modules/core/str/text.tuck" & " -o:" & t.curDir / "own " &
+      stdlibArg(t) & " --root:" & t.root & " 2>&1 && " & t.curDir / "own" / "text"], verb = vRun)
+  if t.phase != pCollect:
+    for (label, idx) in reached:
+      let title = "a build on " & label & " takes the library fns it reaches, and no more"
+      if t.skippedCmd(idx): t.skip title; continue
+      let (_, o) = t.resultOf(idx)
+      if "exit 7" in o and "trimStart" in o and "upperByte" in o and "split" notin o and
+         "checkAscii" notin o: t.ok title
+      else: t.no title, o
+    let whole = "...where `tuck c` writes the module whole"
+    if t.skippedCmd(emitted): t.skip whole
+    elif "split" in t.resultOf(emitted)[1]: t.ok whole
+    else: t.no whole, t.resultOf(emitted)[1]
+    let own = "...and a library file built itself keeps its own `main`"
+    if t.skippedCmd(ownFile): t.skip own
+    elif t.resultOf(ownFile)[0] == 0: t.ok own
+    else: t.no own, t.resultOf(ownFile)[1]
+
   # --- the modules, used the way a program uses them -------------------------
   # Cross-module calls are where ownership has to be decided from a signature:
   # `split` takes its text by ownership, so a literal handed to it from another

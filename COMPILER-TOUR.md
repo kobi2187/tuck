@@ -540,6 +540,10 @@ overflow check. `fill_last` keeps the element a loop pushed last in a local,
 where the text shows that `xs[i - 1]` is that one. `by_ref` passes a record that a fn consumes and hands back by
 reference (`Decl.refParams`, `Expr.refArgs`).
 
+A fifth, `library_reach`, is about build time: before lowering, a `tuck b`
+drops from its copy the library fns nothing in the program names. `tuck c`
+writes the modules whole.
+
 Ownership goes one step further: its decisions are not handed over as
 tables at all, but written into the tree as nodes the emitters print (the
 last step of `backend_prepare`). An append grown in place is `exkAppend`

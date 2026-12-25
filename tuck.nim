@@ -2223,9 +2223,12 @@ when isMainModule:
     # the tree (injectTailReturn), so a shared one would hand Beef whatever
     # Nim's pass left behind. Node ids survive the copy, so the Resolution
     # built during checking stays reachable from either clone.
+    # A build hands the backend only the library fns the program reaches; `tuck c`
+    # writes the modules whole, for reading.
+    let usedOnly = cmd in ["build", "b"]
     case backend
     of bkNim:
-      let nimTree = prepare(prog, bkNim, semLayer, outDir)
+      let nimTree = prepare(prog, bkNim, semLayer, outDir, usedOnly)
       if verifyStages: assertTreeIds("nim lowering", nimTree.modules)
       let nimProg = nimTree.mods
       let nimReal = nimTree.real
@@ -2272,7 +2275,7 @@ when isMainModule:
         for lm in nimProg: nimMods.add(lm.m)
         assertChainsLowered(nimMods)
     of bkOdin:
-      let odTree = prepare(prog, bkOdin, semLayer, outDir)
+      let odTree = prepare(prog, bkOdin, semLayer, outDir, usedOnly)
       let odProg = odTree.mods
       let odReal = odTree.real
       if verifyStages:
@@ -2358,7 +2361,7 @@ when isMainModule:
       # Third backend, same discipline: its own deepCopy (lowering mutates),
       # one .d file per module (D modules are files, unlike Odin's package
       # directories), runtime rides along as a sibling tuck_rt.d.
-      let dTree = prepare(prog, bkDlang, semLayer, outDir)
+      let dTree = prepare(prog, bkDlang, semLayer, outDir, usedOnly)
       let dProg = dTree.mods
       let dReal = dTree.real
       if verifyStages:
@@ -2430,7 +2433,7 @@ when isMainModule:
       # drops nothing across files.
       if kernelBuildTarget != ktNone:
         debugLineTags = true
-      let cTree = prepare(prog, bkC, semLayer, outDir)
+      let cTree = prepare(prog, bkC, semLayer, outDir, usedOnly)
       if verifyStages:
         assertChainsLowered(cTree.modules)
         assertTreeIds("c lowering", cTree.modules)
