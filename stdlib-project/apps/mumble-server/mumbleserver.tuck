@@ -59,6 +59,12 @@ object Server:
       if who.channel == channel and who.session != but:
         self.post {link: who.session - 1, m: m}
 
+  fn postVoice({self: Self, channel: int, but: int, m: Msg}) -> void:
+    for i in 0 ..< self.members.len:
+      let who = self.members[i]
+      if who.channel == channel and who.session != but and not who.selfDeaf:
+        self.post {link: who.session - 1, m: m}
+
   fn leave({self: Self, session: int}) -> void:
     var stay: Seq[Member] = []
     for i in 0 ..< self.members.len:
@@ -163,6 +169,7 @@ object Server:
       Send: self.postTo {session: e.dest, m: e.m}
       SendChannel: self.postChannel {channel: e.channel, but: e.but, m: e.m}
       SendAll: self.postAll {m: e.m}
+      Speak: self.postVoice {channel: e.channel, but: e.but, m: e.m}
       Hello: self.post {link: link, m: e.m}
       Verify: self.verify {session: e.session, name: e.name, password: e.password}
       Join: self.join {session: e.session, name: e.name, userId: e.userId}

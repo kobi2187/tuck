@@ -3,6 +3,7 @@
 # Part of the port of Mumble's server. Copyright (C) The Mumble Developers; see
 # LICENSE.mumble.
 import str
+import seq
 import mumblemsg
 
 fn flag({on0: bool}) -> str:
@@ -40,5 +41,6 @@ fn show({m: Msg}) -> str:
     Ping: return "Ping " + m.timestamp.toStr
     QueryUsers: return "QueryUsers: " + m.names.len.toStr + " found"
     UserStats: return "UserStats " + ({id: m.session} idText)
+    UDPTunnel: return "voice, " + m.packet.len.toStr + " bytes"
     PluginDataTransmission: return "Plugin data from " + ({id: m.sender} idText) + ": " + m.dataId
     _: return "?"

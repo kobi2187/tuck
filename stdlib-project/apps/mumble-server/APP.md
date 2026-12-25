@@ -1,8 +1,8 @@
 # App: mumble-server (a port of Murmur, in stages)
 
 The control protocol of the [Mumble](https://www.mumble.info) voice server, after its C++ source
-at commit `d6a6f5e`. Clients connect over TLS, log in, talk in text and move between rooms; there is
-no voice yet. All 27 message types and their bytes are here, the four states a connection can be in,
+at commit `d6a6f5e`. Clients connect over TLS, log in, talk in text and by voice, and move
+between rooms. All 27 message types and their bytes are here, the four states a connection can be in,
 and which message does what in which state. It is the proving ground for state contracts
 (`docs/audit/LEDGER.md`, S1 to S7): Mumble keeps these rules by hand, and here the compiler does.
 
@@ -19,7 +19,7 @@ tuck protocol murmur.tuck --stdlib:stdlib-project --check:murmur.protocol
 with clients of its own inside the program, over real sockets and TLS.
 
 The example client of [mumble-port-nim](https://github.com/kobi2187/mumble-port-nim), which shares no
-code with this, checks the certificate, logs in and joins. Its voice is not heard yet.
+code with this, checks the certificate, logs in, speaks, and hears itself back.
 
 `murmur` drives the server's core with scripted clients: alice and bob, and mallory, who is hostile. It
 prints everything each one is sent. Each program's `.out` is its text, the same on Nim, Odin, D and C.
@@ -34,6 +34,7 @@ prints everything each one is sent. Each program's `.out` is its text, the same 
 | `mumblelogin` | a login: asked, accepted or refused; only `check` accepts one |
 | `mumbleconn` | `Conn`, the four states and the edges between them; only `finishAuth` lets anybody in |
 | `mumblesession` | `admit`, the table that says which message gets in; the handlers; the permit to kick |
+| `mumblevoice` | a packet of sound: where its sender wants it, and who the others hear |
 | `mumbleserver` | the clients together: roster, rooms, mail |
 | `mumblelink` | one client's socket: its secret, whole messages, and the rules of closing |
 | `mumbledoor` | the actor that owns the server and every link, and the tasks that wait for the sockets |
@@ -77,6 +78,7 @@ nearest honest edit beside it accepted.
 | swaps the user on a connection that is logged in | TK-TR02 |
 | adds a handler that uses login data and forgets the login check | TK-SC01 |
 | accepts a password anywhere but in `check` | TK-TR02 |
+| sends a voice on under another's name | TK-TR02 |
 | kicks without a permit, or on a denied one | TK-SC02 |
 | turns a permit for one target on another | TK-TR02 |
 | puts one session, or its connection, in another's place | TK-TR03 |
@@ -96,9 +98,10 @@ was never looked at.
 
 ## What is left out so far
 
-There is no UDP and no voice, and a real client says so when it connects. Eleven messages are routed and then only counted (`Effect.NotPorted`): channel edits, ACLs, bans,
-context actions, the user list, blobs, permission queries, the encryption setup and voice targets,
-and tunnelled voice; a kick with a ban is counted too. Passwords are compared as text. Changing
+Voice goes through TLS, as it does for any Mumble client that cannot use UDP; the server has no
+UDP yet. Whispers are counted and not sent, positions in a game are left out, and only the packets
+of clients from 1.5 on are read. Ten messages are routed and then only counted (`Effect.NotPorted`): channel edits, ACLs, bans,
+context actions, the user list, blobs, permission queries, the encryption setup and voice targets; a kick with a ban is counted too. Passwords are compared as text. Changing
 another user's state is refused to everyone, admins included. A text to a whole tree of channels is
 counted, not sent.
 
@@ -107,7 +110,7 @@ Where it differs from Mumble: a login is not followed by `CryptSetup` and
 session id is never used twice, where Mumble hands them out again. So the server keeps one small
 entry for every connection it ever had, about 1 KB.
 
-Next: voice, then channels and permissions.
+Next: voice by UDP, then channels and permissions.
 
 **What to port them from.** [mumble-port-nim](https://github.com/kobi2187/mumble-port-nim) (read at
 `201170c`) is a tested Nim port of libmumble, with test vectors: framing (`pack`), the messages

@@ -80,4 +80,4 @@ bob sends every message; what stage 1 does not do is counted
   to bob: PermissionDenied: change another user
   to alice's phone: TextMessage from 2: let me in
   to bob: QueryUsers: 0 found
-not ported yet: 11
+not ported yet: 10

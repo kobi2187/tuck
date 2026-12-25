@@ -13,6 +13,7 @@ import seq
 import str
 import sys
 import tlspipe
+import protobuf
 import mumblemsg
 import mumblelogin
 import mumblesession
@@ -20,9 +21,20 @@ import mumbleserver
 import mumbleframe
 import mumblewire
 import mumbledoor
+import mumblevoice
 import mumbleshow
 
-const Port = 47638
+const FirstPort = 47638        # ...of a hundred: another program may have some
+
+# Who a packet from the server says it comes from.
+fn speaker({packet: Seq[u8]}) -> int:
+  let body = {data: packet, start: 1, stop: packet.len} cut
+  let r = {data: body} readProto
+  if r.ok:
+    let who = r.value.numberAt {num: 3}
+    if who.ok:
+      return who.value ~int
+  return 0
 
 object Client:
   name: str
@@ -76,12 +88,30 @@ object Client:
     let m = {actorId: none, sessions: nobody, channels: root, trees: nobody, message: text} Msg.TextMessage
     self.tell {m: m}
 
+  # A packet of sound that never says who we are: here it claims to be session 9.
+  fn speak({self: Self, target: int, sound: Seq[u8]}) -> void [io: net]:
+    var w = {bytes: [AudioKind]} ProtoWriter
+    w.number {num: 1, value: target ~u64}
+    w.number {num: 3, value: 9}
+    w.number {num: 4, value: 7}
+    w.blob {num: 5, value: sound}
+    let m = {packet: w.bytes} Msg.UDPTunnel
+    self.tell {m: m}
+
+  fn become({self: Self, mute: bool, deaf: bool}) -> void [io: net]:
+    let m = {session: none, name: none, channel: none, selfMute: mute, selfDeaf: deaf} Msg.UserState
+    self.tell {m: m}
+
   # Prints what came, and whether it was the answer to our last ping.
   fn note({self: Self, f: Frame}) -> bool [io: console]:
     let got = {frame: f} decode
     if not got.ok:
       return false
     match got.value:
+      UDPTunnel:
+        let who = {packet: got.value.packet} speaker
+        {text: "  " + self.name + " hears the voice of " + who.toStr} printLine
+        return false
       Ping: return got.value.timestamp == self.pings
       _:
         let line = {m: got.value} show
@@ -111,8 +141,8 @@ object Client:
 fn title({text: str}) -> void [io: console]:
   {text: text} printLine
 
-fn enter({name: str, tls: int}) -> Client? [io: net]:
-  let c = {host: "127.0.0.1", port: Port} connect
+fn enter({name: str, port: int, tls: int}) -> Client? [io: net]:
+  let c = {host: "127.0.0.1", port: port} connect
   if not c.ok:
     return none
   let pipe = {ctx: tls} openPipe
@@ -121,26 +151,38 @@ fn enter({name: str, tls: int}) -> Client? [io: net]:
   client.shake
   return client
 
-fn openDoor() -> bool [io]:
+type Entrance:
+  fd: int
+  port: int
+
+fn freePort() -> Entrance? [io]:
+  for port in FirstPort ..< FirstPort + 100:
+    let l = {port: port} listen
+    if l.ok:
+      return {fd: l.value.fd, port: port} Entrance
+  return none
+
+# The port it listens on.
+fn openDoor() -> int? [io]:
   let made = {name: "murmurd", days: 1} newIdentity
   let pem = {bytes: made} fromBytes
   let tls = {pem: pem} tlsServer
   if tls < 0:
-    return false
-  let l = {port: Port} listen
-  if not l.ok:
-    return false
+    return none
+  let entrance = freePort
+  if not entrance.ok:
+    return none
   let alice = {id: 1, name: "alice", password: "wonder", admin: true} Account
   let root = {id: 0, parent: none, name: "Root"} Channel
   let den = {id: 1, parent: 0, name: "Den"} Channel
   let server = {accounts: [alice], channels: [root, den], maxUsers: 3} openServer
   Door send opens {s: server, tls: tls}
-  {lfd: l.value.fd} admits
-  return true
+  {lfd: entrance.value.fd} admits
+  return entrance.value.port
 
 # A stranger that speaks no TLS: the server hangs up, and no one else notices.
-fn stranger() -> void [io]:
-  let c = {host: "127.0.0.1", port: Port} connect
+fn stranger({port: int}) -> void [io]:
+  let c = {host: "127.0.0.1", port: port} connect
   if not c.ok:
     return
   let sent = {fd: c.value.fd, data: "GET / HTTP/1.1\r\n\r\n"} send
@@ -154,7 +196,7 @@ fn stranger() -> void [io]:
     {text: "  the stranger is shown the door"} printLine
   {fd: c.value.fd} close
 
-task visit({a: Client, b: Client, tls: int}) -> int [io]:
+task visit({a: Client, b: Client, port: int, tls: int}) -> int [io]:
   var alice = a
   var bob = b
   {text: "alice logs in"} title
@@ -172,11 +214,30 @@ task visit({a: Client, b: Client, tls: int}) -> int [io]:
   bob.listenIn
   alice.listenIn
 
+  {text: "bob speaks, as session 9 he says; then only to himself"} title
+  let sound: Seq[u8] = [1, 2, 3]
+  bob.speak {target: ToChannel, sound: sound}
+  bob.speak {target: ToMyself, sound: sound}
+  bob.listenIn
+  alice.listenIn
+
+  {text: "bob speaks, and alice is deaf"} title
+  alice.become {mute: true, deaf: true}
+  alice.listenIn
+  bob.speak {target: ToChannel, sound: sound}
+  bob.listenIn
+  alice.listenIn
+
+  {text: "alice speaks, but she is mute"} title
+  alice.speak {target: ToChannel, sound: sound}
+  alice.listenIn
+  bob.listenIn
+
   {text: "a stranger speaks HTTP"} title
-  stranger
+  {port: port} stranger
 
   {text: "mallory guesses alice's password"} title
-  let m = {name: "mallory", tls: tls} enter
+  let m = {name: "mallory", port: port, tls: tls} enter
   if not m.ok:
     return 3
   var mallory = m.value
@@ -194,15 +255,16 @@ task visit({a: Client, b: Client, tls: int}) -> int [io]:
   return 0
 
 fn main() -> int [io]:
-  if not openDoor:
+  let port = openDoor
+  if not port.ok:
     {text: "cannot open the door"} printError
     return 1
   let tls = tlsAnyClient
-  let alice = {name: "alice", tls: tls} enter
-  let bob = {name: "bob", tls: tls} enter
+  let alice = {name: "alice", port: port.value, tls: tls} enter
+  let bob = {name: "bob", port: port.value, tls: tls} enter
   if not alice.ok:
     return 2
   if not bob.ok:
     return 2
-  let rc = {a: alice.value, b: bob.value, tls: tls} visit
+  let rc = {a: alice.value, b: bob.value, port: port.value, tls: tls} visit
   {code: rc} exit                # the door would stay open for as long as we live
