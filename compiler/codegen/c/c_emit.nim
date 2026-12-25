@@ -142,7 +142,7 @@ proc kernelExit(ctx: var CCodegenCtx, m: Module): string =
   "void NimMain(void) {}\nvoid tuck_kmod_exit(void) {" &
     (if f == nil: "" else: " " & ctx.requestFn(ctx.lookupIn(ctx.prog.entry, f.name),
                                              initTable[string, Type]()) & "(); ") &
-    grownTablesAtUnload(m) & "}\n"
+    ctx.grownTablesAtUnload() & "}\n"
 
 proc genBoardMain(ctx: var CCodegenCtx, m: Module, mainFn: Decl, mains, boot: string,
                   handler: bool): string =
@@ -205,8 +205,8 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   ctx.startLib()
   template m: untyped = p.mods[^1]
   let handler = ctx.errorPolicy(m)
-  for d in m.decls(dkResources):
-    ctx.genCResourceTables(d)
+  for one in p.mods:
+    for d in one.decls(dkResources): ctx.genCResourceTables(d)
   ctx.addActorMembers()
   let mains = ctx.genMains(m)
   ctx.enter(p.entry)

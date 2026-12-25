@@ -147,6 +147,10 @@ proc actorFieldReleases(ctx: DCodegenCtx, m: Module): string =
                    f.name & ");\n"
   if result.len > 0: result = "    version (tuckTrack) {\n" & result & "    }\n"
 
+proc resourceClosings(ctx: DCodegenCtx, m: Module): string =
+  for r in resourcesToClose(m, ctx.realModules):
+    result.add("    rt.shutdownResources(" & ctx.pkgQualifierD(r.origin) & resourceTableName(r.kind) & ");\n")
+
 proc stacklessDrainD(hasTasks: bool): string =
   ## Stackless frames nobody awaited still run to their end (#216).
   if drainsFrames(hasTasks): "    rt.tuckSlRunAll();\n" else: ""
@@ -204,7 +208,7 @@ proc genDEntryPoint*(ctx: DCodegenCtx, m: Module, mains: string, lib = false): s
     # is still registered when the tables close. In the entry point rather
     # than a `static ~this()` module destructor, so the three backends put it
     # in one place — Odin cannot use a finalizer at all (os.exit is _exit).
-    (if declaresResources(m): "    " & ResourceShutdownProc & "();\n" else: "") &
+    ctx.resourceClosings(m) &
     # The slab proposal's exit report (Q3): cells never freed, per slab.
     ctx.slabReports(m) &
     # ...and every actor's state, after the drain above left them idle.

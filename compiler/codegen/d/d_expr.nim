@@ -182,10 +182,10 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
   of exkCritical: ctx.genDCritical(e)
   of exkDefer: ctx.genDDefer(e)
   of exkFinish:
-    "rt.finishResource(" & resourceTableName(e.finishKind) & ", " &
+    "rt.finishResource(" & ctx.resourceTable(e.finishKind) & ", " &
       ctx.genDExpr(e.finishHandle) & ")"
   of exkAcquire:
-    "rt.acquireResource(" & resourceTableName(e.acquireKind) & ", cast(" & dPrimName("int") & ")(" &
+    "rt.acquireResource(" & ctx.resourceTable(e.acquireKind) & ", cast(" & dPrimName("int") & ")(" &
       ctx.genDExpr(e.acquireRef) & "), " & escape(acquireSite(e, ctx.moduleName)) & ")"
 
 dExprGen = dExprDispatch

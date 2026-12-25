@@ -34,14 +34,6 @@ proc genOdinResourceTables*(d: Decl, ind: string): string =
                odinPolicyName(k.policy) & ", onFull = " &
                odinOnFullName(k.onFull) & ", sweepBatch = " & $k.sweepBatch &
                (if onFin == "": "" else: ", onFinish = rt." & onFin) & "}\n")
-  if d.resKinds.len == 0: return
-  # §7.4's close-all, reached from the entry point. Reverse DECLARATION order
-  # across kinds — the same LIFO reading the within-table order follows.
-  result.add(ind & ResourceShutdownProc & " :: proc() {\n")
-  for i in countdown(d.resKinds.len - 1, 0):
-    result.add(ind & "\trt.shutdownResources(&" &
-               resourceTableName(d.resKinds[i].name) & ")\n")
-  result.add(ind & "}\n")
 
 proc genOdinPool*(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
   ## spec 7.2: one package-level instance; acquire/release are the runtime's

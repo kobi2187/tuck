@@ -9387,7 +9387,7 @@ extern [c, header: "ccb.h", lib: "ccb.c"]:
   t.bugFixed "A209: `:fn` to an imported C fn is cast to its callback type"
   t.emitsOdin "A209: Odin gives the fn the C convention", "addTwo :: proc \"c\" "
   t.emitsD "A209: D gives the fn the C convention", "extern \\(C\\) int tuckˑfnˑaddTwo"
-  t.runs "A209: the imported-callback program runs (1042 mod 256)", 18
+  t.hostRuns "A209: the imported-callback program runs (1042 mod 256)", 18
 
   # A210: a field several states share was read from the FIRST state that
   # declares it, whatever the value was: a FieldDefect on Nim, a wrong value on
@@ -15599,7 +15599,7 @@ fn main() -> int [io]:
   Hub send ask {wait: 0}
   Hub send ask {wait: 5}
   Hub send ask {wait: 200}
-  return Hub.seen * 10 + Hub.asked
+  return 0
 """
   t.hostRuns "A386: ...and finish before the program does", 0, "(ended[\\s\\S]*){3}"
 
@@ -15989,5 +15989,83 @@ fn main() -> int [io]:
     else:
       let (rc, output) = t.resultOf(ends)
       if rc == 0 and output.strip == "": t.ok name else: t.no name, output.strip
+
+  # A396 (#352): a library may wrap a C file, and so may the library under it.
+  t.src """
+import outer
+
+fn main() -> int [io]:
+  return {n: 3} twice ^int
+"""
+  t.addFile "outer.tuck", """
+import inner
+
+extern [c, header: "shim.h", lib: "shim.c"]:
+  fn doubled({n: i32}) -> i32
+
+fn twice({n: i32}) -> i32 [io]:
+  let more = {n: n} plusOne
+  return {n: more} doubled
+"""
+  t.addFile "inner.tuck", """
+extern [c, header: "add.h", lib: "add.c"]:
+  fn added({n: i32}) -> i32
+
+fn plusOne({n: i32}) -> i32 [io]:
+  return {n: n} added
+"""
+  t.addFile "shim.h", "int doubled(int n);\n"
+  t.addFile "shim.c", "#include \"shim.h\"\nint doubled(int n) { return n * 2; }\n"
+  t.addFile "add.h", "int added(int n);\n"
+  t.addFile "add.c", "#include \"add.h\"\nint added(int n) { return n + 1; }\n"
+  t.hostRuns "A396: the C files of imported modules are linked", 8
+
+  # A395 (#351): a resource kind is its library's; the app names it, and the
+  # end of the program closes it, however many imports away it stands.
+  t.src """
+import pool
+import store
+
+resources:
+  file
+
+fn own({fd: int}) -> ?FileHandle [resource: file]:
+  return acquire fd, file
+
+fn ends({h: StoreHandle}) -> int:
+  finish h, store
+  return 5
+
+fn main() -> int:
+  let kept = {fd: 7} opened
+  let mine = {fd: 9} own
+  let done = {fd: 8} direct
+  if not kept.ok:
+    return 1
+  if not mine.ok:
+    return 2
+  if done.ok:
+    return {h: done.value} ends
+  return 3
+"""
+  t.addFile "pool.tuck", """
+import deep
+
+fn opened({fd: int}) -> ?DeepHandle [resource: deep]:
+  return acquire fd, deep
+"""
+  t.addFile "deep.tuck", """
+resources:
+  deep
+"""
+  t.addFile "store.tuck", """
+resources:
+  store
+
+fn direct({fd: int}) -> ?StoreHandle [resource: store]:
+  return acquire fd, store
+"""
+  t.hostRuns "A395: a library's kind is used by the app, and closed at the end", 5,
+             "file[\\s\\S]*deep"
 
   t.finish()

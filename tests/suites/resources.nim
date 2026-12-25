@@ -458,25 +458,47 @@ resources:
 fn main() -> int:
   return 0
 """
-  t.emits "Nim: one shutdown proc per program", "proc tuckResourcesShutdown\\*\\(\\)"
   # Reverse DECLARATION order across kinds — the same LIFO reading the
   # within-table order follows. A kind declared later is likelier to sit on
   # top of an earlier one (a TLS session over its socket).
-  t.emits "Nim: ...closing the kinds in reverse declaration order",
-          "shutdownResources\\(tuckRes_file\\)\\n  shutdownResources\\(tuckRes_net\\)"
-  t.emitsOdin "Odin: the same proc", "tuckResourcesShutdown :: proc\\(\\)"
-  t.emitsD "D: the same proc", "void tuckResourcesShutdown\\(\\)"
-  t.runs "...and a program declaring kinds still runs and returns its code", 0
+  t.emitsOdin "Odin: the same",
+              "shutdownResources\\(&tuckRes_file\\)\\n\\trt.shutdownResources\\(&tuckRes_net\\)"
+  t.emitsD "D: the same",
+           "shutdownResources\\(tuckRes_file\\);\\n    rt.shutdownResources\\(tuckRes_net\\)"
+  t.hostRuns "...and a program declaring kinds still runs and returns its code", 0
 
-  # A program with no `resources:` block emits no table, no shutdown proc and
-  # no call to one — declaring nothing costs nothing.
+  t.src """
+resources:
+  net
+  file
+
+fn socket({fd: int}) -> ?NetHandle [resource: net]:
+  return acquire fd, net
+
+fn log({fd: int}) -> ?FileHandle [resource: file]:
+  return acquire fd, file
+
+fn main() -> int:
+  let s = {fd: 7} socket
+  let f = {fd: 8} log
+  if not s.ok:
+    return 1
+  if not f.ok:
+    return 2
+  return 0
+"""
+  t.hostRuns "...and what is open is reported and closed, the last kind declared first", 0,
+             "file[\\s\\S]*net"
+
+  # A program with no `resources:` block emits no table and
+  # closes none — declaring nothing costs nothing.
   t.src """
 fn main() -> int:
   return 0
 """
-  t.omits "Nim: no kinds, no shutdown", "tuckResourcesShutdown"
-  t.omitsOdin "Odin: likewise", "tuckResourcesShutdown"
-  t.omitsD "D: likewise", "tuckResourcesShutdown"
+  t.omits "Nim: no kinds, no shutdown", "shutdownResources"
+  t.omitsOdin "Odin: likewise", "shutdownResources"
+  t.omitsD "D: likewise", "shutdownResources"
 
   # --- on_full and on_finish ------------------------------------------------
   #
@@ -994,7 +1016,7 @@ resources:
 fn connect({fd: int}) -> ?DbHandle [resource: db]:
   return acquire fd, db
 """
-  t.runs "a library owns the kind and its protocol; the app just imports it", 17
+  t.hostRuns "a library owns the kind and its protocol; the app just imports it", 17
 
   # ...and the marker an author writes on main is honoured rather than ignored.
   t.srcNamed "t.tuck", """
@@ -1014,7 +1036,7 @@ resources:
 fn connect2({fd: int}) -> ?Db2Handle [resource: db2]:
   return acquire fd, db2
 """
-  t.runs "main may state the imported kind it uses, and be believed", 17
+  t.hostRuns "main may state the imported kind it uses, and be believed", 17
 
   # --- who declares the KIND ---------------------------------------------------
   #
@@ -1050,7 +1072,7 @@ resources:
 fn connect({fd: int}) -> ?DbHandle [resource: db]:
   return acquire fd, db
 """
-  t.runs "a library owns the protocol, the app owns the budget", 17
+  t.hostRuns "a library owns the protocol, the app owns the budget", 17
 
   # ONE table, carrying both sites' answers — emitted at the library, the
   # module every user of the kind can see. Where it lands is not a free choice:
@@ -1086,7 +1108,7 @@ resources:
 fn connect({fd: int}) -> ?DbHandle [resource: db]:
   return acquire fd, db
 """
-  t.runs "the app's cap overrides the library's default", 17
+  t.hostRuns "the app's cap overrides the library's default", 17
 
   # `states` is the exception. A protocol is not a default an app could know
   # better — it is what the wrapped service DOES, and two sites naming

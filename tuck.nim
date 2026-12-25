@@ -115,6 +115,7 @@ import compiler/proptest
 import compiler/verbose
 import compiler/backend_prepare
 import compiler/resolve_refs
+import compiler/c_sources
 import compiler/name_fold   # M17: names Nim folds to one
 
 const CommandHelp = {
@@ -1596,7 +1597,7 @@ when isMainModule:
   # mmap'd stack), actors on one thread (there are no threads), and Tuck line
   # numbers in DWARF so a fault decodes to the line that caused it.
   var board: BoardConf
-  var metalCObjs: seq[string]   ## `extern ... lib: "x.c"` objects a board build links
+  var cObjects: seq[string]   ## the program's own C (`extern [c, lib: "x.c"]`), compiled
   var cProgram: CFile        # --c: what the link line needs beside the file itself
   for o in opts:
     if o.startsWith("--board:"): board = loadBoard(o["--board:".len .. ^1])
@@ -2190,6 +2191,12 @@ when isMainModule:
     for o in opts:
       if o.startsWith("-o:"): outDir = o[3 .. ^1]
     if outDir == "": outDir = "."
+    proc programObjects(mods: seq[LoadedModule]): seq[string] =
+      ## The program's own C, for the machine it will run on.
+      let compile = if metalBuild: "arm-none-eabi-gcc -c -mthumb -mno-unaligned-access -mcpu=" & board.cpu
+                    else: "cc -c -fPIC"
+      try: result = mods.buildCObjects(outDir, compile)
+      except IOError as e: die("tuck: " & e.msg)
     createDir(outDir)
     let base = extractFilename(path).changeFileExt("")
     # import path from the output dir back to the runtime module
@@ -2357,25 +2364,8 @@ when isMainModule:
             die("tuck: building minicoro.a for " & $androidTargetOf(opts) & " failed")
         else: copyFile(ensureMinicoro(), rtDst / "minicoro.a")
         if libGated: buildGate(androidTargetOf(opts), rtDst / "tuck_gate.o")
-      # C sources an extern block binds with `lib: "path/to.c"`. Nim takes the
-      # .c directly via {.compile.}; Odin cannot compile C, so it links the
-      # object — build it here, next to where the emitted `foreign import`
-      # expects it.
-      for d in odProg[^1].m.decls:
-        if d == nil or d.kind != dkExtern: continue
-        for mem in d.mixinMembers:
-          if mem.kind != dkFn or not mem.isExtern: continue
-          if not mem.externLib.endsWith(".c"): continue
-          let cSrc = parentDir(path) / mem.externLib
-          if not fileExists(cSrc): continue
-          let obj = outDir / mem.externLib.changeFileExt("o")
-          createDir(obj.parentDir())
-          # On a board, for the board's core, and linked with the program.
-          let cc = if metalBuild: "arm-none-eabi-gcc -c -mthumb -mno-unaligned-access -mcpu=" & board.cpu
-                   else: "cc -c -fPIC"
-          if execShellCmd(cc & " " & quoteShell(cSrc) & " -o " & quoteShell(obj)) != 0:
-            die("tuck: failed to compile C source " & cSrc)
-          if metalBuild and obj notin metalCObjs: metalCObjs.add obj
+      # Odin compiles no C: its `foreign import` links the objects made here.
+      cObjects = programObjects(odProg)
     of bkDlang:
       # Third backend, same discipline: its own deepCopy (lowering mutates),
       # one .d file per module (D modules are files, unlike Odin's package
@@ -2408,24 +2398,7 @@ when isMainModule:
         if shapesD != "": writeFile(outDir / ("mod_" & shapes.module & ".d"), shapesD)
         vSub(dProg[^1].name, tsEntry)
         vEnd(psEmitting, t0)
-      # A vendored `.c` an extern block binds: compile it to an object the
-      # dmd link step picks up. Same step the Odin path takes above — dmd,
-      # like odin, does not compile C itself.
-      for d in dProg[^1].m.decls:
-        if d == nil or d.kind != dkExtern: continue
-        for mem in d.mixinMembers:
-          if mem.kind != dkFn or not mem.isExtern: continue
-          if not mem.externLib.endsWith(".c"): continue
-          let cSrc = parentDir(path) / mem.externLib
-          if not fileExists(cSrc): continue
-          let obj = outDir / mem.externLib.changeFileExt("o")
-          createDir(obj.parentDir())
-          # On a board, for the board's core, and linked with the program.
-          let cc = if metalBuild: "arm-none-eabi-gcc -c -mthumb -mno-unaligned-access -mcpu=" & board.cpu
-                   else: "cc -c -fPIC"
-          if execShellCmd(cc & " " & quoteShell(cSrc) & " -o " & quoteShell(obj)) != 0:
-            die("tuck: failed to compile C source " & cSrc)
-          if metalBuild and obj notin metalCObjs: metalCObjs.add obj
+      cObjects = programObjects(dProg)   # dmd compiles no C either
       let rtSrcD = getAppDir() / "compiler" / (if metalBuild: "tuckrt_d_metal" else: "tuckrt_d")
       if dirExists(rtSrcD):
         if metalBuild:         # a hosted build's runtime modules must not be picked up
@@ -2608,8 +2581,14 @@ when isMainModule:
         # table. It has to run BEFORE the process exits, which is why a
         # value-returning main binds its result first rather than exiting
         # inline — `quit(tuck_main())` leaves nowhere to put this.
-        var resShutdown =
-          if declaresResources(m): "\n  " & ResourceShutdownProc & "()" else: ""
+        var resShutdown = ""
+        var viaStores = ""      # a module only another module imports, by name
+        for r in resourcesToClose(m, realModules):
+          let line = "import " & nameOf(r.origin) & " as " & moduleAlias(r.origin) & "\n"
+          if r.origin != NoModule and not importedDirectly(r.origin) and line notin viaStores:
+            viaStores.add line
+          resShutdown.add "\n  shutdownResources(" & resourceTableName(r.kind) & ")"
+        if viaStores != "": writeFile(mainNim, viaStores & readFile(mainNim))
         # The slab proposal's exit report (Q3): cells never freed, per slab.
         for s in reportedSlabs(m, realModules):
           resShutdown.add "\n  tuckSlabReport(" & s.name & ")"
@@ -2802,22 +2781,16 @@ when isMainModule:
         # there. (Without this the build worked only when -o was the source's
         # own directory.)
         var kernelCSources: seq[string]   # extern C a kernel's build compiles
-        for lm in prog:
-          for d in lm.m.decls:
-            if d == nil or d.kind != dkExtern: continue
-            for mem in d.mixinMembers:
-              if mem.kind != dkFn or not mem.isExtern: continue
-              if not mem.externLib.endsWith(".c"): continue
-              let srcDir = parentDir(lm.path)
-              for rel in [mem.externLib, mem.externHeader]:
-                if rel == "" or isAbsolute(rel): continue
-                let src = srcDir / rel
-                let dst = binNim.parentDir() / rel
-                if fileExists(src) and not fileExists(dst):
-                  createDir(dst.parentDir())
-                  copyFile(src, dst)
-              let cSrc = binNim.parentDir() / mem.externLib
-              if cSrc notin kernelCSources: kernelCSources.add cSrc
+        for c in prog.cSources:
+          for rel in [c.file, c.header]:
+            if rel == "" or isAbsolute(rel): continue
+            let src = c.dir / rel
+            let dst = binNim.parentDir() / rel
+            if fileExists(src) and not (fileExists(dst) and sameFile(src, dst)):
+              createDir(dst.parentDir())
+              copyFile(src, dst)     # again each time: the source may have changed
+          let cSrc = binNim.parentDir() / c.file
+          if cSrc notin kernelCSources: kernelCSources.add cSrc
         # The modules this program is made of, as emitted; one with a body of its
         # own in Nim (`impl: nim`) may use the runtime in ways not seen here.
         var emittedNim = @[binNim]
@@ -2864,7 +2837,7 @@ when isMainModule:
           let elf = outDir / binBase
           let odT0 = epochTime()
           if not buildOdinForBoard(board, outDir, elf, odinExe, binds, bindPaths,
-                                   atBuffers, "--debug-lines" in opts, metalCObjs,
+                                   atBuffers, "--debug-lines" in opts, cObjects,
                                    release = wantRelease, sizing = metalSize.odinSizingFlags):
             die("tuck: odin compilation for --board:" & board.name & " failed")
           echo "built ", elf, "  ", reportBuild(elf, (epochTime() - odT0) * 1000)
@@ -2875,7 +2848,7 @@ when isMainModule:
           let odinBin = if libBuild: outDir / libFileName(libReport["module"].getStr)
                         else: outDir / (binBase & "_odin")
           # -o:none is Odin's fastest path; -o:speed is the release build.
-          let odinOpt = (if wantRelease: "-o:speed" else: "-o:none") &
+          let odinOpt = (if wantRelease: "-o:speed -define:TUCK_RELEASE=true" else: "-o:none") &
                         (if "--native" in opts: " -microarch:native" else: "")
           # TUCK_ODIN_EXTRA: flags appended verbatim. The test suite sets
           # `-thread-count:1` — Odin's threaded checker crashes itself now
@@ -2931,7 +2904,7 @@ when isMainModule:
           writeDSizing(metalSize, outDir)
           if not buildDForBoard(board, outDir, outDir / (base & ".d"), elf, implDirs,
                                 binds, bindPaths, atBuffers, "--debug-lines" in opts,
-                                metalCObjs, release = wantRelease):
+                                cObjects, release = wantRelease):
             die("tuck: D compilation for --board:" & board.name & " failed")
           echo "built ", elf, "  ", reportBuild(elf, (epochTime() - dT0) * 1000)
         elif dmdExe == "":
@@ -2957,29 +2930,9 @@ when isMainModule:
           # Objects built from vendored C sources ride on the command line:
           # dmd's pragma(lib) is for SYSTEM libraries and would turn a path
           # into a -l<path> the linker cannot resolve.
-          #
-          # Only the objects THIS driver compiled from an `extern ... lib:
-          # "x.c"` — collected by name, not by sweeping the output tree. A
-          # walkDirRec over outDir also picked up Nim's .nimcache objects and
-          # any stale build product, which made the dmd link fail with
-          # duplicate and foreign symbols (observed, not theorised).
-          # One `extern [... lib: "x.c"]:` block commonly declares several
-          # fns sharing that one C source (point.c's counterBump AND
-          # counterFree, say) — collect by unique OBJECT PATH, not once per
-          # matching fn, or the same .o rides the dmd command line twice and
-          # the linker sees every symbol in it twice ("multiple definition").
-          var seenObjs: HashSet[string]
-          var cObjs = ""
-          for d in m.decls:
-            if d == nil or d.kind != dkExtern: continue
-            for mem in d.mixinMembers:
-              if mem.kind != dkFn or not mem.isExtern: continue
-              if not mem.externLib.endsWith(".c"): continue
-              let obj = outDir / mem.externLib.changeFileExt("o")
-              if obj in seenObjs: continue
-              if fileExists(obj):
-                seenObjs.incl(obj)
-                cObjs.add(" " & quoteShell(obj))
+          # Only the objects THIS build made, never a sweep of the output tree:
+          # that picked up Nim's .nimcache objects and stale build products.
+          let cObjs = cObjects.mapIt(" " & quoteShell(it)).join
           # The coroutine engine's C archive, linked when it is present —
           # dmd -i pulls in tuck_coro.d, whose extern(C) declarations this
           # resolves.

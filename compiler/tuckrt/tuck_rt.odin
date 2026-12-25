@@ -280,6 +280,7 @@ tuckStrAppend :: proc(s: ^string, t: string) {
 // `os.exit` is `_exit` — it runs no defers and no finalizers, which is the
 // same reason the resource registry closes its tables by hand there.
 TUCK_TRACK :: #config(TUCK_TRACK, false)
+TUCK_RELEASE :: #config(TUCK_RELEASE, false)   // `tuck build --release`
 
 when TUCK_TRACK {
 	gTrack: mem.Tracking_Allocator
@@ -516,10 +517,11 @@ tuckResourceMisuse :: proc(table: string, what: string) {
 }
 
 reportOpenResources :: proc(t: ^ResourceTable) {
-	// 7.4's OPEN RESOURCES report. Debug builds only, and silent when there
-	// is nothing to say — a report that prints "0" every run is one people
-	// stop reading.
-	when ODIN_DEBUG {
+	// 7.4's OPEN RESOURCES report. Every build but a `--release` one, and
+	// silent when there is nothing to say — a report that prints "0" every run
+	// is one people stop reading. (Not ODIN_DEBUG: that asks for `-debug`,
+	// which Tuck does not pass, so nothing was ever reported.)
+	when !TUCK_RELEASE {
 		n := openResourceCount(t)
 		if n == 0 { return }
 		tuckErrf("OPEN RESOURCES [%s] (%d):\n", t.kind, n)

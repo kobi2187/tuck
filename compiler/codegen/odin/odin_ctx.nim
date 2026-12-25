@@ -158,6 +158,10 @@ proc pkgQualifier*(ctx: OdinCodegenCtx, id: ModuleId): string =
   ## (codegen_odin_emit.moduleImports), so a name and its import cannot disagree.
   ctx.used.moduleQualifier(ctx.module.id, id)
 
+proc resourceTable*(ctx: OdinCodegenCtx, kind: string): string =
+  ## A resource kind's table, through the package that declares it.
+  ctx.pkgQualifier(resourceOrigin(ctx.module, ctx.realModules, kind)) & resourceTableName(kind)
+
 proc importedTypeQualifier*(ctx: OdinCodegenCtx, name: string): string =
   ## `pkg.Name` for a type another module declares, else `Name`.
   ctx.pkgQualifier(moduleDeclaringType(ctx.module, name)) & name
@@ -289,6 +293,7 @@ proc odinType*(ctx: var OdinCodegenCtx, t: Type): string =
     if builtin != "": return builtin
     if slabOfRefType(t.name) != nil: return "rt.SlabRef"
     if poolOfHandleType(t.name) != nil: return "rt.PoolHandle"
+    if isImportedResourceHandle(ctx.module, ctx.realModules, t.name): return "rt.ResourceHandle"
     ctx.odinNamedFallback(t)
   of tkTuple: ctx.odinTupleType(t)
   of tkApp:

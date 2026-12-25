@@ -296,18 +296,41 @@ proc resourceTableName*(kind: string): string =
   ## synthesised, and mangling walks the AST, which never held it.
   "tuckRes_" & kind
 
-const ResourceShutdownProc* = "tuckResourcesShutdown"
-  ## The per-program registry shutdown the entry point calls: report what
-  ## leaked, then close every table. One name across the three backends, in
-  ## one place, because three entry-point emitters have to agree on it.
+proc resourceOrigin*(m: Module, real: ModuleMap, kind: string): ModuleId =
+  ## The OTHER module declaring the resource kind `kind`, NoModule when `m` does:
+  ## a kind is declared once in a program, by the module whose protocol it is.
+  template declares(x: Module): bool =
+    x.decls.anyIt(it != nil and it.kind == dkResources and
+                  it.resKinds.anyIt(it.name == kind))
+  if m.declares: return NoModule
+  for id, other in real:
+    if other.id != m.id and other.declares: return id
+  NoModule
 
-proc declaresResources*(m: Module): bool =
-  ## Does this module declare any resource kind? The entry points ask, to
-  ## decide whether there is a shutdown to call at all — a program with no
-  ## `resources:` block emits no table, no shutdown, and no call to one.
-  for d in m.decls:
-    if d != nil and d.kind == dkResources and d.resKinds.len > 0: return true
-  false
+proc isImportedResourceHandle*(m: Module, real: ModuleMap, name: string): bool =
+  ## The handle type of a kind some OTHER module declares.
+  for id, other in real:
+    if other.id == m.id: continue
+    for d in other.decls:
+      if d != nil and d.kind == dkResources and
+         d.resKinds.anyIt(resourceHandleName(it.name) == name): return true
+
+proc resourcesToClose*(m: Module, real: ModuleMap):
+    seq[tuple[origin: ModuleId, kind: string]] =
+  ## Every resource kind of the program, in the order the end of it closes
+  ## them (spec 7.4): the last declared first, as within a table, and the entry
+  ## module's before those of the libraries under it. NoModule: the entry's own.
+  template addKinds(x: Module, id: ModuleId) =
+    for i in countdown(x.decls.high, 0):
+      let d = x.decls[i]
+      if d != nil and d.kind == dkResources:
+        for k in countdown(d.resKinds.high, 0): result.add (id, d.resKinds[k].name)
+  m.addKinds(NoModule)
+  var others: seq[ModuleId]
+  for id, other in real:
+    if other.id != m.id: others.add id
+  others.sort(cmpByName)
+  for id in others: real[id].addKinds(id)
 
 proc slabsOf(m: Module, real: ModuleMap, reportedOnly: bool):
     seq[tuple[origin: ModuleId, name: string]] =

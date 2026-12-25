@@ -926,8 +926,15 @@ proc stageOdinPkg*(dir, odinSrc: string) =
   # behind, which reads as a backend bug and is not one.
   for d in walkDirs(odinSrc.parentDir / "mod_*"):
     createDir(dir / d.lastPathPart)
-    for f in walkFiles(d / "*.odin"):
-      copyFile(f, dir / d.lastPathPart / f.lastPathPart)
+    for f in walkFiles(d / "*"):
+      if f.splitFile.ext in [".odin", ".o"]:   # `.o`: the module's own C (A396)
+        copyFile(f, dir / d.lastPathPart / f.lastPathPart)
+
+proc dBuildArgv(dmd, dir: string): seq[string] =
+  ## Builds what `tuck c --dlang` left in `dir`, with the objects of the
+  ## program's own C (`lib: "x.c"`), its imported modules' included.
+  @["sh", "-c", "exec \"$1\" -i \"-I$2\" \"$2/t.d\" \"$2/minicoro.a\" \"-of=$2/prog\" " &
+                "$(find \"$2\" -name '*.o' ! -name prog.o)", "d-build", dmd, dir]
 
 # --- the host-acceptance assertion ---------------------------------------
 #
@@ -1039,8 +1046,7 @@ proc hostRuns*(t: var T, name: string, code: int, pattern = "", cCode = -1) =
   if dmdExe.len > 0:
     let e = t.needD()
     let dir = t.curDir / "dlang"
-    let b = t.needCmdAfter(@[dmdExe, "-i", "-I" & dir, dir / "t.d",
-                             dir / "minicoro.a", "-of=" & dir / "prog"],
+    let b = t.needCmdAfter(dBuildArgv(dmdExe, dir),
                            e, proc (dir: string) = discard, dir)
     dR = t.needCmdAfter(@["timeout", "10", dir / "prog"], b,
                         proc (dir: string) = discard, dir, verb = vRun)
@@ -1174,8 +1180,7 @@ proc hostPeakRss*(t: var T, name: string, budgetKB: int) =
   if dmdExe.len > 0:
     let e = t.needD()
     let dir = t.curDir / "dlang"
-    let b = t.needCmdAfter(@[dmdExe, "-i", "-I" & dir, dir / "t.d",
-                             dir / "minicoro.a", "-of=" & dir / "prog"],
+    let b = t.needCmdAfter(dBuildArgv(dmdExe, dir),
                            e, noPrep, dir)
     dR = t.needCmdAfter(@[measure, $budgetKB, dir / "prog"], b,
                         noPrep, dir, verb = vRun)
@@ -1219,8 +1224,7 @@ proc hostBuilds*(t: var T, name: string) =
   if dmdExe.len > 0:
     let e = t.needD()
     let dir = t.curDir / "dlang"
-    dB = t.needCmdAfter(@[dmdExe, "-i", "-I" & dir, dir / "t.d",
-                          dir / "minicoro.a", "-of=" & dir / "prog"],
+    dB = t.needCmdAfter(dBuildArgv(dmdExe, dir),
                         e, proc (dir: string) = discard, dir)
   let cB = t.cLeg(run = false)
   if t.phase == pCollect: return

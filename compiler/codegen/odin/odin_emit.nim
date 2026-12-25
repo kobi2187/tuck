@@ -235,7 +235,8 @@ proc exitLines(ctx: OdinCodegenCtx, m: Module, tracks: bool): string =
   # `_exit` and runs no finalizer, so an `@(fini)` hook would never fire. The
   # entry point already owns the lifecycle (it boots the scheduler); this is
   # the other end of it.
-  if declaresResources(m): result.add("\t" & ResourceShutdownProc & "()\n")
+  for r in resourcesToClose(m, ctx.realModules):
+    result.add("\trt.shutdownResources(&" & ctx.pkgQualifier(r.origin) & resourceTableName(r.kind) & ")\n")
   # The slab proposal's exit report (Q3): cells never freed, per slab.
   for s in reportedSlabs(m, ctx.realModules):
     result.add("\trt.tuckSlabReport(&" & ctx.pkgQualifier(s.origin) & s.name & ")\n")

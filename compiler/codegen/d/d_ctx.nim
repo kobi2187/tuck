@@ -144,6 +144,10 @@ proc bangInner*(t: Type): Type =
     t.args[0]
   else: nil
 
+proc resourceTable*(ctx: DCodegenCtx, kind: string): string =
+  ## A resource kind's table, through the module that declares it.
+  ctx.pkgQualifierD(resourceOrigin(ctx.module, ctx.realModules, kind)) & resourceTableName(kind)
+
 proc importedTypeQualifierD*(ctx: DCodegenCtx, name: string): string =
   ## `pkg.Name` for a type another module declares, else `Name`.
   ctx.pkgQualifierD(moduleDeclaringType(ctx.module, name)) & name
@@ -316,6 +320,7 @@ proc dTypeIn*(ctx: var DCodegenCtx, t: Type, mode: TypeMode): string =
     elif isPoolHandleType(ctx.module, t.name) or
          isImportedPoolHandle(ctx.module, ctx.realModules, t.name): "rt.PoolHandle"
     elif slabOfRefType(t.name) != nil: "rt.SlabRef"
+    elif isImportedResourceHandle(ctx.module, ctx.realModules, t.name): "rt.ResourceHandle"
     elif constOrigin(ctx.module, ctx.realModules, t.name) != NoModule:
       # An Array size naming an imported const (R11, A33).
       ctx.pkgQualifierD(constOrigin(ctx.module, ctx.realModules, t.name)) & t.name
