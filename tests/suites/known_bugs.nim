@@ -2961,7 +2961,7 @@ fn main() -> int:
   a.len
 """
   t.quietly: t.omitsOdin("a Seq a fn returns as its tail value is not freed by it",
-                         "defer delete\\(tuckˑvˑxs\\)")
+                         "tuckFree\\(tuckˑvˑxs\\)")
   t.bugFixed "a Seq a fn returns as its tail value is not freed by it"
 
   # #97 (found 2026-10-04). A record LITERAL where a named record is wanted —
@@ -15406,5 +15406,20 @@ fn depth({t: Tree}) -> int:
   t.bugFixed ImportedEq
   t.quietly: t.dTracked ImportedEq, 33
   t.bugFixed ImportedEq
+
+  # #331: the C backend gave a Seq's length the type `int` as written, never the
+  # machine word it is, so a generic call bound its parameter to a type with no
+  # layout: "does not yet support the type 'int'".
+  t.src """
+import str
+
+fn main() -> int:
+  let xs = [1, 2, 3]
+  let line = xs.len.toStr + " items"
+  return line.len
+"""
+  const LenText = "A378: a length read in place reaches a generic call"
+  t.quietly: t.hostRuns LenText, 7
+  t.bugFixed LenText
 
   t.finish()

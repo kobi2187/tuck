@@ -444,7 +444,7 @@ fn main() -> int:
 """
   t.okCheck "a self-append checks"
   t.emits "Nim appends in place", r"tuckPush\(tuckˑvˑa, 3\)"
-  t.emitsOdin "Odin appends in place", r"append\(&tuckˑvˑa, 3\)"
+  t.emitsOdin "Odin appends in place", r"rt\.tuckPush\(&tuckˑvˑa, 3\)"
   t.emitsD "D appends in place", r"rt\.tuckPush\(tuckˑvˑa, 3L\)"
   t.hostBuilds "...on every backend"
   t.runs "...and a copy taken beforehand is untouched", 0

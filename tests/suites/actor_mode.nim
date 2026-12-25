@@ -253,6 +253,8 @@ fn main() -> int [io]:
                                proc (dir: string) = discard, dropDir, vRun)
   t.assertRunsAs("C13: on_full: drop keeps [queue: 2] under --actors:batch",
                  dropBuild, dropRun, 2)
+  # A million sends, stopped at the first that finds it full: ten could each
+  # be drained in time when main lost its core between them.
   t.src """
 import scheduler
 
@@ -262,7 +264,7 @@ actor A [queue: 2, on_full: assert]:
     n += 1
 
 fn main() -> int [io]:
-  for i in 0 ..< 10:
+  for i in 0 ..< 1000000:
     A send go {}
   {} scheduler::stop
   return 0

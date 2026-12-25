@@ -82,14 +82,21 @@ proc payloadSumNamed*(ctx: OdinCodegenCtx, t: Type): bool =
   if d.typeBody.kind == tkSum: return sumHasPayload(d.typeBody)
   ctx.recordOwns(d)
 
+proc derivedDrop(ctx: OdinCodegenCtx, t: Type): bool =
+  ## Does `t`, or a Seq of it, drop by procedures derived from its type?
+  ctx.payloadSumNamed(t) or (t != nil and ctx.payloadSumNamed(seqElem(t)))
+
 proc odinDrop*(ctx: var OdinCodegenCtx, t: Type, path: string,
                deep: bool): string =
-  ## What releases the value at `path`: one buffer (`delete`), a procedure
+  ## What releases the value at `path`: one buffer (`tuckFree`), a procedure
   ## derived from its type when it is a payload sum or a Seq of them (rule G,
   ## read off the type once instead of off Odin's type information on every
   ## drop), else the runtime's walk.
-  if not deep: return "delete(" & path & ")"
+  if not deep: return "rt.tuckFree(" & path & ")"
   if ctx.payloadSumNamed(t): return ctx.odinType(t) & "_drop(" & path & ")"
+  if t.isResultCarrierType and t.args.len == 1 and ctx.derivedDrop(t.args[0]):
+    # `none` and an error hold a zero value, which owns nothing.
+    return ctx.odinDrop(t.args[0], path & ".value", true)
   let elem = if t == nil: nil else: seqElem(t)
   if t.isEdge and ctx.payloadSumNamed(elem):
     return "if " & path & ".at != nil { " & ctx.odinType(elem) & "_drop(" & path &
@@ -98,7 +105,7 @@ proc odinDrop*(ctx: var OdinCodegenCtx, t: Type, path: string,
     # One statement (a block), because a scope-end drop is `defer`red and a
     # `defer` covers exactly one.
     return "{ for &tuckEl in " & path & " { " & ctx.odinType(elem) &
-           "_drop(tuckEl) }; delete(" & path & ") }"
+           "_drop(tuckEl) }; rt.tuckFree(" & path & ") }"
   "rt.tuckDrop(" & path & ")"
 
 proc genDrop*(ctx: var OdinCodegenCtx, e: Expr): string =

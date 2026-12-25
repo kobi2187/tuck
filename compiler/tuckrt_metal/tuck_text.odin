@@ -11,8 +11,22 @@ foreign {
 	atoi :: proc "c" (s: cstring) -> i32 ---
 }
 
+// The two block helpers tuck_values.odin calls (twins in tuck_arena.odin,
+// where an arena stands behind them).
+@(private)
+tuckBlockNew :: proc(n, alignment: int, allocator: runtime.Allocator) -> []u8 {
+	if n <= 0 do return nil
+	bytes, _ := runtime.mem_alloc_non_zeroed(n, alignment, allocator)
+	return bytes
+}
+
+@(private)
+tuckBlockFree :: proc(p: rawptr, size: int, allocator: runtime.Allocator) {
+	runtime.mem_free_with_size(p, size, allocator)
+}
+
 tuckConcat :: proc(a, b: string) -> string {
-	out := make([]u8, len(a) + len(b))
+	out := tuckBlockNew(len(a) + len(b), 1, context.allocator)
 	copy(out, a)
 	copy(out[len(a):], b)
 	return string(out)

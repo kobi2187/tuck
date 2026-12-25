@@ -111,7 +111,7 @@ fn main() -> int:
   t.emitsOdin "the caller frees what a borrowing call rebuilt from",
               r"tuckNext1 := tuckˑfnˑrebuild_moved\(tuckˑvˑa, 5\)\n\s*tuckˑtypeˑPair_drop\(tuckˑvˑa\)"
   t.omitsOdin "...and the twin that hands its own back does not",
-              r"defer delete\(q\.items\)"
+              r"tuckFree\(q\.items\)"
   # 2 + 3 + 1 + 1, pinned on all three backends.
   t.hostRuns("a freed parameter is never one the caller still reads", 7)
 
@@ -135,7 +135,7 @@ fn main() -> int:
   t.emits "...is the element's own bits, not a copy",
           r"tuckˑvˑins = tuckBits\(tuck_rt\.tuckAt\(prog"
   t.omits "...and nothing frees it", r"tuckDrop\(tuckˑvˑins"
-  t.omitsOdin "...nor does the Odin body", r"delete\(tuckˑvˑins"
+  t.omitsOdin "...nor does the Odin body", r"(delete|tuckFree)\(tuckˑvˑins"
   t.hostRuns("...and it computes the same", 3)
 
   # The view ends where the source may change: a write to the source while the
@@ -418,7 +418,7 @@ fn main() -> int:
 """
   t.emits "a push onto a field of a local appends in place", r"tuckPush\(tuckˑvˑa\.items"
   t.emitsD "...on D too", r"rt\.tuckPush\(tuckˑvˑa\.items"
-  t.emitsOdin "...and Odin", r"append\(&tuckˑvˑa\.items"
+  t.emitsOdin "...and Odin", r"rt\.tuckPush\(&tuckˑvˑa\.items"
   t.hostRuns("...and the field holds what was pushed", 199)
 
   # A loop whose accesses are proved in range once (bounds_guard): an unchecked
@@ -594,5 +594,56 @@ fn main() -> int:
   return xs[0] + xs[1]
 """
   t.emitsOdin "a Seq literal is one exact allocation", r"rt\.tuckSeqFrom\(\[2\]int\{3, 4\}\)"
+
+  # Odin's `append`, `delete` and `make` reach a block through the allocator
+  # interface, and a drop read off type information walks it: a push, a Seq's
+  # release, a text and an optional go straight to the runtime's own. The Seqs
+  # here grow past the arena's largest block (4096 bytes).
+  t.src """
+import seq
+import str
+
+type Named = {name: str, tags: Seq[str]}
+
+fn named({i: int}) -> Named?:
+  if i % 3 == 0:
+    return none
+  var tags: Seq[str] = []
+  for j in 0 ..< i % 5:
+    let t = "t" + j.toStr
+    tags = {items: tags, value: t} push
+  return {name: "n" + i.toStr, tags: tags}
+
+fn total({n: int}) -> int:
+  var xs: Seq[int] = []
+  var sum = 0
+  for i in 0 ..< n:
+    if i % 2 == 0:
+      xs = {items: xs, value: i} push
+  for x in xs:
+    sum = sum + x
+  return sum
+
+fn main() -> int:
+  var all: Seq[Named] = []
+  var text = ""
+  for i in 0 ..< 1500:
+    let one = {i: i} named
+    if one.ok:
+      text = text + one.value.name
+      all = {items: all, value: one.value} push
+  let empty = "" + ""
+  let sum = {n: 3000} total
+  let bytes = {t: text} byteCount
+  let line = all.len.toStr + " " + bytes.toStr + " " + sum.toStr + empty
+  return if line == "1000 4262 2248500": 7 else: 1
+"""
+  t.emitsOdin "a push is the runtime's own", r"rt\.tuckPush\(&tuckˑvˑxs, tuckˑvˑi\)"
+  t.emitsOdin "...and so is releasing a Seq of plain values", r"defer rt\.tuckFree\(tuckˑvˑxs\)"
+  t.emitsOdin "an optional record is dropped by the record's own drop",
+              r"tuckˑtypeˑNamed_drop\(tuckˑvˑone\.value\)"
+  t.omitsOdin "...with no walk of type information left for it", r"rt\.tuckDrop\(tuckˑvˑone\)"
+  t.hostRuns("...and texts, optionals and long Seqs come out right", 7)
+  t.odinTracked("...with every block given back once", 7)
 
   t.finish()

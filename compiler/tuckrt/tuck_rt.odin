@@ -58,7 +58,7 @@ tuckPending :: proc(name: string, route, stop: bool) {
 // pass needs a LITERAL to be freeable: a local that frees its old value at
 // each overwrite cannot start from static storage (analysis_ownership, step 5).
 tuckStrOwned :: proc(s: string) -> string {
-	return strings.clone(s)
+	return tuckStrClone(s)
 }
 
 // The text of a float: ONE rule on every backend (A67), written out the same
@@ -167,13 +167,16 @@ tuckIntText :: proc(v: i128) -> string {
 		buf[i] = '-'
 	}
 	n := len(buf) - i
-	out := make([]u8, n)
+	out := tuckBlockNew(n, 1, context.allocator)
 	copy(out, buf[i:])
 	return string(out)
 }
 
 tuckConcat :: proc(a, b: string) -> string {
-	return strings.concatenate({a, b})
+	out := tuckBlockNew(len(a) + len(b), 1, context.allocator)
+	copy(out, a)
+	copy(out[len(a):], b)
+	return string(out)
 }
 
 // glibc's answer to "how big is this block really": a string's spare capacity
@@ -214,11 +217,11 @@ tuckStrAppend :: proc(s: ^string, t: string) {
 		return
 	}
 	if tuckHeapLike() {
-		grown, err := make([]u8, max(2 * need, 32))
-		if err == nil {
+		grown := tuckBlockNew(max(2 * need, 32), 1, context.allocator)
+		if grown != nil {
 			copy(grown, old)
 			copy(grown[n:], t)
-			if raw_data(old) != nil { delete(old) }
+			if raw_data(old) != nil do tuckBlockFree(raw_data(old), n, context.allocator)
 			s^ = string(grown[:need])
 			return
 		}

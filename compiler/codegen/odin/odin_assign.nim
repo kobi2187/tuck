@@ -108,8 +108,8 @@ proc dropThenStore(ctx: var OdinCodegenCtx, e: Expr, place, valStr: string): str
            ind & tgt & " = " & next
   # A record owns its Seq fields, so dropping one drops each of them.
   let fields = seqFieldNames(ctx.res, ctx.module, ctx.res.typeFor(e.target))
-  if fields.len == 0: result.add "delete(" & tgt & ")\n" & ind
-  for f in fields: result.add "delete(" & tgt & "." & f & ")\n" & ind
+  if fields.len == 0: result.add "rt.tuckFree(" & tgt & ")\n" & ind
+  for f in fields: result.add "rt.tuckFree(" & tgt & "." & f & ")\n" & ind
   result.add tgt & " = " & next
 
 proc genThreadedAssign(ctx: var OdinCodegenCtx, e, threaded: Expr): string =
@@ -148,7 +148,7 @@ proc genReassign(ctx: var OdinCodegenCtx, e: Expr, valStr: string): string =
 
 proc genAppend*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## `xs += v` — an append assigned back over its own argument, grown in place
-  ## by Odin's amortised `append`. ownership_nodes made the decision; this
+  ## by the runtime's `tuckPush` (Odin's `append`, amortised alike). ownership_nodes made the decision; this
   ## prints it. Odin's strings do not grow: `s += t` is a concatenation that
   ## frees the old bytes when the body owns them (`appendFreesOld`), and
   ## leaves them otherwise (an actor's field may hold a static literal).
@@ -156,7 +156,7 @@ proc genAppend*(ctx: var OdinCodegenCtx, e: Expr): string =
   let value = ctx.genOdinExpr(e.appendValue)
   if e.appendsElement and e.appendFilled:   # room reserved before the loop
     "rt.tuckPushFilled(&" & target & ", " & value & ")"
-  elif e.appendsElement: "append(&" & target & ", " & value & ")"
+  elif e.appendsElement: "rt.tuckPush(&" & target & ", " & value & ")"
   elif e.appendFreesOld: "rt.tuckStrAppend(&" & target & ", " & value & ")"
   else: target & " = rt.tuckConcat(" & target & ", " & value & ")"
 

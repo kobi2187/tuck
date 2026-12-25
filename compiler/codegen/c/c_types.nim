@@ -442,7 +442,7 @@ proc localType(ctx: CCodegenCtx, e: Expr): Type =
     result = ctx.locals.getOrDefault(e.name)
 
 proc fieldType(ctx: var CCodegenCtx, e: Expr): Type =
-  if isLenOnSized(ctx.res, e): named("int")
+  if isLenOnSized(ctx.res, e): ctx.canon(named("int"))
   elif isResultStatusTest(e): named("bool")
   else: ctx.heldField(e)
 
@@ -461,7 +461,7 @@ proc ownType(ctx: var CCodegenCtx, e: Expr): Type =
   of exkBufferRef: ctx.bufferType(e)
   of exkField: ctx.fieldType(e)
   of exkVar: ctx.localType(e)
-  of exkOrdinal: named("int")
+  of exkOrdinal: ctx.canon(named("int"))
   of exkIfaceIs: named("bool")
   of exkCall: ctx.constructed(e)
   else: nil

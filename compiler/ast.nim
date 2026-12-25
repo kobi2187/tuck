@@ -840,7 +840,7 @@ type
                                    # path into one (`b.ask`)
       dropDeep*: bool              # rule G: its storage nests (or may), so
                                    # the drop walks it (`rt.tuckDrop`); else
-                                   # it is a Seq of plain values (`delete`)
+                                   # it is a Seq of plain values (one free)
       dropType*: Type              # the type of what the slot holds, when the
                                    # rules know it: lets a backend drop it by
                                    # a procedure derived from the type instead

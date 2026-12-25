@@ -155,3 +155,27 @@ tuckHeapLike :: proc() -> bool {
 	p := context.allocator.procedure
 	return p == runtime.heap_allocator_proc || p == tuckArenaProc
 }
+
+// A block of `n` bytes, NOT zeroed: every caller writes what it reads. The
+// arena is called directly when it is the allocator; `make` and `append` go
+// through the allocator interface, two calls and a switch per block.
+@(private)
+tuckBlockNew :: proc(n, alignment: int, allocator: runtime.Allocator) -> []u8 {
+	if n <= 0 do return nil
+	if n <= ARENA_MAX && alignment <= 16 && gArenaBase != 0 && allocator.procedure == tuckArenaProc {
+		if p := arenaTake(n); p != nil do return ([^]u8)(p)[:n]
+	}
+	bytes, _ := runtime.mem_alloc_non_zeroed(n, alignment, allocator)
+	return bytes
+}
+
+// Frees a block `allocator` handed out: `mem_free_with_size`, short of the
+// allocator interface when the block is the arena's.
+@(private)
+tuckBlockFree :: proc(p: rawptr, size: int, allocator: runtime.Allocator) {
+	if allocator.procedure == tuckArenaProc && inArena(p) {
+		arenaGive(p)
+		return
+	}
+	runtime.mem_free_with_size(p, size, allocator)
+}

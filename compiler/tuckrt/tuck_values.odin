@@ -133,7 +133,7 @@ tuckSeqCopy :: proc(items: [dynamic]$T) -> [dynamic]T {
 	n := len(items)
 	out: [dynamic]T
 	if n == 0 { return out }
-	bytes, _ := runtime.mem_alloc_non_zeroed(n * size_of(T), align_of(T), context.allocator)
+	bytes := tuckBlockNew(n * size_of(T), align_of(T), context.allocator)
 	runtime.mem_copy_non_overlapping(raw_data(bytes), raw_data(items), n * size_of(T))
 	return transmute([dynamic]T)runtime.Raw_Dynamic_Array{
 		data = raw_data(bytes), len = n, cap = n, allocator = context.allocator,
@@ -142,7 +142,7 @@ tuckSeqCopy :: proc(items: [dynamic]$T) -> [dynamic]T {
 
 // RULE G, the glue: what dropping and copying a value of any type means,
 // read off Odin's own type info, so one walk serves every type a program
-// declares. The compiler prints `delete`/`tuckSeqCopy` for a Seq of plain
+// declares. The compiler prints `tuckFree`/`tuckSeqCopy` for a Seq of plain
 // values and calls these for everything else (a Seq whose elements own
 // storage, a record, a sum, a `?T`/`!T`, a str inside any of them).
 //
@@ -208,7 +208,7 @@ tuckDropAt :: proc(p: rawptr, ti: ^runtime.Type_Info) {
 		// A `""` literal has no data; an empty string that has some was
 		// allocated (`clone_from_bytes` keeps room for a NUL) and is freed.
 		s := (^runtime.Raw_String)(p)
-		if s.data != nil do runtime.mem_free_with_size(s.data, s.len, context.allocator)
+		if s.data != nil do tuckBlockFree(s.data, s.len, context.allocator)
 		s^ = {}
 	case runtime.Type_Info_Dynamic_Array:
 		a := (^runtime.Raw_Dynamic_Array)(p)
@@ -218,7 +218,7 @@ tuckDropAt :: proc(p: rawptr, ti: ^runtime.Type_Info) {
 				tuckDropAt(rawptr(uintptr(a.data) + uintptr(i * v.elem_size)), v.elem)
 			}
 		}
-		runtime.mem_free_with_size(a.data, a.cap * v.elem_size, a.allocator)
+		tuckBlockFree(a.data, a.cap * v.elem_size, a.allocator)
 		a^ = {}
 	case runtime.Type_Info_Array:
 		for i in 0 ..< v.count {
@@ -233,7 +233,7 @@ tuckDropAt :: proc(p: rawptr, ti: ^runtime.Type_Info) {
 			at := (^rawptr)(p)
 			if at^ == nil do return
 			tuckDropAt(at^, elem)
-			runtime.mem_free_with_size(at^, elem.size, context.allocator)
+			tuckBlockFree(at^, elem.size, context.allocator)
 			at^ = nil
 			return
 		}
@@ -257,7 +257,7 @@ tuckCopyAt :: proc(p: rawptr, ti: ^runtime.Type_Info) {
 		if len(s^) == 0 {
 			(^runtime.Raw_String)(p)^ = {}
 		} else {
-			s^ = strings.clone(s^)
+			s^ = tuckStrClone(s^)
 		}
 	case runtime.Type_Info_Dynamic_Array:
 		a := (^runtime.Raw_Dynamic_Array)(p)
@@ -265,7 +265,7 @@ tuckCopyAt :: proc(p: rawptr, ti: ^runtime.Type_Info) {
 		src := a.data
 		a^ = {}
 		if n == 0 do return
-		bytes, _ := runtime.mem_alloc(n * v.elem_size, v.elem.align, context.allocator)
+		bytes := tuckBlockNew(n * v.elem_size, v.elem.align, context.allocator)
 		runtime.mem_copy_non_overlapping(raw_data(bytes), src, n * v.elem_size)
 		a^ = {data = raw_data(bytes), len = n, cap = n, allocator = context.allocator}
 		if tuckHasHeap(v.elem) {
@@ -309,7 +309,19 @@ tuckCopyAt :: proc(p: rawptr, ti: ^runtime.Type_Info) {
 tuckDrop :: proc(value: $T) {
 	// Drops what `value` owns. By value, so a parameter can be dropped too:
 	// the copy shares every buffer it frees.
-	when !(intrinsics.type_is_numeric(T) || intrinsics.type_is_boolean(T) ||
+	// A str and a Seq are most of what is dropped, and their type is known
+	// here: only the rest walks type information.
+	when T == string {
+		if raw_data(value) != nil do tuckBlockFree(raw_data(value), len(value), context.allocator)
+	} else when intrinsics.type_is_dynamic_array(T) {
+		if raw_data(value) == nil do return
+		if tuckTypeOwns(intrinsics.type_elem_type(T)) {
+			for e in value do tuckDrop(e)
+		}
+		tuckFree(value)
+	} else when intrinsics.type_is_specialization_of(T, TuckResult) {
+		tuckDrop(value.value)   // none and an error hold a zero value
+	} else when !(intrinsics.type_is_numeric(T) || intrinsics.type_is_boolean(T) ||
 		intrinsics.type_is_enum(T) || intrinsics.type_is_pointer(T) ||
 		intrinsics.type_is_rune(T) || T == rawptr) {
 		if !tuckTypeOwns(T) { return }
@@ -318,12 +330,21 @@ tuckDrop :: proc(value: $T) {
 	}
 }
 
+// A str of its own; an empty one owns no block.
+tuckStrClone :: proc(s: string) -> string {
+	bytes := tuckBlockNew(len(s), 1, context.allocator)
+	copy(bytes, s)
+	return string(bytes)
+}
+
 tuckCopy :: proc(value: $T) -> T {
 	// A copy of `value` that shares no buffer with it.
 	when intrinsics.type_is_numeric(T) || intrinsics.type_is_boolean(T) ||
 		intrinsics.type_is_enum(T) || intrinsics.type_is_pointer(T) ||
 		intrinsics.type_is_rune(T) || T == rawptr {
 		return value
+	} else when T == string {
+		return tuckStrClone(value)
 	} else {
 		if !tuckTypeOwns(T) { return value }
 		out := value
@@ -642,8 +663,43 @@ tuckPushFilled :: #force_inline proc(xs: ^[dynamic]$T, v: T) {
 		(^T)(uintptr(a.data) + uintptr(a.len) * size_of(T))^ = v
 		a.len += 1
 	} else {
-		append(xs, v)
+		tuckPush(xs, v)
 	}
+}
+
+// `xs += v`: Odin's `append` with its growth rule, but the element is stored
+// here and the block comes straight from the arena.
+tuckPush :: #force_inline proc(xs: ^[dynamic]$T, v: T) {
+	a := (^runtime.Raw_Dynamic_Array)(xs)
+	if a.len >= a.cap do tuckGrow(a, size_of(T), align_of(T))
+	(^T)(uintptr(a.data) + uintptr(a.len) * size_of(T))^ = v
+	a.len += 1
+}
+
+@(private)
+tuckGrow :: proc(a: ^runtime.Raw_Dynamic_Array, size, alignment: int) {
+	if a.allocator.procedure == nil do a.allocator = context.allocator
+	room := max(2 * a.cap, 8)
+	if room * size > 4096 {   // past the arena: `realloc` may grow in place
+		bytes, _ := runtime.non_zero_mem_resize(a.data, a.cap * size, room * size, alignment, a.allocator)
+		assert(raw_data(bytes) != nil, "out of memory")
+		a.data = raw_data(bytes)
+	} else if size > 0 {
+		bytes := tuckBlockNew(room * size, alignment, a.allocator)
+		assert(raw_data(bytes) != nil, "out of memory")
+		if a.data != nil {
+			runtime.mem_copy_non_overlapping(raw_data(bytes), a.data, a.len * size)
+			tuckBlockFree(a.data, a.cap * size, a.allocator)
+		}
+		a.data = raw_data(bytes)
+	}
+	a.cap = room
+}
+
+// Frees a Seq's one buffer: `delete`, straight to the arena.
+tuckFree :: proc(xs: [dynamic]$T) {
+	a := transmute(runtime.Raw_Dynamic_Array)xs
+	if a.data != nil do tuckBlockFree(a.data, a.cap * size_of(T), a.allocator)
 }
 
 tuckReserve :: proc(xs: ^[dynamic]$T, extra: int) {

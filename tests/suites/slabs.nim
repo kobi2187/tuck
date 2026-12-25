@@ -225,9 +225,9 @@ fn main() -> int:
 """
   t.hostRuns "set replaces a value that owns heap; reset and free drop it", 11
   t.omitsOdin "a Seq handed to `new` is not also freed at scope exit",
-              "defer delete\\(tuckˑvˑx5\\)"
+              "tuckFree\\(tuckˑvˑx5\\)"
   t.omitsOdin "...nor one handed to `set` inside its new value",
-              "defer delete\\(tuckˑvˑx2\\)"
+              "tuckFree\\(tuckˑvˑx2\\)"
 
   # --- an imported slab ---------------------------------------------------------
   t.src """

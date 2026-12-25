@@ -205,14 +205,14 @@ TuckSˑtuckˑtaskˑstreamReaderˑ0 :: proc(env: rawptr) -> rt.TuckHop {
 TuckExitˑtuckˑtaskˑstreamReader :: proc(tuckF: ^TuckFˑtuckˑtaskˑstreamReader) {
   using tuckF
   if tuckDefer0 {
-    delete(chunks)
+    rt.tuckFree(chunks)
     tuckDefer0 = false
   }
 }
 TuckXˑtuckˑtaskˑstreamReaderˑ0 :: proc(tuckF: ^TuckFˑtuckˑtaskˑstreamReader) {
   using tuckF
   if tuckDefer0 {
-    delete(chunks)
+    rt.tuckFree(chunks)
     tuckDefer0 = false
   }
 }
