@@ -97,13 +97,13 @@ fn fieldText({f: Field}) -> str:
 # --- formats ------------------------------------------------------------------
 # "2026-08-19T01:02:03.004Z" for a Unix time in milliseconds.
 fn stamp({atMs: u64}) -> str:
-  let ms = {value: atMs} int
+  let ms = atMs ~int
   let moment = {atMs: ms} fromUnixMs
   let d = moment.date
   let day = {d: d, pattern: "yyyy-MM-dd"} formatDate
-  let hn = {value: moment.time.hour} int
-  let mn = {value: moment.time.minute} int
-  let sn = {value: moment.time.second} int
+  let hn = moment.time.hour ^int
+  let mn = moment.time.minute ^int
+  let sn = moment.time.second ^int
   let h = {n: hn, width: 2} digits
   let mi = {n: mn, width: 2} digits
   let s = {n: sn, width: 2} digits

@@ -26,11 +26,11 @@ fn hashOf({self: str}) -> u64:
   var h = fnvOffsetBasis
   for i in 0 .. {t: self} byteCount - 1:
     let b = {t: self, index: i} byteAt
-    let octet = {value: b} u64
+    let octet = b ^u64
     h = {acc: h, octet: octet} fnvStep
   return h
 
 fn bucketOf[T: Hashable]({value: T, buckets: int}) -> int:
   let h = {self: value} hashOf
   let low = {a: h, b: 1073741823} bitAnd
-  return {value: low} int % buckets
+  return low ~int % buckets

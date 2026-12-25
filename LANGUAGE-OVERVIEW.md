@@ -1133,6 +1133,22 @@ let wide = small ^u32   # ^ : cannot lose
 The compiler refuses the wrong sigil (`TK-TY40`), and a constant that does not
 fit (`TK-TY41`). `tuck ch --report-narrowing` lists every `~`.
 
+Calling the type converts only a value the compiler knows, which has to fit:
+`5 u8`, `{value: Limit} u8`. For a variable it says nothing about loss, so
+`{value: n} u8` is refused (`TK-TY57`, ruled 2026-12-25). A type *declared* over
+a number is always built by a call, `{value: n} Milliseconds`.
+
+What a value that does not fit becomes, the same on every backend:
+
+| Into | An integer | A float |
+|---|---|---|
+| `~T`, a plain integer type | its low bits: `300 -> 44` | the program stops |
+| a `[wrapping]` type | its low bits | the program stops |
+| a `[saturating]` type | the nearest value: `300 -> 255`, `-7 -> 0` | the nearest value; NaN stops |
+| a `[trapping]` type | the program stops | the program stops |
+
+A float drops its fraction first: `-2.7 ~int` is -2.
+
 **`int` is the target's word**: 64 bits on a host, where `int` and `i64` are one
 type and need no conversion; 32 on a board, where they are two (ruled
 2026-12-25, #322). There `w ~int` and `n ^i64` are required, and a range's bound
@@ -1142,10 +1158,13 @@ may not be an `i64`. A host build accepts both forms, so one source serves both:
 ### distinct and units
 
 ```tuck
-distinct Milliseconds = u32
+distinct Milliseconds = u32 [trapping]
 fn ms(value: u32) -> Milliseconds:
   value Milliseconds
 ```
+
+A `distinct` integer names its overflow rule, `[trapping]`, `[wrapping]` or
+`[saturating]` (`TK-TY56`, ruled 2026-12-25); text, floats and handles need none.
 
 `5.ms` is **not compiler magic** — `ms` is an ordinary fn and `5.ms` is postfix
 application (`examples/23:1`). The type system does the rest:

@@ -206,6 +206,8 @@ fn main() -> int:
   # #313: D gave `int` 64 bits here, and the same program another answer.
   t.metal("A362: `int` has 32 bits on a board, `i64` 64", "word_int", "word-int", 37,
           @["qemu exit: 37"], board = "lm3s6965evb")
+  t.metal("A397: a number that does not fit converts on a board as on a host",
+          "convert_fit", "convert-fit", 15, @["qemu exit: 15"], board = "lm3s6965evb")
   t.metal("A362: an `int` past 32 bits traps on a board", "panic_int32", "panic-int32", 1,
           @["PANIC: arithmetic overflow"], board = "lm3s6965evb")
   t.src "fn main() -> int:\n  let big = 5000000000\n  return 1\n"

@@ -192,7 +192,7 @@ const RtByValue = ["at", "setAt", "takeOut", "swap", "tuckAt", "tuckSetAt", "tuc
                    "toStr", "tuckConcat", "errCode", "push", "joinStr",
                    "fromBytes", "bitAnd", "bitOr", "bitXor", "bitNot",
                    "shiftLeft", "shiftRight",
-                   "tuckSat", "tuckSatI", "tuckReportUnhandled"]
+                   "tuckReportUnhandled"]
   ## Runtime intrinsics taking their arguments as-is. Odin has no
   ## unqualified import of a package, so both lists qualify explicitly.
 
@@ -230,17 +230,6 @@ proc asCombinatorCall(ctx: var OdinCodegenCtx, e: Expr,
   if isRecordConstruction(ctx.module, e): return ctx.genRecordCtor(e)
   return ctx.explodeRecordArg(e, calleeStr, genOdinExpr)
 
-proc genSaturatingCtor(ctx: var OdinCodegenCtx, satT: Type,
-                       calleeStr, arg: string): string =
-  ## spec 4.1: constructing a [saturating] type CLAMPS instead of wrapping.
-  ## Mirrors the Nim backend — the guard runs on a wider intermediate so the value
-  ## is checked against the real bounds, not after it has wrapped.
-  let satBase = ctx.odinType(satT)
-  let unsigned = satBase.startsWith("u")
-  let widen = if unsigned: "u64" else: "i64"
-  let satFn = if unsigned: "rt.tuckSat" else: "rt.tuckSatI"
-  calleeStr & "(" & satFn & "(" & satBase & ", " & widen & "(" & arg & ")))"
-
 proc genRtCall*(calleeStr: string, args: seq[string]): string =
   ## A runtime intrinsic, by pointer or by value.
   if calleeStr in RtByPointer and args.len > 0:
@@ -253,12 +242,6 @@ proc genRtCall*(calleeStr: string, args: seq[string]): string =
 proc genCallWithArgs(ctx: var OdinCodegenCtx, e: Expr, calleeStr: string,
                      args: seq[string]): string =
   ## The emission forms, once the arguments are built.
-  # By the name as declared: calleeStr carries an imported type's package (M10).
-  let satName = declaredCalleeName(e, calleeStr)
-  let satT = ctx.index.saturatingType(satName)
-  if satT != nil and args.len == 1:
-    # An imported saturating type is named through its package (R11, A35).
-    return ctx.genSaturatingCtor(satT, ctx.importedTypeQualifier(satName), args[0])
   let invRet = ctx.index.externInvRet(calleeStr)
   if invRet != "":
     # extern boundary: the returned value validates on entry

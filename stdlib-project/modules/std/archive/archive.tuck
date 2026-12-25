@@ -44,7 +44,7 @@ fn octalField({value: int, width: int}) -> Seq[u8]:
     rest = rest /i 8
   var out: Seq[u8] = []
   for i in 0 .. width - 2:
-    let b = {value: digits[width - 2 - i]} u8
+    let b = digits[width - 2 - i] ~u8
     out = {items: out, value: b} push
   let nul = {value: 0} u8
   return {items: out, value: nul} push
@@ -56,7 +56,7 @@ fn parseOctal({bytes: Seq[u8], start: int, width: int}) -> int:
   var seen = 0
   var i = 0
   for i < width:
-    let c = {value: bytes[start + i]} int
+    let c = bytes[start + i] ^int
     if c == 0 or c == 32:
       i = width
     elif c >= 48 and c <= 55:
@@ -91,7 +91,7 @@ fn headerSum({hdr: Seq[u8]}) -> int:
     if i >= 148 and i < 156:
       sum = sum + 32
     else:
-      sum = sum + {value: hdr[i]} int
+      sum = sum + hdr[i] ^int
   return sum
 
 fn typeFlag({kind: Kind}) -> u8:
@@ -205,7 +205,7 @@ fn readEntry({bytes: Seq[u8], at: int}) -> Parsed?:
   let mtime = {bytes: hdr, start: 136, width: 12} parseOctal
   if size < 0 or mode < 0 or mtime < 0:
     return none
-  let flag = {value: hdr[156]} int
+  let flag = hdr[156] ^int
   var name = {bytes: hdr, start: 0, width: 100} cString
   if flag == 53:
     if {t: name} endsWithSlash:
@@ -253,7 +253,7 @@ fn checkOctal() -> int:
   let f = {value: 420, width: 8} octalField
   if f.len != 8:
     return 1
-  if {value: f[6]} int != 52 or {value: f[7]} int != 0:
+  if f[6] ^int != 52 or f[7] ^int != 0:
     return 2
   if {bytes: f, start: 0, width: 8} parseOctal != 420:
     return 3
@@ -300,7 +300,7 @@ fn checkPack() -> int:
 fn checkRoundTrip() -> int:
   var big: Seq[u8] = []
   for i in 0 .. 1299:
-    let b = {value: i % 251} u8
+    let b = (i % 251) ~u8
     big = {items: big, value: b} push
   let empty: Seq[u8] = []
   let xs = {t: "x"} bytesOf

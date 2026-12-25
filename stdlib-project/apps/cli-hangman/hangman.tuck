@@ -26,7 +26,7 @@ fn secretWord({a: Args}) -> str [io: sys]:
   let seed = {a: a, name: "seed"} numberOf
   var dice = newDiceFromOs
   if seed.ok:
-    let s = {value: seed.value} u64
+    let s = seed.value ~u64
     dice = {seed: s} newDice
   let r = {d: dice, low: 0, high: all.len - 1} rollRange
   if not r.ok:

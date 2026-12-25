@@ -1,8 +1,8 @@
 # Distinct unit types: Meters vs Feet, prevented from mixing directly
 import console
 
-distinct Meters = int
-distinct Feet = int
+distinct Meters = int [trapping]
+distinct Feet = int [trapping]
 
 fn feetToMeters({f: Feet}) -> Meters:
   return f * 0.3048

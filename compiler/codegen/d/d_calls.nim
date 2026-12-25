@@ -109,19 +109,6 @@ proc isRecordConstructionD(ctx: DCodegenCtx, e: Expr): bool =
     e.callee != nil and e.callee.kind == exkVar and
     ctx.index.isRecordType(e.callee.name)
 
-proc genDSaturatingCtor(ctx: var DCodegenCtx, satT: Type,
-                        calleeStr, arg: string): string =
-  ## spec 4.1: constructing a `[saturating]` type CLAMPS instead of
-  ## wrapping. The guard runs on a wider intermediate, so the value is
-  ## tested against the type's real bounds rather than after it has already
-  ## wrapped — mirrors both other backends.
-  let satBase = ctx.dType(satT)
-  let unsigned = satBase.startsWith("u")
-  let widen = if unsigned: "ulong" else: "long"
-  let satFn = if unsigned: "rt.tuckSat" else: "rt.tuckSatI"
-  calleeStr & "(" & satFn & "!(" & satBase & ")(cast(" & widen & ")(" &
-    arg & ")))"
-
 proc asParenBuiltinD(ctx: var DCodegenCtx, e: Expr, calleeStr: string): string =
   ## `sizeof`/`alignof`/`offsetof` parse as ordinary calls
   ## (parser_expr.ParenBuiltins), the identical call syntax as C and as
@@ -219,7 +206,7 @@ const RtByValue = ["at", "setAt", "takeOut", "swap", "tuckAt", "tuckSetAt", "tuc
                    "toStr", "tuckConcat", "errCode", "push", "joinStr",
                    "fromBytes", "bitAnd", "bitOr", "bitXor", "bitNot",
                    "shiftLeft", "shiftRight",
-                   "tuckSat", "tuckSatI", "tuckReportUnhandled"]
+                   "tuckReportUnhandled"]
   ## Runtime intrinsics taking their arguments as-is. Both lists qualify
   ## explicitly: D has no cross-module scope merge, so `rt.` is required.
 
@@ -232,25 +219,6 @@ proc genDRtCall(calleeStr: string, args: seq[string]): string =
 proc taskRetTypeD*(ctx: var DCodegenCtx, task: Decl): string =
   ## The D type a task hands back, for the result slot.
   if task != nil: ctx.dType(task.fnReturnType) else: "void"
-
-proc asDPrimConversion(ctx: var DCodegenCtx, e: Expr,
-                       calleeStr: string): string =
-  ## `{value: n} u64` — a PRIMITIVE conversion. It names a Tuck type, and D's
-  ## name for it is a different word: `u64(n)` reached dmd as an undefined
-  ## identifier because D spells it `ulong`. The same table dType uses answers
-  ## it. Odin needed no equivalent: its own primitive names ARE Tuck's.
-  let prim = dPrimName(calleeStr)
-  if prim == "" or prim == calleeStr and prim != "int": return ""
-  let arg = ctx.genDCallArgs(e).join(", ")
-  # NARROWING needs a cast, not a type constructor: `ubyte(x)` where x is a
-  # ulong is "cannot implicitly convert expression of type ulong to ubyte" —
-  # D's `T(x)` only performs the conversions it would do implicitly. Tuck's
-  # conversion call is explicit BY CONSTRUCTION (the author wrote the type
-  # name), so `cast` is what it means. Numeric and bool only: `str` is in the
-  # same table but converting to it is `toStr`, never a reinterpretation.
-  if prim in DCastablePrims:
-    return "cast(" & prim & ")(" & arg & ")"
-  prim & "(" & arg & ")"
 
 proc dActorPkg*(ctx: DCodegenCtx, actor: string): string =
   ## "<alias>." when another module declares the actor, else "" (R11, A32 —
@@ -356,12 +324,6 @@ proc genDCall*(ctx: var DCodegenCtx, e: Expr): string =
   let variant = ctx.asDSumVariantCall(e)
   if variant != "": return variant
   var calleeStr = ctx.resolveDCallee(e)
-  # A PRIMITIVE conversion — `{value: n} u64` — names a Tuck type, and D's
-  # name for it is a different word: `u64(n)` reached dmd as an undefined
-  # identifier because D spells it `ulong`. The same table dType uses answers
-  # it. Odin needed no equivalent: its own primitive names ARE Tuck's.
-  let conv = ctx.asDPrimConversion(e, calleeStr)
-  if conv != "": return conv
   # Calling a task in STATEMENT position schedules it and moves on —
   # fire-and-forget (spec §9.2). A result-BOUND call is handled in
   # genDAssign, which needs the target to build the slot.
@@ -375,12 +337,6 @@ proc genDCall*(ctx: var DCodegenCtx, e: Expr): string =
   if calleeStr == "echo":
     # `echo` is the builtin debug print; writeln is D's identical construct.
     return "writeln(" & args.join(", ") & ")"
-  # By the name as declared: calleeStr carries an imported type's package (M10).
-  let satName = declaredCalleeName(e, calleeStr)
-  let satT = ctx.index.saturatingType(satName)
-  if satT != nil and args.len == 1:
-    # An imported saturating type is named through its module (R11, A35).
-    return ctx.genDSaturatingCtor(satT, ctx.importedTypeQualifierD(satName), args[0])
   let rt = genDRtCall(calleeStr, args)
   if rt != "": return rt
   # A type param mentioned by no parameter cannot be deduced from the call, so

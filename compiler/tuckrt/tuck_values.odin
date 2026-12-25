@@ -566,14 +566,6 @@ push :: proc(items: [dynamic]$T, value: T) -> [dynamic]T {
 	return result
 }
 
-// `[saturating]` (spec 4.1): clamp at the type's bounds instead of wrapping.
-// VALUE SEMANTICS, not an assertion — never stripped in release, because
-// removing it would change results. Runs on a wider intermediate so a chain
-// clamps once against the final value rather than at every operator.
-tuckSat :: proc($T: typeid, v: u64) -> T {
-	return v > u64(max(T)) ? max(T) : T(v)
-}
-
 // Checked arithmetic on a narrow integer (issue #16, step 3): `+ - *` with the
 // overflow policy the author's type chose — trap (the default), wrap, or
 // saturate. Value semantics, so never stripped in a release build.
@@ -651,10 +643,42 @@ tuckArith :: #force_inline proc "contextless" (a, b: $T, $op: OvOp, $pol: OvPoli
 	return r
 }
 
-tuckSatI :: proc($T: typeid, v: i64) -> T {
-	if v > i64(max(T)) do return max(T)
-	if v < i64(min(T)) do return min(T)
+// A number on its way into a type that may not hold it
+// (compiler/lowering_conversions). Has `T` this one, a float's fraction dropped?
+@(private)
+holds :: #force_inline proc "contextless" ($T: typeid, v: $S) -> bool {
+	when intrinsics.type_is_float(S) {
+		f, lo, hi := f64(v), f64(min(T)), f64(max(T))
+		return (f > lo - 1 || f == lo) && f < hi + 1
+	} else when !intrinsics.type_is_numeric(S) {
+		return true
+	} else when intrinsics.type_is_unsigned(S) {
+		return u64(v) <= u64(max(T))
+	} else when intrinsics.type_is_unsigned(T) {
+		return v >= 0 && u64(v) <= u64(max(T))
+	} else {
+		return i64(v) >= i64(min(T)) && i64(v) <= i64(max(T))
+	}
+}
+
+// One it does not hold stops the program,
+tuckFit :: #force_inline proc "contextless" ($T: typeid, v: $S, tn: string, loc := #caller_location) -> T {
+	if !intrinsics.expect(holds(T, v), true) { stopOver(tn, "conversion", loc) }
 	return T(v)
+}
+
+// ...or becomes the nearest one: `[saturating]`.
+tuckClamp :: #force_inline proc "contextless" ($T: typeid, v: $S, tn: string, loc := #caller_location) -> T {
+	if holds(T, v) { return T(v) }
+	when intrinsics.type_is_float(S) {
+		if v != v { stopOver(tn, "conversion", loc) }     // no number is near NaN
+	}
+	return min(T) if v < 0 else max(T)
+}
+
+// A type parameter's value: an integer's low bits, a float that must fit.
+tuckLow :: #force_inline proc "contextless" ($T: typeid, v: $S, tn: string, loc := #caller_location) -> T {
+	when intrinsics.type_is_float(S) { return tuckFit(T, v, tn, loc) } else { return T(v) }
 }
 
 // std/hash — FNV-1a, 64-bit. Same algorithm as errCode above (32-bit,

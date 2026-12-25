@@ -468,14 +468,6 @@ TuckResult!T tfwd(T)(TuckStatus status, uint err)
     return r;
 }
 
-/// `[saturating]` (spec 4.1): clamp at the type's bounds instead of
-/// wrapping. The caller widens first, so the guard tests the real value
-/// rather than one that has already wrapped.
-T tuckSat(T)(ulong v) if (__traits(isUnsigned, T))
-{
-    return v > cast(ulong) T.max ? T.max : cast(T) v;
-}
-
 /// Checked arithmetic (issue #16, step 3; #246): `+ - *` with the
 /// overflow policy the author's type chose — trap (the default), wrap or
 /// saturate. Value semantics, never stripped in release.
@@ -571,11 +563,45 @@ T tuckArith(T, OvOp op, OvPolicy pol)(T a, T b, string tn)
 pragma(inline, true)
 T tuckFlt(T)(T v) { return v; }
 
-T tuckSatI(T)(long v) if (!__traits(isUnsigned, T) || T.sizeof < 8)
+/// A number on its way into a type that may not hold it
+/// (compiler/lowering_conversions). Has `T` this one, a float's fraction dropped?
+pragma(inline, true)
+private bool holds(T, S)(S v)
 {
-    if (v > cast(long) T.max) return T.max;
-    if (v < cast(long) T.min) return T.min;
+    static if (__traits(isFloating, S))
+    {
+        const double f = v, lo = cast(double) T.min, hi = cast(double) T.max;
+        return (f > lo - 1 || f == lo) && f < hi + 1;
+    }
+    else static if (__traits(isUnsigned, S)) return cast(ulong) v <= cast(ulong) T.max;
+    else static if (__traits(isUnsigned, T)) return v >= 0 && cast(ulong) v <= T.max;
+    else return cast(long) v >= T.min && cast(long) v <= T.max;
+}
+
+/// One it does not hold stops the program,
+pragma(inline, true)
+T tuckFit(T, S)(S v, string tn)
+{
+    if (!holds!T(v)) tuckOverflowTrap(tn, "conversion");
     return cast(T) v;
+}
+
+/// ...or becomes the nearest one: `[saturating]`.
+pragma(inline, true)
+T tuckClamp(T, S)(S v, string tn)
+{
+    if (holds!T(v)) return cast(T) v;
+    static if (__traits(isFloating, S))
+        if (v != v) tuckOverflowTrap(tn, "conversion");     // no number is near NaN
+    return v < 0 ? T.min : T.max;
+}
+
+/// A type parameter's value: an integer's low bits, a float that must fit.
+pragma(inline, true)
+T tuckLow(T, S)(S v, string tn)
+{
+    static if (__traits(isFloating, S)) return tuckFit!T(v, tn);
+    else return cast(T) v;
 }
 
 /// An invariant violation (spec 4.7) — stop, naming the condition.

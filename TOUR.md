@@ -266,7 +266,7 @@ member fns see a mutable `self`.
 ## 13. Units that don't mix
 
 ```tuck
-distinct Milliseconds = u32
+distinct Milliseconds = u32 [trapping]
 
 fn ms(value: u32) -> Milliseconds:
   value Milliseconds

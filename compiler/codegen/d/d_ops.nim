@@ -78,8 +78,8 @@ proc genDBinary*(ctx: var DCodegenCtx, e: Expr): string =
   let satBase = ctx.res.satStoreBase(e)
   if satBase != "":
     # spec 4.1: a chain stored into a `[saturating]` type, clamped once.
-    return "rt.tuckSatI!(" & ctx.dType(Type(kind: tkNamed, name: satBase)) &
-           ")(" & ctx.genDSatWide(e) & ")"
+    return "rt.tuckClamp!(" & ctx.dType(Type(kind: tkNamed, name: satBase)) &
+           ")(" & ctx.genDSatWide(e) & ", " & quoteTypeName(satBase) & ")"
   if e.binOp in {boRangeIncl, boRangeExcl}:
     return dUnsupported("a range outside a for loop")
   if e.binOp in {boAdd, boSub, boMul}:
@@ -114,5 +114,13 @@ proc genDUnary*(ctx: var DCodegenCtx, e: Expr): string =
     "member reached the expression emitter"
 
 proc genDCast*(ctx: var DCodegenCtx, e: Expr): string =
-  ## `x ~u16` / `x ^u32`: a D `cast`, parenthesised so it composes.
-  "cast(" & ctx.dType(e.castType) & ")(" & ctx.genDExpr(e.castOperand) & ")"
+  ## A numeric conversion, as `lowering_conversions` decided it: a D `cast`,
+  ## which keeps the low bits, or a helper that looks first. A declared type is
+  ## an alias in D, so the helpers' answer is one already.
+  let v = ctx.genDExpr(e.castOperand)
+  let helper = case e.castHow
+               of chKeep, chLowBits: return "cast(" & ctx.dType(e.castType) & ")(" & v & ")"
+               of chTrap: "rt.tuckFit!("
+               of chClamp: "rt.tuckClamp!("
+               of chByType: "rt.tuckLow!("
+  helper & ctx.dType(e.castType) & ")(" & v & ", " & quoteTypeName(e.castTo) & ")"

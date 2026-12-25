@@ -94,11 +94,11 @@ fn main() -> int [io, io: sys, io: fs, io: console]:
   var top = 10
   let t = {a: a, name: "top"} numberOf
   if t.ok:
-    top = {value: t.value} int
+    top = t.value ~int
   var minLen = 1
   let m = {a: a, name: "min-length"} numberOf
   if m.ok:
-    minLen = {value: m.value} int
+    minLen = m.value ~int
   let words = {t: file.value.content} wordsOf
   let ranked = {words: words, minLen: minLen} tally
   for i in 0 .. ranked.len - 1:

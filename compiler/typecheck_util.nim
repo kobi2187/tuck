@@ -136,6 +136,34 @@ proc castSpelling*(src, dst: string): string =
   ## How `src` becomes `dst`, right on every target where it can be.
   (if canLose(src, dst): "~" else: "^") & dst
 
+type NumRange* = object
+  ## The integers a builtin integer type holds, as far as an `int` can say:
+  ## `u64` ends at the largest one.
+  lo*, hi*: int
+  bits: int
+  signed: bool
+
+proc numericRange*(name: string): NumRange =
+  let n = numInfo(name, wordIs32)
+  result = NumRange(lo: low(int), hi: high(int), bits: n.bits, signed: n.signed)
+  if n.bits < 64:
+    let top = 1 shl (n.bits - (if n.signed: 1 else: 0))
+    result.hi = top - 1
+    result.lo = if n.signed: -top else: 0
+  elif not n.signed: result.lo = 0
+
+proc lowBits*(r: NumRange, v: int): int =
+  ## `v` as the type's low bits read it.
+  if r.bits >= 64: return v
+  result = v and ((1 shl r.bits) - 1)
+  if r.signed and result > r.hi: result -= 1 shl r.bits
+
+proc unsigned64*(r: NumRange): bool = r.bits == 64 and not r.signed
+
+proc holds*(r: NumRange, f: float): bool =
+  ## Is `f`, its fraction dropped, one of them?
+  (f > r.lo.float - 1 or f == r.lo.float) and f < r.hi.float + 1
+
 proc fitsIn*(name: string, v: int): bool =
   ## Does the integer `v` fit the integer type `name`? A float target takes
   ## any integer the checker can fold.

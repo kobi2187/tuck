@@ -61,7 +61,7 @@ fn password({d: Dice, length: int, symbols: bool}) -> Drawn:
 fn numberArg({a: Args, name: str, otherwise: int}) -> int:
   let v = {a: a, name: name} numberOf
   if v.ok:
-    return {value: v.value} int
+    return v.value ~int
   return otherwise
 
 fn main() -> int [io, io: sys, io: console]:
@@ -83,7 +83,7 @@ fn main() -> int [io, io: sys, io: console]:
   var gen = newDiceFromOs
   let seed = {a: a, name: "seed"} numberOf
   if seed.ok:
-    let s = {value: seed.value} u64
+    let s = seed.value ~u64
     gen = {seed: s} newDice
   for i in 0 .. howMany - 1:
     let p = {d: gen, length: length, symbols: symbols} password

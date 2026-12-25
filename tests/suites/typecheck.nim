@@ -533,8 +533,8 @@ fn both({n: int}) -> {amount: int}?! [io]:
   t.okCheck "postfix wrapper types: int? and combos"
 
   t.src """
-distinct Milliseconds = u32
-distinct Microseconds = u32
+distinct Milliseconds = u32 [trapping]
+distinct Microseconds = u32 [trapping]
 
 fn ms(value: u32) -> Milliseconds:
   value Milliseconds
@@ -552,8 +552,8 @@ fn main() -> void:
   t.badCheck "unit mismatch rejected", "field\\ 'ms'"
 
   t.src """
-distinct Milliseconds = u32
-distinct Microseconds = u32
+distinct Milliseconds = u32 [trapping]
+distinct Microseconds = u32 [trapping]
 
 fn ms(value: u32) -> Milliseconds:
   value Milliseconds
@@ -571,8 +571,8 @@ fn main() -> void:
   t.badCheck "bare int where unit expected", "field\\ 'ms'"
 
   t.src """
-distinct Milliseconds = u32
-distinct Microseconds = u32
+distinct Milliseconds = u32 [trapping]
+distinct Microseconds = u32 [trapping]
 
 fn ms(value: u32) -> Milliseconds:
   value Milliseconds
@@ -590,8 +590,8 @@ fn main() -> void:
   t.okCheck "matching unit accepted"
 
   t.src """
-distinct Milliseconds = u32
-distinct Microseconds = u32
+distinct Milliseconds = u32 [trapping]
+distinct Microseconds = u32 [trapping]
 
 fn ms(value: u32) -> Milliseconds:
   value Milliseconds
@@ -608,8 +608,8 @@ fn f({a: Milliseconds, b: Microseconds}) -> {v: Milliseconds}:
   t.badCheck "arithmetic between different units", "arithmetic"
 
   t.src """
-distinct Milliseconds = u32
-distinct Microseconds = u32
+distinct Milliseconds = u32 [trapping]
+distinct Microseconds = u32 [trapping]
 
 fn ms(value: u32) -> Milliseconds:
   value Milliseconds
@@ -1216,7 +1216,7 @@ fn main() -> void:
   t.okCheck "const: compile-time data, usable from fns"
 
   t.src """
-distinct Milliseconds = u32
+distinct Milliseconds = u32 [trapping]
 
 fn ms(value: u32) -> Milliseconds:
   value Milliseconds
@@ -2265,7 +2265,7 @@ fn main() -> void:
   t.badCheck "same-typed numerics are still ambiguous", "missing\\ required\\ field"
 
   t.src """
-distinct Milliseconds = u32
+distinct Milliseconds = u32 [trapping]
 
 fn delay({ms: Milliseconds}) -> void:
   ...
@@ -2278,7 +2278,7 @@ fn main() -> void:
   t.badCheck "a distinct type does not auto-match its base", "missing\\ required\\ field\\ 'ms"
 
   t.src """
-distinct Milliseconds = u32
+distinct Milliseconds = u32 [trapping]
 
 fn ms(value: u32) -> Milliseconds:
   value Milliseconds

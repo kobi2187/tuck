@@ -751,12 +751,13 @@ saturates instead: `a + b - c` may clamp at `a + b`. Exact for the narrower ones
 ### 4.2 Distinct Types / Units
 
 Unit types are `distinct` wrappers — same bits at runtime, different types at
-compile time. Arithmetic between different unit types is a compile error:
+compile time. One over an integer names its overflow rule (4.1): `[trapping]`,
+`[wrapping]` or `[saturating]`. Arithmetic between different unit types is a compile error:
 
 ```tuck
-distinct Milliseconds = u32
-distinct Microseconds = u32
-distinct Hertz        = u32
+distinct Milliseconds = u32 [trapping]
+distinct Microseconds = u32 [trapping]
+distinct Hertz        = u32 [trapping]
 
 fn delay({ms: Milliseconds}) -> void: ...
 

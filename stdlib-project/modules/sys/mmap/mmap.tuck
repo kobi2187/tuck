@@ -56,7 +56,7 @@ fn mappedByte({m: Mapping, at: int}) -> u8? [io: fs]:
   let b = {handle: m.handle, at: at} mapByte
   if b < 0:
     return none
-  return {value: b} u8
+  return b ~u8
 
 # Where `what` first occurs at or after `start`; none if it does not.
 fn findIn({m: Mapping, what: str, start: int}) -> int? [io: fs]:
@@ -89,7 +89,7 @@ fn lineCount({m: Mapping}) -> int [io: fs]:
 
 # How many bytes in [start, start + n) equal `value`, counted in place.
 fn countIn({m: Mapping, value: u8, start: int, n: int}) -> int [io: fs]:
-  let v = {value: value} int
+  let v = value ^int
   return {handle: m.handle, value: v, start: start, n: n} mapCountRange
 
 # A copy of bytes [start, start + n), clamped to the file.

@@ -2,8 +2,8 @@
 import console
 import time
 
-distinct Meters = int
-distinct Seconds2 = int
+distinct Meters = int [trapping]
+distinct Seconds2 = int [trapping]
 
 fn m(value: int) -> Meters:
   value Meters

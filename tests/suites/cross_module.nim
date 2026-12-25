@@ -1012,7 +1012,7 @@ import lib
 
 fn main() -> int:
   let l = {value: 300} Level
-  return {value: l} int
+  return l ^int
 """
   t.addFile("lib.tuck", """type Level = u8 [saturating]
 """)

@@ -205,7 +205,7 @@ fn scratch() -> int:
 Unit types are distinct types plus ordinary functions — no compiler magic:
 
 ```tuck
-distinct Milliseconds = u32
+distinct Milliseconds = u32 [trapping]
 
 fn ms(value: u32) -> Milliseconds:
   value Milliseconds        # calling the type's name converts from its base

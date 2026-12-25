@@ -85,9 +85,9 @@ fn percentile({h: Histogram, p: f64}) -> u64:
   if p >= 100.0:
     rank = n - 1
   elif p > 0.0:
-    let scaled = p /f 100.0 * {value: n} f64
+    let scaled = p /f 100.0 * n ~f64
     rank = scaled ~int
-    if {value: rank} f64 < scaled:
+    if rank ~f64 < scaled:
       rank = rank + 1
     rank = rank - 1
     if rank < 0:
@@ -101,7 +101,7 @@ fn meanMs({h: Histogram}) -> u64:
   var sum: u64 = 0
   for i in 0 .. n - 1:
     sum = sum + h.samples[i]
-  return sum /i {value: n} u64
+  return sum /i n ~u64
 
 fn checkStopwatch() -> int:
   var sw = newStopwatch
@@ -140,7 +140,7 @@ fn checkHistogram() -> int:
   if {h: h, p: 50.0} percentile != 0 or {h: h} meanMs != 0:
     return 9
   for v in [40, 10, 30, 20, 50]:
-    let ms = {value: v} u64
+    let ms = v ~u64
     h = {h: h, ms: ms} addSample
   if {h: h} sampleCount != 5:
     return 10

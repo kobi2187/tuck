@@ -205,7 +205,39 @@ static inline uint32_t tk_mulS_u32(uint32_t a, uint32_t b) {
   return w > UINT32_MAX ? UINT32_MAX : (uint32_t)w;
 }
 
-static inline int64_t tk_sat_wide(uint64_t v) { return v > INT64_MAX ? INT64_MAX : (int64_t)v; }
+/* A number on its way into a type that may not hold it (lowering_conversions):
+ * `fit` stops the program, `clamp` takes the nearest. By the source's kind:
+ * `i` signed, `u` unsigned, `f` a float, whose fraction is dropped. */
+TK_INLINE int64_t tk_fit_i(int64_t v, int64_t lo, int64_t hi, const char *t) {
+  if (!TK_LIKELY(v >= lo && v <= hi)) tk_overflow(t, "conversion");
+  return v;
+}
+TK_INLINE uint64_t tk_fit_u(uint64_t v, uint64_t hi, const char *t) {
+  if (!TK_LIKELY(v <= hi)) tk_overflow(t, "conversion");
+  return v;
+}
+static inline int64_t tk_clamp_i(int64_t v, int64_t lo, int64_t hi, const char *t) {
+  (void)t;
+  return v < lo ? lo : v > hi ? hi : v;
+}
+static inline uint64_t tk_clamp_u(uint64_t v, uint64_t hi, const char *t) {
+  (void)t;
+  return v > hi ? hi : v;
+}
+#ifndef TUCK_KERNEL
+TK_INLINE double tk_fit_f(double v, double lo, double hi, const char *t) {
+  if (!TK_LIKELY((v > lo - 1 || v == lo) && v < hi + 1)) tk_overflow(t, "conversion");
+  return v;
+}
+static inline int64_t tk_clamp_f(double v, int64_t lo, int64_t hi, const char *t) {
+  if (v != v) tk_overflow(t, "conversion");       /* no number is near NaN */
+  return v <= (double)lo ? lo : v >= (double)hi ? hi : (int64_t)v;
+}
+static inline uint64_t tk_clamp_fu(double v, uint64_t hi, const char *t) {
+  if (v != v) tk_overflow(t, "conversion");
+  return v <= 0 ? 0 : v >= (double)hi ? hi : (uint64_t)v;
+}
+#endif
 
 /* 64 bits: did the exact result fit? `*r` is the wrapped one either way. */
 #if defined(__GNUC__) && !defined(__TINYC__)

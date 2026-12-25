@@ -30,11 +30,11 @@ fn main() -> int [io, io: sys, io: console]:
   var top = 100
   let m = {a: a, name: "max"} numberOf
   if m.ok:
-    top = {value: m.value} int
+    top = m.value ~int
   var gen = newDiceFromOs
   let seed = {a: a, name: "seed"} numberOf
   if seed.ok:
-    let s = {value: seed.value} u64
+    let s = seed.value ~u64
     gen = {seed: s} newDice
   let r = {d: gen, low: 1, high: top} rollRange
   if not r.ok:
@@ -55,7 +55,7 @@ fn main() -> int [io, io: sys, io: console]:
       {text: "That is not a number: " + line} printLine
     else:
       tries = tries + 1
-      let g = {value: n.value} int
+      let g = n.value ~int
       if g < secret:
         {text: "Higher."} printLine
       elif g > secret:

@@ -2,7 +2,7 @@
 # Stresses: `distinct X = int`, invariant:, constructing via postfix TypeName.
 import console
 
-distinct Meters = int
+distinct Meters = int [trapping]
 
 type Temperature:
   celsius: int

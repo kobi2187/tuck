@@ -223,11 +223,11 @@ fn composeOf({base: u32, mark: u32}) -> u32?:
     let b = {s: baseLetters, index: i} charAt
     let m = {s: markLetters, index: i} charAt
     let code = {ch: b} ord
-    if m == want and {value: upper} int == code:
+    if m == want and upper ~int == code:
       var cp = 192 + i
       if lower:
         cp = cp + 32
-      return {value: cp} u32
+      return cp ~u32
   return none
 
 # The base letter and mark a precomposed Latin-1 letter splits into, or absent.
@@ -235,9 +235,9 @@ fn splitOf({r: u32}) -> Split?:
   var i = -1
   var lower = false
   if r >= 192 and r <= 221:
-    i = {value: r} int - 192
+    i = r ~int - 192
   elif r >= 224 and r <= 253:
-    i = {value: r} int - 224
+    i = r ~int - 224
     lower = true
   elif r == 255:
     return {base: 121, mark: 776} Split
@@ -248,7 +248,7 @@ fn splitOf({r: u32}) -> Split?:
   if b == "?":
     return none
   let code = {ch: b} ord
-  var base = {value: code} u32
+  var base = code ~u32
   if lower:
     base = base + 32
   let mark = {letter: m} markRune

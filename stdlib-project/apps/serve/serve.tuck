@@ -281,5 +281,5 @@ fn main() -> int [io, io: sys, io: console, io: fs, io: net]:
   var port = 8000
   let p = {a: a, name: "port"} numberOf
   if p.ok:
-    port = {value: p.value} int
+    port = p.value ~int
   return {root: root, port: port} serveSocket

@@ -26,9 +26,9 @@ one Tuck rule. The Nim pass already noted `Result` dissolving into
 ## The API
 
 ```tuck
-distinct Rune = i32
-distinct Index = int
-distinct Count = int
+distinct Rune = i32 [trapping]
+distinct Index = int [trapping]
+distinct Count = int [trapping]
 
 pending:
   fn rune({value: i32}) -> Rune

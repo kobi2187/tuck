@@ -35,7 +35,7 @@ fn byteInt({t: str, at: int}) -> int:
   if at < 0 or at >= {t: t} byteCount:
     return 0 - 1
   let v = {t: t, index: at} byteAt
-  return {value: v} int
+  return v ^int
 
 fn byteIs({t: str, at: int, b: int}) -> bool:
   let c = {t: t, at: at} byteInt
@@ -172,7 +172,7 @@ fn parseMultiBasic({t: str, at: int}) -> ParsedText?:
       pieces = {items: pieces, value: "\\\""} push
       i = i + 1
     elif b < 32:
-      let bi = {value: b} int
+      let bi = b ^int
       let code = {n: bi} hex2
       pieces = {items: pieces, value: "\\u00" + code} push
       i = i + 1

@@ -58,7 +58,7 @@ fn movingAverage({samples: Seq[f32], window: int}) -> Seq[f32]:
     var n = i + 1
     if n > window:
       n = window
-    let mean = sum /f {value: n} f32
+    let mean = sum /f n ~f32
     out = {items: out, value: mean} push
   return out
 
@@ -68,10 +68,10 @@ fn rmsOf({samples: Seq[f32]}) -> f32:
   var acc: f32 = 0.0
   for i in 0 .. samples.len - 1:
     acc = acc + samples[i] * samples[i]
-  let mean = acc /f {value: samples.len} f32
-  let wide = {value: mean} f64
+  let mean = acc /f samples.len ~f32
+  let wide = mean ^f64
   let root = {value: wide} sqrt
-  return {value: root} f32
+  return root ~f32
 
 fn near({a: f32, b: f32}) -> bool:
   let d = a - b

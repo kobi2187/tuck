@@ -120,7 +120,7 @@ fn pick({tasks: Seq[Task], words: Seq[str]}) -> int? [io: console]:
   if not n.ok:
     {text: "todo: not a number: " + words[0]} printLine
     return none
-  let at = {value: n.value} int
+  let at = n.value ~int
   if at < 1 or at > tasks.len:
     {text: "todo: no task " + words[0]} printLine
     return none

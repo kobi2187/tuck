@@ -31,10 +31,10 @@ main :: proc() {
 	assert(rt.errCode("io/IoError.IoFailed") == 6829, "io IoFailed code drift")
 
 	// --- saturating arithmetic ---
-	assert(rt.tuckSat(u8, 300) == 255)
-	assert(rt.tuckSat(u8, 200) == 200)
-	assert(rt.tuckSatI(i8, -300) == -128)
-	assert(rt.tuckSatI(i8, 300) == 127)
+	assert(rt.tuckClamp(u8, i64(300), "") == 255)
+	assert(rt.tuckClamp(u8, i64(200), "") == 200)
+	assert(rt.tuckClamp(i8, i64(-300), "") == -128)
+	assert(rt.tuckClamp(i8, i64(300), "") == 127)
 
 	// --- pool: acquire until empty, then ABSENCE (not error) ---
 	pool: rt.ObjectPool(int, 2)

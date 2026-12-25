@@ -174,7 +174,7 @@ fn main() -> int [io, io: sys, io: console, io: fs]:
   var around = 3
   let given = {a: a, name: "context"} numberOf
   if given.ok:
-    around = {value: given.value} int
+    around = given.value ~int
   let oldName = a.positional[0]
   let newName = a.positional[1]
   let left = {path: oldName} linesOf

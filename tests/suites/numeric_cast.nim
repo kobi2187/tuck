@@ -266,4 +266,111 @@ fn main() -> int:
 """
   t.okCheck "a cast binds to one type: `x ^int + 1` adds after the cast"
   t.hostRuns "...and computes (x ^int) + 1 on every backend", 17
+
+  # A397 (#353): one node for every conversion, decided in lowering_conversions.
+  # `~T` and `{value: n} T` were two, with their own code in each backend.
+  t.src """
+import lib
+
+distinct Wrap = u8 [wrapping]
+distinct Clamp = u8 [saturating]
+distinct Low = i8 [saturating]
+distinct Wide = u64 [saturating]
+type Alias = Clamp
+
+const Top = 300 Clamp
+
+fn given({n: int}) -> int:
+  return n
+
+fn of[T]({x: T}) -> u8:
+  return {value: x} u8
+
+fn same({a: int, b: int, score: int}) -> int:
+  if a == b:
+    return score
+  return 0
+
+fn main() -> int:
+  let big = {n: 300} given
+  let neg = {n: -7} given
+  let f = 300.7
+  let g = -300.7
+  var s = 0
+  s += {a: {value: big} Wrap ^int, b: 44, score: 1} same
+  s += {a: {value: big} Clamp ^int, b: 255, score: 1} same
+  s += {a: {value: neg} Clamp ^int, b: 0, score: 1} same
+  s += {a: {value: big} Low ^int, b: 127, score: 1} same
+  s += {a: {value: neg} Low ^int, b: -7, score: 1} same
+  s += {a: {value: neg} Wide ~int, b: 0, score: 1} same
+  s += {a: {value: f} Clamp ^int, b: 255, score: 1} same
+  s += {a: {value: g} Low ^int, b: -128, score: 1} same
+  s += {a: {value: g} Wide ~int, b: 0, score: 1} same
+  s += {a: {value: big} Level ^int, b: 255, score: 1} same
+  s += {a: {value: 300} Wrap ^int, b: 44, score: 1} same
+  s += {a: {value: big} Alias ^int, b: 255, score: 1} same
+  s += {a: big ~u8 ^int, b: 44, score: 1} same
+  s += {a: neg ~u8 ^int, b: 249, score: 1} same
+  s += {a: f ~int, b: 300, score: 1} same
+  s += {a: g ~int, b: -300, score: 1} same
+  s += {a: {x: big} of ^int, b: 44, score: 1} same
+  s += {a: Top ^int + 2.9 ~int, b: 257, score: 1} same
+  return s
+"""
+  t.addFile("lib.tuck", """type Level = u8 [saturating]
+
+fn unused({n: int}) -> int:
+  return n
+""")
+  t.hostRuns "A397: a value that does not fit converts alike on every backend", 18
+
+  for (what, line) in {"a named type's value": "let x = {value: n} Duty\n  return x ^int",
+                       "a float, into an int": "let f = 1.0e30\n  return f ~int",
+                       "a float, into a u8": "let f = 300.7\n  return f ~u8 ^int",
+                       "not a number": "let z = 0.0\n  let f = z /f z\n  return f ~int"}:
+    t.src "distinct Duty = u8 [trapping]\n\nfn given({n: int}) -> int:\n  return n\n\n" &
+          "fn main() -> int:\n  let n = {n: 300} given\n  " & line & "\n"
+    t.hostRuns "A397: " & what & " that does not fit stops the program", 1, "conversion"
+
+  t.src """
+fn low({n: int}) -> u8:
+  return {value: n} u8
+"""
+  t.badCheck "a variable converts by a sigil", "TK-TY57.*written `~u8`"
+  t.src """
+fn wide({b: u8}) -> int:
+  return b int
+"""
+  t.badCheck "...`^` where nothing is lost, in either call form", "TK-TY57.*written `\\^int`"
+  t.src """
+const Limit = 200
+
+fn main() -> int:
+  let a = {value: 5} u8
+  let b = Limit u8
+  let c = 1.5 f32
+  return a ^int + b ^int
+"""
+  t.okCheck "...a value known here may keep the call"
+  t.src """
+fn main() -> int:
+  return {value: 300} u8 ^int
+"""
+  t.badCheck "...and it has to fit", "TK-TY41.*300 does not fit u8"
+  t.src """
+distinct Duty = u8
+
+fn main() -> int:
+  return 0
+"""
+  t.badCheck "a distinct integer names its overflow rule", "TK-TY56.*\\[trapping\\]"
+  t.src """
+distinct Name = str
+distinct Celsius = f64
+
+fn main() -> int:
+  let c = 21.5 Celsius
+  return 0
+"""
+  t.okCheck "...text and floats need none"
   t.finish()

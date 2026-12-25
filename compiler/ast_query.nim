@@ -556,19 +556,39 @@ proc isDistinctAlias*(body: Type): bool =
   false
 
 
+const OverflowRules* = ["trapping", "wrapping", "saturating"]
+
+proc overflowRule*(body: Type): string =
+  ## What a type declared over an integer does when a value does not fit, as
+  ## its attribute says it, or "".
+  if body != nil:
+    for a in body.attrs:
+      if a.name in OverflowRules: return a.name
+
+proc convertedValue*(e: Expr): Expr =
+  ## The one value the call `{value: n} T` or `n T` hands over, or nil.
+  if e.args.len != 1: return nil
+  let a = e.args[0]
+  if a.kind != exkStruct: a
+  elif a.fields.len == 1: a.fields[0].value
+  else: nil
+
+proc floatLiteral*(e: Expr): Option[float] =
+  ## The number a float literal writes, negated or not.
+  if e == nil: return
+  if e.kind == exkUnary and e.unaryOp == uoNeg:
+    let v = floatLiteral(e.operand)
+    if v.isSome: return some(-v.get)
+  if e.kind == exkLit and e.litKind == lkFloat:
+    try: return some(parseFloat(e.litValue.replace("_", "")))
+    except ValueError: discard
+
 proc declSaturatingType*(d: Decl): Type =
   ## The underlying Type of a `[saturating]` type declaration, or nil.
   if d == nil or d.typeBody == nil or d.typeBody.kind != tkNamed: return nil
   for a in d.typeBody.attrs:
     if a.name == "saturating": return d.typeBody
   nil
-
-proc saturatingType*(m: Module, name: string): Type =
-  ## The underlying Type of a `[saturating]` declaration, or nil. What makes a
-  ## type saturating is the ATTRIBUTE, not the `distinct` keyword — so
-  ## `type X = u16 [saturating]` and `distinct X = u16 [saturating]` are the
-  ## same thing (user ruling). Each backend spells the base type itself.
-  declSaturatingType(m.findDecl(dkType, name))
 
 proc isValueIf*(e: Expr): bool
 
@@ -1487,7 +1507,7 @@ proc litIsZero(e: Expr): bool =
   try: parseFloat(e.litValue.replace("_", "")) == 0.0
   except ValueError: false
 
-proc isConstOperand(m: Module, e: Expr): bool =
+proc isConstOperand*(m: Module, e: Expr): bool =
   ## Is `e` made of literals and consts alone?
   if e == nil: return false
   case e.kind

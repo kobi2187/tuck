@@ -99,8 +99,8 @@ fn resolve({local: DateTime, zone: str}) -> Resolved? [io: sys]:
 
 fn wallClock({y: int, mo: int, d: int, h: int, mi: int}) -> DateTime:
   let date = {year: y, month: mo, day: d} mkDate
-  let hh = {value: h} u8
-  let mm = {value: mi} u8
+  let hh = h ~u8
+  let mm = mi ~u8
   let zero = {value: 0} u8
   let nano = {value: 0} u32
   let t = {hour: hh, minute: mm, second: zero, nano: nano} TimeOfDay
@@ -132,7 +132,7 @@ fn checkOffsets() -> int [io: sys]:
   if ny2.value.offsetSec != 0 - 14400 or not ny2.value.daylight or ny2.value.abbrev != "EDT":
     return 4
   # the wall clock: 12:00 UTC is 07:00 in New York in January
-  let h = {value: ny1.value.local.time.hour} int
+  let h = ny1.value.local.time.hour ^int
   if h != 7:
     return 5
   let tokyo = {atMs: winter, zone: "Asia/Tokyo"} inZone

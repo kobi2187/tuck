@@ -433,15 +433,18 @@ fn main() -> int:
   t.src """
 type SafeRPM = u16 [saturating]
 
+fn rpm({n: int}) -> SafeRPM:
+  return {value: n} SafeRPM
+
 fn main() -> int:
-  let over = 70000 SafeRPM
+  let over = {n: 70000} rpm
   let ok = 1200 SafeRPM
   if over == 65535 SafeRPM:
     return (ok ^int) /i 100
   return 1
 """
-  t.emitsD "T24: a saturating ctor clamps through the runtime, widened first",
-           r"rt\.tuckSat!\(ushort\)\(cast\(ulong\)\(70000L\)\)"
+  t.emitsD "T24: a saturating ctor clamps through the runtime",
+           r"rt\.tuckClamp!\("
   t.runsD "T24: 70000 CLAMPS to 65535 rather than wrapping to 4464",
           12, dmdExe
 

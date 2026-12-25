@@ -40,15 +40,6 @@ proc asVariantCall(ctx: var CCodegenCtx, e: Expr): string =
   let payload = if e.args.len == 1 and e.args[0].kind == exkStruct: e.args[0] else: nil
   ctx.genVariant(c.receiver.name, c.fieldName, payload)
 
-proc genSaturating(s: Shape, arg: string, signed: bool): string =
-  ## Constructing a `[saturating]` type clamps, tested on a wider value: from
-  ## an int64 for every type but the two that are as wide.
-  let wide = if signed: "(int64_t)(" & arg & ")" else: "tk_sat_wide(" & arg & ")"
-  case s.key
-  of "i64": wide
-  of "u64": (if signed: "tk_sat_low(" & arg & ")" else: arg)
-  else: "tk_" & s.key & "_S(" & wide & ")"
-
 proc namedType(ctx: var CCodegenCtx, e: Expr): Type =
   ## The type a callee names, nil when it names none.
   if e.callee.kind != exkVar or e.callee.name in ctx.locals: return nil
@@ -60,14 +51,12 @@ proc namedType(ctx: var CCodegenCtx, e: Expr): Type =
   Type(kind: tkNamed, name: e.callee.name)
 
 proc converted(ctx: var CCodegenCtx, e: Expr, s: Shape): string =
-  ## `{value: n} T`: the one value, as a `T`.
+  ## `{value: x} T`: the one value, as a `T` declared over no number (those are
+  ## an `exkCast`, lowering_conversions).
   let args = ctx.callArgs(e)
   if args.len != 1: cUnsupported("the conversion to '" & e.callee.name & "'", e)
   let v = ctx.genCExpr(args[0])
-  let d = ctx.prog.typeDecls.getOrDefault(e.callee.name)
-  if d != nil and declSaturatingType(d) != nil: 
-    genSaturating(s, v, ctx.shapeFor(args[0]).signed or args[0].kind == exkLit)
-  elif s.kind in {skInt, skFloat, skBool, skRaw, skEnum}: "((" & s.c & ")" & v & ")"
+  if s.kind in {skInt, skFloat, skBool, skRaw, skEnum}: "((" & s.c & ")" & v & ")"
   else: v
 
 proc asConversion(ctx: var CCodegenCtx, e: Expr): string =

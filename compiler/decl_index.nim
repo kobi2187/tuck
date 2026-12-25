@@ -28,7 +28,6 @@ type DeclIndex* = object
   recordNames: HashSet[string]   ## records AND objects — both construct with
                                  ## named fields, so both answer isRecordType
   invariantTypes: HashSet[string]
-  saturating: Table[string, Type]
   externInvRets: Table[string, string]  ## extern fn -> invariant return type
   externEmits: Table[string, string]    ## extern fn -> its `[emit: "..."]`
 
@@ -59,8 +58,6 @@ proc buildDeclIndex*(m: Module): DeclIndex =
       if d.typeBody != nil and d.typeBody.kind == tkRecord:
         result.recordNames.incl(d.name)
       if declHasInvariants(d): result.invariantTypes.incl(d.name)
-      let sat = declSaturatingType(d)
-      if sat != nil: result.saturating[d.name] = sat
     of dkFn, dkTask, dkActor, dkMixin, dkExtern, dkPending, dkPool, dkSlab, dkArena, dkFnSig, dkRegistry,
        dkRegister, dkBuffer, dkBind, dkDevice, dkSystem, dkFulfils, dkExpr, dkConst, dkStaticAssert, dkErrors, dkImport,
        dkSelect, dkSatisfies, dkInterface, dkGroup, dkWhen,
@@ -80,11 +77,6 @@ proc hasInvariants*(idx: DeclIndex, name: string): bool =
   ## Does the type `name` declare invariants, so a value of it must be
   ## validated where it is built or returned?
   name in idx.invariantTypes
-
-proc saturatingType*(idx: DeclIndex, name: string): Type =
-  ## The saturating integer type a named type wraps, or nil when it is not
-  ## declared saturating.
-  idx.saturating.getOrDefault(name, nil)
 
 proc externInvRet*(idx: DeclIndex, fnName: string): string =
   ## The invariant-carrying type an extern fn returns, or "" — its result must

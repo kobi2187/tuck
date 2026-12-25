@@ -62,7 +62,7 @@ fn step({state: u64, inc: u64}) -> u64:
   let m = {value: lcgMultiplier} Wrapped
   let c = {value: inc} Wrapped
   let next = s * m + c
-  return {value: next} u64
+  return next ^u64
 
 # A generator on stream `stream` (any value; the low bit is forced on, as PCG
 # requires) from `seed`.
@@ -73,7 +73,7 @@ fn newDiceOnStream({seed: u64, stream: u64}) -> Dice:
   let seeded = {value: first} Wrapped
   let add = {value: seed} Wrapped
   let sum = seeded + add
-  let plain = {value: sum} u64
+  let plain = sum ^u64
   let second = {state: plain, inc: inc} step
   return {state: second, inc: inc} Dice
 
@@ -101,7 +101,7 @@ fn nextU32({d: Dice}) -> Rolled:
   let top = {a: mixed, by: 27} shiftRight
   let xorshifted = {a: top, b: mask32} bitAnd
   let rot = {a: old, by: 59} shiftRight
-  let amount = {value: rot} int
+  let amount = rot ~int
   let out = {x: xorshifted, by: amount} rotateRight32
   let advanced = {state: next, inc: d.inc} Dice
   return {d: advanced, value: out} Rolled
@@ -120,7 +120,7 @@ fn rollRange({d: Dice, low: int, high: int}) -> RolledInt?:
   for true:
     let r = {d: gen} nextU32
     gen = r.d
-    let n = {value: r.value} int
+    let n = r.value ~int
     if n >= cutoff:
       return {d: gen, value: low + n % span} RolledInt
   return none
@@ -131,10 +131,10 @@ fn rollFloat({d: Dice}) -> RolledFloat:
   let b = {d: a.d} nextU32
   let hi = {a: a.value, by: 5} shiftRight
   let lo = {a: b.value, by: 6} shiftRight
-  let hiN = {value: hi} int
-  let loN = {value: lo} int
+  let hiN = hi ~int
+  let loN = lo ~int
   let bits53 = hiN * 67108864 + loN
-  let f = {value: bits53} f64
+  let f = bits53 ~f64
   return {d: b.d, value: f /f 9007199254740992.0} RolledFloat
 
 fn chance({d: Dice, probability: f64}) -> RolledBool:
@@ -184,7 +184,7 @@ fn fillBytes({d: Dice, n: int}) -> Shuffled[u8]:
   for i in 0 .. n - 1:
     let r = {d: gen} nextU32
     gen = r.d
-    let b = {value: r.value % 256} u8
+    let b = (r.value % 256) ~u8
     out = {items: out, value: b} push
   return {d: gen, items: out} Shuffled
 

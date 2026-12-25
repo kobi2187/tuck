@@ -3,7 +3,7 @@
 # function, and `5.ms` is postfix application of it. Calling the distinct
 # type's name converts from its base.
 
-distinct Milliseconds = u32
+distinct Milliseconds = u32 [trapping]
 
 fn ms(value: u32) -> Milliseconds:
   value Milliseconds

@@ -179,7 +179,7 @@ fn decimal({units: i64, scale: u8}) -> Decimal:
   return {units: units, scale: scale} Decimal
 
 fn scaleOf({d: Decimal}) -> int:
-  return {value: d.scale} int
+  return d.scale ^int
 
 fn pow10({n: int}) -> i64:
   var r: i64 = 1
@@ -208,20 +208,20 @@ fn addDec({a: Decimal, b: Decimal}) -> Decimal:
   let s = {a: a, b: b} commonScale
   let ua = {d: a, scale: s} widened
   let ub = {d: b, scale: s} widened
-  let sc = {value: s} u8
+  let sc = s ~u8
   return {units: ua + ub, scale: sc} Decimal
 
 fn subDec({a: Decimal, b: Decimal}) -> Decimal:
   let s = {a: a, b: b} commonScale
   let ua = {d: a, scale: s} widened
   let ub = {d: b, scale: s} widened
-  let sc = {value: s} u8
+  let sc = s ~u8
   return {units: ua - ub, scale: sc} Decimal
 
 fn mulDec({a: Decimal, b: Decimal}) -> Decimal:
   let sa = {d: a} scaleOf
   let sb = {d: b} scaleOf
-  let sc = {value: sa + sb} u8
+  let sc = (sa + sb) ~u8
   return {units: a.units * b.units, scale: sc} Decimal
 
 fn absI({x: i64}) -> i64:
@@ -254,7 +254,7 @@ fn rounded({q: i64, r: i64, den: i64, negative: bool, mode: Rounding}) -> i64:
 fn divDec({a: Decimal, b: Decimal, scale: u8, mode: Rounding}) -> Decimal?:
   if b.units == 0:
     return none
-  let e = {value: scale} int + {d: b} scaleOf - {d: a} scaleOf
+  let e = scale ^int + {d: b} scaleOf - {d: a} scaleOf
   var num = a.units
   var den = b.units
   if e >= 0:
@@ -312,7 +312,7 @@ fn parseDecimal({t: str}) -> Decimal?:
   let units = {t: digits} parseInt
   if not units.ok:
     return none
-  let sc = {value: scale} u8
+  let sc = scale ~u8
   return {units: units.value, scale: sc} Decimal
 
 # --- statistics ---------------------------------------------------------------
@@ -340,7 +340,7 @@ fn describe({samples: Seq[f64]}) -> Stats:
   return {size: n, mean: mean, variance: variance, stddev: sd, min: lo, max: hi} Stats
 
 fn asF64({value: int}) -> f64:
-  return {value: value} f64
+  return value ~f64
 
 # The p-th percentile (0..100) by linear interpolation between neighbours; absent
 # for no samples or p out of range.
@@ -359,7 +359,7 @@ fn percentile({samples: Seq[f64], p: f64}) -> f64?:
 
 # --- the module's own checks: the exit code names the first that fails ---------
 fn dec({units: i64, scale: int}) -> Decimal:
-  let sc = {value: scale} u8
+  let sc = scale ~u8
   return {units: units, scale: sc} Decimal
 
 fn checkArith() -> int:

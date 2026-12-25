@@ -4949,6 +4949,27 @@ const ParenBuiltinNames = ["sizeof", "alignof", "offsetof"]
   ## primitive type name (int, str, ...) has nowhere to resolve FROM as a
   ## value — it was never one.
 
+proc failIfPlainConversionCall(tc: TypeChecker, e: Expr, name: string) =
+  ## TK-TY57: a number becomes another by `~` or `^`, which say whether it can
+  ## lose (owner, 2026-12-25). `{value: 5} u8` stays: the compiler knows the
+  ## value, and it has to fit, as in a cast. A named type's own rule says what
+  ## it does with a value that does not.
+  let v = convertedValue(e)
+  if v == nil: return
+  let src = tc.resolve(semLayer.typeFor(v))
+  if src == nil or not isNumeric(src): return
+  let known = evalConstExpr(tc.module, v)
+  let to = tc.aliasRoot(Type(kind: tkNamed, name: name))
+  let root = if to.isNumeric: to else: tc.resolve(to)
+  if not root.isNumeric: return
+  let rule = overflowRule(tc.typeDecls.getOrDefault(to.name, nil))
+  if known.isSome and rule in ["", "trapping"] and not fitsIn(root.name, known.get):
+    fail(dcTyCastOutOfRange, $known.get & " does not fit " & name, e.span)
+  if to.isNumeric and known.isNone and not isConstOperand(tc.module, v):
+    fail(dcTyConversionCall, "converting " & src.name & " to " & name &
+         " is written `" & castSpelling(src.name, to.name) & "` after the value, " &
+         "not as a call of the type", e.span)
+
 proc synthArgsAs(tc: var TypeChecker, e: Expr, name: string): Type =
   ## Type the arguments, then answer with a named type regardless — a
   ## conversion, where the args are checked but the result is the target type.
@@ -4961,6 +4982,7 @@ proc synthArgsAs(tc: var TypeChecker, e: Expr, name: string): Type =
   ## core.str's ASCII case fold.
   tc.withExpected(nil):
     for a in e.args: discard tc.synthesize(a)
+  tc.failIfPlainConversionCall(e, name)
   tc.namedType(name, e.span)
 
 proc synthCombinator(tc: var TypeChecker, e: Expr): Type =
@@ -7996,6 +8018,19 @@ proc checkErrHandler(tc: var TypeChecker, h: Decl) =
   for n in h.fnBody.nodes:
     if n.kind == exkTripleDot: n.stubFn = ""
 
+proc failIfNoOverflowRule(tc: TypeChecker, d: Decl) =
+  ## TK-TY56: a `distinct` integer says what happens to a value that does not
+  ## fit it (owner, 2026-12-25). Without the rule each backend had its own.
+  let t = d.typeBody
+  if t == nil or t.kind != tkNamed or isImportedCopy(d) or overflowRule(t) != "" or
+     not t.attrs.anyIt(it.name == "distinct"): return
+  let base = tc.resolve(Type(kind: tkNamed, name: t.name))
+  if not base.isNumeric or base.name in ["f32", "f64"]: return
+  fail(dcTyDistinctRule, "'" & d.name & "' is a distinct " & t.name & ", so it " &
+       "says what a value that does not fit does: `distinct " & d.name & " = " &
+       t.name & " [trapping]` stops the program, `[wrapping]` keeps the low " &
+       "bits, `[saturating]` takes the nearest value", d.span)
+
 proc checkDecl(tc: var TypeChecker, d: Decl) =
   ## The checker's declaration dispatch. Every DeclKind is named, so a new one
   ## fails to compile here until it is decided; kinds whose content the
@@ -8020,6 +8055,7 @@ proc checkDecl(tc: var TypeChecker, d: Decl) =
   of dkType:
     if d.typeBody != nil and d.typeBody.kind == tkRecord:
       failIfFieldInit(d.typeBody.fields, d.name)
+    tc.failIfNoOverflowRule(d)
     checkTransitions(tc.module, d)
     checkIdentityLine(d)
     tc.checkInvariants(d)

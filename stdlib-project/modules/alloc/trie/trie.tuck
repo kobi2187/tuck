@@ -36,7 +36,7 @@ fn count[V]({t: Trie[V]}) -> int:
 
 fn byteOf({k: str, index: int}) -> int:
   let b = {t: k, index: index} byteAt
-  return {value: b} int
+  return b ^int
 
 # The child of `node` along `label`, or -1.
 fn step[V]({t: Trie[V], node: int, label: int}) -> int:

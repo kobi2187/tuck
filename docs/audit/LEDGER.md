@@ -212,6 +212,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | A resource kind a library declares: the app that used it built on Nim alone, and no backend closed the library's resources at the end of the program (#351) | A395 | `resourceOrigin`, `resourcesToClose` in `resolution.nim`: whose table it is, and one list of what the entry closes |
 | The report of resources left open never printed on Odin: it asked for Odin's `-debug`, which Tuck does not pass | A395 | `TUCK_RELEASE` in `tuck_rt.odin`, passed with `--release` |
 | A library that wraps a C file (`lib: "x.c"`) linked on Nim and C only: Odin and D compiled the entry module's C sources (#352) | A396 | `c_sources.nim`: the program's C files, one list for every backend |
+| A number that does not fit its new type became something else on each backend, or did not build (#353) | A397 | `lowering_conversions.nim`: `~T` and a call of a number type are one node that says keep, low bits, stop or clamp; four printers |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

@@ -160,7 +160,7 @@ proc tuckAt*[T](items: seq[T], index: int): lent T {.inline, hot.} =
   ##
   ## `xs[i]` bracket sugar lowers to tuckAt/tuckSetAt, NOT to std/seq's `at` —
   ## brackets are grammar, so they must work without `import seq`, and the
-  ## reserved `tuck` prefix (same convention as tuckConcat/tuckSat above) is
+  ## reserved `tuck` prefix (same convention as tuckConcat above) is
   ## what keeps them from colliding with a user's own `fn at`. std/seq.tuck's
   ## `at`/`setAt` stay as the explicit spelling and delegate here.
   tuckSeqBounds(index, items.len, "at")
@@ -379,33 +379,6 @@ proc tuckConcat*(a, b: string): string {.inline.} =
   ## What `str + str` lowers to: a new string, both inputs untouched.
   a & b
 
-proc tuckSat*[T: SomeUnsignedInt](v: uint64): T {.inline.} =
-  ## Clamps a wide unsigned intermediate to `T`'s maximum.
-  ##
-  ## `[saturating]` (spec 4.1): clamp at the type's bounds instead of wrapping.
-  ## This is VALUE SEMANTICS, not an assertion — unlike validate() it is never
-  ## stripped in release, because removing it would change results.
-  ##
-  ## The guard runs where a value is STORED, on a wider intermediate, so a
-  ## chain like `a + b - c` clamps once against the final value rather than at
-  ## every operator (an intermediate that overshoots and comes back is not an
-  ## overflow). Compiles to a branchless cmov: ~3 instructions.
-  ##
-  ## ponytail: u64 has no wider intermediate, so a chain that overflows u64
-  ## itself wraps before this sees it. Exact for u8/u16/u32. See known_bugs.
-  if v > uint64(T.high): T.high else: T(v)
-
-proc tuckSatI*[T: SomeInteger](v: int64): T {.inline.} =
-  ## The signed twin of `tuckSat`: clamps a wide intermediate to `T`'s range
-  ## at both ends. Any `T` narrower than 64 bits, unsigned too: a stored
-  ## `[saturating]` chain (lowering_saturating) is computed signed, so that
-  ## `0 - 5` on a u16 clamps to 0 rather than wrapping to a huge value.
-  when T is SomeUnsignedInt:
-    static: doAssert sizeof(T) < 8, "u64 has no wider intermediate"
-  if v > int64(T.high): T.high
-  elif v < int64(T.low): T.low
-  else: T(v)
-
 type
   OvOp* = enum ovAdd, ovSub, ovMul
   OvPolicy* = enum ovTrap, ovWrap, ovSat
@@ -555,6 +528,41 @@ proc tuckArith*[T: SomeInteger](a, b: T, op: static OvOp,
     elif pol == ovSat:
       return if res.high: high(T) else: low(T)
   res.r
+
+func tuckHolds[T: SomeInteger, S](t: typedesc[T], v: S): bool {.inline.} =
+  ## Has `T` this number, a float's fraction dropped?
+  when S is SomeFloat:
+    const lo = float64(low(T))
+    const hi = float64(high(T))
+    let f = float64(v)
+    (f > lo - 1 or f == lo) and f < hi + 1
+  elif S is SomeSignedInt:
+    when T is SomeUnsignedInt: v >= 0 and uint64(v) <= uint64(high(T))
+    else: int64(v) >= int64(low(T)) and int64(v) <= int64(high(T))
+  elif S is SomeUnsignedInt: uint64(v) <= uint64(high(T))
+  else: true
+
+{.push checks: off.}
+func tuckAs[T: SomeInteger, S](t: typedesc[T], v: S): T {.inline.} =
+  when S is SomeInteger: cast[T](v) else: T(v)
+{.pop.}
+
+proc tuckFit*[T: SomeInteger, S](t: typedesc[T], v: S, tn: string): T {.inline.} =
+  ## A number on its way into a type that may not hold it: one it does not
+  ## hold stops the program (compiler/lowering_conversions).
+  if unlikely(not tuckHolds(T, v)): tuckOverflowTrap(tn, "conversion")
+  tuckAs(T, v)
+
+proc tuckClamp*[T: SomeInteger, S](t: typedesc[T], v: S, tn: string): T {.inline.} =
+  ## ...or takes the nearest number the type has, `[saturating]`.
+  if tuckHolds(T, v): return tuckAs(T, v)
+  when S is SomeFloat:
+    if v != v: tuckOverflowTrap(tn, "conversion")     # no number is near NaN
+  if v < S(0): low(T) else: high(T)
+
+proc tuckLow*[T: SomeInteger, S](t: typedesc[T], v: S, tn: string): T {.inline.} =
+  ## A type parameter's value: an integer's low bits, a float that must fit.
+  when S is SomeFloat: tuckFit(T, v, tn) else: tuckAs(T, v)
 
 proc errCode*(name: static string): uint32 =
   ## An error variant's stable 32-bit code, computed at compile time from its

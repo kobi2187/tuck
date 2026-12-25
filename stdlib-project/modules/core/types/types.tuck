@@ -8,15 +8,15 @@ import str
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
-distinct Rune = i32
-distinct Index = int
-distinct Count = int
+distinct Rune = i32 [trapping]
+distinct Index = int [trapping]
+distinct Count = int [trapping]
 
 fn rune({value: i32}) -> Rune:
   return {value: value} Rune
 
 fn asI32({r: Rune}) -> i32:
-  return {value: r} i32
+  return r ^i32
 
 fn index({value: int}) -> Index:
   return {value: value} Index

@@ -235,7 +235,7 @@ Stackful coroutines on a cooperative scheduler plus an epoll/kqueue reactor.
 7. **Ratchets only move one way.** `tests/suites/complexity.nim`: ceiling 20,
    heavy (cc>=15) 10. If you exceed it, split a helper; do not raise it.
 8. **Diagnostic numbers are permanent.** Add new codes at the end of their
-   category in `compiler/diagnostics.nim` (latest TY code: TK-TY49) with a
+   category in `compiler/diagnostics.nim` (latest TY code: TK-TY57) with a
    `tuck explain` text. Never reuse a retired number.
 9. Run the affected suites, then `./tests/run`. CI (`.github/workflows/tests.yml`)
    builds Nim, Odin, D and runs the same suite on every PR.

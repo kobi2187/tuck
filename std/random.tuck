@@ -44,7 +44,7 @@ fn step({state: u64, inc: u64}) -> {state: u64, value: u64}:
   let shifted = {a: xorshifted, by: leftInt} shiftLeft
   let left = {a: shifted, b: mask32} bitAnd
   let value = {a: right, b: left} bitOr
-  let nextState = {value: next} u64
+  let nextState = next ^u64
   return {state: nextState, value: value}
 
 # A generator seeded with `seed`: the stream comes from the seed, and the
@@ -56,7 +56,7 @@ fn newDice({seed: u64}) -> {state: u64, inc: u64}:
   let w = {value: warm.state} Wrapped
   let sd = {value: seed} Wrapped
   let mixed = w + sd
-  let seeded = {value: mixed} u64
+  let seeded = mixed ^u64
   let first = {state: seeded, inc: inc} step
   return {state: first.state, inc: inc}
 
@@ -99,7 +99,7 @@ fn rollRange({state: u64, inc: u64, low: i64, high: i64}) -> {state: u64, inc: u
     let zero = {value: 0} Wrapped
     let sp = {value: span} Wrapped
     let wide = zero - sp
-    let wideU = {value: wide} u64
+    let wideU = wide ^u64
     let threshold = wideU % span
     var d = {state: s, inc: inc} draw64
     s = d.state

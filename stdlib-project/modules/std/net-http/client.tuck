@@ -372,7 +372,7 @@ fn checkErrors() -> int [io, io: net]:
 
 fn httpListen() -> !Listener [io, io: net, io: clock, error: NetError]:
   let now = nowMs
-  let base = {value: now.epochMs} int
+  let base = now.epochMs ~int
   for attempt in 0 .. 6:
     let port = 30000 + (base + attempt * 977) % 20000
     let r = {port: port} serve

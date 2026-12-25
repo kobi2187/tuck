@@ -24,22 +24,22 @@ type Made:
 
 fn byteAtIdx({items: Seq[u8], index: int}) -> u64:
   let b = items[index]
-  return {value: b} u64
+  return b ^u64
 
 # Version in the high nibble of byte 6 and the RFC 4122 variant in byte 8.
 fn stamped({bytes: Seq[u8], ver: int}) -> Seq[u8]:
   var out = bytes
   let b6 = {items: bytes, index: 6} byteAtIdx
   let low6 = {a: b6, b: 15} bitAnd
-  let v = {value: ver} u64
+  let v = ver ~u64
   let hi6 = {a: v, by: 4} shiftLeft
   let n6 = {a: low6, b: hi6} bitOr
-  let w6 = {value: n6} u8
+  let w6 = n6 ~u8
   {items: out, index: 6, value: w6} setAt
   let b8 = {items: bytes, index: 8} byteAtIdx
   let low8 = {a: b8, b: 63} bitAnd
   let n8 = {a: low8, b: 128} bitOr
-  let w8 = {value: n8} u8
+  let w8 = n8 ~u8
   {items: out, index: 8, value: w8} setAt
   return out
 
@@ -71,12 +71,12 @@ fn uuid4({d: Dice}) -> Made:
 fn uuid7({d: Dice, ms: int}) -> Made:
   let r = {d: d, n: 16} fillBytes
   var bytes = r.items
-  let t = {value: ms} u64
+  let t = ms ~u64
   for i in 0 .. 5:
     let shift = (5 - i) * 8
     let part = {a: t, by: shift} shiftRight
     let byte = {a: part, b: 255} bitAnd
-    let w = {value: byte} u8
+    let w = byte ~u8
     {items: bytes, index: i, value: w} setAt
   let stampedBytes = {bytes: bytes, ver: 7} stamped
   let text = {bytes: stampedBytes} uuidText
@@ -84,12 +84,12 @@ fn uuid7({d: Dice, ms: int}) -> Made:
 
 fn isHexDigitAt({t: str, index: int}) -> bool:
   let b = {t: t, index: index} byteAt
-  let v = {value: b} int
+  let v = b ^int
   return (v >= 48 and v <= 57) or (v >= 97 and v <= 102) or (v >= 65 and v <= 70)
 
 fn isDashAt({t: str, index: int}) -> bool:
   let b = {t: t, index: index} byteAt
-  let v = {value: b} int
+  let v = b ^int
   return v == 45
 
 # Is this the 36-character 8-4-4-4-12 form (either case)?
@@ -110,7 +110,7 @@ fn uuidVersion({t: str}) -> int?:
   if not ({t: t} isUuid):
     return
   let b = {t: t, index: 14} byteAt
-  let v = {value: b} int
+  let v = b ^int
   if v >= 97:
     return v - 87
   if v >= 65:
@@ -129,12 +129,12 @@ fn crockford({v: int}) -> str:
 fn ulid({d: Dice, ms: int}) -> Made:
   let r = {d: d, n: 10} fillBytes
   var bytes: Seq[u8] = []
-  let t = {value: ms} u64
+  let t = ms ~u64
   for i in 0 .. 5:
     let shift = (5 - i) * 8
     let part = {a: t, by: shift} shiftRight
     let byte = {a: part, b: 255} bitAnd
-    let w = {value: byte} u8
+    let w = byte ~u8
     bytes = {items: bytes, value: w} push
   for i in 0 .. 9:
     bytes = {items: bytes, value: r.items[i]} push
@@ -144,14 +144,14 @@ fn ulid({d: Dice, ms: int}) -> Made:
   var have = 2
   for i in 0 .. 15:
     let b = {items: bytes, index: i} byteAtIdx
-    let bi = {value: b} int
+    let bi = b ~int
     acc = acc * 256 + bi
     have = have + 8
     for have >= 5:
       let shift = have - 5
       let one = {value: 1} u64
       let pow = {a: one, by: shift} shiftLeft
-      let span = {value: pow} int
+      let span = pow ~int
       let idx = (acc /i span) % 32
       let ch = {v: idx} crockford
       out = out + ch
@@ -189,14 +189,14 @@ fn newUuid4() -> str [io: sys]:
 fn newUuid7() -> str [io: sys, io: clock]:
   let d = newDiceFromOs
   let now = nowMs
-  let ms = {value: now.epochMs} int
+  let ms = now.epochMs ~int
   let m = {d: d, ms: ms} uuid7
   return m.text
 
 fn newUlid() -> str [io: sys, io: clock]:
   let d = newDiceFromOs
   let now = nowMs
-  let ms = {value: now.epochMs} int
+  let ms = now.epochMs ~int
   let m = {d: d, ms: ms} ulid
   return m.text
 

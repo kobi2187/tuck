@@ -162,6 +162,8 @@ type
     dcTyWrapperArm = "TK-TY53"          ## an arm of a match on a `T?`/`T!` that is none of its cases
     dcTyIsTest = "TK-TY54"              ## `x is Name` where x can hold no Name
     dcTyRecordArm = "TK-TY55"           ## `{a: 1}:` as an arm of a match
+    dcTyDistinctRule = "TK-TY56"        ## a distinct integer with no overflow rule
+    dcTyConversionCall = "TK-TY57"      ## `{value: n} u8` for a value not known here
 
     # --- CO / DE / ST / TR / CN / EF / PE / PO / SE / SM -------------------
     dcCoNotImplemented = "TK-CO01"      ## a `satisfies` member is missing
@@ -692,6 +694,20 @@ proc parseExplanation(d: DiagCode): string =
     "inside it the fields of `Circle` are read as in that arm. A value that is " &
     "not a sum has no variants: compare it with `==`. Which object an interface " &
     "value holds is asked by a match, `| Flac f ->`, which also names it."
+  of dcTyDistinctRule:
+    "A type declared over an integer has a range, and arithmetic or a " &
+    "conversion can leave it. A `distinct` one says what happens then: " &
+    "`[trapping]` stops the program, `[wrapping]` keeps the low bits, " &
+    "`[saturating]` takes the nearest value the type has. Fix: add one, as in " &
+    "`distinct Milliseconds = u32 [trapping]`, which is what a plain integer " &
+    "does. Text, floats and handles need none."
+  of dcTyConversionCall:
+    "One number type becomes another by a postfix sigil, which says whether " &
+    "the value can change: `n ~u8` can lose, `b ^int` cannot. Calling the " &
+    "type (`{value: n} u8`, `n u8`) said neither, so it is kept for a value " &
+    "the compiler knows and checks: `5 u8`, `{value: Limit} u8`. Fix: write " &
+    "the sigil the message names. A type declared over a number is still " &
+    "called, `{value: n} Milliseconds`: its attribute says what it does."
   of dcTyRecordArm:
     "An arm of a `match` names a variant, a constant or a literal. A record " &
     "has fields to test instead, and a test of several is an `if` with `and`, " &

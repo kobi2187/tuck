@@ -160,17 +160,18 @@ fn main() -> int:
 
   # 4c. The Odin backend must clamp too: the same program wrapping on one
   # backend and clamping on the other is the divergence the parity commitment
-  # exists to stop. The Odin RUNTIME had tuckSat all along — only the emitter
-  # never called it. Assert the clamp is CALLED; "70000 is absent" would be
-  # wrong, since it legitimately appears as the argument: rt.tuckSat(u16, ...).
+  # exists to stop. Assert the clamp is CALLED.
   t.src """
 type SafeRPM = u16 [saturating]
 
+fn rpm({n: int}) -> SafeRPM:
+  return {value: n} SafeRPM
+
 fn main() -> int:
-  let s = 70000 SafeRPM
+  let s = {n: 70000} rpm
   return 0
 """
-  t.quietly: t.emitsOdin "", "tuckSat\\(u16"
+  t.quietly: t.emitsOdin "", "tuckClamp\\(u16"
   t.bugFixed "Odin backend clamps [saturating] too"
 
   # 5. RULING 2026-08-06, not a bug: attribute names are RESERVED in bracket
@@ -384,7 +385,7 @@ fn main() -> int:
   # bare alias. codegen_odin.nim's genAliasType matches only "distinct", so
   # `u16 [saturating]` emits `SafeRPM :: u16`: a plain alias, freely mixable with
   # any other u16, where Nim gives a type the compiler keeps separate.
-  # The clamping itself is right on both (tuckSat is emitted either way); what
+  # The clamping itself is right on both (the clamp is emitted either way); what
   # Odin loses is the type distinction.
   t.src """
 type SafeRPM = u16 [saturating]
@@ -6683,10 +6684,10 @@ fn main() -> int:
   let a = {value: 25} Small
   let b = {value: 3} Ms
   let c = {value: 2} W
-  return {value: a} int + {value: b} int + {value: c} int
+  return a ^int + b ^int + c ^int
 """
   t.addFile("lib.tuck", """type Small = u8
-distinct Ms = u32
+distinct Ms = u32 [trapping]
 type W = u8 [wrapping]
 """)
   t.quietly: t.runs "A157: a conversion to an imported alias or distinct type", 30

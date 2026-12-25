@@ -28,8 +28,8 @@ fn region({name: str, kind: RegionKind, base: u32, size: u32}) -> Region:
 # One past the last address, as a wider integer so a region ending at the top
 # of the 32-bit space does not overflow.
 fn endOf({r: Region}) -> u64:
-  let b = {value: r.base} u64
-  let s = {value: r.size} u64
+  let b = r.base ^u64
+  let s = r.size ^u64
   return b + s
 
 fn regionOf({regions: Seq[Region], name: str}) -> Region?:
@@ -40,17 +40,17 @@ fn regionOf({regions: Seq[Region], name: str}) -> Region?:
 
 # Which region holds this address?
 fn regionAt({regions: Seq[Region], address: u32}) -> Region?:
-  let a = {value: address} u64
+  let a = address ^u64
   for i in 0 .. regions.len - 1:
-    let lo = {value: regions[i].base} u64
+    let lo = regions[i].base ^u64
     let hi = {r: regions[i]} endOf
     if a >= lo and a < hi:
       return regions[i]
   return none
 
 fn overlaps({a: Region, b: Region}) -> bool:
-  let aLo = {value: a.base} u64
-  let bLo = {value: b.base} u64
+  let aLo = a.base ^u64
+  let bLo = b.base ^u64
   let aHi = {r: a} endOf
   let bHi = {r: b} endOf
   return aLo < bHi and bLo < aHi

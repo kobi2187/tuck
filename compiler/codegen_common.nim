@@ -691,11 +691,11 @@ proc recordArgFields*(res: Resolution, m: Module, e: Expr): Option[seq[string]] 
 
 const RtIntrinsicNames* = [
   "tuckAt", "tuckSetAt", "tuckArrayAt", "tuckArraySetAt", "tuckConcat",
-  "tuckSat", "tuckSatI", "tuckArith", "tuckOverflowTrap",
+  "tuckFit", "tuckClamp", "tuckLow", "tuckArith", "tuckOverflowTrap",
   "tuckSeqBounds", "tuckSeqCopy", "tuckSpawn", "tuckSetArgs",
 ]
   ## Runtime helpers the compiler INTRODUCES — a `xs[i]` lowers to `tuckAt`,
-  ## a `[saturating]` construction to `tuckSat`. They carry the reserved
+  ## a `[saturating]` construction to `tuckClamp`. They carry the reserved
   ## `tuck` prefix so a user fn cannot collide with them... which is true of
   ## every backend except the one that matters most.
   ##

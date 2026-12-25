@@ -261,11 +261,45 @@ T tuckArith(T, OvOp op, OvPolicy pol)(T a, T b, string tn, string file = __FILE_
 pragma(inline, true)
 T tuckFlt(T)(T v) { return v; }
 
-T tuckSatI(T)(long v)
+/// A number on its way into a type that may not hold it
+/// (compiler/lowering_conversions). Has `T` this one, a float's fraction dropped?
+pragma(inline, true)
+private bool holds(T, S)(S v) nothrow @nogc
 {
-    if (v > cast(long) T.max) return T.max;
-    if (v < cast(long) T.min) return T.min;
+    static if (__traits(isFloating, S))
+    {
+        const double f = v, lo = cast(double) T.min, hi = cast(double) T.max;
+        return (f > lo - 1 || f == lo) && f < hi + 1;
+    }
+    else static if (__traits(isUnsigned, S)) return cast(ulong) v <= cast(ulong) T.max;
+    else static if (__traits(isUnsigned, T)) return v >= 0 && cast(ulong) v <= T.max;
+    else return cast(long) v >= T.min && cast(long) v <= T.max;
+}
+
+/// One it does not hold stops the program,
+pragma(inline, true)
+T tuckFit(T, S)(S v, string tn, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
+{
+    if (!holds!T(v)) tuckOverflowTrap(tn, "conversion", file, line);
     return cast(T) v;
+}
+
+/// ...or becomes the nearest one: `[saturating]`.
+pragma(inline, true)
+T tuckClamp(T, S)(S v, string tn, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
+{
+    if (holds!T(v)) return cast(T) v;
+    static if (__traits(isFloating, S))
+        if (v != v) tuckOverflowTrap(tn, "conversion", file, line);     // no number is near NaN
+    return v < 0 ? T.min : T.max;
+}
+
+/// A type parameter's value: an integer's low bits, a float that must fit.
+pragma(inline, true)
+T tuckLow(T, S)(S v, string tn, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
+{
+    static if (__traits(isFloating, S)) return tuckFit!T(v, tn, file, line);
+    else return cast(T) v;
 }
 
 // --- bit operations (twin of the hosted ones; std/bits.tuck) --------------------

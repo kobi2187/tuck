@@ -75,7 +75,7 @@ fn twoPlaces({x: f64}) -> str:
   else:
     scaled = scaled + 0.5
   let whole = scaled ~int
-  let units = {value: whole} i64
+  let units = whole ^i64
   let d = {units: units, scale: 2} dec
   return {d: d} decToStr
 

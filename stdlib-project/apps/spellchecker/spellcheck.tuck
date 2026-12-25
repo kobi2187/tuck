@@ -166,7 +166,7 @@ fn main() -> int [io, io: sys, io: console, io: fs]:
   var most = 2
   let far = {a: parsed.value, name: "distance"} numberOf
   if far.ok:
-    most = {value: far.value} int
+    most = far.value ~int
   let dict = {path: path} dictionaryAt
   if not dict.ok:
     {text: "spellcheck: cannot read " + path} printLine

@@ -9,7 +9,7 @@ struct TRec_done(T_done) {
 alias tuckˑtypeˑMilliseconds = uint;
 
 tuckˑtypeˑMilliseconds tuckˑfnˑms(uint value) {
-    return tuckˑtypeˑMilliseconds(value);
+    return cast(tuckˑtypeˑMilliseconds)(value);
 }
 
 TRec_done!(bool) tuckˑfnˑdelay(tuckˑtypeˑMilliseconds ms) {

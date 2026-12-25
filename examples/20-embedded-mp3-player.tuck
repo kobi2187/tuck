@@ -1,8 +1,8 @@
 # Systems & Embedded MP3 Player Example
 # Demonstrates hardware registers, events, tasks, actors, and memory pools.
 
-distinct Hz = u32
-distinct Milliseconds = u32
+distinct Hz = u32 [trapping]
+distinct Milliseconds = u32 [trapping]
 
 # 1. Global Event Registry
 registry SystemEvents:

@@ -15,7 +15,7 @@
 # This pass marks each `+ - *` chain whose value is stored into a saturating
 # type (`satStores`); each emitter then computes that chain on a 64-bit
 # intermediate which itself saturates (`tuckArith` with the Sat policy) and
-# clamps the result to the type once (`tuckSatI`). Exact for every base
+# clamps the result to the type once (`tuckClamp`). Exact for every base
 # narrower than 64 bits, as the spec promises for u8/u16/u32. A 64-bit base
 # has no wider intermediate, so each of its operators saturates instead
 # (`codegen_common.overflowPlan`, #246).

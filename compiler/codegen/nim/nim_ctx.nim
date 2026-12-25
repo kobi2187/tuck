@@ -174,13 +174,6 @@ proc index*(ctx: var CodegenCtx): var DeclIndex =
   ctx.buildDeclIndex()
   ctx.idx
 
-proc saturatingBase*(ctx: var CodegenCtx, name: string): string =
-  ## spec 4.1: `[saturating]` clamps instead of wrapping. The ATTRIBUTE
-  ## decides, not the `distinct` keyword — `type X = u16 [saturating]` and
-  ## `distinct X = u16 [saturating]` mean the same thing (user ruling).
-  ## Returns the underlying Nim integer type, or "" when not saturating.
-  let t = ctx.index.saturatingType(name)
-  if t == nil: "" else: genType(t)
 
 proc externEmitName*(ctx: var CodegenCtx, fnName: string): string =
   ## The Nim/C proc name to emit for an extern with `[emit: "..."]`, or "" if

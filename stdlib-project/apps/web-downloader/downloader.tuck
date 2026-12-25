@@ -265,6 +265,6 @@ fn main() -> int [io, resource: conn]:
   let host = "example.org"
   let path = "/big.iso"
   let bytes = {host: host, port: 80, path: path, parts: 8} fetch
-  let took = (({} nowMs).epochMs - started.epochMs) int
+  let took = (({} nowMs).epochMs - started.epochMs) ~int
   Download.raise Finished {bytes: bytes, ms: took}
   return 0

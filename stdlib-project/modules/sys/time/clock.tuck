@@ -19,13 +19,13 @@ import chrono
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
-distinct Timestamp = u64
+distinct Timestamp = u64 [trapping]
 
 fn timestamp({epochMs: u64}) -> Timestamp:
   return {value: epochMs} Timestamp
 
 fn millis({t: Timestamp}) -> u64:
-  return {value: t} u64
+  return t ^u64
 
 fn now() -> Timestamp [io: clock]:
   let n = nowMs
@@ -47,12 +47,12 @@ fn plusMs({t: Timestamp, epochMs: u64}) -> Timestamp:
 # "2023-11-14T22:13:20Z" (UTC, whole seconds).
 fn formatIso({t: Timestamp}) -> str:
   let raw = {t: t} millis
-  let epoch = {value: raw} int
+  let epoch = raw ~int
   let dt = {atMs: epoch} fromUnixMs
   let date = {d: dt.date, pattern: "yyyy-MM-dd"} formatDate
-  let hour = {value: dt.time.hour} int
-  let minute = {value: dt.time.minute} int
-  let second = {value: dt.time.second} int
+  let hour = dt.time.hour ^int
+  let minute = dt.time.minute ^int
+  let second = dt.time.second ^int
   let hh = {n: hour, width: 2} digits
   let mm = {n: minute, width: 2} digits
   let ss = {n: second, width: 2} digits
@@ -62,7 +62,7 @@ fn formatIso({t: Timestamp}) -> str:
 fn formatIsoMs({t: Timestamp}) -> str:
   let whole = {t: t} formatIso
   let raw = {t: t} millis
-  let epoch = {value: raw} int
+  let epoch = raw ~int
   let frac = {n: epoch % 1000, width: 3} digits
   let cut = {t: whole} byteCount - 1
   let head = {t: whole, start: 0, stop: cut} slice
@@ -92,8 +92,8 @@ fn offsetMinutes({t: str}) -> int?:
     return none
   if not m.ok:
     return none
-  let hours = {value: h.value} int
-  let mins = {value: m.value} int
+  let hours = h.value ~int
+  let mins = m.value ~int
   if hours > 23 or mins > 59:
     return none
   return direction * (hours * 60 + mins)
@@ -117,7 +117,7 @@ fn fractionMs({t: str}) -> int?:
   let n = {t: cut.value} parseInt
   if not n.ok:
     return none
-  return {value: n.value} int
+  return n.value ~int
 
 # "2023-11-14T22:13:20Z", with optional ".mmm" and "+hh:mm" / "-hh:mm" in place
 # of the Z. None for anything else, or an impossible date or time.
@@ -172,27 +172,27 @@ fn parseIso({t: str}) -> Timestamp?:
     return none
   if not ss.ok:
     return none
-  let hour = {value: hh.value} int
-  let minute = {value: mm.value} int
-  let second = {value: ss.value} int
+  let hour = hh.value ~int
+  let minute = mm.value ~int
+  let second = ss.value ~int
   if hour > 23 or minute > 59 or second > 60:
     return none
-  let h8 = {value: hour} u8
-  let m8 = {value: minute} u8
-  let s8 = {value: second} u8
-  let nano = {value: fraction * 1000000} u32
+  let h8 = hour ~u8
+  let m8 = minute ~u8
+  let s8 = second ~u8
+  let nano = (fraction * 1000000) ~u32
   let tod = {hour: h8, minute: m8, second: s8, nano: nano} TimeOfDay
   let dt = {d: date.value, t: tod} atTime
   let epoch = {moment: dt, offsetSec: offsetMin * 60} toUnixMs
   if epoch < 0:
     return none
-  let unsigned = {value: epoch} u64
+  let unsigned = epoch ~u64
   return {epochMs: unsigned} timestamp
 
 # --- durations as text ----------------------------------------------------------------
 # "1h 2m 3s", "45s", "250ms"; the largest nonzero units only, to the second.
 fn humanDuration({epochMs: u64}) -> str:
-  let total = {value: epochMs} int
+  let total = epochMs ~int
   if total < 1000:
     let n = {value: total} toStr
     return n + "ms"
