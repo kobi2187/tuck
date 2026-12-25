@@ -89,8 +89,8 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
     let reg = e.latestReg.refName
     let pre = ctx.pkgQualifierD(declOrigin(ctx.module, ctx.realModules, reg,
                                            {dkRegistry}))
-    "(" & pre & latestRaisedName(reg) & " && " & pre & "latest" & reg & "." &
-      TagField & " == " & pre & reg & "Kind." & e.latestEvent & ")"
+    "(" & pre & latestRaisedName(reg) & " && " & pre & "latest" & reg &
+      " == " & pre & reg & "Kind." & e.latestEvent & ")"
   of exkField: ctx.genDField(e)
   of exkQualified: ctx.genDQualified(e)
   of exkStruct: ctx.genDStructLit(e)
@@ -159,6 +159,7 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
     # A plain value into a `?T` place (lowering_optional), instantiated
     # explicitly so a literal takes T rather than its own default type.
     "rt.tok!(" & ctx.dType(e.optInner) & ")(" & ctx.genDExpr(e.optValue) & ")"
+  of exkEmpty: "(" & ctx.dType(e.emptyType) & ").init"
   of exkAbsent: "rt.tnone!(" & ctx.dType(e.optInner) & ")()"
   of exkPoolOp: ctx.genDPoolOp(e)
   of exkSlabOp: ctx.genDSlabOp(e)
@@ -171,7 +172,7 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
   of exkOrdinal:
     # A cast, for an enum and a bool alike: D converts both to their ordinal.
     # A sum that carries data is asked for its tag.
-    "cast(long)(" & ctx.genDExpr(e.ordinalOf) &
+    "cast(" & dPrimName("int") & ")(" & ctx.genDExpr(e.ordinalOf) &
       sumTagSuffix(ctx.module, ctx.res.typeFor(e.ordinalOf)) & ")"
   of exkValidate:
     "validate_" & ctx.res.typeFor(e.validated).name & "(" &
@@ -184,7 +185,7 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
     "rt.finishResource(" & resourceTableName(e.finishKind) & ", " &
       ctx.genDExpr(e.finishHandle) & ")"
   of exkAcquire:
-    "rt.acquireResource(" & resourceTableName(e.acquireKind) & ", cast(long)(" &
+    "rt.acquireResource(" & resourceTableName(e.acquireKind) & ", cast(" & dPrimName("int") & ")(" &
       ctx.genDExpr(e.acquireRef) & "), " & escape(acquireSite(e, ctx.moduleName)) & ")"
 
 dExprGen = dExprDispatch

@@ -881,7 +881,7 @@ fn main() -> int:
   # parameter `peek` only borrows may be handed to it uncopied: nothing frees it.
   t.emitsOdin "a fn that does not own its parameter hands it only to a reader",
               r"tuckˑvˑo := tuckˑfnˑreshape_moved\(xs\)"
-  t.omitsOdin "...which frees nothing of it", r"delete\(xs\)"
+  t.omitsOdin "...which frees nothing of it", r"tuckFree\(xs\)"
   t.emitsD "...and the same on D", r"tuckˑvˑo = tuckˑfnˑreshape_moved\(xs\)"
   # 4 + 4 + 5. Freeing src makes the last two terms read freed memory, which
   # is why this is asserted by VALUE and on every backend.

@@ -21,7 +21,7 @@ type DbError:
   | PrepareFailed
   | StepFailed
 
-extern [impl: nim "./shim/sqlite_shim", odin "./shim", d "./shim/sqlite_shim"]:
+extern [impl: nim "./shim/sqlite_shim", odin "./shim", d "./shim/sqlite_shim", c "./shim/sqlite_shim"]:
   fn dbOpen({path: str}) -> int [io: fs]
   fn dbClose({h: int}) -> void [io: fs]
   fn dbExec({h: int, sql: str}) -> int [io: fs]

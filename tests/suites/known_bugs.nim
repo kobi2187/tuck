@@ -2961,7 +2961,7 @@ fn main() -> int:
   a.len
 """
   t.quietly: t.omitsOdin("a Seq a fn returns as its tail value is not freed by it",
-                         "defer delete\\(tuckˑvˑxs\\)")
+                         "tuckFree\\(tuckˑvˑxs\\)")
   t.bugFixed "a Seq a fn returns as its tail value is not freed by it"
 
   # #97 (found 2026-10-04). A record LITERAL where a named record is wanted —
@@ -13745,8 +13745,12 @@ actor Log [queue: 4]:
   on add({k: int}):
     last = k
 
+fn added() -> bool:
+  return Log.last.ok
+
 fn main() -> int:
   Log send add {k: 5}
+  Log.waitUntil {pred: :added}
   let last = Log.last
   match last:
     ok: return last.value
@@ -14321,5 +14325,1101 @@ fn f({r: R}) -> int:
 """
   t.quietly: t.badCheck "A331: a record pattern is refused", "TK-TY55"
   t.bugFixed "A331: a record pattern is refused"
+
+  # A340 (#307): `--stdlib:DIR` over a folder that keeps its modules under `modules/`
+  # read DIR itself, found the wrong `time` or none, and blamed the program.
+  block:
+    let i = t.needCmd(@["./tuck", "ch", "stdlib-project/modules/sys/time/clock.tuck",
+                        "--stdlib:stdlib-project"])
+    if t.phase != pCollect:
+      let (rc, output) = t.resultOf(i)
+      t.quietly:
+        if rc == 0: t.ok "A340: --stdlib over a folder with modules/"
+        else: t.no "A340: --stdlib over a folder with modules/", output
+      t.bugFixed "A340: --stdlib over a folder with modules/"
+
+  # A341 (#309): Odin and D print a match as a `switch`, and a bare `break` in an
+  # arm left only that; the loop went on.
+  t.src """
+fn main() -> int:
+  var turns = 0
+  var i = 0
+  for i < 10:
+    i = i + 1
+    match i:
+      2: continue
+      5: break
+      _: turns = turns + 1
+    turns = turns + 10
+  for a in 0 ..< 4:
+    for b in [1, 2, 3]:
+      match b:
+        2:
+          if a == 1: break
+          turns = turns + 1
+        _: turns = turns + 100
+    match a:
+      2: break
+      _: turns = turns + 1000
+  loop:
+    match i:
+      9: break
+      _: i = i + 1
+  return (turns - 2500) + i
+"""
+  t.quietly: t.hostRuns "A341: a break in a match arm leaves the loop", 44
+  t.bugFixed "A341: a break in a match arm leaves the loop"
+
+  # A342 (#310): D reads a leading zero as octal, and no longer accepts one.
+  t.src """
+fn main() -> int:
+  let a: u8 = 007
+  return 010 + 00 + (a ^int)
+"""
+  t.quietly: t.hostRuns "A342: a number with a leading zero", 17
+  t.bugFixed "A342: a number with a leading zero"
+
+  # A343: an element read was taken for a call with an effect, so nothing after
+  # it in the statement was given an owner: `xs[i] == root + "/"` never freed
+  # the text. A call that changes what was read still runs after the read.
+  t.src """
+type Cell:
+  s: str
+
+slab Cells = Cell [leaks: ok]
+
+fn bump({r: CellsRef}) -> str:
+  r.s = r.s + "!"
+  return r.s + "?"
+
+fn indexed({root: str, want: Seq[str]}) -> int:
+  for i in 0 .. want.len - 1:
+    if want[i] == root + "/" + want[i]:
+      return 50
+  return 0
+
+fn main() -> int:
+  let r = Cells.new {s: "a"}
+  let rs = [r, r]
+  let u = rs[0].s + ({r: r} bump) + rs[1].s
+  if u != "aa!?a!": return 9
+  if rs[0].s == ({r: r} bump): return 8
+  return ({root: "r", want: ["a", "b"]} indexed) + 3
+"""
+  t.quietly: t.odinTracked "A343: a text beside an element read is freed", 3
+  t.bugFixed "A343: a text beside an element read is freed"
+  t.quietly: t.hostRuns "A343: the read still comes before the call that changes it", 3
+  t.bugFixed "A343: the read still comes before the call that changes it"
+
+  # A344: a send hands its payload over (rule T), and no handler freed what it
+  # was handed: every text and container sent leaked, on Odin and on C. A
+  # message `on_full: drop` drops is freed by the send.
+  t.src """
+import str
+import seq
+
+type Item = {name: str, tags: Seq[str]}
+
+actor Log [queue: 4]:
+  lines: Seq[str] = []
+  last: Item = {name: "none", tags: []}
+  on add({text: str}):
+    lines = {items: lines, value: text} push
+  on item({it: Item}):
+    last = it
+  on halt({n: int}) [urgent]:
+    let t = "halt " + n.toStr
+    lines = {items: lines, value: t} push
+
+actor Lossy [queue: 2, on_full: drop]:
+  got: int = 0
+  on take({text: str, xs: Seq[str]}):
+    got = xs.len
+
+fn done() -> bool:
+  return Log.lines.len == 11 and Log.last.tags.len > 0
+
+fn fill({n: int}) -> Seq[str]:
+  var parts: Seq[str] = []
+  for i in 0 ..< n:
+    let t = "line " + i.toStr
+    parts = {items: parts, value: t} push
+    Log send add {text: t}
+  return parts
+
+fn main() -> int:
+  let parts = {n: 10} fill
+  Log send halt {n: 3}
+  let made = {name: "xy", tags: parts} Item
+  Log send item {it: made}
+  for i in 0 ..< 20:
+    let t = "t" + i.toStr
+    Lossy send take {text: t, xs: parts}
+  Log.waitUntil {pred: :done}
+  return Log.last.tags.len + parts.len + Log.lines[10].len
+"""
+  t.quietly: t.odinTracked "A344: a message's payload is freed by its handler", 26
+  t.bugFixed "A344: a message's payload is freed by its handler"
+  t.quietly: t.hostRuns "A344: and what the handler kept is its own", 26
+  t.bugFixed "A344: and what the handler kept is its own"
+
+  # A345: a task nobody awaits returns to nobody, and on Odin its result was
+  # never freed.
+  t.src """
+import str
+import time
+
+type R = {name: str, tags: Seq[str], n: int}
+
+task lit({n: int}) -> str [io]:
+  {ms: 1} time::sleepMs
+  if n > 1: return "literal"
+  return "built" + n.toStr
+
+task rec({n: int}) -> R [io]:
+  {ms: 1} time::sleepMs
+  let tags = ["a", "b" + n.toStr]
+  let r = {name: "r" + n.toStr, tags: tags, n: n} R
+  return r
+
+task opt({n: int}) -> ?str [io]:
+  {ms: 1} time::sleepMs
+  if n > 1: return none
+  return "opt" + n.toStr
+
+fn main() -> int [io]:
+  {n: 1} lit
+  {n: 2} lit
+  {n: 1} rec
+  let r = {n: 3} rec
+  let o = {n: 1} opt
+  let l = {n: 2} lit
+  var k = r.tags.len + l.len
+  if o.ok: k = k + o.value.len
+  return k
+"""
+  t.quietly: t.odinTracked "A345: the result of a task nobody awaits is freed", 13
+  t.bugFixed "A345: the result of a task nobody awaits is freed"
+  t.src """
+import time
+import str
+
+task word() -> str [io]:
+  {ms: 1} time::sleepMs
+  let n = 4
+  return "word" + n.toStr
+
+task num() -> int [io]:
+  {ms: 1} time::sleepMs
+  return 3
+
+fn main() -> int [io]:
+  {} word
+  {} num
+  let w = {} word
+  return w.len
+"""
+  t.quietly: t.odinTracked "A345: nor of one that takes no arguments", 5
+  t.bugFixed "A345: nor of one that takes no arguments"
+
+  # A346: a loop that fills a Seq reserves its room once and pushes without
+  # asking. Cut into stages, a task's loop lost the `reserve` and kept the
+  # pushes: on D they wrote past the block.
+  t.src """
+import str
+import time
+import seq
+
+task tick({n: int}) -> int [io]:
+  var parts: Seq[str] = []
+  for i in 0 ..< n:
+    let t = "t" + i.toStr
+    parts = {items: parts, value: t} push
+    {ms: 1} time::sleepMs
+  return parts.len
+
+fn main() -> int [io]:
+  for i in 0 ..< 8:
+    {n: 30} tick
+  let b = {n: 10} tick
+  return b
+"""
+  t.quietly: t.hostRuns "A346: a task's loop that pushes and waits asks for room", 10
+  t.bugFixed "A346: a task's loop that pushes and waits asks for room"
+
+  # A347: C's own fns for an actor's mailbox were named as the actor's fns
+  # are, so a `fn drain` or a `fn sendadd` beside `on add` was defined twice.
+  t.src """
+actor Tally:
+  total: int = 0
+
+  fn drain() -> int:
+    return 5
+
+  fn sendadd() -> int:
+    return 1
+
+  on add({n: int}):
+    let d = {} drain
+    let s = {} sendadd
+    total = total + n + d + s
+
+fn done() -> bool:
+  return Tally.total > 0
+
+fn main() -> int:
+  Tally send add {n: 4}
+  Tally.waitUntil {pred: :done}
+  return Tally.total
+"""
+  t.quietly: t.hostRuns "A347: an actor's fn may be called `drain`", 10
+  t.bugFixed "A347: an actor's fn may be called `drain`"
+
+  # A352 (#317): a signal goes to any thread that does not block it, and ends
+  # the process there. Only the thread that called `watchSignal` did: not an
+  # actor's, started before it, nor the one that reads files for tasks.
+  t.src """
+import sys
+import time
+
+actor Idle [queue: 4]:
+  n: int = 0
+
+  on add({k: int}):
+    n += k
+
+fn main() -> int [io]:
+  Idle send add {k: 1}
+  {ms: 20} time::sleepMs
+  {number: 15} sys::watchSignal
+  let r = {line: "kill -TERM $PPID"} sys::runCommand
+  let s = {timeoutMs: 1000} sys::nextSignal
+  if not s.ok:
+    return 2
+  if s.value.number == 15:
+    return 5
+  return 1
+"""
+  t.quietly: t.hostRuns "A352: an awaited signal does not end a program with an actor", 5
+  t.bugFixed "A352: an awaited signal does not end a program with an actor"
+  t.src """
+import sys
+import fs
+import time
+
+task reads({n: int}) -> {v: int} [io]:
+  let r = {path: "/etc/hostname"} fs::readFile
+  if r.ok:
+    return {v: 1}
+  return {v: 0}
+
+fn main() -> int [io]:
+  let r = {n: 1} reads
+  {number: 15} sys::watchSignal
+  let c = {line: "kill -TERM $PPID"} sys::runCommand
+  let s = {timeoutMs: 1000} sys::nextSignal
+  if not s.ok:
+    return 2
+  return r.v + 4
+"""
+  t.quietly: t.hostRuns "A352: nor one whose task has read a file", 5
+  t.bugFixed "A352: nor one whose task has read a file"
+
+  # A353 (#315): the checker rewrote `A.alive {..}` as a call of `alive`, and a
+  # fn of the program's by that name was then the one called.
+  for name in ["alive", "pingUs", "waitUntil"]:
+    t.src """
+actor A:
+  n: int = 0
+
+  on add({k: int}):
+    n += k
+
+fn NAME({withinMs: int}) -> int:
+  return withinMs + 1
+
+fn some() -> bool:
+  return A.n == 2
+
+fn main() -> int [io]:
+  A send add {k: 2}
+  A.waitUntil {pred: :some}
+  let p = A.pingUs {withinMs: 900}
+  if not p.ok:
+    return 1
+  if not A.alive {withinMs: 900}:
+    return 2
+  return {withinMs: 4} NAME
+""".replace("NAME", name)
+    t.quietly: t.hostRuns "A353: a fn may be called `" & name & "` beside the actors' own", 5
+    t.bugFixed "A353: a fn may be called `" & name & "` beside the actors' own"
+
+  # A355 (#314): the pragma that names a statement's Tuck line is a block, and a
+  # `defer` inside it ran at the end of that block: before the value's next use.
+  t.src """
+fn main() -> int [io]:
+  defer:
+    "last" echo
+  let xs = [1, 2, 3]
+  "first" echo
+  return xs[1] + 3
+"""
+  let lined = t.needCmd(@["sh", "-c", "cd " & quoteShell(t.curDir) & " && " &
+    quoteShell(absolutePath("./tuck")) & " b t.tuck --debug-lines -o:lined --root:" &
+    quoteShell(t.root) & " > log 2>&1 && ./lined/t"], vBuild)
+  if t.phase != pCollect:
+    const name = "A355: a `defer` waits for its scope under --debug-lines"
+    if t.skippedCmd(lined): t.skip name
+    else:
+      let (rc, text) = t.resultOf(lined)
+      if rc == 5 and "first\nlast" in text: t.ok name
+      else: t.no name, "exit " & $rc & ": " & text
+
+  # A358 (#312): std/seq's `len` takes any `T`, so with the import a number or
+  # a record had a length, and the target's compiler found out.
+  for (what, call) in [("x.len", "x.len"), ("{items: x} len", "{items: x} len")]:
+    for typ in ["int", "R", "str?"]:
+      t.src "import seq\n\ntype R = {name: str, n: int}\n\nfn f({x: " & typ &
+            "}) -> int:\n  return " & call & "\n"
+      t.quietly: t.badCheck "A358: `" & what & "` of a " & typ & " is refused", "no field 'len' on type"
+      t.bugFixed "A358: `" & what & "` of a " & typ & " is refused"
+  t.src """
+import seq
+
+fn size[T]({x: T}) -> int:
+  return x.len
+
+fn main() -> int:
+  let three: Array[3, int] = [1, 2, 3]
+  let s = "ab"
+  let xs = [1]
+  return three.len + s.len * 10 + {items: xs} len * 100 - {x: s} size
+"""
+  t.quietly: t.okCheck "A358: a str, a list, an array and a `T` have one"
+  t.bugFixed "A358: a str, a list, an array and a `T` have one"
+
+  # A359 (#308): an argument copied for the call was reset for each list its
+  # record holds, and each reset made another copy of it; the first was lost.
+  t.src """
+import seq
+
+
+type Dsu:
+  parent: Seq[int]
+  rank: Seq[int]
+  sets: int
+
+type Found:
+  d: Dsu
+  root: int
+
+fn dsu({n: int}) -> Dsu:
+  var parent: Seq[int] = []
+  var rank: Seq[int] = []
+  for i in 0 .. n - 1:
+    parent = {items: parent, value: i} push
+    rank = {items: rank, value: 0} push
+  return {parent: parent, rank: rank, sets: n} Dsu
+
+fn find({d: Dsu, x: int}) -> Found:
+  var root = x
+  for d.parent[root] != root:
+    root = d.parent[root]
+  var parent = d.parent
+  var cur = x
+  for parent[cur] != root and cur != root:
+    let next = parent[cur]
+    {items: parent, index: cur, value: root} setAt
+    cur = next
+  let next: Dsu = {parent: parent, rank: d.rank, sets: d.sets} Dsu
+  return {d: next, root: root} Found
+
+fn link({d: Dsu, a: int, b: int}) -> Dsu:
+  let fa = {d: d, x: a} find
+  let fb = {d: fa.d, x: b} find
+  let ra = fa.root
+  let rb = fb.root
+  if ra == rb:
+    return fb.d
+  var parent = fb.d.parent
+  var rank = fb.d.rank
+  if rank[ra] < rank[rb]:
+    {items: parent, index: ra, value: rb} setAt
+  else:
+    {items: parent, index: rb, value: ra} setAt
+    if rank[ra] == rank[rb]:
+      {items: rank, index: ra, value: rank[ra] + 1} setAt
+  return {parent: parent, rank: rank, sets: fb.d.sets - 1} Dsu
+
+fn connected({d: Dsu, a: int, b: int}) -> bool:
+  let fa = {d: d, x: a} find
+  let fb = {d: fa.d, x: b} find
+  return fa.root == fb.root
+
+fn setCount({d: Dsu}) -> int:
+  return d.sets
+
+
+fn main() -> int:
+  let big = {n: 3} dsu
+  if {d: big} setCount != 3:
+    return 7
+  if not ({d: big, a: 0, b: 2} connected):
+    return 0
+  return 0
+"""
+  const CopiedOnce = "A359: an argument that needs a copy is copied once"
+  t.quietly: t.odinTracked CopiedOnce, 0
+  t.bugFixed CopiedOnce
+  t.quietly: t.dTracked CopiedOnce, 0
+  t.bugFixed CopiedOnce
+
+  # A360 (#321): what a branch of a value `if` or `match` built on the way was
+  # never named, and a local one branch moved was emptied after either.
+  t.src """
+type Kind:
+  | A({s: str})
+  | B({n: int})
+  | C
+
+type Row = {name: str, tags: Seq[str]}
+
+fn at({path: str, k: str}) -> int:
+  let s = if path == "": k else: path + "." + k
+  return s.len
+
+fn ret({path: str, k: str}) -> str:
+  return if path == "": k else: path + "." + k
+
+fn nested({a: int, k: str}) -> str:
+  let s = if a == 1: k + "x" + k else: if a == 2: k else: k + "." + "z" + k
+  return s
+
+fn again({a: int, k: str}) -> str:
+  var s = k + "0"
+  s = if a == 1: k + "x" + k else: s + "." + k
+  return s
+
+fn cond({p: str, k: str}) -> int:
+  let s = if p + "b" + "c" == "abc": k + "x" + k else: k
+  return s.len
+
+fn plain({p: str, c: bool}) -> int:
+  let n = if c: (p + "." + p).len else: 0
+  return n
+
+fn pick({k: Kind, d: str}) -> str:
+  let s = match k:
+    A: k.s + "-" + d
+    B: d
+    C: "none"
+  return s
+
+fn row({c: bool, a: Row, b: Row}) -> Row:
+  let r = if c: a else: b
+  return r
+
+fn both({c: bool, k: str}) -> int:
+  let s = if c: k else: "lit"
+  let t = if c: "lit" else: k
+  return s.len * 10 + t.len
+
+fn main() -> int:
+  var n = 0
+  let a = "ab"
+  let e = ""
+  for i in 0 .. 3:
+    n += {path: a, k: "cde"} at + {path: e, k: "cde"} at
+    let r = {path: a, k: "cde"} ret
+    let q = {a: i, k: a} nested
+    let w = {a: i, k: a} again
+    n += r.len + q.len + w.len + {p: "a", k: a} cond + {p: a, k: a} cond
+    n += {p: a, c: i > 1} plain
+    let ka = Kind.A {s: a}
+    let kb = Kind.B {n: 1}
+    let p1 = {k: ka, d: "dd"} pick
+    let p2 = {k: kb, d: "dd"} pick
+    n += p1.len + p2.len
+    let x: Row = {name: a + "1", tags: ["p", "q"]}
+    let y: Row = {name: "y", tags: [a]}
+    let z = {c: i == 1, a: x, b: y} row
+    n += z.tags.len + z.name.len + {c: i == 1, k: a} both
+  return n % 200
+"""
+  const ChoiceFrees = "A360: a value `if` or `match` frees what its branches build"
+  t.quietly: t.odinTracked ChoiceFrees, 98
+  t.bugFixed ChoiceFrees
+  t.quietly: t.dTracked ChoiceFrees, 98
+  t.bugFixed ChoiceFrees
+
+  t.src """
+import str
+
+fn size({s: str}) -> int:
+  return s.len
+
+fn arg({c: bool, k: str}) -> int:
+  return {s: if c: k + "-" + k else: k} size
+
+type Row = {name: str, n: int}
+
+fn field({c: bool, k: str}) -> Row:
+  return {name: if c: k + "-" + k else: k, n: 1} Row
+
+fn opt({c: bool, k: str}) -> str?:
+  let s: str? = if c: k + "-" + k else: k
+  return s
+
+fn gen[T]({c: bool, a: T, b: T}) -> T:
+  let r = if c: a else: b
+  return r
+
+task work({c: bool, k: str}) -> {v: str}:
+  let s = if c: k + "-" + k else: k
+  return {v: s}
+
+actor Keep:
+  last: str = "a"
+
+  on put({c: bool, k: str}):
+    last = if c: k + "-" + k else: k
+
+fn main() -> int [io]:
+  var n = 0
+  let k = "ab"
+  let j = k + "c"
+  for i in 0 .. 1:
+    let c = i == 1
+    n += {c: c, k: k} arg
+    let f = {c: c, k: j} field
+    n += f.name.len
+    let o = {c: c, k: k} opt
+    if o.ok:
+      n += o.value.len
+    let g = {c: c, a: k, b: j} gen
+    n += g.len
+    let w = {c: c, k: k} work
+    n += w.v.len
+    Keep send put {c: c, k: k}
+  Keep.waitUntil {pred: :done}
+  return n
+
+fn done() -> bool:
+  return Keep.last.len == 5
+"""
+  const ChoiceInPlace = "A360: ...as an argument, a field, a payload and in a task"
+  t.quietly: t.odinTracked ChoiceInPlace, 36
+  t.bugFixed ChoiceInPlace
+  t.quietly: t.dTracked ChoiceInPlace, 36
+  t.bugFixed ChoiceInPlace
+
+  # A361: D's send fn copied the payload its call site had already copied. The
+  # sender still changes only its own.
+  t.src """
+type Row = {name: str, tags: Seq[str]}
+
+actor Keep:
+  total: int = 0
+  seen: int = 0
+
+  on put({r: Row, xs: Seq[int]}):
+    total += r.name.len + r.tags.len * 10 + xs[0] * 100
+    seen += 1
+
+fn done() -> bool:
+  return Keep.seen == 3
+
+fn main() -> int [io]:
+  let k = "ab"
+  var xs = [1, 2]
+  var r: Row = {name: k, tags: ["p", k]}
+  for i in 0 .. 2:
+    Keep send put {r: r, xs: xs}
+    xs[0] = 5
+    r.name = "abcd"
+    r.tags = [k]
+    xs[0] = 1
+    r.name = k + "c"
+  Keep.waitUntil {pred: :done}
+  return Keep.total - 300
+"""
+  const SentOnce = "A361: a sent list is copied once, and is not the sender's"
+  t.quietly: t.odinTracked SentOnce, 48
+  t.bugFixed SentOnce
+  t.quietly: t.dTracked SentOnce, 48
+  t.bugFixed SentOnce
+
+  # A365 (#296): `let g = f().tag` took the field out of a value nothing held,
+  # and the rest of it was never freed.
+  t.src """
+import str
+import seq
+
+type In = {xs: Seq[int], who: str}
+type Out = {a: In, b: In, n: int}
+type Pair = {l: Seq[int], r: str}
+
+fn inner({k: int}) -> In:
+  return {xs: [k, k], who: "w" + k.toStr} In
+
+fn mk({k: int}) -> Out:
+  let a = {k: k} inner
+  let b = {k: k + 1} inner
+  return {a: a, b: b, n: k} Out
+
+fn take({xs: Seq[int]}) -> Seq[int]:
+  var ys = xs
+  ys = {items: ys, value: 9} push
+  return ys
+
+fn ret({k: int}) -> str:
+  return ({k: k} mk).b.who
+
+fn main() -> int:
+  var t = 0
+  var keep: Seq[Seq[int]] = []
+  for i in 1 .. 20:
+    let deep = ({k: i} mk).a.xs
+    let half = ({k: i} mk).b
+    let r = {k: i} ret
+    let grown = ({k: i} mk).a.xs take
+    let kept = ({k: i} mk).a.xs
+    keep = {items: keep, value: kept} push
+    var again = "x"
+    again = ({k: i} mk).a.who
+    let c = if i > 10: ({k: i} mk).a.xs else: ({k: i} mk).b.xs
+    t = t + deep[0] - i + half.xs[0] - i + r.len + grown.len + again.len + c.len
+  return t + keep.len - 200
+"""
+  const FieldTaken = "A365: a field kept from a call's result frees the rest of it"
+  t.quietly: t.hostRuns FieldTaken, 43
+  t.bugFixed FieldTaken
+  t.quietly: t.odinTracked FieldTaken, 43
+  t.bugFixed FieldTaken
+  t.quietly: t.dTracked FieldTaken, 43
+  t.bugFixed FieldTaken
+
+  # A366 (#304): `s.w` in the arm where `s` has a field `w` called the fn `w`.
+  t.src """
+type Shape:
+  | Circle {r: int}
+  | Box {w: int, h: int}
+
+fn w({s: Shape}) -> int:
+  return 7
+
+fn f({s: Shape}) -> int:
+  match s:
+    Circle: 1
+    Box: s.w
+
+fn main() -> int:
+  let b = {w: 3, h: 4} Shape.Box
+  return {s: b} f
+"""
+  t.badCheck "A366: a payload field that is also a fn is refused, as a record's is",
+             "is both a field here and a declared fn"
+
+  # A367 (#305): `none` in tail position or in an arm, and beside a plain value.
+  t.src """
+import str
+
+fn t({n: int}) -> str?:
+  match n:
+    0: none
+    1: "one"
+    _: n.toStr
+
+fn i({n: int}) -> int?:
+  if n == 0: none else: n
+
+fn r({n: int}) -> str?:
+  let made = {n: n} t
+  return if n > 5: made else: "small"
+
+
+fn w({n: int}) -> str?:
+  let x: str? = match n:
+    0: "zero"
+    1: none
+    _: n.toStr
+  return x
+
+fn main() -> int:
+  var total = 0
+  for k in 0 .. 9:
+    let a = {n: k} t
+    let b = {n: k} i
+    let c = {n: k} r
+    let d = {n: k} w
+    if d.ok:
+      total = total + d.value.len
+    if a.ok:
+      total = total + a.value.len
+    if b.ok:
+      total = total + b.value
+    if c.ok:
+      total = total + c.value.len
+  return total
+"""
+  const NoneTail = "A367: `none` as a tail value, in an arm, and beside a plain value"
+  t.quietly: t.hostRuns NoneTail, 102
+  t.bugFixed NoneTail
+  t.quietly: t.odinTracked NoneTail, 102
+  t.bugFixed NoneTail
+  t.quietly: t.dTracked NoneTail, 102
+  t.bugFixed NoneTail
+
+  # A368 (#323): in `return f(v) + g(v)` where `f` keeps its parameter, `f` was
+  # handed `v` itself and freed it, and `g` read it.
+  t.src """
+fn join({path: str, k: str}) -> str:
+  return if path == "": k else: path + "." + k
+
+fn keep({path: str, k: str}) -> int:
+  let at = if path == "": k else: path + "." + k
+  return at.len
+
+fn plain({path: str, k: str}) -> int:
+  let at = path + "." + k
+  return at.len
+
+fn main() -> int:
+  let a = "ab"
+  let b = "cde"
+  let r = {path: a, k: b} join
+  return r.len + {path: a, k: b} keep + {path: a, k: b} plain
+"""
+  const ReadAfter = "A368: a value read again later in its statement is copied for a call that keeps it"
+  t.quietly: t.hostRuns ReadAfter, 18
+  t.bugFixed ReadAfter
+  t.quietly: t.odinTracked ReadAfter, 18
+  t.bugFixed ReadAfter
+  t.quietly: t.dTracked ReadAfter, 18
+  t.bugFixed ReadAfter
+  t.emitsOdin "A368: ...the first call gets a copy", r"keep\(tuckˑvˑa, rt\.tuckStrOwned\(tuckˑvˑb\)\)"
+
+  # A369 (#324): Nim's `=` copies a text, and the runtime's own stores used it:
+  # a message lost two copies on its way, an awaited result one, and a returned
+  # unnamed record one. Nothing but memory shows it.
+  t.src """
+import str
+
+type Tag:
+  name: str
+  n: int
+  invariant:
+    n > 0
+
+actor Keep:
+  seen: int = 0
+
+  on put({k: str}):
+    seen += k.len
+
+task work({k: str}) -> {v: str, n: int}:
+  return {v: k + "!", n: k.len}
+
+fn pair({k: str}) -> {v: str, n: int}:
+  return {v: k + "!", n: k.len}
+
+fn tag({k: str}) -> Tag:
+  return {name: k + "!", n: 1} Tag
+
+fn done() -> bool:
+  return Keep.seen == 200000 * 65
+
+fn main() -> int [io]:
+  let k = "abcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefgh"
+  for i in 1 .. 200000:
+    Keep send put {k: k + "c"}
+    let p = {k: k} pair
+    let g = {k: k} tag
+    if p.n + g.n != 65:
+      return 1
+  Keep.waitUntil {pred: :done}
+  var w = {k: k} work
+  for i in 1 .. 200000:
+    w = {k: k} work
+  return w.n - 64
+"""
+  t.quietly: t.hostPeakRss("A369: messages, awaited results and returned records do not accumulate", 32768)
+  t.bugFixed "A369: messages, awaited results and returned records do not accumulate"
+
+  # A370 (#297): an actor's storage was one Nim construction, whose zero value
+  # Nim wrote out for every mailbox slot: world_server took over four minutes.
+  t.src """
+type Slice = {a: int, b: int, c: int, d: int, name: str}
+
+actor Keep [queue: 131072]:
+  got: int = 1
+  last: Slice = {a: 1, b: 2, c: 3, d: 4, name: "x"}
+
+  on put({s: Slice}):
+    got += s.a
+    last = s
+
+fn done() -> bool:
+  return Keep.got == 42
+
+fn main() -> int [io]:
+  Keep send put {s: {a: 41, b: 0, c: 0, d: 0, name: "y"}}
+  Keep.waitUntil {pred: :done}
+  return Keep.got
+"""
+  t.hostRuns "A370: an actor with a large mailbox builds and starts from its initial values", 42
+  t.emits "A370: ...its storage is declared without a value",
+          r"var tuckˑactorˑKeepStorage\*: tuckˑactorˑKeepState\n"
+
+  # A371 (#298): at exit the tracked build handed back this module's actors'
+  # fields only, and listed an imported one's as leaks.
+  t.src """
+import logmod
+
+fn main() -> int [io]:
+  let k = "a"
+  for i in 0 .. 2:
+    Log send put {s: k + "b"}
+  Log.waitUntil {pred: :full}
+  return Log.n
+"""
+  t.addFile "logmod.tuck", """
+import seq
+
+actor Log:
+  rows: Seq[str] = []
+  n: int = 0
+
+  on put({s: str}):
+    rows = {items: rows, value: s} push
+    n += 1
+
+fn full() -> bool:
+  return Log.n == 3
+"""
+  const ImportedActor = "A371: an imported actor's state is no leak at exit"
+  t.quietly: t.odinTracked ImportedActor, 3
+  t.bugFixed ImportedActor
+  t.quietly: t.dTracked ImportedActor, 3
+  t.bugFixed ImportedActor
+
+  # A373 (#326): a record literal inside a send's, a task's or a raise's payload
+  # was printed as an unnamed record, which no handler takes.
+  t.src """
+type In = {x: int, s: str}
+
+type Slice = {a: int, i: In}
+
+task work({s: Slice, n: int}) -> int:
+  return s.a + s.i.x + n
+
+actor Keep:
+  got: int = 0
+
+  on put({s: Slice, k: int}):
+    got += s.a + s.i.x + k
+
+fn done() -> bool:
+  return Keep.got > 0
+
+fn main() -> int [io]:
+  let r = {s: {a: 10, i: {x: 1, s: "q"}}, n: 2} work
+  Keep send put {k: 5, s: {i: {x: 4, s: "z"}, a: 20}}
+  Keep.waitUntil {pred: :done}
+  return r + Keep.got
+"""
+  const MessageRecord = "A373: a record literal in a send and in a task call is of the declared type"
+  t.quietly: t.hostRuns MessageRecord, 42
+  t.bugFixed MessageRecord
+  t.quietly: t.odinTracked MessageRecord, 42
+  t.bugFixed MessageRecord
+  t.quietly: t.dTracked MessageRecord, 42
+  t.bugFixed MessageRecord
+  t.src """
+type Slice = {a: int, s: str}
+
+registry Ev:
+  | Low({a: int, b: int, s: Slice})
+
+actor Keep:
+  got: int = 0
+
+  on add({n: int}):
+    got += n
+
+on Ev.Low({a: int, b: int, s: Slice}) [io]:
+  Keep send add {n: a * 10 + b + s.a}
+
+fn done() -> bool:
+  return Keep.got > 0
+
+fn main() -> int [io]:
+  Ev.raise Low {b: 2, s: {a: 30, s: "x"}, a: 1}
+  Keep.waitUntil {pred: :done}
+  return Keep.got
+"""
+  const RaiseRecord = "A373: ...and in a raise, with the fields in any order"
+  t.quietly: t.hostRuns RaiseRecord, 42
+  t.bugFixed RaiseRecord
+  t.quietly: t.odinTracked RaiseRecord, 42
+  t.bugFixed RaiseRecord
+  t.quietly: t.dTracked RaiseRecord, 42
+  t.bugFixed RaiseRecord
+
+  # A374 (#327): a send's and a raise's fields were passed as written.
+  t.src """
+actor Keep:
+  got: int = 0
+
+  on put({a: int, b: int}):
+    got += a * 10 + b
+
+fn done() -> bool:
+  return Keep.got > 0
+
+fn main() -> int [io]:
+  Keep send put {b: 2, a: 1}
+  Keep.waitUntil {pred: :done}
+  return Keep.got
+"""
+  const SendOrder = "A374: `send put {b: 2, a: 1}` gives each field its own value"
+  t.quietly: t.hostRuns SendOrder, 12
+  t.bugFixed SendOrder
+  t.quietly: t.odinTracked SendOrder, 12
+  t.bugFixed SendOrder
+  t.quietly: t.dTracked SendOrder, 12
+  t.bugFixed SendOrder
+
+  # A375 (#328): a raise kept its whole payload as the latest, one record for
+  # all events, though only which event it was can be asked.
+  t.src """
+import str
+
+registry Ev:
+  | Low({s: str, k: str})
+  | High({k: int})
+
+actor Keep:
+  got: int = 0
+
+  on add({n: int}):
+    got += n
+
+on Ev.Low({s: str, k: str}) [io]:
+  Keep send add {n: s.len * 10 + k.len}
+
+on Ev.High({k: int}) [io]:
+  Keep send add {n: k}
+
+fn done() -> bool:
+  return Keep.got > 90
+
+fn main() -> int [io]:
+  if Ev.latest is Low:
+    return 2
+  let k = "ab" + "c"
+  for i in 0 .. 1:
+    Ev.raise Low {s: k + "d", k: k}
+  let was = Ev.latest is Low
+  Ev.raise High {k: 5}
+  Keep.waitUntil {pred: :done}
+  if was and Ev.latest is High:
+    return Keep.got + k.len
+  return 1
+"""
+  const LatestKind = "A375: two events may give one field name two types, and a raise keeps no payload"
+  t.quietly: t.hostRuns LatestKind, 94
+  t.bugFixed LatestKind
+  t.quietly: t.odinTracked LatestKind, 94
+  t.bugFixed LatestKind
+  t.quietly: t.dTracked LatestKind, 94
+  t.bugFixed LatestKind
+  t.emits "A375: ...only the event is kept", r"var latesttuckˑregistryˑEv\*: tuckˑregistryˑEvKind\n"
+
+  # A376 (#329): Odin laid out `Leaf | Node(...)` bigger than the size it
+  # allocates when the variant was reached first, so each store of a tree ran
+  # past its block. No variant of a recursive sum is empty there.
+  t.src """
+type Tree:
+  | Leaf
+  | Node({left: Tree, right: Tree})
+
+type Plain:
+  | None
+  | Some({v: int})
+
+fn depth({t: Tree}) -> int:
+  match t:
+    Leaf: return 0
+    Node: return 1 + {t: t.left} depth
+
+fn main() -> int:
+  let one = Tree.Node {left: Tree.Leaf, right: Tree.Leaf}
+  let two = Tree.Node {left: one, right: one}
+  return {t: two} depth
+"""
+  t.quietly: t.emitsOdin("A376: a recursive sum has no empty variant on Odin",
+                         r"tuckˑtypeˑTree_Leaf :: struct \{_: u8\}")
+  t.bugFixed "A376: a recursive sum has no empty variant on Odin"
+  t.emitsOdin "A376: ...and any other sum's stays empty", r"tuckˑtypeˑPlain_None :: struct \{\}"
+  t.quietly: t.hostRuns("A376: ...and the tree runs", 2)
+  t.bugFixed "A376: ...and the tree runs"
+
+  # A377 (#330): the equality of an imported sum was called without its package.
+  t.src """
+import shapes
+
+fn mirror({t: Tree}) -> Tree:
+  match t:
+    Leaf: return t
+    Node:
+      let l = {t: t.right} mirror
+      let r = {t: t.left} mirror
+      return Tree.Node {left: l, label: t.label + "!", right: r}
+
+fn main() -> int:
+  let leaf = Tree.Leaf
+  let one = Tree.Node {left: leaf, label: "a" + "b", right: leaf}
+  let two = Tree.Node {left: one, label: "c", right: one}
+  let m = {t: two} mirror
+  var n = {t: m} depth
+  if m != two:
+    n = n + 10
+  match m:
+    Leaf: return 0
+    Node: return n + m.label.len * 10
+"""
+  t.addFile "shapes.tuck", """
+type Tree:
+  | Leaf
+  | Node({left: Tree, label: str, right: Tree})
+
+fn depth({t: Tree}) -> int:
+  match t:
+    Leaf: return 0
+    Node: return 1 + {t: t.left} depth + {t: t.right} depth
+"""
+  const ImportedEq = "A377: `!=` on an imported recursive sum runs, and frees what it built"
+  t.quietly: t.hostRuns ImportedEq, 33
+  t.bugFixed ImportedEq
+  t.quietly: t.odinTracked ImportedEq, 33
+  t.bugFixed ImportedEq
+  t.quietly: t.dTracked ImportedEq, 33
+  t.bugFixed ImportedEq
+
+  # #331: the C backend gave a Seq's length the type `int` as written, never the
+  # machine word it is, so a generic call bound its parameter to a type with no
+  # layout: "does not yet support the type 'int'".
+  t.src """
+import str
+
+fn main() -> int:
+  let xs = [1, 2, 3]
+  let line = xs.len.toStr + " items"
+  return line.len
+"""
+  const LenText = "A378: a length read in place reaches a generic call"
+  t.quietly: t.hostRuns LenText, 7
+  t.bugFixed LenText
 
   t.finish()

@@ -1,0 +1,37 @@
+# Tasks and an actor inside a kernel module (docs/kernel/): both run on the
+# scheduler, in the thread that loads the module. A task awaits a hundred
+# others; an actor's bounded mailbox is filled past its size, so the sender
+# waits for room. Prints KASYNC_OK, or what was wrong.
+
+import console
+import str
+
+actor Counter [queue: 4, on_full: wait]:
+  total: int = 0
+  seen: int = 0
+
+  on add({n: int}):
+    total += n
+    seen += 1
+
+task twice({n: int}) -> {v: int} [io]:
+  return {v: n * 2}
+
+task sum({n: int}) -> {v: int} [io]:
+  var s = 0
+  for i in 1 .. n:
+    Counter send add {n: i}
+    let r = {n: i} twice
+    s += r.v
+  return {v: s}
+
+fn main() -> int [io]:
+  let r = {n: 100} sum
+  if r.v != 10100:
+    {text: "KASYNC_BAD task " + r.v.toStr} console::printLine
+    return -22
+  if Counter.seen < 96:
+    {text: "KASYNC_BAD actor " + Counter.seen.toStr} console::printLine
+    return -22
+  {text: "KASYNC_OK"} console::printLine
+  return 0

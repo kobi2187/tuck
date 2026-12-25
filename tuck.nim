@@ -75,6 +75,7 @@ import compiler/codegen/nim/nim_emit  # emitNim: genDecl/genExpr sit below this 
 import compiler/codegen/odin/odin_emit  # emitOdin/emitOdinModule: same reasoning
                                     # as nim_emit above, for the Odin
                                     # backend.
+import compiler/codegen/c/[c_emit, c_build]
 import compiler/codegen/d/d_emit  # emitD/emitDModule: same reasoning as
                                 # nim_emit above, for the D backend.
 import compiler/ast_serializer
@@ -136,15 +137,17 @@ Parse, then run the effect checker and type checker, then print a
 PENDING report (stub functions still unimplemented) and a size
 report. Prints "OK" if everything checks out; otherwise the first
 type or effect error with file:line:col.""",
-  "compile": """tuck compile file.tuck [--odin | --dlang] [-o:DIR] [options]
-tuck c file.tuck [--odin | --dlang] [-o:DIR] [options]
+  "compile": """tuck compile file.tuck [--odin | --dlang | --c] [-o:DIR] [options]
+tuck c file.tuck [--odin | --dlang | --c] [-o:DIR] [options]
 
 Check, then transpile to source for ONE backend: Nim by default, or
---odin, or --dlang (these two are mutually exclusive — pick one per
+--odin, or --dlang, or --c (mutually exclusive — pick one per
 run). Writes beside the source file, or into -o:DIR if given.
 
   --odin       target Odin instead of Nim
   --dlang      target D instead of Nim
+  --c          target C99 instead of Nim: one file for the whole program.
+               Actors and tasks all run on main's thread
   -o:DIR       output directory
   --root:DIR   import search base (for std/ and sibling modules)
   --target:NAME  select which `when TARGET == "NAME":` blocks compile in
@@ -157,17 +160,18 @@ run). Writes beside the source file, or into -o:DIR if given.
   --report-narrowing  list every `x ~T` cast: where, the types, and whether
                  the value was confirmed to fit or the risk is the author's
   --actors:MODE  how actors get their CPU: thread (default), single, batch
+                 (--c: single by default)
   --batch-count:N, --batch-timeout:MS  when a staged batch flushes
                  (--actors:batch only)
   --concurrency:MODE  how tasks pause: stackless (default), stackful (#216)
 
 See `tuck help build` for the flags shared with build, or run
 `tuck` with no arguments for the full option reference.""",
-  "build": """tuck build file.tuck [--odin | --dlang] [-o:DIR] [options]
-tuck b file.tuck [--odin | --dlang] [-o:DIR] [options]
+  "build": """tuck build file.tuck [--odin | --dlang | --c] [-o:DIR] [options]
+tuck b file.tuck [--odin | --dlang | --c] [-o:DIR] [options]
 
 Everything `tuck compile` does, then invokes the backend's own
-compiler (nim c / odin build / dmd) to link a runnable binary.
+compiler (nim c / odin build / dmd / tcc) to link a runnable binary.
 fn main runs when the binary starts.
 
 Takes every `tuck compile` flag, plus:
@@ -204,7 +208,7 @@ did without running the whole build.
               trees that do not serialize to JSON)
 
 `lowering` and `emitting` pick a backend the same way `compile`
-does: Nim by default, or --odin, or --dlang.""",
+does: Nim by default, or --odin, --dlang or --c.""",
   "describe": """tuck describe file.tuck
 
 Print the file's types and fns as INI-style text: record fields, sum
@@ -280,8 +284,8 @@ partial; `types.json` maps each boundary kind to what the templates print.
   -o:DIR       where the files go
   --flag:NAME  set NAME true for the templates (kotlin-jni: `host` leaves
                out the Android-only annotations, for a desktop JVM)""",
-  "droid": """tuck droid new DIR [--package:ID] [--module:NAME] [--odin|--dlang]
-tuck droid app.tuck [--prepare] [--run] [--abi:arm64|x86_64] [--odin|--dlang]
+  "droid": """tuck droid new DIR [--package:ID] [--module:NAME] [--odin|--dlang|--c]
+tuck droid app.tuck [--prepare] [--run] [--abi:arm64|x86_64] [--odin|--dlang|--c]
 tuck droid doctor [--for:lib|android|apk|run] [--json]
 
 An Android app whose logic is a Tuck module (docs/android/DESIGN.md §9).
@@ -290,7 +294,7 @@ An Android app whose logic is a Tuck module (docs/android/DESIGN.md §9).
 a starter NAME.tuck, all yours to edit.
   --package:ID  the application id (default com.example.NAME)
   --module:NAME the Tuck module (default DIR's name)
-  --odin, --dlang  build the libraries on that backend (default Nim); kept in
+  --odin, --dlang, --c  build the libraries on that backend (default Nim); kept in
                 gradle.properties (tuck.backend) for the IDE's builds
 
 `tuck droid app.tuck`, at the project's root, builds the debug APK: the
@@ -299,7 +303,7 @@ bindings into app/src/main/java/tuck/, then Gradle assembleDebug.
   --prepare     stop before Gradle (what the project's preBuild task runs)
   --run         then install it with adb, start it, and follow its logcat
   --abi:A       only this ABI (repeatable; default arm64 and x86_64)
-  --odin, --dlang  the libraries' backend (D needs LDC and its Android runtime)
+  --odin, --dlang, --c  the libraries' backend (D needs LDC and its Android runtime)
 
 `doctor`: what an Android build needs, grouped by what it is needed for, each check
 OK, WARN (optional, or not the pinned version) or MISSING with the command
@@ -460,7 +464,7 @@ commands:
   lex, l        tokenize and print the token stream
   parse, p      parse; prints OK or the first syntax error
   check, ch     parse + effect check + type check + pending report
-  compile, c    check + transpile — one target: Nim, or --odin, or --dlang
+  compile, c    check + transpile — one target: Nim, --odin, --dlang or --c
   build, b      compile + nim c to a binary (fn main runs at start)
   sim           build for a simulated board + run under QEMU (embedded loop)
   timing        static report: critical-section nesting + worst-case stack
@@ -477,8 +481,11 @@ options:
   --ast         (parse) dump the AST as JSON to stdout
   --odin        (compile/build) target Odin instead of Nim
   --dlang       (compile/build) target D instead of Nim
-                (--odin and --dlang are mutually exclusive; Nim is the
-                default target when neither is given)
+  --c           (compile/build) target C99 instead of Nim: the fastest
+                build (TinyCC, else clang or gcc; --release: clang -O3).
+                Actors run on main's thread
+                (--odin, --dlang and --c are mutually exclusive; Nim is
+                the default target when none is given)
   -o:DIR        (compile/build) output directory (default: next to source)
   --root:DIR    import search base for std/ and sibling modules (any command);
                 lets imports resolve regardless of cwd or binary location
@@ -531,6 +538,8 @@ options:
                   batch   thread-per-actor with sends staged and handed
                           over in groups. Faster under load; a message
                           arrives when its batch flushes, not when sent.
+                With --c `single` is the default: a thread per actor needs
+                clang or gcc, which build more slowly than tcc.
                 See compiler/actor_mode.nim for the full trade.
   --concurrency:MODE (compile/build) how a task pauses (#216). The same
                 pauses, the same order, the same results in both modes.
@@ -644,7 +653,7 @@ proc droidNewVerb() =
     let a = paramStr(i)
     if a.startsWith("--module:"): module = a["--module:".len .. ^1]
     elif a.startsWith("--package:"): pkg = a["--package:".len .. ^1]
-    elif a in ["--odin", "--dlang"]: backend = a
+    elif a in ["--odin", "--dlang", "--c"]: backend = a
     else: die("tuck droid new: unexpected argument: " & a)
   if not validModule(module):
     die("tuck droid new: `" & module & "` is not a module name (a-z, 0-9, _): pass --module:NAME")
@@ -669,7 +678,7 @@ proc droidBuildOf(source: string, opts: seq[string]): DroidBuild =
       if abi == aaNone: die("tuck droid: unknown " & a & " (arm64, x86_64)")
       result.abis.add abi
     elif a.startsWith("--root:"): result.extra.add a
-    elif a in ["--odin", "--dlang"]: result.backend = a
+    elif a in ["--odin", "--dlang", "--c"]: result.backend = a
     elif a notin ["--prepare", "--run"]: die("tuck droid: unexpected argument: " & a)
   if result.abis.len == 0: result.abis = @[aaArm64, aaX86_64]
 
@@ -1300,6 +1309,8 @@ proc checkProgram(path: string, needBodies = false,
     # copies types by name.
     try:
       qualifyCollidingTypes(result)
+    except RenameError as err:
+      die(err.msg)
     except SemanticError as err:
       dieSemanticError(path, err)
     hoistSatisfierData(result)   # a satisfier the interface's module cannot see (A27)
@@ -1572,14 +1583,19 @@ when isMainModule:
   # numbers in DWARF so a fault decodes to the line that caused it.
   var board: BoardConf
   var metalCObjs: seq[string]   ## `extern ... lib: "x.c"` objects a board build links
+  var cProgram: CFile        # --c: what the link line needs beside the file itself
   for o in opts:
     if o.startsWith("--board:"): board = loadBoard(o["--board:".len .. ^1])
-  if board.name != "" or "--freestanding" in opts:
+  let inKernel = kernelTargetOf(opts) != ktNone
+  if board.name != "" or "--freestanding" in opts or inKernel:
     if "--concurrency:stackful" in opts:
-      quit("tuck: bare metal is stackless: --concurrency:stackful needs mmap'd stacks", 1)
+      quit("tuck: " & (if inKernel: "a kernel module" else: "bare metal") &
+           " is stackless: --concurrency:stackful needs mmap'd stacks", 1)
     # Odin and D build for a board too (bare-metal roadmap Phase 8): their
     # emitters write the board entry and the driver copies the metal runtime.
     metalBuild = board.name != ""
+    wordIs32 = metalBuild
+    kernelBuild = inKernel
     # A board build names Tuck lines in its PANICs (`--debug-lines`, which
     # the board profile turns on): Odin and D tag each generated statement.
     debugLineTags = board.name != ""
@@ -1614,9 +1630,10 @@ when isMainModule:
     case o
     of "--odin": backend = bkOdin; inc backendFlagCount
     of "--dlang": backend = bkDlang; inc backendFlagCount
+    of "--c": backend = bkC; inc backendFlagCount
     else: discard
   if backendFlagCount > 1:
-    die("tuck: --odin and --dlang are mutually exclusive — one target per build")
+    die("tuck: --odin, --dlang and --c are mutually exclusive — one target per build")
   # Assertions that a tree carries what the next pipeline stage needs
   # (compiler/pipeline.nim). ON BY DEFAULT, for the reason the optimization
   # passes below are: an invariant checked only when asked is an invariant
@@ -1705,6 +1722,12 @@ when isMainModule:
       die("tuck: no such actor mode: '" & name & "'\n" &
           "  available: " & actorModeNames())
     actorPolicy.mode = m
+    if "--c" in opts and m != amSingle and "--lib" in opts:
+      die("tuck: a C library runs its actors on one thread of its own; " &
+          "it does not yet support --actors:" & $m)
+  # C's default is the mode its fastest compiler can build: TinyCC has no
+  # thread-local variables, which a thread per actor needs.
+  if "--c" in opts and not opts.anyIt(it.startsWith("--actors:")): actorPolicy.mode = amSingle
   var batchKnobGiven = false
   for o in opts:
     for (flag, isCount) in [("--batch-count:", true), ("--batch-timeout:", false)]:
@@ -1943,6 +1966,7 @@ when isMainModule:
       # unless `--odin` or `--dlang` says otherwise.
       if "--odin" in opts: env = env & "TUCK_BACKEND=odin "
       elif "--dlang" in opts: env = env & "TUCK_BACKEND=d "
+      elif "--c" in opts: env = env & "TUCK_BACKEND=c "
     # `--backend:` picks one host compiler; absent means run all available
     # ones. Not to be confused with the global `--target:`, which selects
     # `when TARGET == ...` platform blocks, not a backend compiler.
@@ -1950,8 +1974,8 @@ when isMainModule:
     if hostMode:
       for o in opts:
         if o.startsWith("--backend:"): backend = o[10 .. ^1]
-      if backend notin ["all", "nim", "odin", "d"]:
-        die("tuck sim: unknown --backend:" & backend & " (nim, odin, d, all)")
+      if backend notin ["all", "nim", "odin", "d", "c"]:
+        die("tuck sim: unknown --backend:" & backend & " (nim, odin, d, c, all)")
     let backendArg = if hostMode: " " & quoteShell(backend) else: ""
     let (simOut, rc) = execCmdEx(env & script & " " & quoteShell(stage) & backendArg)
     stdout.write simOut
@@ -2120,6 +2144,7 @@ when isMainModule:
                     for lm in bProg[0 ..< bProg.high]:
                       echo emitDModule(lm.name, lm.m, semLayer, bReal)
                     echo emitD(bProg[^1].m, semLayer, bReal, dumpBase)
+                  of bkC: echo emitC(bProg, semLayer, bReal, dumpBase).text
     else:
       die("tuck: no such stage: '" & stageStr & "' (lex, parse, load, " &
           "inject-types, resolve-refs, typecheck, verify-effects, mangle, " &
@@ -2300,9 +2325,9 @@ when isMainModule:
         # archive it links against.
         for f in walkFiles(rtSrc / "*.odin"):
           copyFile(f, rtDst / extractFilename(f))
-        if metalBuild:          # the value half is one file for both runtimes
-          copyFile(getAppDir() / "compiler" / "tuckrt" / "tuck_values.odin",
-                   rtDst / "tuck_values.odin")
+        if metalBuild:          # what needs no OS is one file for both runtimes
+          for shared in ["tuck_values.odin", "tuck_resources.odin"]:
+            copyFile(getAppDir() / "compiler" / "tuckrt" / shared, rtDst / shared)
         elif androidTargetOf(opts) != aaNone:
           # The runtime's one C archive, for the Android ABI (android_target).
           if not androidMinicoro(androidTargetOf(opts),
@@ -2351,7 +2376,7 @@ when isMainModule:
           vSub(lm.name, ts)
         let tsEntry = epochTime()
         let dPath = outDir / (base & ".d")
-        writeFile(dPath, emitD(dProg[^1].m, semLayer, dReal, base, shapes) &
+        writeFile(dPath, emitD(dProg[^1].m, semLayer, dReal, base, shapes, lib = libBuild) &
                   (if libBuild: libDEntry(libReport,
                      proc (n: string): string = mangleName(n, nkFn)) else: "") &
                   tuckSourceTrailer(absolutePath(dProg[^1].path)))
@@ -2400,6 +2425,29 @@ when isMainModule:
         writeFile(outDir / "tuck_logtag.d", tuckLogTagModule(base.replace("-", "_")))
         writeFile(outDir / "ldc-android.conf", ldcAndroidConf(dAndroid))
       else: copyFile(ensureMinicoro(), outDir / "minicoro.a")
+    of bkC:
+      # The whole program is one C file: C has no modules, and a C compiler
+      # drops nothing across files.
+      if kernelBuildTarget != ktNone:
+        debugLineTags = true
+      let cTree = prepare(prog, bkC, semLayer, outDir)
+      if verifyStages:
+        assertChainsLowered(cTree.modules)
+        assertTreeIds("c lowering", cTree.modules)
+      let t0 = vBegin(psEmitting)
+      let cPath = outDir / (base & ".c")
+      cProgram = emitC(cTree.mods, semLayer, cTree.real, base, libReport,
+                       proc (n: string): string = mangleName(n, nkFn))
+      if libBuild: writeFile(outDir / "exports.map", libExportsMap(libReport["module"].getStr))
+      writeFile(cPath, cProgram.text)
+      echo "wrote ", cPath
+      vEnd(psEmitting, t0)
+      for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c", "tuck_store.h", "tuck_store.c",
+                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c", "tuck_threads.h",
+                "tuck_metal.c"]:
+        copyFile(getAppDir() / "compiler" / "tuckrt_c" / f, outDir / f)
+      copyFile(getAppDir() / "compiler" / "vendor" / "minicoro" / "minicoro.h",
+               outDir / "minicoro.h")
     let m = prog[^1].m
     if cmd in ["build", "b"]:
       # entry point: `fn main` runs when the binary starts. No main =
@@ -2515,6 +2563,7 @@ when isMainModule:
           let asyncImp = relativePath(getAppDir() / "compiler" / "tuck_async", outDir).replace('\\', '/')
           writeFile(mainNim, "import \"" & asyncImp & "\"\n" & readFile(mainNim))
           asyncInit = "  tuckAsyncInit()\n"
+          if semLayer.awaitsSignals(m, realModules): asyncInit = "  " & AwaitSignalsProc & "()\n" & asyncInit
           # `registerActor<Name>` lives in the actor's module, so the entry
           # names that module even when only another module imports it (A18).
           var viaMid = ""
@@ -2755,7 +2804,12 @@ when isMainModule:
             if d != nil and d.kind == dkExtern and
                d.mixinMembers.anyIt(it.kind == dkFn and it.externImpl.len > 0):
               emittedNim.add ""
-        let nimOpts = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & nimFlags & asyncFlags & osDefine(emittedNim) &
+        # Nim's own defects end the program too, so no caller need look for
+        # one. Tuck's checks are the runtime's (tuckStop); what is left is
+        # Nim written by hand (`impl: nim`). A library's exports do look: Nim
+        # says a defect on stderr, which on Android goes nowhere.
+        let panicFlag = if libBuild: "" else: "--panics:on "
+        let nimOpts = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & panicFlag & nimFlags & asyncFlags & osDefine(emittedNim) &
                      systemSlotFlags &
                      nimDefinesFor(actorPolicy) & invFlag &
                      speedFlags &
@@ -2863,7 +2917,14 @@ when isMainModule:
           # -O -release is the fast-code build, default is the fast build.
           # -inline: dmd inlines nothing across modules without it, and every
           # `xs[i]` is a call into tuck_rt.d (benches/game, SCORES.md).
+          # -flto: every emitted fn is public to D, so LDC cannot tell that one
+          # is called from a single place and leaves it a call. It needs gold,
+          # whose plugin LDC ships.
+          let ldcLto = wantRelease and not libBuild and hostOS == "linux" and
+                       not extractFilename(dmdExe).startsWith("dmd") and
+                       findExe("ld.gold") != ""
           let dOpt = (if wantRelease: " -O -release -inline" else: "") &
+                     (if ldcLto: " -flto=full" else: "") &
                      (if "--native" in opts and wantRelease: " -mcpu=native" else: "") &
                      (if wantRelease or libBuild or not extractFilename(dmdExe).startsWith("dmd"): ""
                       else: dmdFastLinker())
@@ -2951,6 +3012,43 @@ when isMainModule:
             die("tuck: dmd compilation failed")
           else:
             echo "built ", dBin, "  ", reportBuild(dBin, dMs)
+      of bkC:
+        if board.name != "":
+          let elf = outDir / binBase
+          let bT0 = epochTime()
+          if not buildCForBoard(board, outDir, outDir / (base & ".c"), elf, cProgram.ownFiles(outDir),
+                                binds, bindPaths, atBuffers, metalSize, wantRelease, noInvariants):
+            die("tuck: C compilation for --board:" & board.name & " failed")
+          echo "built ", elf, "  ", reportBuild(elf, (epochTime() - bT0) * 1000)
+          echo "OK (", elapsedMs(t0), ")"
+          quit(0)
+        if kernelBuildTarget != ktNone:
+          let missing = kernelToolsMissing(kernelBuildTarget)
+          if missing != "": die("tuck: --target:" & $kernelBuildTarget & " needs " & missing)
+          let objs = kernelCObjects(kernelBuildTarget, outDir / (base & ".c"), outDir, noInvariants)
+          if objs == "": die("tuck: C compilation for --target:" & $kernelBuildTarget & " failed")
+          let module = linkKernelModule(kernelBuildTarget, binBase, objs, outDir, getAppDir(),
+                                        cProgram.ownFiles(outDir))
+          if module == "": die("tuck: linking the " & $kernelBuildTarget & " module failed")
+          echo "built ", module, "  (", $kernelBuildTarget, ", ", getFileSize(module) div 1024, " KB)"
+          echo "OK (", elapsedMs(t0), ")"
+          quit(0)
+        let cBin = if libBuild: outDir / libFileName(libReport["module"].getStr)
+                   else: outDir / (binBase & "_c")
+        let cT0 = epochTime()
+        let androidT = androidTargetOf(opts)
+        if androidT != aaNone:
+          let missing = androidToolsMissing(androidT)
+          if missing != "": die("tuck: --target:" & $androidT & " needs " & missing)
+        let cmd = cBuildCommand(cProgram, outDir / (base & ".c"), cBin,
+                                release = wantRelease, native = "--native" in opts,
+                                noInvariants = noInvariants,
+                                exports = (if libBuild: outDir / "exports.map" else: ""),
+                                compiler = (if androidT != aaNone: ndkClang(androidNdk(), androidT)
+                                            else: "")) & androidCFlags(androidT, binBase)
+        if cmd == "": die("tuck: no C compiler (tcc, clang, gcc or cc) on PATH")
+        if execShellCmd(cmd) != 0: die("tuck: C compilation failed")
+        echo "built ", cBin, "  ", reportBuild(cBin, (epochTime() - cT0) * 1000)
     echo "OK (", elapsedMs(t0), ")"
   else:
     usage()

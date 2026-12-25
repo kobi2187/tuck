@@ -120,13 +120,12 @@ proc genFieldWrite(ctx: var CodegenCtx, e: Expr,
                ctx.genExpr(e.target.receiver) & ")")
 
 proc genExprAssign*(ctx: var CodegenCtx, e: Expr): string =
-  ## An assignment or binding, trying the special forms first: a task result
-  ## slot, a declaration; else a plain field or variable write. (An append
-  ## grown in place is no longer one of them: it reaches here as `exkAppend`.)
-  let taskResult = ctx.genTaskAssignment(e)
-  if taskResult != "": return taskResult
+  ## An assignment or binding: a declaration, or a plain field or variable
+  ## write. The value may be a task's, which is awaited here. (An append grown
+  ## in place is no longer one of them: it reaches here as `exkAppend`.)
   let targetStr = ctx.genAssignTarget(e.target)
-  var valStr = ctx.genExpr(e.assignVal)
+  var valStr = ctx.genAwaitedValue(e)
+  if valStr == "": valStr = ctx.genExpr(e.assignVal)
   # A view (ownership_views) is the place's own bits, which Nim's assignment
   # would deep-copy: it owns nothing, and nothing drops it.
   if e.viewBinding: valStr = "tuckBits(" & valStr & ")"

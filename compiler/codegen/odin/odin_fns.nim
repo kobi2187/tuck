@@ -306,6 +306,10 @@ proc writtenParams(d: Decl, ptrSelf: bool): seq[string] =
     for p in d.fnParams:
       if p.name == root: result.add p.name
 
+proc shadowWritten(d: Decl, ptrSelf: bool, ind: string): string =
+  for p in writtenParams(d, ptrSelf):
+    result = ind & "  " & p & " := " & p & "\n" & result
+
 proc genOdinMemoWrapper(ctx: var OdinCodegenCtx, d: Decl, header, retTypeStr: string): string =
   ## `fn memo(N) f` in Odin: N direct-mapped slots in a thread-local array, or
   ## a thread-local map when unbounded. See genMemoWrapper in nim_fns.nim.
@@ -376,8 +380,7 @@ proc genOdinFnDecl*(ctx: var OdinCodegenCtx, d: Decl): string =
   ctx.refParams = d.refParams
   ctx.movedParam = movedP
   var bodyStr = ctx.genFnBody(d, retTypeStr, ind)
-  for p in writtenParams(d, ctx.ptrSelf):
-    bodyStr = ind & "  " & p & " := " & p & "\n" & bodyStr
+  bodyStr = shadowWritten(d, ctx.ptrSelf, ind) & bodyStr
   var depthDecl = ""
   if d.fnDepth > 0:
     let v = depthVar(d)
@@ -432,6 +435,7 @@ proc genTaskDecl*(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
     bodyStr = ind & "\t" & kw & bodyStr
   elif retTypeStr != "void":
     bodyStr = ensureTrailingReturn(bodyStr, d.fnBody, oldIndent)
+  bodyStr = shadowWritten(d, false, ind) & bodyStr
   ctx.indent = oldIndent
   ctx.retWrapped = false
   ctx.retAbsentCapable = false

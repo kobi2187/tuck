@@ -59,6 +59,7 @@ int main(void) {
 """
 
 const PanicC = """
+#include <stdint.h>
 #include <string.h>
 #include "t.h"
 int main(int argc, char** argv) {
@@ -67,16 +68,149 @@ int main(int argc, char** argv) {
     TuckStr r = tuck_t_greetUser(7);   /* no install: the slot is empty */
     return (int)r.len;
   }
+  if (argc > 1 && strcmp(argv[1], "less") == 0)
+    return (int)tuck_t_less(INT64_MIN);
   return (int)tuck_t_pick(5);          /* three elements */
 }
 """
 
-proc buildAndCall(t: var T, name, callerC: string, args = "", stops = "") =
+# Tasks and an actor behind the interface. A host fn that only a handler calls
+# is in the report (A349), and actors run between calls (A350): `logged` is only
+# asked, so nothing but the library itself can have moved it.
+const AsyncLib = """
+import time
+
+public:
+  addUp
+  nap
+  later
+  note
+  logged
+  settled
+  bounce
+  leaf
+
+extern:
+  fn onSum({n: int}) -> void [io]
+  fn onEvent({n: int}) -> int [io]
+
+actor Log [queue: 4, on_full: wait]:
+  count: int = 0
+  sum: int = 0
+
+  on add({n: int}) [io]:
+    sum += n
+    count += 1
+    if count % 1000 == 0:
+      {n: sum} onSum
+
+task twice({n: int}) -> {v: int} [io]:
+  return {v: n * 2}
+
+task napper({ms: int}) -> {v: int} [io]:
+  {ms: ms ~u32} time::sleepMs
+  return {v: ms}
+
+task poster({n: int}) -> {v: int} [io]:
+  {ms: 5} time::sleepMs
+  Log send add {n: n}
+  return {v: 0}
+
+fn addUp({n: int}) -> int [io]:
+  var s = 0
+  for i in 1 .. n:
+    let r = {n: i} twice
+    s += r.v
+  return s
+
+fn nap({ms: int}) -> int [io]:
+  let r = {ms: ms} napper
+  return r.v
+
+fn later({n: int}) [io]:
+  {n: n} poster
+
+fn note({n: int}) [io]:
+  Log send add {n: n}
+
+fn logged() -> int:
+  return Log.count
+
+fn all() -> bool:
+  return Log.count >= 2001
+
+fn settled() -> int [io]:
+  Log.waitUntil {pred: :all}
+  return Log.sum
+
+fn bounce({n: int}) -> int [io]:
+  let back = {n: n} onEvent
+  return back + 1
+
+fn leaf({n: int}) -> int [io]:
+  let r = {ms: 1} napper
+  return n * 10 + r.v
+"""
+const AsyncC = """
+#define _DEFAULT_SOURCE
+#include "t.h"
+#include <pthread.h>
+#include <unistd.h>
+static int64_t sums, last;
+static void on_sum(int64_t n) { sums++; last = n; }
+static void *other(void *a) { int64_t *v = a; *v = tuck_t_leaf(*v); return 0; }
+/* The app calls back in while Tuck is calling it: on this thread, and on
+   another that it waits for. */
+static int64_t on_event(int64_t n) {
+  int64_t v = n + 1;
+  pthread_t t;
+  if (pthread_create(&t, 0, other, &v) != 0) return -1;
+  pthread_join(t, 0);
+  return tuck_t_leaf(n) + v;
+}
+static void *noter(void *a) { (void)a; for (int i = 0; i < 500; i++) tuck_t_note(1); return 0; }
+static void *adder(void *a) {
+  int64_t *r = a;
+  *r = tuck_t_nap(20);
+  for (int i = 0; i < 20; i++) *r += tuck_t_addUp(100);
+  return 0;
+}
+int main(void) {
+  tuck_t_Host h = {.onSum = on_sum, .onEvent = on_event};
+  tuck_t_init();
+  tuck_t_init();
+  tuck_t_install(&h);
+  if (tuck_t_addUp(100) != 10100) return 1;
+#ifdef TASKS_GO_ON
+  tuck_t_later(5);
+#else
+  tuck_t_note(5);
+#endif
+  for (int i = 0; tuck_t_logged() == 0; i++) {
+    if (i == 500) return 2;                 /* nothing runs between calls */
+    usleep(10000);
+  }
+  pthread_t t[8];
+  int64_t r[4];
+  for (int i = 0; i < 4; i++)
+    if (pthread_create(&t[i], 0, noter, 0) || pthread_create(&t[4 + i], 0, adder, &r[i])) return 3;
+  if (tuck_t_settled() != 2005) return 4;
+  for (int i = 0; i < 8; i++) pthread_join(t[i], 0);
+  for (int i = 0; i < 4; i++) if (r[i] != 202020) return 5;
+  if (sums != 2 || last != 2004) return 6;
+  if (tuck_t_bounce(3) != 73) return 7;
+  return 0;
+}
+"""
+
+proc buildAndCall(t: var T, name, callerC: string, args = "", stops = "",
+                  cMode = "") =
   ## Build the current snippet as libt.so on each backend, generate its
   ## header, compile `callerC` against both with every warning an error,
   ## and run it (with `args`): it exits with the number of its first failed
   ## check. With `stops`, the call must instead END the process and say
-  ## `stops` on stderr.
+  ## `stops` on stderr. `cMode` is a flag for the C build alone,
+  ## whose caller is compiled with TASKS_GO_ON.
   let dir = t.curDir
   writeFile(dir / "main.c", callerC)
   for b in libBackends():
@@ -87,12 +221,13 @@ proc buildAndCall(t: var T, name, callerC: string, args = "", stops = "") =
     let o = "out" & b.flag.replace("-", "_")
     let script = "set -e; cd " & quoteShell(dir) & "; " &
       (if b.pathDir != "": "PATH=" & quoteShell(b.pathDir) & ":$PATH; " else: "") &
-      quoteShell(t.root / "tuck") & " b t.tuck --lib " & b.flag & " -o:" & o & " --root:" &
+      quoteShell(t.root / "tuck") & " b t.tuck --lib " & b.flag &
+      (if b.flag == "--c": cMode else: "") & " -o:" & o & " --root:" &
       quoteShell(t.root) & " >build" & o & ".log 2>&1 || { cat build" & o & ".log; exit 90; }; " &
       "test -f " & o & "/libt.so || { cat build" & o & ".log; exit 91; }; " &
       quoteShell(t.root / "tuck") & " gen t.tuck --with:c-header -o:" & o & " --root:" &
       quoteShell(t.root) & " >gen.log 2>&1 || { cat gen.log; exit 93; }; " &
-      "cc -std=c11 -Wall -Wextra -Werror -I" & o & " -o caller" & o & " main.c -L" & o & " -lt " &
+      "cc -std=c11 -Wall -Wextra -Werror -I" & o & " -o caller" & o & " main.c " & (if cMode != "" and b.flag == "--c": "-DTASKS_GO_ON " else: "") & "-L" & o & " -lt -lpthread " &
       "-Wl,-rpath,\"$PWD/" & o & "\" || exit 92; " &
       (if stops == "": "./caller" & o & " " & args
        else: "if ./caller" & o & " " & args & " 2>err" & o & ".txt; then exit 95; fi; " &
@@ -176,6 +311,7 @@ fn sum3({a: int, b: int, c: int}) -> int [io]:
 public:
   greetUser
   pick
+  less
 
 extern:
   fn userName({id: int}) -> str [io]
@@ -186,6 +322,12 @@ fn greetUser({id: int}) -> str [io]:
 fn pick({i: int}) -> int:
   let xs = [10, 20, 30]
   return xs[i]
+
+fn same({i: int}) -> int:
+  return i
+
+fn less({i: int}) -> int:
+  return {i: i - 1} same
 """
   # A snippet each: one directory per build, or two pool jobs write one .so.
   t.src PanicLib
@@ -194,4 +336,12 @@ fn pick({i: int}) -> int:
   t.src PanicLib
   t.buildAndCall "--lib: a runtime check inside an export stops and says why", PanicC,
     "", "index 5 out of bounds for seq of length 3"
+  t.src PanicLib
+  t.buildAndCall "--lib: an overflow inside an export stops and says why", PanicC,
+    "less", "verflow"
+  # C has the one mode, so it is named for a run in the other. A task left by
+  # a call goes on by itself on C alone so far (#316).
+  t.src AsyncLib
+  t.buildAndCall "--lib: tasks and an actor, called from many threads", AsyncC,
+    cMode = " --concurrency:stackless"
   t.finish()

@@ -151,8 +151,6 @@ const Parking = {emIo, emIoNet, emIoFs, emIoClock, emIoConsole, emIoSys,
                  emMayBlock}
   ## The effects of an extern that may park its caller.
 
-const ActorWaits = ["waitUntil", "alive", "pingUs"]
-
 proc waits(n: Expr): bool =
   ## Does `n` itself let another task run? (A call that does says so by the
   ## fn it reaches.)

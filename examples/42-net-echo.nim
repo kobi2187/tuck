@@ -17,7 +17,9 @@ type tuckˑactorˑResultState* = object
   ready*: bool
   mailbox*: Mailbox[tuckˑactorˑResultMsg, 8]
 
-var tuckˑactorˑResultStorage* = tuckˑactorˑResultState(code: 0, ready: false)
+var tuckˑactorˑResultStorage*: tuckˑactorˑResultState
+tuckˑactorˑResultStorage.code = 0
+tuckˑactorˑResultStorage.ready = false
 let tuckˑactorˑResultSingleton* = addr tuckˑactorˑResultStorage
 
 proc handleMsg*(self: tuckˑactorˑResult, msg: tuckˑactorˑResultMsg) =

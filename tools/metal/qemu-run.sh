@@ -55,7 +55,7 @@ echo "=== tuck check ==="
 # the board objects, links picolibc and the board's linker script, and sets
 # the metal profile (stackless, one thread, Tuck lines in DWARF). This script
 # only adds QEMU.
-# TUCK_BACKEND: nim (the default), odin or d (bare-metal roadmap Phase 8).
+# TUCK_BACKEND: nim (the default), odin, d or c (bare-metal roadmap Phase 8).
 # Each takes a fault-injection switch its own way.
 BACKEND="${TUCK_BACKEND:-nim}"
 EXTRA=""
@@ -63,13 +63,15 @@ case "$BACKEND" in
   nim) ;;
   odin) EXTRA="--odin" ;;
   d) EXTRA="--dlang" ;;
-  *) echo "!!! TUCK_BACKEND must be nim, odin or d, got '$BACKEND'"; exit 1 ;;
+  c) EXTRA="--c" ;;
+  *) echo "!!! TUCK_BACKEND must be nim, odin, d or c, got '$BACKEND'"; exit 1 ;;
 esac
 if [ "${TUCK_FAULT_ISR_DROP:-}" = "1" ]; then
   case "$BACKEND" in
     nim) EXTRA="$EXTRA --nim:-d:TuckFaultIsrDrop" ;;
     odin) export TUCK_ODIN_EXTRA="${TUCK_ODIN_EXTRA:-} -define:TuckFaultIsrDrop=true" ;;
     d) export TUCK_LDC_EXTRA="${TUCK_LDC_EXTRA:-} -d-version=TuckFaultIsrDrop" ;;
+    c) export TUCK_C_EXTRA="${TUCK_C_EXTRA:-} -DTuckFaultIsrDrop" ;;
   esac
 fi
 echo "=== board build (--board:$BOARD, $BACKEND) ==="

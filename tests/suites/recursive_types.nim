@@ -542,4 +542,77 @@ fn main() -> int:
   t.hostBuilds "...and every backend builds the recursive =="
   t.runs "...and compares whole trees structurally", 0
 
+  # --- an edge is a block of its own, not a list (#205) -------------------
+  # Two sums through each other, in a record, a Seq and a copy; texts inside.
+  t.src """
+import seq
+import str
+
+type Term:
+  | Num({v: int})
+  | Name({n: str})
+  | Add({left: Term, right: Term})
+  | Block({body: Line})
+
+type Line:
+  | Stop
+  | Then({what: Term, next: Line})
+
+type Holder:
+  root: Term
+  tag: str
+
+fn total({t: Term}) -> int:
+  match t:
+    Num: return t.v
+    Name: return t.n.len
+    Add: return {t: t.left} total + {t: t.right} total
+    Block: return {l: t.body} lines
+
+fn lines({l: Line}) -> int:
+  match l:
+    Stop: return 0
+    Then: return {t: l.what} total + {l: l.next} lines
+
+fn build({depth: int}) -> Term:
+  if depth == 0:
+    return Term.Name {n: "x" + "yz"}
+  let a = {depth: depth - 1} build
+  return Term.Add {left: a, right: Term.Num {v: depth}}
+
+fn swap({t: Term}) -> Term:
+  match t:
+    Add: return Term.Add {left: t.right, right: t.left}
+    Num: return t
+    Name: return t
+    Block: return t
+
+fn main() -> int:
+  let a = {depth: 3} build
+  let b = a
+  var sum = {t: a} total
+  let c = {t: a} swap
+  if a == b:
+    sum = sum + 1
+  if a == c:
+    sum = sum + 100
+  var all: Seq[Term] = []
+  all = {items: all, value: a} push
+  all = {items: all, value: c} push
+  all[0] = Term.Num {v: 5}
+  let h = {root: all[1], tag: "t"} Holder
+  let h2 = h
+  let l = Line.Then {what: h2.root, next: Line.Then {what: all[0], next: Line.Stop}}
+  let k = Term.Block {body: l}
+  if h == h2:
+    sum = sum + 1
+  var over = k
+  over = a
+  return sum + {t: k} total + {t: over} total
+"""
+  t.emitsOdin "an edge is a pointer on Odin", r"left: rt\.TuckEdge\(tuckˑtypeˑTerm\)"
+  t.hostRuns("recursive values copy, compare and are replaced as values", 34)
+  t.odinTracked("...and leave nothing behind on Odin", 34)
+  t.dTracked("...nor on D", 34)
+
   t.finish()

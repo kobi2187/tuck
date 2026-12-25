@@ -399,6 +399,62 @@ import the ctx; the dispatch imports the concerns. `genDecl` works the same
 way, and D adds a `genDStmt` hook, because a D statement `match` and its arms'
 bodies recurse into each other.
 
+### The C backend (`--c`)
+
+`compiler/codegen/c/` prints one C99 file for the whole program: the fastest
+build there is (TinyCC, tens of milliseconds), and `clang -O3` for `--release`.
+C has no generics, no overloads and no inferred types, so it differs in three
+ways from its twins:
+
+- **Every type is closed first.** `c_types.typeAt` answers an expression's type
+  with the generic's bindings filled in, and `shapeFor` its layout; each distinct
+  one gets one C struct, and one copy, drop and compare helper when used.
+- **A generic fn is written once per set of types** it is called with, from a job
+  list (`c_instances`).
+- **Expressions may print statements first.** C leaves the order of arguments
+  open, so what must run earlier is named above the line (`temp`).
+
+- **One storage runtime.** Slabs, pools and resources share `tuck_store.c`, whose
+  tables know a cell's size and not its type, as `tk_seq` does. Every reference
+  is a `tk_ref {slot, gen}`. It is linked only into a program that uses it.
+- **A shim is a C file.** `impl: c "./shim/x"` compiles `x.c` with the program;
+  it includes `tuck_shim.h`, defines `tuck_<name>` for each fn, and names its
+  libraries with `#pragma comment(lib, "z")`.
+
+- **Tasks and actors share main's thread.** `stages.planStages` cuts a task or
+  a waiting fn as it does for the other backends; `c_frames` declares the frame
+  and `c_stages` prints one C fn per stage. A jump back or into another frame
+  returns a `tk_hop` to the driver in `tuck_task.c`, since C promises no tail
+  calls. An actor that waits only on mailboxes is a frame too; one that does
+  more gets a stack (minicoro). A socket, a timer and a signal wait in one
+  `epoll`, and a file read runs on a worker thread. C is always
+  `--concurrency:stackless`, and `--actors:single` unless told otherwise.
+- **`--actors:thread` gives each actor all of that to itself** (`TUCK_THREADS`,
+  `tuck_threads.h`): the scheduler's variables are thread-local, and a thread that
+  changes what another waits for (mail, room, an answer, a condition) rings its one
+  bell. It is not C's default, as it is elsewhere, because TinyCC has no
+  thread-local variables: such a program is built by clang or gcc. `--actors:batch`
+  (`TUCK_BATCH`) adds a run of messages per thread and mailbox, handed over whole:
+  when it is full or old, and in `hand_over_all` wherever a thread may sleep.
+
+- **A library is C on both sides.** `--lib` appends `c_lib`'s wrappers over the
+  same interface report as the other backends' (`lib_target.nim`). gcc or clang
+  builds it, since TinyCC cannot hide a symbol. With tasks or actors it is
+  compiled with `TUCK_LIB`: `tuck_task.c` then has one lock, taken by each
+  exported function and given up around waits and host functions, and a thread of
+  its own for what runs between calls.
+
+- **A board links another runtime under the same calls.** `--board:` compiles
+  `tuck_metal.c` in place of `tuck_task.c` and `tuck_sys.c`: frames from a fixed
+  block, a ring per mailbox, and every queue an interrupt can touch changed with
+  interrupts masked. All runtime files stop through `tk_say` and
+  `tk_stop_saying`, which a board turns into one PANIC line. Each statement
+  carries a `#line`, so a fault, gdb and addr2line name the Tuck line. `int`
+  and `usize` are 32 bits there, `tk_int` in a shim.
+
+`cUnsupported` refuses what it has no code for with the construct's name. Every `hostRuns` in the suite also runs
+on C where the program is one it can print.
+
 ### The decision-table trick
 
 `compiler/lowering_decisions.nim` has a nice optimization worth reading. It runs
@@ -474,13 +530,14 @@ used to spell a missing argument three different ways. And each backend used
 to decide "is this name a field?" by looking it up in a set of field names,
 which cannot see a param that shadows one.
 
-Three passes of `backend_prepare` only make a program faster, and each states
+Four passes of `backend_prepare` only make a program faster, and each states
 its proof at the top of its file. `bounds_guard` tests a loop's indexes once,
 before the loop, and the emitters print an unchecked copy of it under that
 test; the test itself saturates, so it never stops the program. `arith_fits`
 marks each `+ - *` on an `int` whose result must fit, from the ranges of its
 operands (`Resolution.arithAs`), and the emitters print those without the
-overflow check. `by_ref` passes a record that a fn consumes and hands back by
+overflow check. `fill_last` keeps the element a loop pushed last in a local,
+where the text shows that `xs[i - 1]` is that one. `by_ref` passes a record that a fn consumes and hands back by
 reference (`Decl.refParams`, `Expr.refArgs`).
 
 Ownership goes one step further: its decisions are not handed over as

@@ -1156,12 +1156,100 @@ fn main() -> int:
   t.addFile "b.tuck", "fn find({t: str}) -> int:\n  return 1\n"
   t.okCheck "import {old -> new} renames a fn where it comes in"
   t.hostRuns "...as a call and as a fn value, on every backend", 18
-  for (rename, why) in [("nope -> x", "exports no fn 'nope'"),
-                        ("Box -> B", "a type is not renamed at the import"),
+  for (rename, why) in [("nope -> x", "exports no fn or type 'nope'"),
+                        ("Box -> b", "start it with a capital"),
                         ("twice -> main", "already a name in this module")]:
     t.src "import a {" & rename & "}\n\nfn main() -> int:\n  return 0\n"
     t.addFile "a.tuck", "fn twice({n: int}) -> int:\n  return n * 2\n\n" &
                         "type Box:\n  v: int\n"
     t.badCheck "a rename that cannot mean anything is refused: " & rename, why
+
+  # A372 (#203): a type is renamed where it comes in, as a fn is: an alias, a
+  # record, a sum, a generic, an object and an actor, in every place one is
+  # named. The importer may declare its own type by the old name.
+  for (file, own) in [("r1", ""), ("r2", """
+type Box = {z: int}
+
+type Color = {Blue, Red}
+
+object Lamp:
+  w: int
+
+actor Tally:
+  q: int = 100
+
+  on zed({}):
+    q += 1
+""")]:
+    t.src """
+import boxes {Box -> B, Color -> C, Shape -> S, Pair -> P, Lamp -> L, Tally -> T}
+""" & own & """
+fn size({b: B, c: C}) -> int:
+  return match c:
+    Red: b.n
+    Green: 0
+
+fn area({s: S}) -> int:
+  return match s:
+    Circle: s.r
+    Dot: 0
+
+fn done() -> bool:
+  return T.n == 2
+
+fn main() -> int [io]:
+  let b: B = {n: 30, s: "a"}
+  let b2 = {n: 1, s: "a"} B
+  var all: Seq[B] = [b]
+  let c = C.Red
+  let sh = {r: 4} S.Circle
+  let p: P[int] = {a: 1, b: 1}
+  let l = {lum: 0} L
+  let m: B = {n: 3} make
+  T send add {k: 2}
+  T.waitUntil {pred: :done}
+  let k = if c is Red: 1 else: 0
+  return {b: b, c: c} size + b2.n + all.len + {s: sh} area + p.a + l.lit + m.n + T.n + k
+"""
+    t.addFile "boxes.tuck", """
+type Box = {n: int, s: str}
+
+type Color = {Red, Green}
+
+type Shape:
+  | Circle({r: int})
+  | Dot
+
+type Pair[T]:
+  a: T
+  b: T
+
+object Lamp:
+  lum: int
+
+  fn lit() -> int:
+    return self.lum + 1
+
+
+actor Tally:
+  n: int = 0
+
+  on add({k: int}):
+    n += k
+
+fn make({n: int}) -> Box:
+  return {n: n, s: "m"} Box
+"""
+    t.hostRuns "A372: `import m {Box -> B}` renames a type (" & file & ")", 44
+  for (body, why) in [("  let b: Box = {n: 1}\n  return b.n\n", "'Box' is renamed where a is imported"),
+                      ("  let b = {n: 1} Box\n  return b.n\n", "'Box' is renamed where a is imported")]:
+    t.src "import a {Box -> B}\n\nfn main() -> int:\n" & body
+    t.addFile "a.tuck", "type Box = {n: int}\n"
+    t.badCheck "A372: ...the old name leaves the importer's scope", why
+  t.src "import a {Box -> Color}\nimport c\n\nfn main() -> int:\n  return 0\n"
+  t.addFile "a.tuck", "type Box = {n: int}\n"
+  t.addFile "c.tuck", "type Color = {n: int}\n"
+  t.badCheck "A372: ...and a new name another import provides is refused",
+             "'Color' is already a type of c"
 
   t.finish()

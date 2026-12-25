@@ -1,7 +1,7 @@
 # Stage 2 — volatile register access, saturating/trapping types, timing.
 # Proves the register lowering + volatile loads/stores work on target.
 
-extern [impl: nim "./host_sim/hal_shim", odin "./host_sim", d "./host_sim/hal_shim"]:
+extern [impl: nim "./host_sim/hal_shim", odin "./host_sim", d "./host_sim/hal_shim", c "./host_sim/hal_shim"]:
   fn delayMs({ms: int}) -> void [io]
   fn regWrite({a: u32, value: u32}) -> void [io]
   fn regRead({a: u32}) -> u32 [io]

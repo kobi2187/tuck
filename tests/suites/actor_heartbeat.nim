@@ -76,7 +76,9 @@ proc run*(t: var T) =
   t.odinTracked "pinging leaks nothing on Odin", 0
 
   t.src stuck
-  t.hostRuns "an actor inside a long handler is not alive; once it ends it is", 0
+  # On C the handler runs on main's thread, inside the first ping: too late for
+  # that one, and done by the second (as on Nim under --actors:single).
+  t.hostRuns "an actor inside a long handler is not alive; once it ends it is", 0, cCode = 2
 
   t.src pinged.replace("Counter.alive {withinMs: 500}", "Counter.alive {withinMs: \"x\"}")
   t.badCheck "the deadline must be an int", "withinMs|expects int"

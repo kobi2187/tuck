@@ -10,7 +10,7 @@
 import std/[os, strutils]
 import ../harness
 
-const MetalBackends = ["nim", "odin", "d"]
+const MetalBackends = ["nim", "odin", "d", "c"]
   ## Every QEMU stage runs on all three backends (bare-metal roadmap Phase 8):
   ## a feature lands on all three or with a pinned, tracked gap.
 
@@ -31,7 +31,9 @@ proc metalOne(t: var T, name, stage, slot: string, wantRc: int,
   case backend
   of "odin": argv.add "--odin"
   of "d": argv.add "--dlang"
-  else: discard
+  of "c": argv.add "--c"
+  of "nim": discard
+  else: raiseAssert "no such backend: " & backend
   let idx = t.needCmd(argv, vRun)
   let compilerReady = case backend
                       of "odin": findExe("odin") != ""
@@ -59,7 +61,7 @@ proc metal(t: var T, name, stage, slot: string, wantRc: int,
            wants: seq[string], extra: seq[string] = @[], board = "",
            input = "", backends: openArray[string] = MetalBackends) =
   ## Boot `tests/metal/<stage>.tuck` under QEMU via `tuck sim` on each of
-  ## `backends` (all three unless a stage says otherwise), asserting the exit
+  ## `backends` (all of them unless a stage says otherwise), asserting the exit
   ## status and every text in `wants`. `extra` is passed to `tuck sim`;
   ## `board` picks a board other than the default; `input` is typed on the
   ## board's serial port (printf `%b` escapes).
@@ -191,14 +193,51 @@ fn main() -> int:
   # pins the same numbers): until 2026-11-24 a chunked slab took a 64 KiB
   # chunk from the 2 KB frame heap and the slab and arena programs panicked.
   for (ex, rc) in [("48-slab-references", 0), ("13-arena-mem", 55),
-                   ("25-pools", 4)]:
+                   ("25-pools", 4), ("44-recursive-tree", 0),
+                   ("49-chat-door", 22)]:
     t.metal("examples/" & ex & " runs on a board, exit " & $rc,
             "../../examples/" & ex, "ex-" & ex, rc, @["qemu exit: " & $rc],
             board = "lm3s6965evb")
+  t.metal("values that own storage are freed, copied and kept on a board",
+          "owned_values", "owned-values", 7, @["qemu exit: 7"], board = "lm3s6965evb")
+  t.metal("A363: std/str works on a board, and its texts are freed", "text", "text", 72,
+          @["n=5 -42", "1.5 100.0 1e+21 0.00012 -2.25 0.1", "true 18446744073709551615",
+            "ab|cd|e", "qemu exit: 72"], board = "lm3s6965evb")
+  # #313: D gave `int` 64 bits here, and the same program another answer.
+  t.metal("A362: `int` has 32 bits on a board, `i64` 64", "word_int", "word-int", 37,
+          @["qemu exit: 37"], board = "lm3s6965evb")
+  t.metal("A362: an `int` past 32 bits traps on a board", "panic_int32", "panic-int32", 1,
+          @["PANIC: arithmetic overflow"], board = "lm3s6965evb")
+  t.src "fn main() -> int:\n  let big = 5000000000\n  return 1\n"
+  let wide = t.needCmd(@["./tuck", "ch", t.curDir / "t.tuck", "--board:lm3s6965evb"])
+  if t.phase != pCollect:
+    let (rc, text) = t.resultOf(wide)
+    const name = "A362: a number too big for a board's `int` is refused"
+    if rc != 0 and "does not fit int" in text: t.ok name
+    else: t.no name, "exit " & $rc & ": " & text
   t.metal("a stale pool handle panics on metal, naming the pool check",
           "pool_stale", "pool-stale", 1,
           @["PANIC: TUCK POOL: read of slot 0, which nobody holds"],
           board = "lm3s6965evb")
+  t.metal("A364: resource tables, with a cap and without, on a board", "resource_table",
+          "resources", 7, @["qemu exit: 7"], board = "lm3s6965evb")
+  # What only an OS or its clock can do is refused by Tuck (#319).
+  for (what, code, says) in [
+      ("a ping", "actor A:\n  n: int = 0\n\n  on add({k: int}):\n    n += k\n\n" &
+       "fn main() -> int:\n  if A.alive {withinMs: 500}:\n    return 7\n  return 1\n",
+       "needs a clock"),
+      ("`on_finish`", "resources:\n  file [cap: 2, on_finish: flush]\n\nfn main() -> int:\n  return 7\n",
+       "calls the operating system")]:
+    t.src code
+    for (flag, where) in [("--board:lm3s6965evb", "on a board"), ("--board:lm3s6965evb --odin", "on a board"),
+                          ("--board:lm3s6965evb --dlang", "on a board"),
+                          ("--target:linux-kmod", "in a kernel module")]:
+      let r = t.needCmd(@["sh", "-c", "./tuck c " & t.curDir / "t.tuck " & flag & " -o:" & t.curDir / "bare"])
+      if t.phase == pCollect: continue
+      let (rc, text) = t.resultOf(r)
+      let name = "A364: " & what & " is refused by Tuck, " & flag
+      if rc != 0 and says in text and where in text: t.ok name
+      else: t.no name, "exit " & $rc & ": " & text
   # Renode (tools/metal/renode-run.sh): the Blue Pill's STM32F103, its
   # console on USART1 and its exit a `TUCK_EXIT` line. The same programs as
   # under QEMU, on the chip the device programs were written for.
@@ -283,7 +322,7 @@ fn main() -> int:
     let script = t.root / "tools" / "metal" / "gdb-run.sh"
     let idx = t.needCmd(@["env", "TUCK_SKIP_TUCK_BUILD=1",
                           "TUCK_OUT_DIR=" & getTempDir() / "tuck-metal-gdb",
-                          script, "task_await", "10", "3411"], vRun)
+                          script, "task_await", "10"], vRun)
     let ready = findExe("qemu-system-arm") != "" and
                 findExe("arm-none-eabi-gcc") != "" and
                 (findExe("gdb-multiarch") != "" or findExe("arm-none-eabi-gdb") != "")

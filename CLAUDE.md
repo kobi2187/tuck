@@ -2,8 +2,9 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Tuck is a systems language that transpiles to **Nim**, **Odin** and **D**. The
-compiler itself is written in Nim. Three backends, one checked AST.
+Tuck is a systems language that transpiles to **Nim**, **Odin** and **D**, and,
+in part so far, to **C99** (`--c`). The compiler itself is written in Nim. One
+checked AST behind every backend.
 
 ## Read first
 
@@ -77,7 +78,7 @@ reason the modes exist.
 ./tuck l  file.tuck        # lex     — dump tokens
 ./tuck p  file.tuck        # parse   — dump the tree (--ast for JSON)
 ./tuck ch file.tuck        # check   — types + effects, no output
-./tuck c  file.tuck        # compile — emit one target: Nim, --odin, or --dlang
+./tuck c  file.tuck        # compile — emit one target: Nim, --odin, --dlang or --c
 ./tuck b  file.tuck        # build   — emit and link a binary
 ./tuck explain TK-TY15     # what a diagnostic means, and how to fix it
 ./tuck protocol file.tuck  # what the state machines allow (--write:F / --check:F for CI)
@@ -87,16 +88,16 @@ reason the modes exist.
 ./tuck h2tuck x.h --lib:L -o:x.tuck  # a C header as Tuck externs (clang), docs/android/
 ./tuck b f.tuck --lib      # a shared library, lib<module>.so, whose C fns are public:
 ./tuck b f.tuck --lib --target:android-arm64   # ...for Android, by the NDK (docs/android/)
-./tuck b f.tuck --lib --odin                   # ...on Odin (or --dlang; on Android D needs LDC)
+./tuck b f.tuck --lib --odin                   # ...on Odin (or --c, or --dlang; on Android D needs LDC)
 ./tuck droid doctor --for:android   # what an Android build lacks, and the fix
 ./tuck droid new myapp              # an Android project: Gradle envelope + starter .tuck
 ./tuck droid myapp.tuck --run       # ...its libs, Kotlin, APK; install, start, logcat
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules instead of std/
 ./tuck b f.tuck --board:lm3s6965evb        # bare metal: a Cortex-M ELF for boards/NAME/
-./tuck b f.tuck --board:lm3s6965evb --odin # ...on Odin's freestanding target (or --dlang: LDC)
+./tuck b f.tuck --board:lm3s6965evb --odin # ...on Odin's freestanding target (or --dlang: LDC, or --c)
 ./tuck sim tests/metal/task_await.tuck     # bare metal: build freestanding, boot under QEMU
 ./tuck sim tests/metal/task_await.tuck --host   # ...or against host shims, on Nim, Odin and D
-./tuck b f.tuck --target:linux-kmod        # a Linux kernel module (.ko), docs/kernel/
+./tuck b f.tuck --target:linux-kmod        # a Linux kernel module (.ko), docs/kernel/ (or with --c)
 ./tuck b f.tuck --target:windows-kmd       # a Windows kernel driver (.sys)
 tools/kernel/linux-run.sh out/f.ko         # load a .ko under QEMU, print its log
 ```
@@ -251,9 +252,16 @@ compiler/          parser -> rewrite -> typecheck -> semantics -> lowering -> co
   codegen/nim/     the Nim backend, one module per concern (nim_expr, nim_calls,
   codegen/odin/      nim_fns, ...); odin_* and d_* use the same names, so a
   codegen/d/         construct's three emitters are twins (COMPILER-TOUR Stage 8)
+  codegen/c/       the C99 backend: one file per program, one C type and one
+                     instance per closed type (c_types, c_instances). Tasks
+                     are frames (c_frames, c_stages), actors run on main's
+                     thread; cUnsupported names what it has no code for
   codegen_common   what the backends share: queries, never syntax
   tuckrt/          the Odin runtime
   tuckrt_d/        the D runtime (the Nim one is compiler/tuck_*.nim)
+  tuckrt_c/        the C runtime (tuck_metal.c: a board's; tuck_sys.c: files and processes, tuck_store.c:
+                     slabs, pools, resources, tuck_task.c: tasks and
+                     actors, tuck_net.c: sockets, each linked if used; tuck_shim.h: for shims)
 std/               the standard library, in Tuck
 tests/suites/      one .nim per suite; harness.nim holds the assertions
 tools/             cyc.nim (complexity), emit_examples.sh, svd2tuck/ (SVD -> registers)

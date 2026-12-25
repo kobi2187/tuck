@@ -8,10 +8,19 @@
 import std/[strutils, sequtils, sets, tables, options]
 import ../../[bounds_guard, ast, lowering, resolution, ast_query, codegen_common, twin_calls, record_shape, concurrency]
 from ../../twin_shape import seqFieldNames
+from ../../ownership_elab import owning, dropsDeep
 import ./odin_util, ./odin_ctx
-import ./odin_literals
+import ./odin_literals, ./odin_memory
 
 proc genStacklessSpawn(ctx: var OdinCodegenCtx, e: Expr): string
+
+proc unawaitedCall(ctx: var OdinCodegenCtx, task: Decl, call: string): string =
+  ## A task's body run for nobody (stackful): what it returns is freed here.
+  let ret = task.fnReturnType
+  if ret == nil or (ret.kind == tkNamed and ret.name == "void"): call
+  elif ctx.res.owning(ctx.module, ret):
+    "tuckV := " & call & "; " & ctx.odinDrop(ret, "tuckV", ctx.res.dropsDeep(ctx.module, ret))
+  else: "_ = " & call
 
 proc recCtorFromLiteral*(ctx: var OdinCodegenCtx, declFields: seq[FieldDef],
                         litFields: seq[FieldInit]): string =
@@ -179,7 +188,7 @@ const RtByPointer = ["alloc", "reset", "enqueue",
   ## by-value `[N]T` parameter would mutate a copy and the caller would
   ## never see it.
 
-const RtByValue = ["at", "setAt", "takeOut", "swap", "tuckAt", "tuckSetAt", "tuckArrayAt",
+const RtByValue = ["at", "setAt", "takeOut", "swap", "tuckAt", "tuckSetAt", "tuckPutAt", "tuckArrayAt",
                    "toStr", "tuckConcat", "errCode", "push", "joinStr",
                    "fromBytes", "bitAnd", "bitOr", "bitXor", "bitNot",
                    "shiftLeft", "shiftRight",
@@ -304,6 +313,7 @@ proc genOdinActorMember(ctx: var OdinCodegenCtx, e: Expr): string =
   ## Twin of the Nim genActorMember.
   let rt = actorMemberRt(e)
   if rt == "": return ""
+  failIfBarePing(e, rt)
   "rt." & rt & "(" & ctx.odinActorPkg(e.args[0].refName) &
     actorSlotName(e.args[0].refName) & ", " & e.args[1 .. ^1].mapIt(ctx.genOdinExpr(it)).join(", ") &
     actorMemberReads(e) & ")"
@@ -342,6 +352,15 @@ proc passAddresses(args: var seq[string], which: seq[int]) =
   ## Records passed by reference (by_ref).
   for i in which: args[i] = "&" & args[i]
 
+proc storeName(ctx: OdinCodegenCtx, e: Expr, calleeStr: string): string =
+  ## `xs[i] = v` over elements that own nothing is `tuckPutAt`, a store.
+  ## `tuckSetAt` drops the element it replaces, and for a struct or a union it
+  ## can only ask at run time whether there is anything to drop.
+  result = calleeStr
+  if calleeStr != "tuckSetAt" or not e.isPayloadCall: return
+  let elem = seqElem(ctx.res.typeFor(e.args[0].fields[0].value))   # `items`
+  if elem != nil and not ctx.res.owning(ctx.module, elem): result = "tuckPutAt"
+
 proc genOdinCall*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## A call in Odin, trying the special shapes first: `waitOn`, a sum
   ## variant, a member or combinator call. A member call passes `&receiver`,
@@ -378,7 +397,7 @@ proc genOdinCall*(ctx: var OdinCodegenCtx, e: Expr): string =
   if args.len > 0 and callWritesSelf(ctx.res, ctx.module, e):
     args[0] = "&" & args[0]
   args.passAddresses(e.refArgs)
-  let emitted = ctx.genCallWithArgs(e, calleeStr, args)
+  let emitted = ctx.genCallWithArgs(e, ctx.storeName(e, calleeStr), args)
   if emitted != "": return emitted
   # Stackless (#216): a task call reached here is never bound, so it spawns
   # a frame — with arguments or without (a frame holds them, nothing captures).
@@ -402,7 +421,7 @@ proc genOdinCall*(ctx: var OdinCodegenCtx, e: Expr): string =
     # designed, not guessed. Until then a task with arguments still emits a
     # direct call, which is wrong the moment it awaits; see
     # thoughts/bugs-found-while-building-net.md.
-    return "rt.tuckSpawn(proc() { " & calleeStr & "() })"
+    return "rt.tuckSpawn(proc() { " & ctx.unawaitedCall(task, calleeStr & "()") & " })"
   # A call that may take its first argument destructively, in ANY position —
   # the assignment emitters catch their own two shapes upstream of here, and
   # `return f(x, ...)` is the one nothing else reaches.
@@ -781,13 +800,9 @@ proc genOdinTaskArgsSpawn*(ctx: var OdinCodegenCtx, e: Expr, ind: string): strin
     ctx.hoisted.add(envName & " :: struct {\n" & fields.join("\n") & "\n}")
     var argExprs: seq[string]
     for p in params: argExprs.add("e." & p)
-    let discards = if task.fnReturnType == nil or
-                      (task.fnReturnType.kind == tkNamed and
-                       task.fnReturnType.name == "void"): ""
-                   else: "_ = "
     ctx.hoisted.add(wrapName & " :: proc() {\n" &
       "\te := (^" & envName & ")(context.user_ptr)\n" &
-      "\t" & discards & callName & "(" & argExprs.join(", ") & ")\n" &
+      "\t" & ctx.unawaitedCall(task, callName & "(" & argExprs.join(", ") & ")") & "\n" &
       "\tfree(e)\n}")
   let argParts = ctx.genCallArgs(e)
   doAssert argParts.len == params.len,

@@ -397,13 +397,16 @@ proc resolveWhenBlocks*(m: var Module, target: string) =
   declsChanged()
 
 proc selectStdlib*(spec: string) =
-  ## `--stdlib:NAME`. A directory path names itself; a bare name is looked up
+  ## `--stdlib:NAME`. A directory path names itself (or its `modules/`, when it
+  ## has one: #307); a bare name is looked up
   ## as `NAME/modules` (then `NAME`) beside the compiler or the project root,
   ## which is how `--stdlib:stdlib-project` finds that tree. Raises
   ## ModuleError when nothing matches, listing what was tried.
   var tried: seq[string]
   var roots: seq[string]
-  if dirExists(spec): roots.add spec
+  if dirExists(spec):      # the directory's own `modules`, by the same convention
+    roots.add spec / "modules"
+    roots.add spec
   for base in [projectRoot, getAppDir(), getAppDir() / ".."]:
     if base == "": continue
     roots.add base / spec / "modules"

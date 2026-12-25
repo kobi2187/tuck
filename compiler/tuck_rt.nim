@@ -114,7 +114,7 @@ proc toStr*[T](value: T): string =
 # the access itself. (24.0M instructions against 42.3M for fannkuch 8.)
 {.pragma: hot, codegenDecl: "static inline __attribute__((always_inline)) $# $#$#".}
 
-proc tuckOutOfBounds(index, length: int, op: string) {.noinline, noreturn.} =
+proc tuckOutOfBounds(index, length: int, op: string) {.noreturn, codegenDecl: tuckStopDecl.} =
   ## The cold half of tuckSeqBounds: the message is built only on failure,
   ## out of line, so the check itself is small enough to inline.
   when defined(freestanding):
@@ -123,11 +123,12 @@ proc tuckOutOfBounds(index, length: int, op: string) {.noinline, noreturn.} =
     discard op
     tuckFatal("index out of bounds")
   else:
-    raise newException(IndexDefect,
-      op & ": index " & $index & " out of bounds for seq of length " & $length)
+    {.cast(noSideEffect).}:   # a pure fn may stop: it never returns from here
+      tuckStop("tuck: " & op & ": index " & $index &
+               " out of bounds for seq of length " & $length)
 
 proc tuckSeqBounds(index, length: int, op: string) {.inline, hot.} =
-  ## Raises IndexDefect unless `0 <= index < length`; `op` names the access.
+  ## Stops the program unless `0 <= index < length`; `op` names the access.
   ##
   ## Bounds are a PRECONDITION: violating one is a program error,
   ## reported with the caller's file/line, not an error value the caller matches.
@@ -141,7 +142,8 @@ proc tuckSeqBounds(index, length: int, op: string) {.inline, hot.} =
     # access site in the Tuck fn rather than a runtime helper.
     if index < 0 or index >= length: tuckFatal("index out of bounds")
   else:
-    if index < 0 or index >= length: tuckOutOfBounds(index, length, op)
+    # One comparison: a negative index is a huge unsigned one.
+    if cast[uint](index) >= cast[uint](length): tuckOutOfBounds(index, length, op)
 
 {.push boundChecks: off.}
 # The bounds are checked once, by tuckSeqBounds; Nim's own check on the index
@@ -408,7 +410,7 @@ type
   OvOp* = enum ovAdd, ovSub, ovMul
   OvPolicy* = enum ovTrap, ovWrap, ovSat
 
-proc tuckOverflowTrap*(ty, op: string) {.noreturn, noinline.} =
+proc tuckOverflowTrap*(ty, op: string) {.noreturn, codegenDecl: tuckStopDecl.} =
   ## Integer overflow under `[trapping]` — the default for every integer.
   ## Stops AT the site, naming the type and the operator, in every build:
   ## a wrong number that keeps travelling is worse than a stopped program
@@ -417,8 +419,7 @@ proc tuckOverflowTrap*(ty, op: string) {.noreturn, noinline.} =
   ## the descriptive message is host-only; the trap itself still stops here.
   when not defined(freestanding):
     {.cast(noSideEffect).}:   # a pure fn may trap: it never returns from here
-      tuckSay("Arithmetic overflow on " & ty & ": " & op)
-      quit(1)
+      tuckStop("Arithmetic overflow on " & ty & ": " & op)
   else:
     # No string building on metal (no appendString magic), so a fixed text;
     # the fault record's LR names the trapping site.
@@ -445,14 +446,13 @@ proc tuckBufferAddress*[T](b: var T): uint32 =
     tuckBarrierNow()
   cast[uint32](cast[uint](addr b))
 
-proc tuckDivTrap*(ty, op: string) {.noreturn.} =
+proc tuckDivTrap*(ty, op: string) {.noreturn, codegenDecl: tuckStopDecl.} =
   ## Integer `/i` or `%` by zero: stops at the site with exit 1, as an
   ## overflow trap does, on every backend (audit Y2 — Nim raised a defect
   ## (1), Odin died on SIGILL (132), D on SIGFPE (136)).
   when not defined(freestanding):
     {.cast(noSideEffect).}:   # a pure fn may trap: it never returns from here
-      tuckSay("Division by zero on " & ty & ": " & op)
-      quit(1)
+      tuckStop("Division by zero on " & ty & ": " & op)
   else:
     # As tuckOverflowTrap: a fixed text on metal, where the fault record's
     # LR names the dividing site.
@@ -612,13 +612,10 @@ proc tfwd*[T](status: TuckStatus, err: uint32): TuckResult[T] {.inline.} =
   ## `?` propagation: forward failure OR absence unchanged (status-preserving)
   TuckResult[T](status: status, err: err)
 
-proc tuckStop*(msg: string) {.noreturn.} =
-  ## A runtime check that stops the program: exit 1 with `msg` on a host,
-  ## `PANIC: msg` and the fault recorder on metal.
-  when defined(freestanding): tuckFatal(cstring(msg))
-  else:
-    tuckSay(msg)
-    quit(1)
+when defined(freestanding):
+  proc tuckStop*(msg: string) {.noreturn.} =
+    ## `PANIC: msg` and the fault recorder. The hosted one is tuck_say's.
+    tuckFatal(cstring(msg))
 
 when defined(freestanding):
   # Nim's own message would go to a stderr that is not there.
@@ -671,7 +668,7 @@ proc tuckMemoMix*[T](h: uint64, v: T): uint64 {.inline.} =
   elif T is SomeUnsignedInt: (h xor uint64(v)) * 1099511628211'u64
   else: (h xor cast[uint64](int64(v))) * 1099511628211'u64
 
-proc tuckDepthExceeded*(name: string, limit: int) {.noreturn.} =
+proc tuckDepthExceeded*(name: string, limit: int) {.noreturn, codegenDecl: tuckStopDecl.} =
   ## A `[depth: N]` fn was entered more than N levels deep. Same exit status
   ## as an invariant violation, and for the same reason it is real code, not
   ## an `assert`: it must survive a release build.

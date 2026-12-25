@@ -25,6 +25,7 @@
 # Call edges come from `ast_query.calleeDecl`, never from a callee's name.
 
 import std/[tables, sets, strutils, algorithm, hashes]
+from name_prefix import ActorWaits
 import ast, ast_ops, ast_query, resolution, modules
 from codegen_common import actorOnFull, OnFull
 
@@ -101,8 +102,6 @@ type
     calls: seq[seq[(Expr, Decl)]]     ## per body: each call and its callee
     awaited: seq[HashSet[Expr]]       ## per body: task calls a binding awaits
     pauses: Table[int, bool]          ## fixpoint: does body i pause
-
-const ActorWaits = ["waitUntil", "alive", "pingUs"]
 
 # Decls and call nodes are keyed by IDENTITY: two fns may share a name.
 proc hash(d: Decl): Hash = hash(cast[pointer](d))

@@ -562,6 +562,9 @@ type
                     # parameter it consumes. Every backend's tree has it; the
                     # one that frees by hand (Odin) prints it, ARC (Nim) and
                     # the collector (D) do that themselves.
+    exkEmpty        # prepared only (cond_statements): the empty value of
+                    # `emptyType`, which owns nothing. What a local starts as
+                    # when the branches after it give it its value.
     exkReset        # prepared only (ownership_write): the place `resetPlace`
                     # is empty after a move on some paths (rule M), so its
                     # drop frees nothing. Printed where drops are.
@@ -828,6 +831,8 @@ type
       copied*: Expr                # the value copied; it keeps its own id, so
                                    # every fact about it stays attached
       copyKind*: CopyKind
+    of exkEmpty:
+      emptyType*: Type
     of exkReset:
       resetPlace*: Expr            # the place, or the part of one, emptied
     of exkDrop:
@@ -835,7 +840,7 @@ type
                                    # path into one (`b.ask`)
       dropDeep*: bool              # rule G: its storage nests (or may), so
                                    # the drop walks it (`rt.tuckDrop`); else
-                                   # it is a Seq of plain values (`delete`)
+                                   # it is a Seq of plain values (one free)
       dropType*: Type              # the type of what the slot holds, when the
                                    # rules know it: lets a backend drop it by
                                    # a procedure derived from the type instead
@@ -1188,6 +1193,8 @@ type
                                 # by reference; the body writes the caller's
       fnFulfils*: string # `[fulfils: radio]`: the system instance this fn
                          # belongs to (the system layer); "" = its module's
+      ownsMessage*: bool # an actor's `on name(...)`: the send handed its
+                         # payload over (rule T), so the body owns it
       isUrgent*: bool    # `on reset() [urgent]:` — taken ahead of every
                          # ordinary message (spec §9.1, message priority)
       isOnHandler*: bool # spelled `on name(...)`: in an actor, a MESSAGE

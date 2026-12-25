@@ -5,6 +5,7 @@
 
 import std/[strutils, sets]
 import ../../[ast, resolution, ast_query, codegen_common, concurrency]
+from ../../ownership_elab import owning
 import ./nim_type, ./nim_ctx, ./nim_expr
 import ./nim_fns
 
@@ -88,7 +89,11 @@ proc genActorDispatch*(ctx: CodegenCtx, d: Decl, msgTypeName: string,
   for h in handlers:
     var caseBody = ""
     for p in h.params:
-      caseBody.add("    let " & p.name & " = msg." & p.name & "\n")
+      # The handler owns its payload, and frees it (rule T): `var` for that.
+      # By its bits: Nim's `=` copies it, and nobody frees the message's.
+      caseBody.add("    " &
+        (if ctx.res.owning(ctx.module, p.typ): "var " & p.name & " = tuckBits(msg." & p.name & ")"
+         else: "let " & p.name & " = msg." & p.name) & "\n")
     handlerCases.add("  of " & msgVariantName(h.name) & ":\n" & caseBody & armBody(h.body))
     hctx.definedVars = outer
   "proc handleMsg*(self: " & d.name & ", msg: " & msgTypeName & ") =\n  case msg." & TagField & "\n" &
@@ -159,14 +164,18 @@ proc genActor*(ctx: var CodegenCtx, d: Decl): string =
   let msgTypes = genMsgTypes(handlers, msgEnumName, msgTypeName)
   let stateStr = genActorState(ctx, d, msgTypeName, queueSize)
   let dispatchStr = genActorDispatch(ctx, d, msgTypeName, handlers)
-  # Field initialisers (#87) go into the construction itself.
-  var inits: seq[string]
-  for f in d.actorFields:
-    if f.default != nil: inits.add(f.name & ": " & ctx.genExpr(f.default))
+  # Field initialisers (#87) are assigned one by one: as one construction, Nim
+  # writes out every mailbox slot's zero value, minutes of it for a queue of
+  # 100,000 (#297), and all of it goes into the binary.
   let storage = actorStorageName(d.name)
-  let singletonStr = "var " & storage & "* = " & actorStateName(d.name) & "(" &
-                     inits.join(", ") & ")\n" &
-                     "let " & singleton & "* = addr " & storage & "\n"
+  var singletonStr = "var " & storage & "*: " & actorStateName(d.name) & "\n"
+  for f in d.actorFields:
+    if f.default != nil:
+      let field = storage & "." & f.name
+      let value = ctx.genExpr(f.default)
+      singletonStr.add(field & " = " & (if ctx.res.owning(ctx.module, f.typ):
+        "tuckBits[typeof(" & field & ")](" & value & ")" else: value) & "\n")
+  singletonStr.add("let " & singleton & "* = addr " & storage & "\n")
   let drainStr = genActorDrain(drainName, singleton, actorHasUrgent(d))
   var memberStr = ""
   for m in actorMemberFns(d): memberStr.add ctx.genActorMemberFn(m, d.name) & "\n"

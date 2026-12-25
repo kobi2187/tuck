@@ -3,7 +3,7 @@
 #
 #   tools/metal/size-report.sh [PROGRAM.tuck ...]
 #
-# Builds each program for a board (`tuck b --board:`) on Nim, Odin and D and
+# Builds each program for a board (`tuck b --board:`) on Nim, Odin, D and C and
 # prints, from `arm-none-eabi-size -A`:
 #   flash   .text (code + rodata + vector table + unwind tables) + .data's
 #           load image: what the part's flash must hold
@@ -15,7 +15,7 @@
 # device programs on stm32vldiscovery (the same boards metal_runtime uses).
 #
 # Env: TUCK_BOARD overrides the board for every program; SIZE_BACKENDS picks
-# the backends (default "nim odin d"); SIZE_TOP=N also lists the N biggest
+# the backends (default "nim odin d c"); SIZE_TOP=N also lists the N biggest
 # symbols of each build (arm-none-eabi-nm --size-sort); SIZE_OPT=1 measures
 # the `--release` build, which on a board is optimised for size (Nim -Os,
 # Odin -o:size, LDC -Oz) — the default build is unoptimised (Nim -O0, D -O1).
@@ -23,7 +23,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 OUT_BASE="${TMPDIR:-/tmp}/tuck-size"
-BACKENDS="${SIZE_BACKENDS:-nim odin d}"
+BACKENDS="${SIZE_BACKENDS:-nim odin d c}"
 TOP="${SIZE_TOP:-0}"
 OPT=""
 # The function-size budget is a style gate --release also enforces; it says
@@ -61,7 +61,7 @@ for src in "${PROGRAMS[@]}"; do
   board="$(boardFor "$src")"
   res=$(reserve "$board")
   for be in $BACKENDS; do
-    case "$be" in nim) flag="" ;; odin) flag="--odin" ;; d) flag="--dlang" ;; esac
+    case "$be" in nim) flag="" ;; odin) flag="--odin" ;; d) flag="--dlang" ;; c) flag="--c" ;; esac
     out="$OUT_BASE/${base}_${be}"
     rm -rf "$out"; mkdir -p "$out"
     if ! ./tuck b "$src" --board:"$board" $flag $OPT -o:"$out" >"$out/build.log" 2>&1; then

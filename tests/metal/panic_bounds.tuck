@@ -1,7 +1,7 @@
 # An out-of-bounds index on metal stops with a PANIC line and a decoded fault
 # naming the Tuck line (`a[i]` below), and `tuck sim` exits 1. It used to spin
 # silently in the runtime, which the QEMU loop read as a clean run.
-extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim"]:
+extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim", c "./host_sim/print_shim"]:
   fn say({text: str}) -> void
 
 fn pick({i: int}) -> int:

@@ -45,6 +45,12 @@ type
 
 var gLoop {.threadvar.}: EventLoop
 
+proc threadLoop(): EventLoop =
+  ## This thread's reactor, made on first use: an app calls a library from
+  ## threads that never ran `tuckAsyncInit` (A351).
+  if gLoop == nil: gLoop = newEventLoop()
+  gLoop
+
 const TuckStackSize* = 1024 * 1024
   ## Per-coroutine stack for tasks and actors. arsenal builds minicoro with
   ## MCO_USE_VMEM_ALLOCATOR (raw mmap), so this is a VIRTUAL reservation: only
@@ -56,8 +62,7 @@ const TuckStackSize* = 1024 * 1024
 
 proc tuckAsyncInit*() =
   ## Called once at the top of an async main, before spawning tasks.
-  if gLoop == nil:
-    gLoop = newEventLoop()
+  discard threadLoop()
 
 proc tuckSpawn*(fn: proc() {.closure, gcsafe.}) =
   ## Launch a task as a coroutine on the scheduler.
@@ -138,12 +143,11 @@ proc tuckSlAwaitMain*[T](s: ptr TuckSlot[T]): T =
   ## its thread to the scheduler — frames, coroutines (the helper stacks of
   ## statements that wait) and the reactor — until the slot is done, the way
   ## awaitResult does for a coroutine task.
-  if gLoop == nil: gLoop = newEventLoop()
   while not s.done:
     if runNext(): continue
-    if gLoop.waiters.len == 0:
+    if threadLoop().waiters.len == 0:
       quit "tuck: deadlock — an awaited task can never finish (stackless)"
-    discard gLoop.runOnce(1)
+    discard threadLoop().runOnce(1)
   tuckMove(s.value)
 
 # --- waiting from main --------------------------------------------------------
@@ -160,7 +164,6 @@ import std/tables
 proc tuckLendUntil(fd: int, events: cshort, timeoutMs: int): bool =
   ## Run the scheduler until `fd` has `events` (true) or `timeoutMs` passes
   ## (false; a negative timeout never passes).
-  if gLoop == nil: gLoop = newEventLoop()
   let start = tuckMonoNs()
   var p = tuckposix.TPollfd(fd: cint(fd), events: events)
   while true:
@@ -173,34 +176,35 @@ proc tuckLendUntil(fd: int, events: cshort, timeoutMs: int): bool =
     # phase 4; until then, stop and say so rather than hang.
     if tuckSlDriving > 0: tuckSlCannotPark()
     if runNext(): continue
-    if gLoop.waiters.len == 0:
+    if threadLoop().waiters.len == 0:
       # Nothing else can make progress: just wait on the fd itself.
       p.revents = 0
+      aboutToSleep()
       let left = if timeoutMs < 0: -1 else: timeoutMs - spent
       return tuckposix.poll(addr p, 1, cint(left)) > 0
-    discard gLoop.runOnce(1)
+    discard threadLoop().runOnce(1)
 
 proc tuckAwaitRead*(fd: TuckFd) =
   ## Suspend the current task until `fd` is readable (an [io] yield point).
   if running() == nil: discard tuckLendUntil(fd.int, tuckposix.POLLIN, -1)
-  else: gLoop.waitForRead(fd)
+  else: threadLoop().waitForRead(fd)
 
 proc tuckAwaitWrite*(fd: TuckFd) =
   ## Suspend the current task until `fd` is writable.
   if running() == nil: discard tuckLendUntil(fd.int, tuckposix.POLLOUT, -1)
-  else: gLoop.waitForWrite(fd)
+  else: threadLoop().waitForWrite(fd)
 
 proc tuckAwaitReadOrTimeout*(fd: TuckFd, timeoutMs: int): bool =
   ## Suspend until `fd` is readable OR timeoutMs elapses. true = readable,
   ## false = timed out. The operation-timeout primitive (spec §9.3).
   if running() == nil: tuckLendUntil(fd.int, tuckposix.POLLIN, timeoutMs)
-  else: gLoop.waitForReadOrTimeout(fd, timeoutMs)
+  else: threadLoop().waitForReadOrTimeout(fd, timeoutMs)
 
 proc tuckSleep*(ms: int) =
   ## Cooperative sleep: suspend this coroutine for `ms`, driven by the reactor.
   ## From main, the scheduler runs for the duration instead.
   if running() == nil: discard tuckLendUntil(-1, 0, ms)
-  else: gLoop.waitTimer(ms)
+  else: threadLoop().waitTimer(ms)
 
 import std/posix
 
@@ -264,12 +268,36 @@ proc blockingWorker() {.thread.} =
     discard write(req.doneFd, addr b, 1)
     discard close(req.doneFd)
 
+var signalsAwaited: bool
+
+proc tuckAwaitSignals*() =
+  ## The program takes signals as values (`sys::watchSignal`): emitted at the
+  ## top of its entry, before any thread is started.
+  signalsAwaited = true
+
+template startedDeaf(start: untyped) =
+  ## Run `start`, which starts a thread. The kernel gives a signal to any
+  ## thread that does not block it, and there it would end the process: so in
+  ## such a program the thread blocks them (A352), all but those a fault raises.
+  ## It inherits the mask.
+  if not signalsAwaited: start
+  else:
+    var all, had: tuckposix.Sigset
+    discard tuckposix.sigemptyset(all)
+    for n in 1.cint .. 31.cint:
+      if n notin [tuckposix.SIGSEGV, tuckposix.SIGBUS, tuckposix.SIGFPE, tuckposix.SIGILL,
+                  tuckposix.SIGTRAP, tuckposix.SIGABRT]:
+        discard tuckposix.sigaddset(all, n)
+    discard tuckposix.pthread_sigmask(tuckposix.SIG_BLOCK, all, had)
+    start
+    discard tuckposix.pthread_sigmask(tuckposix.SIG_SETMASK, had, all)
+
 proc ensureBlockingThread() =
   ## Start the worker on first use. A program that never blocks never pays for
   ## a thread.
   if gBlockingStarted: return
   discard pipe(gReqPipe)
-  createThread(gBlockingThread, blockingWorker)
+  startedDeaf: createThread(gBlockingThread, blockingWorker)
   gBlockingStarted = true
 
 proc tuckSubmitBlocking*(fn: BlockingFn, arg: pointer) =
@@ -327,7 +355,7 @@ proc openSource*(ms: int): tuple[fd: int] =
 proc tuckRun*() =
   ## Drive everything — scheduler + I/O reactor — until all tasks finish.
   ## Unifies arsenal's split scheduler/eventloop into one call.
-  gLoop.run()
+  threadLoop().run()
 
 proc tuckStop*() =
   ## Ask the loop to return after the current pass, even if coroutines are
@@ -371,7 +399,7 @@ proc awaitResult*[T](slot: TuckAsyncResult[T]): T =
     # (audit C14: stackful hung; stackless parks the frame instead).
     while not slot.done:
       let ran = runNext()
-      discard gLoop.runOnce(if ran: 0 else: 1)
+      discard threadLoop().runOnce(if ran: 0 else: 1)
   result = tuckMove(slot.value)
   dealloc(cast[pointer](slot))
 
@@ -933,6 +961,8 @@ proc tuckFlushStaged*() {.gcsafe.} = ({.cast(gcsafe).}:
     if h.flush(h.data): handedOver = true
   if handedOver: wakeAllParked())
 
+when TuckActorsBatch: beforeSleep = proc () {.nimcall, gcsafe.} = tuckFlushStaged()
+
 proc tuckFlushDueStaged*() {.gcsafe.} = ({.cast(gcsafe).}:
   ## Hand over every batch of THIS THREAD'S whose deadline has passed.
   ##
@@ -1231,7 +1261,7 @@ proc tuckStartActor*(drain: DrainProc, name = ""): pointer {.discardable.} =
     acquire(gSlotsLock)
     tuckPush(gActorSlots, slot)
     release(gSlotsLock)
-    createThread(slot.thr, actorMain, slot)
+    startedDeaf: createThread(slot.thr, actorMain, slot)
   cast[pointer](slot)
 
 var gFrameActor {.threadvar.}: ptr ActorSlot
@@ -1591,7 +1621,7 @@ proc pumpOnce(): bool =
   ## true if progress was made.
   if hasPending():
     return runNext()
-  discard gLoop.runOnce(1)
+  discard threadLoop().runOnce(1)
   hasPending()
 
 proc runTasksUntil*(pred: proc(): bool) =

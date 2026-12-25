@@ -381,6 +381,7 @@ tuckLendUntil :: proc(fd: int, write: bool, timeoutMs: int) -> bool {
 		if len(gLoop.waiters) == 0 {
 			// Nothing else can make progress: just wait on the fd itself.
 			pfd[0].revents = {}
+			aboutToSleep()
 			left := timeoutMs < 0 ? -1 : timeoutMs - spent
 			n, _ := linux.poll(pfd[:], i32(left))
 			return n > 0
@@ -456,9 +457,17 @@ tuckAwaitReadOrTimeout :: proc(fd: int, timeoutMs: int) -> bool {
 	return readable
 }
 
+// A thread that sleeps holds no staged message: what it waits for may depend on
+// one of them, sent by a task it ran since it last looked (A354).
+@(private)
+aboutToSleep :: proc() {
+	when TUCK_ACTORS_BATCH { tuckFlushStaged() }
+}
+
 // Process one batch of events. Returns true if anything was resumed.
 runOnce :: proc(timeoutMs: int = 100) -> bool {
 	initLoop()
+	if timeoutMs != 0 do aboutToSleep()
 	events: [64]linux.EPoll_Event
 	n, err := linux.epoll_wait(gLoop.epfd, &events[0], 64, i32(timeoutMs))
 	if err != nil || n <= 0 do return false
@@ -557,6 +566,28 @@ blockingWorker :: proc(t: ^thread.Thread) {
 	}
 }
 
+@(private) gSignalsAwaited: bool
+
+// The program takes signals as values (`sys::watchSignal`): emitted at the top
+// of its entry, before any thread is started.
+tuckAwaitSignals :: proc() { gSignalsAwaited = true }
+
+// A thread for `body`. The kernel gives a signal to any thread that does not
+// block it, and there it would end the process: so in such a program the thread
+// blocks them (A352), all but those a fault raises. It inherits the mask from
+// `create`, which starts it waiting.
+@(private)
+createDeaf :: proc(body: thread.Thread_Proc) -> ^thread.Thread {
+	if !gSignalsAwaited do return thread.create(body)
+	FAULTS :: u64(1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 10)   // ILL TRAP ABRT BUS FPE SEGV
+	all: u64 = 0x7fffffff &~ FAULTS
+	had: u64
+	linux.syscall(linux.SYS_rt_sigprocmask, 0, &all, &had, 8)             // SIG_BLOCK
+	t := thread.create(body)
+	linux.syscall(linux.SYS_rt_sigprocmask, 2, &had, rawptr(nil), 8)      // SIG_SETMASK
+	return t
+}
+
 @(private)
 ensureBlockingThread :: proc() {
 	// Started on first use: a program that never blocks never pays for a
@@ -566,7 +597,7 @@ ensureBlockingThread :: proc() {
 	fds: [2]linux.Fd
 	if linux.pipe2(&fds, {}) != nil do return
 	gReqPipe = fds
-	t := thread.create(blockingWorker)
+	t := createDeaf(blockingWorker)
 	if t == nil do return
 	thread.start(t)
 	gBlockingStarted = true
@@ -1049,7 +1080,7 @@ tuckStartActor :: proc(drain: DrainProc, name := "") -> rawptr {
 	sync.lock(&gSlotsLock)
 	append(&gActorSlots, slot)
 	sync.unlock(&gSlotsLock)
-	t := thread.create(actorMain)
+	t := createDeaf(actorMain)
 	t.data = rawptr(slot)
 	thread.start(t)
 	return rawptr(slot)

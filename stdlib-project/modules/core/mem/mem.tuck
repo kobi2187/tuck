@@ -17,7 +17,7 @@ import seq
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
-extern [impl: nim "./shim/secret_shim", odin "./shim", d "./shim/secret_shim"]:
+extern [impl: nim "./shim/secret_shim", odin "./shim", d "./shim/secret_shim", c "./shim/secret_shim"]:
   fn secretNew({n: int}) -> int [io: sys]
   fn secretLen({h: int}) -> int [io: sys]
   fn secretSet({h: int, i: int, v: int}) -> void [io: sys]

@@ -97,6 +97,8 @@ tuckSlFinish :: proc(slot: ^TuckSlot($T), dest: ^T, v: T) {
 		tuckSlComplete(slot, v)
 	} else if dest != nil {
 		dest^ = v
+	} else {
+		tuckDrop(v) // a task nobody awaits: its result has no other owner
 	}
 }
 

@@ -27,6 +27,10 @@ The columns:
 | mid | 256–512 KB | 32–128 KB | LM3S6965 (256 / 64, the `lm3s6965evb` board), STM32F401 (256–512 / 64–96) |
 | large | 1–2 MB | 128 KB–1 MB | STM32F405 (1024 / 192, the drone's), STM32H7 |
 
+The C backend, measured 2026-12-24 the same way (flash / RAM, bytes): the
+irrigation controller 6116 / 2672, the MP3 recorder 8296 / 2804, the SPI bus
+stress 3768 / 2532, an empty `main` 1808 / 2220.
+
 ## The application programs (`--release`, size-optimised)
 
 flash / ram, in KB, measured after F1–F3 (2026-12-01).

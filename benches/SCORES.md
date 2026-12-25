@@ -99,6 +99,148 @@ EQUAL (8 bytes is no copy worth avoiding), and with Cap sized past N the
 bench measures DRAM rather than the mailbox. The bench now uses an envelope
 and a Cap of 131072 for that reason.
 
+## 2026-12-24 — four backends compared: build time and speed
+
+`benches/compare.py`, one 4-core machine, nothing else running, the compiler
+itself built with optimisation. Best of three; every program's output is
+checked against the C reference before it is timed.
+
+**Build time.** `tcc` is the C backend's default build; `clang -O0` is what it
+uses where there is no `tcc`. "After an edit" changes one line and builds again.
+
+| program | lines | check, ms | build | backend | from scratch, ms | after an edit, ms |
+|---|---|---|---|---|---|---|
+| fib | 25 | 97 | dev | Nim | 1616 | 1821 |
+| fib | 25 | 97 | dev | Odin | 989 | 859 |
+| fib | 25 | 97 | dev | D | 902 | 802 |
+| fib | 25 | 97 | dev | C tcc | 216 | 213 |
+| fib | 25 | 97 | dev | C clang -O0 | 422 | 435 |
+| fib | 25 | 97 | --release | Nim | 2193 | 2148 |
+| fib | 25 | 97 | --release | Odin | 4147 | 3671 |
+| fib | 25 | 97 | --release | D | 6879 | 7018 |
+| fib | 25 | 97 | --release | C | 783 | 734 |
+| richards | 275 | 146 | dev | Nim | 2035 | 1853 |
+| richards | 275 | 146 | dev | Odin | 1054 | 944 |
+| richards | 275 | 146 | dev | D | 976 | 1005 |
+| richards | 275 | 146 | dev | C tcc | 268 | 269 |
+| richards | 275 | 146 | dev | C clang -O0 | 476 | 507 |
+| richards | 275 | 146 | --release | Nim | 3150 | 2841 |
+| richards | 275 | 146 | --release | Odin | 4301 | 3847 |
+| richards | 275 | 146 | --release | D | 8748 | 8920 |
+| richards | 275 | 146 | --release | C | 935 | 1073 |
+| jsonparse | 159 | 110 | dev | Nim | 2024 | 1597 |
+| jsonparse | 159 | 110 | dev | Odin | 867 | 940 |
+| jsonparse | 159 | 110 | dev | D | 928 | 979 |
+| jsonparse | 159 | 110 | dev | C tcc | 258 | 263 |
+| jsonparse | 159 | 110 | dev | C clang -O0 | 462 | 451 |
+| jsonparse | 159 | 110 | --release | Nim | 2995 | 2603 |
+| jsonparse | 159 | 110 | --release | Odin | 4236 | 4430 |
+| jsonparse | 159 | 110 | --release | D | 6069 | 5701 |
+| jsonparse | 159 | 110 | --release | C | 858 | 741 |
+| pidigits | 78 | 103 | dev | Nim | 1603 | 1366 |
+| pidigits | 78 | 103 | dev | Odin | 858 | 952 |
+| pidigits | 78 | 103 | dev | D | 851 | 984 |
+| pidigits | 78 | 103 | dev | C tcc | 260 | 305 |
+| pidigits | 78 | 103 | dev | C clang -O0 | 415 | 472 |
+| pidigits | 78 | 103 | --release | Nim | 2528 | 2232 |
+| pidigits | 78 | 103 | --release | Odin | 3774 | 4169 |
+| pidigits | 78 | 103 | --release | D | 6838 | 7152 |
+| pidigits | 78 | 103 | --release | C | 924 | 773 |
+
+- About half of a `tcc` build is Tuck's own checking (the `check` column);
+  `tcc` itself takes 15 to 20 ms.
+
+**Speed of a `--release` build**, against hand-written C:
+
+| program | gcc -O2 | clang -O2 | Nim | Odin | D | C |
+|---|---|---|---|---|---|---|
+| ackermann | 0.234 | 1.232 (5.27x) | 1.699 (7.26x) | 1.226 (5.24x) | 1.351 (5.78x) | 1.286 (5.50x) |
+| binarytrees | 0.334 | 0.390 (1.17x) | 0.869 (2.60x) | 2.047 (6.13x) | 0.654 (1.96x) | 1.313 (3.93x) |
+| brainfuck | 0.024 | 0.021 (0.86x) | 0.046 (1.88x) | 0.027 (1.11x) | 0.032 (1.32x) | 0.031 (1.26x) |
+| collatz | 0.707 | 0.390 (0.55x) | 0.913 (1.29x) | 0.734 (1.04x) | 0.854 (1.21x) | 0.883 (1.25x) |
+| divisors | 13.031 | 9.093 (0.70x) | 10.522 (0.81x) | 9.483 (0.73x) | 8.471 (0.65x) | 8.752 (0.67x) |
+| fannkuch | 0.278 | 0.259 (0.93x) | 0.431 (1.55x) | 0.377 (1.36x) | 0.286 (1.03x) | 0.369 (1.33x) |
+| fasta | 0.510 | 0.493 (0.97x) | 0.535 (1.05x) | 0.647 (1.27x) | 0.540 (1.06x) | 0.496 (0.97x) |
+| fib | 0.095 | 0.147 (1.54x) | 0.272 (2.86x) | 0.274 (2.88x) | 0.262 (2.75x) | 0.264 (2.78x) |
+| floatloop | 0.319 | 0.318 (1.00x) | 0.314 (0.99x) | 0.305 (0.96x) | 0.300 (0.94x) | 0.307 (0.96x) |
+| gcdsum | 1.792 | 1.420 (0.79x) | 1.577 (0.88x) | 1.641 (0.92x) | 1.599 (0.89x) | 1.608 (0.90x) |
+| hashmap | 0.113 | 0.116 (1.03x) | 0.250 (2.21x) | 0.166 (1.47x) | 0.338 (3.00x) | 0.153 (1.35x) |
+| havlak | 0.050 | 0.056 (1.13x) | 0.110 (2.21x) | 0.110 (2.21x) | 0.130 (2.61x) | 0.086 (1.72x) |
+| heapsort | 0.201 | 0.197 (0.98x) | 0.428 (2.13x) | 0.276 (1.38x) | 0.259 (1.29x) | 0.259 (1.29x) |
+| jsonparse | 0.157 | 0.148 (0.95x) | 0.197 (1.26x) | 0.499 (3.18x) | 0.317 (2.02x) | 0.323 (2.06x) |
+| knucleotide | 0.217 | 0.163 (0.75x) | 0.443 (2.04x) | 0.325 (1.50x) | 0.471 (2.17x) | 0.402 (1.85x) |
+| lcs | 0.036 | 0.030 (0.83x) | 0.110 (3.03x) | 0.273 (7.51x) | 0.184 (5.06x) | 0.051 (1.41x) |
+| levenshtein | 0.057 | 0.051 (0.90x) | 0.139 (2.43x) | 0.185 (3.24x) | 0.264 (4.62x) | 0.123 (2.16x) |
+| life | 0.067 | 0.014 (0.21x) | 0.140 (2.10x) | 0.075 (1.12x) | 0.084 (1.25x) | 0.091 (1.37x) |
+| mandelbrot | 4.967 | 6.677 (1.34x) | 5.207 (1.05x) | 5.220 (1.05x) | 5.312 (1.07x) | 5.446 (1.10x) |
+| matmul | 0.045 | 0.043 (0.96x) | 0.154 (3.40x) | 0.062 (1.36x) | 0.094 (2.08x) | 0.066 (1.45x) |
+| nbody | 0.304 | 0.355 (1.17x) | 0.382 (1.26x) | 0.381 (1.25x) | 0.330 (1.09x) | 0.447 (1.47x) |
+| permute | 0.204 | 0.204 (1.00x) | 0.515 (2.52x) | 0.276 (1.35x) | 0.251 (1.23x) | 0.323 (1.58x) |
+| pidigits | 1.396 | 0.784 (0.56x) | 1.620 (1.16x) | 1.301 (0.93x) | 0.906 (0.65x) | 1.155 (0.83x) |
+| qsort | 0.127 | 0.121 (0.95x) | 0.153 (1.20x) | 0.138 (1.09x) | 0.111 (0.88x) | 0.116 (0.92x) |
+| queens | 0.030 | 0.034 (1.12x) | 0.042 (1.39x) | 0.038 (1.25x) | 0.036 (1.18x) | 0.040 (1.30x) |
+| records | 0.063 | 0.041 (0.66x) | 0.143 (2.28x) | 0.121 (1.93x) | 0.095 (1.51x) | 0.105 (1.67x) |
+| regexredux | 0.117 | 0.109 (0.93x) | 0.347 (2.95x) | 0.599 (5.10x) | 0.325 (2.77x) | 0.464 (3.95x) |
+| revcomp | 0.155 | 0.141 (0.91x) | 0.260 (1.67x) | 0.251 (1.62x) | 0.205 (1.32x) | 0.187 (1.20x) |
+| richards | 0.088 | 0.082 (0.94x) | 0.364 (4.13x) | 0.187 (2.12x) | 0.185 (2.10x) | 0.125 (1.42x) |
+| scheduler | 0.261 | 0.218 (0.84x) | 0.942 (3.61x) | 0.506 (1.94x) | 0.995 (3.82x) | 0.848 (3.25x) |
+| sieve | 0.131 | 0.125 (0.95x) | 0.187 (1.43x) | 0.190 (1.45x) | 0.171 (1.30x) | 0.146 (1.12x) |
+| slabtrees | 0.326 | 0.359 (1.10x) | 0.544 (1.67x) | 1.668 (5.11x) | 0.481 (1.48x) | 0.311 (0.95x) |
+| spectralnorm | 0.234 | 0.235 (1.00x) | 0.520 (2.22x) | 0.343 (1.46x) | 0.306 (1.31x) | 1.472 (6.28x) |
+| strbuild | 0.120 | 0.159 (1.33x) | 0.091 (0.76x) | 0.246 (2.05x) | 0.156 (1.31x) | 0.128 (1.07x) |
+| tak | 0.186 | 0.205 (1.10x) | 0.274 (1.47x) | 0.191 (1.02x) | 0.218 (1.17x) | 0.163 (0.87x) |
+| wordcount | 0.005 | 0.004 (0.66x) | 0.100 (18.49x) | 0.103 (19.03x) | 0.070 (12.86x) | 0.098 (18.11x) |
+| **geometric mean** | **1.00x** | **0.94x** | **1.95x** | **1.87x** | **1.69x** | **1.64x** |
+
+- `spectralnorm` on C was a real gap: at `-O2` clang did not inline the small
+  fn its inner loop calls. `--release --c` now asks for `-O3`. Re-timed at both
+  levels on the same emitted C: `spectralnorm` 1.45 s to 0.32 s, about 6% faster
+  over 34 programs, `mandelbrot` unchanged, `divisors` about 8% slower. The table
+  above is from before, at `-O2`.
+- `wordcount` runs for 5 ms in C, so its ratio is mostly start-up.
+
+**Speed of a default (development) build**, against the same `gcc -O2`:
+
+| program | gcc -O2 | Nim | Odin | D | C tcc | C clang -O0 |
+|---|---|---|---|---|---|---|
+| ackermann | 0.204 | 7.784 (38.08x) | 2.673 (13.08x) | 3.056 (14.95x) | 3.489 (17.07x) | 2.866 (14.02x) |
+| binarytrees | 0.288 | 5.224 (18.12x) | 7.707 (26.73x) | 2.789 (9.67x) | 3.549 (12.31x) | 2.167 (7.51x) |
+| brainfuck | 0.020 | 0.730 (36.87x) | 0.346 (17.44x) | 0.261 (13.15x) | 0.343 (17.34x) | 0.241 (12.18x) |
+| collatz | 0.640 | 14.920 (23.29x) | 6.293 (9.83x) | 5.297 (8.27x) | 6.072 (9.48x) | 4.550 (7.10x) |
+| divisors | 13.011 | > 60 s | 49.175 (3.78x) | 41.810 (3.21x) | > 60 s | 43.751 (3.36x) |
+| fannkuch | 0.292 | 5.679 (19.48x) | 4.198 (14.40x) | 2.079 (7.13x) | 4.099 (14.06x) | 2.300 (7.89x) |
+| fasta | 0.547 | 2.093 (3.82x) | 1.543 (2.82x) | 1.283 (2.35x) | 1.935 (3.54x) | 1.229 (2.25x) |
+| fib | 0.099 | 2.015 (20.40x) | 0.562 (5.68x) | 0.594 (6.01x) | 0.654 (6.61x) | 0.535 (5.41x) |
+| floatloop | 0.300 | 3.099 (10.33x) | 3.160 (10.53x) | 1.604 (5.35x) | 2.756 (9.18x) | 3.029 (10.10x) |
+| gcdsum | 1.816 | 4.294 (2.36x) | 3.335 (1.84x) | 2.946 (1.62x) | 2.532 (1.39x) | 3.137 (1.73x) |
+| hashmap | 0.126 | 1.149 (9.09x) | 0.809 (6.40x) | 0.622 (4.93x) | 0.806 (6.38x) | 0.706 (5.58x) |
+| havlak | 0.049 | 0.760 (15.56x) | 0.507 (10.38x) | 0.315 (6.44x) | 0.394 (8.06x) | 0.307 (6.29x) |
+| heapsort | 0.183 | 3.672 (20.08x) | 2.755 (15.06x) | 1.292 (7.06x) | 2.236 (12.22x) | 1.949 (10.66x) |
+| jsonparse | 0.126 | 1.005 (8.00x) | 1.264 (10.06x) | 0.689 (5.48x) | 1.060 (8.43x) | 0.485 (3.86x) |
+| knucleotide | 0.212 | 4.682 (22.05x) | 2.918 (13.74x) | 1.877 (8.84x) | 3.183 (14.99x) | 1.291 (6.08x) |
+| lcs | 0.034 | 1.145 (34.07x) | 1.249 (37.17x) | 0.682 (20.31x) | 0.801 (23.84x) | 0.335 (9.98x) |
+| levenshtein | 0.044 | 3.172 (72.24x) | 1.459 (33.22x) | 1.212 (27.60x) | 0.984 (22.42x) | 1.049 (23.88x) |
+| life | 0.067 | 2.676 (39.68x) | 0.623 (9.24x) | 0.886 (13.14x) | 0.956 (14.17x) | 0.634 (9.40x) |
+| mandelbrot | 5.016 | 15.314 (3.05x) | 13.662 (2.72x) | 11.337 (2.26x) | 14.183 (2.83x) | 13.697 (2.73x) |
+| matmul | 0.047 | 11.351 (238.99x) | 2.361 (49.70x) | 2.754 (57.98x) | 3.961 (83.39x) | 1.875 (39.48x) |
+| nbody | 0.325 | 4.718 (14.53x) | 4.604 (14.18x) | 2.218 (6.83x) | 1.835 (5.65x) | 1.915 (5.90x) |
+| permute | 0.203 | 9.232 (45.38x) | 6.895 (33.89x) | 3.464 (17.02x) | 7.112 (34.96x) | 4.088 (20.09x) |
+| pidigits | 1.436 | 22.799 (15.88x) | 9.510 (6.62x) | 5.743 (4.00x) | 8.806 (6.13x) | 6.984 (4.86x) |
+| qsort | 0.119 | 0.800 (6.73x) | 0.469 (3.95x) | 0.310 (2.61x) | 0.651 (5.49x) | 0.447 (3.77x) |
+| queens | 0.030 | 0.348 (11.52x) | 0.131 (4.35x) | 0.097 (3.20x) | 0.138 (4.57x) | 0.132 (4.36x) |
+| records | 0.065 | 0.980 (15.00x) | 0.406 (6.22x) | 0.437 (6.68x) | 0.511 (7.82x) | 0.373 (5.70x) |
+| regexredux | 0.115 | 4.786 (41.79x) | 3.099 (27.06x) | 1.405 (12.27x) | 2.228 (19.46x) | 1.185 (10.35x) |
+| revcomp | 0.146 | 3.365 (23.06x) | 1.340 (9.18x) | 0.779 (5.34x) | 1.522 (10.43x) | 0.768 (5.26x) |
+| richards | 0.073 | 4.047 (55.34x) | 2.530 (34.60x) | 1.250 (17.09x) | 2.334 (31.91x) | 1.247 (17.05x) |
+| scheduler | 0.206 | 7.408 (36.01x) | 6.187 (30.08x) | 4.508 (21.91x) | 9.442 (45.89x) | 2.553 (12.41x) |
+| sieve | 0.118 | 2.816 (23.85x) | 1.260 (10.66x) | 0.676 (5.72x) | 0.888 (7.52x) | 0.640 (5.42x) |
+| slabtrees | 0.255 | 3.181 (12.45x) | 6.838 (26.77x) | 1.750 (6.85x) | 6.276 (24.57x) | 4.309 (16.87x) |
+| spectralnorm | 0.250 | 16.810 (67.15x) | 4.056 (16.20x) | 3.476 (13.88x) | 7.389 (29.52x) | 4.173 (16.67x) |
+| strbuild | 0.132 | 0.817 (6.20x) | 0.788 (5.98x) | 0.504 (3.83x) | 0.630 (4.78x) | 0.307 (2.33x) |
+| tak | 0.166 | 1.396 (8.39x) | 0.445 (2.67x) | 0.509 (3.06x) | 0.617 (3.71x) | 0.610 (3.67x) |
+| wordcount | 0.006 | 0.618 (101.28x) | 0.534 (87.52x) | 0.229 (37.49x) | 0.438 (71.78x) | 0.213 (34.93x) |
+| **geometric mean** | **1.00x** | **19.67x** | **11.43x** | **7.67x** | **11.41x** | **7.49x** |
+
 ## 2026-10-12 — the same apps with no memory manager on any backend
 
 Nim `--mm:none -d:useMalloc`, D with the collector off, Odin as before: every
@@ -1404,3 +1546,165 @@ checks are already off in release, and the hot bounds checks are Tuck's own
 `tuckAt`/`tuckSetAt` (removed by the bounds-guard pass), which the flag does not
 touch. Not adopted; it would only disable Nim's range/nil/assert checks in the
 runtime. A Tuck-level `--unchecked` would be the way to drop checks everywhere.
+
+## Benchmarks Game with the C99 backend beside the others (2026-12-25)
+
+`benches/game/run.sh`, best of three, `--release` (Nim by clang, D by LDC, C99
+by the default C compiler), each against hand-written C under `gcc -O2`.
+
+```
+program                 C              Nim             Odin                D         Tuck --c
+ackermann           0.244     1.403 (5.7x)     1.326 (5.4x)     1.106 (4.5x)     1.116 (4.5x)
+binarytrees         0.376     0.809 (2.1x)     1.512 (4.0x)     0.585 (1.5x)     0.951 (2.5x)
+brainfuck           0.023     0.044 (1.9x)     0.027 (1.1x)     0.037 (1.6x)     0.030 (1.3x)
+collatz             0.674     0.938 (1.3x)      0.617 (.9x)     0.858 (1.2x)     0.710 (1.0x)
+divisors           12.713      9.846 (.7x)      8.773 (.6x)      8.272 (.6x)      8.778 (.6x)
+fannkuch            0.296     0.556 (1.8x)     0.359 (1.2x)     0.343 (1.1x)     0.396 (1.3x)
+fasta               0.501     0.525 (1.0x)     0.523 (1.0x)     0.543 (1.0x)      0.472 (.9x)
+fib                 0.103     0.309 (3.0x)     0.283 (2.7x)     0.258 (2.5x)     0.318 (3.0x)
+floatloop           0.319      0.316 (.9x)      0.294 (.9x)     0.366 (1.1x)     0.320 (1.0x)
+gcdsum              1.816      1.451 (.7x)      1.435 (.7x)      1.410 (.7x)      1.444 (.7x)
+hashmap             0.131     0.265 (2.0x)     0.161 (1.2x)     0.232 (1.7x)     0.160 (1.2x)
+havlak              0.036     0.088 (2.4x)     0.075 (2.0x)     0.093 (2.5x)     0.058 (1.6x)
+heapsort            0.202     0.456 (2.2x)     0.207 (1.0x)     0.218 (1.0x)     0.206 (1.0x)
+jsonparse           0.112     0.149 (1.3x)     0.454 (4.0x)     0.233 (2.0x)     0.331 (2.9x)
+knucleotide         0.195     0.354 (1.8x)     0.313 (1.6x)     0.463 (2.3x)     0.287 (1.4x)
+lcs                 0.045     0.109 (2.4x)     0.090 (2.0x)     0.089 (1.9x)     0.060 (1.3x)
+levenshtein         0.044     0.124 (2.8x)     0.121 (2.7x)     0.115 (2.6x)     0.118 (2.6x)
+life                0.071     0.105 (1.4x)      0.069 (.9x)     0.080 (1.1x)     0.080 (1.1x)
+mandelbrot          5.016     5.182 (1.0x)     5.431 (1.0x)     5.434 (1.0x)     5.644 (1.1x)
+matmul              0.063     0.169 (2.6x)     0.089 (1.4x)     0.083 (1.3x)     0.096 (1.5x)
+nbody               0.320     0.419 (1.3x)     0.442 (1.3x)      0.304 (.9x)     0.399 (1.2x)
+permute             0.212     0.657 (3.0x)     0.348 (1.6x)     0.295 (1.3x)     0.248 (1.1x)
+pidigits            1.400      1.139 (.8x)      1.210 (.8x)      0.913 (.6x)      0.946 (.6x)
+qsort               0.121     0.164 (1.3x)     0.121 (1.0x)     0.124 (1.0x)      0.112 (.9x)
+queens              0.030     0.038 (1.2x)     0.049 (1.6x)     0.037 (1.2x)     0.041 (1.3x)
+records             0.037     0.119 (3.2x)     0.097 (2.6x)     0.070 (1.8x)     0.086 (2.3x)
+regexredux          0.125     0.322 (2.5x)     0.563 (4.5x)     0.332 (2.6x)     0.395 (3.1x)
+revcomp             0.158     0.255 (1.6x)     0.254 (1.6x)     0.186 (1.1x)     0.165 (1.0x)
+richards            0.091     0.269 (2.9x)     0.117 (1.2x)     0.151 (1.6x)     0.168 (1.8x)
+scheduler           0.247     0.855 (3.4x)     0.465 (1.8x)     0.859 (3.4x)     0.805 (3.2x)
+sieve               0.135     0.192 (1.4x)     0.181 (1.3x)     0.175 (1.2x)     0.169 (1.2x)
+slabtrees           0.287     0.483 (1.6x)     0.400 (1.3x)     0.396 (1.3x)     0.300 (1.0x)
+spectralnorm        0.263     0.598 (2.2x)     0.320 (1.2x)     0.313 (1.1x)     0.355 (1.3x)
+strbuild            0.124      0.106 (.8x)     0.192 (1.5x)     0.136 (1.0x)      0.115 (.9x)
+tak                 0.173     0.338 (1.9x)     0.178 (1.0x)     0.218 (1.2x)     0.215 (1.2x)
+wordcount           0.008    0.099 (12.3x)    0.148 (18.5x)     0.067 (8.3x)    0.094 (11.7x)
+```
+
+- **A loop that pushes to a Seq it also indexes** (`row[j - 1]`, the rolling rows
+  of `lcs` and `levenshtein`) reserves its room once, and one guard before the
+  loop answers for its reads: the Seq grows as fast as the index. `lcs` on Odin
+  0.263 -> 0.090 s, on D 0.162 -> 0.089 s; `levenshtein` on D 0.199 -> 0.115 s.
+- **Odin's slab** worked out its chunk size in a loop at every access, which LLVM
+  did not fold. `slabtrees` on Odin 1.834 -> 0.400 s.
+- `ackermann`, `fib`: most of the distance is clang against gcc on the same C
+  file (`ackermann.c` 1.27 s by clang, 0.27 s by gcc). `wordcount.c` counts in
+  an array of 1000 numbers where the Tuck program hashes text.
+- What leads the rest on Odin is the number of small blocks (`binarytrees`,
+  `jsonparse`, `regexredux`: 28-41% in the block allocator).
+- **A recursive edge is a pointer on C and Odin (#205)**, where it was a list of
+  one (24 and 40 bytes). `binarytrees` after it, 97 -> 33 MB on Odin and
+  65 -> 33 MB on C:
+
+```
+binarytrees         0.257     0.655 (2.5x)     0.823 (3.2x)     0.475 (1.8x)     0.705 (2.7x)
+```
+- **C puts a sum's tag after its payload.** Built field by field and passed on 16
+  bytes at a time, a tag in front made the first load wait for two stores.
+  `scheduler` on C 0.753 -> 0.196 s (hand-written C 0.29 s) by clang; gcc
+  gains little (1.15 -> 1.00 s). D (LDC) gained nothing from the same order,
+  and Nim lays its own objects out.
+
+## Odin's arena called directly, and Nim without the error flag (2026-12-25)
+
+CPU seconds, `--release`, before and after; the outputs are the same.
+
+**Odin.** `append`, `delete` and `make` reached the arena through two calls and a
+switch per block, and `make` zeroed what was about to be overwritten. The runtime
+now calls the arena itself: `jsonparse` 0.332 -> 0.240, `regexredux` 0.562 -> 0.386.
+
+**Nim.** With `--exceptions:goto` a caller reads an error flag after every call
+that may raise, and an index or a `+` counted, though a Tuck program error always
+ends the program. The stops now go through a C fn, which Nim takes never to raise,
+and are marked `noreturn` for the C compiler; every build has `--panics:on`,
+which says the same of Nim's own defects. The checks themselves all stay.
+
+```
+                    before     after
+scheduler            0.863     0.402
+richards             0.259     0.117
+permute              0.416     0.196
+spectralnorm         0.458     0.271
+matmul               0.115     0.045
+life                 0.078     0.027
+heapsort             0.305     0.188
+ackermann            1.485     1.031
+fib                  0.226     0.235
+```
+
+## The element a loop pushed last (2026-12-25)
+
+`levenshtein` was 2.7 times C on all four backends with no bounds check left. The
+overflow checks were not it: handwritten C with the same checks takes 0.035-0.040
+under clang, against 0.035 without. The cost was one read, `cur[j - 1]`, of what the
+turn before had stored: each turn waited for that store. `fill_last` keeps the
+element in a local where the text shows that the index is the last one.
+
+```
+                    C      Nim             Odin            D               Tuck --c
+levenshtein before  0.037  0.099 (2.6x)    0.104 (2.8x)    0.102 (2.7x)    0.100 (2.7x)
+levenshtein after   0.038  0.063 (1.6x)    0.058 (1.5x)    0.078 (2.0x)    0.058 (1.5x)
+```
+
+## Lists of records (2026-12-25)
+
+`records` builds a new list of a million 24-byte records eight times; the C it is
+compared with writes over one array, so part of the gap is the program's own.
+
+- **Nim, 0.166 -> 0.129 s.** `tuckPush` passed the element's address to its slow
+  path, so each record was written to the stack in 8-byte pieces and read back in
+  16-byte ones, which waits for the writes. The slow path now only makes room.
+  And `for x in xs` uses the runtime's iterator: Nim's own asks after every turn
+  whether the list changed length, which the ownership rules rule out.
+- **Odin, 0.132 -> 0.115 s.** `tuckReserve` went through `calloc`; it now takes a
+  block that is not zeroed, as a push does.
+
+Not done: keeping freed blocks (`M_TRIM_THRESHOLD`) halves the page faults and
+saves 0.013-0.018 s here, and would keep memory a program has finished with.
+
+## Sum types through a call (2026-12-25)
+
+`scheduler` passes a sum type to one fn and stores what comes back.
+
+- **D, 0.79 -> 0.21 s.** Every emitted fn is public to D, so LDC cannot see that
+  one is called from a single place and leaves the call. A release build now
+  links with `-flto=full` (LDC, where gold is installed; about a second more to
+  build). It also helps `hashmap` 0.32 -> 0.17, `knucleotide` 0.42 -> 0.29,
+  `regexredux` 0.29 -> 0.22 and `levenshtein` 0.052 -> 0.044.
+- **Nim, 0.39 -> 0.245 s.** A variant smaller than the largest left the rest of
+  the value unset; clang joined the arms' different stores into one with a
+  computed address, which keeps the value on the stack. `tuckSum` clears a small
+  sum first, and the clearing itself is optimised away.
+
+- **Odin, 0.365 -> 0.245 s.** `xs[i] = v` drops the element it replaces, and for
+  a struct or a union the runtime can only ask while running whether there is
+  anything to drop. The compiler knows: it emits `tuckPutAt`, a plain store, for
+  an element that provably owns nothing.
+
+Tried on Nim, and no help: a wider tag (so there is no padding to copy),
+`.noinit.` results, arms without their `if true:`, and forcing the fn inline,
+which doubled the time.
+
+## Comparing records that own storage (2026-12-25, #206)
+
+Ten million pairs of `==` on a record of an int, two texts and a list: Odin
+took 0.54 s where Nim took 0.087, D 0.041 and `--c` 0.058, because
+`rt.tuckEqual` walks Odin's type information. A record that owns storage now
+gets `R_eq` beside its `R_drop`, and `odinEq` picks the comparison from the type
+for fields, Seqs and edges. The same loop now takes 0.007 s, most of which is
+the optimiser seeing that the answer never changes; read it as "no longer the
+slow one", not as a rate.
+
+Copying such a record was measured too (`rt.tuckCopy`, also a walk): 0.135 s for
+three million, the same as `--c`'s 0.136, so it stays.

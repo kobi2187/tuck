@@ -46,8 +46,8 @@ proc odinExprDispatch(ctx: var OdinCodegenCtx, e: Expr): string =
     let reg = e.latestReg.refName
     let pre = ctx.pkgQualifier(declOrigin(ctx.module, ctx.realModules, reg,
                                           {dkRegistry}))
-    "(" & pre & latestRaisedName(reg) & " && " & pre & "latest" & reg & "." &
-      TagField & " == ." & e.latestEvent & ")"
+    "(" & pre & latestRaisedName(reg) & " && " & pre & "latest" & reg &
+      " == ." & e.latestEvent & ")"
   of exkField: ctx.genFieldAccess(e, ind)
   of exkQualified: genQualified(ctx, e)
   of exkCall: ctx.genOdinCall(e)
@@ -115,6 +115,7 @@ proc odinExprDispatch(ctx: var OdinCodegenCtx, e: Expr): string =
     # untyped literal takes T rather than `int`.
     "rt.TuckResult(" & ctx.odinType(e.optInner) & "){status = .Ok, value = " &
       ctx.genOdinExpr(e.optValue) & "}"
+  of exkEmpty: ctx.odinType(e.emptyType) & "{}"
   of exkAbsent: "rt.tnone(" & ctx.odinType(e.optInner) & ")"
   of exkPoolOp: ctx.genOdinPoolOp(e)
   of exkSlabOp: ctx.genOdinSlabOp(e)

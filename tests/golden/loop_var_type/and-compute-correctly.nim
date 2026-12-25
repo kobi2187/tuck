@@ -11,9 +11,9 @@ type tuckˑtypeˑQ* = object
 
 proc tuckˑfnˑboth*(ps: seq[tuckˑtypeˑP], qs: seq[tuckˑtypeˑQ]): int =
   var tuckˑvˑs = 0
-  for tuckˑvˑp in ps:
+  for tuckˑvˑp in tuckItems(ps):
     if true:
-      for tuckˑvˑq in qs:
+      for tuckˑvˑq in tuckItems(qs):
         if true:
           tuckˑvˑs = tuckArith(tuckArith(tuckˑvˑs, tuckˑvˑp.n, ovAdd, ovTrap, "int"), tuckˑvˑq.m, ovAdd, ovTrap, "int")
   return tuckˑvˑs

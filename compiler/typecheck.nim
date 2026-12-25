@@ -149,6 +149,7 @@
 # MEASURE, DO NOT GUESS: time each phase in isolation against a generated
 # program, re-parsing between mutating phases so the work is real.
 # ---------------------------------------------------------------------------
+import name_prefix
 import ast, semantics, lowering, tables, strutils, sets, options, algorithm, sequtils
 import resolution
 import ast_query
@@ -691,6 +692,8 @@ proc importedTypeHasField(tc: TypeChecker, t: Type, fields: seq[FieldDef],
   for f in fields:
     if f.name == name: return true
 
+proc payloadHere(tc: var TypeChecker, recvT: Type, e: Expr): bool
+
 proc failIfFieldShadowsFn(fields: seq[FieldDef], recvT: Type, e: Expr) =
   ## A DECLARED type's field clashing with a fn name is already caught at
   ## declaration. An ANONYMOUS record has no declaration for that check to
@@ -725,6 +728,19 @@ proc failIfArgMismatched(tc: var TypeChecker, sig: FnSig, recvT: Type, e: Expr) 
 
 proc recordMemberCall(tc: var TypeChecker, e: Expr, recvT: Type)
 
+proc failIfNoLength(tc: TypeChecker, callee: Decl, given: Type, span: Span) =
+  ## std/seq's `len` takes any `T`, since it answers for a `str` as well as a
+  ## `Seq`; what has no length is refused here, as `x.len` is without the
+  ## import (#312).
+  if callee == nil or callee.externEmit != "getLength": return
+  let t = tc.resolve(given)
+  if not (isFlexible(t) or seqElem(t) != nil or isFixedArray(t) or
+          (t.kind == tkNamed and t.name in ["str", "string"])):
+    fail(dcTyNoField, "no field 'len' on type " & typeName(given), span)
+
+proc readsField(tc: var TypeChecker, recvT: Type, fields: seq[FieldDef], e: Expr): bool =
+  tc.importedTypeHasField(recvT, fields, e.fieldName) or tc.payloadHere(recvT, e)
+
 proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   ## Postfix application in a fn BODY: `5.ms`, `n.toStr`. `x doSth` and
   ## `{value: x} doSth` are the same call — a bare receiver wraps into the
@@ -758,12 +774,14 @@ proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   # A DECLARED type that really has this field: the receiver's type decides, so
   # the field is read (#197). Only an IMPORTED type can reach here with a
   # clash; one declared in this module was refused at its declaration.
-  if tc.importedTypeHasField(recvT, recvFields, e.fieldName): return nil
+  # So is a field of the variant it holds here: asVariantPayloadField says (#304).
+  if tc.readsField(recvT, recvFields, e): return nil
   failIfFieldShadowsFn(recvFields, recvT, e)
   if fieldsCover(recvFields, sig.params) or sig.params.len != 1: return nil
   tc.failIfArgMismatched(sig, recvT, e)
   # Stamp a real call node so codegen emits `toStr(n)`, not `n.toStr`.
   let callee = Expr(span: e.span, kind: exkVar, name: e.fieldName)
+  tc.failIfNoLength(tc.namedFnDecl(e.fieldName, callee), recvT, e.span)
   # Nothing to disambiguate downstream: a member emits QUALIFIED on all three
   # backends (resolution.memberProcName), so it cannot collide with a
   # top-level fn of the same name. What is left is telling the AUTHOR, for
@@ -891,6 +909,15 @@ proc asStateField(tc: var TypeChecker, e: Expr, tn: string, body: Type): Type =
   notePayloadOwners(semLayer, e, sameTypeOwners(found))
   found[0].typ
 
+proc payloadHere(tc: var TypeChecker, recvT: Type, e: Expr): bool =
+  ## Has a variant the receiver of `e` can hold here a field of that name?
+  let body = tc.resolve(recvT)
+  if body == nil or body.kind != tkSum: return false
+  let tn = tc.transType(recvT)
+  let (known, narrowed) = if tn != "": (true, tc.exprVariants(tn, e.receiver))
+                          else: tc.receiverVariants(e.receiver)
+  known and payloadFields(body, e.fieldName).anyIt(narrowed.len == 0 or it.state in narrowed)
+
 proc asVariantPayloadField(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   ## `v.field` where `v` is a payload SUM. The field belongs to a VARIANT, not
   ## to the sum, and getFieldsForType answers `@[]` for a sum on purpose — so
@@ -920,6 +947,10 @@ proc asVariantPayloadField(tc: var TypeChecker, e: Expr, recvT: Type): Type =
     if has.len == 0: return nil
     result = has[0].typ
     notePayloadOwners(semLayer, e, sameTypeOwners(has))
+  if result != nil and tc.fnSigs.hasKey(e.fieldName) and not tc.recvImported:
+    fail("Type Error: '" & e.fieldName & "' is both a field here and a " &
+         "declared fn — rename one; fields and fns share the call " &
+         "namespace", e.span)
   if result != nil and isUninit(result): failUninitRead(e.fieldName, result, e.span)
 
 var ifaceMatchModule*: string
@@ -1649,6 +1680,13 @@ proc asStorageOp(tc: var TypeChecker, e: Expr): Type =
   elif e.receiver.kind == exkArenaRef: tc.asArenaOp(e)
   else: nil
 
+proc staticCallee(e: Expr): string =
+  ## What `Owner.member` is lowered to a call of: an actor's built-in member
+  ## has a name no fn of the program's can have (#315).
+  if e.receiver.kind == exkActorRef and e.fieldName in ActorWaits:
+    actorBuiltin(e.fieldName)
+  else: e.fieldName
+
 proc asStaticMemberCall(tc: var TypeChecker, e: Expr): Type =
   ## `Pool.acquire` / `Pool.release {v}` (spec 7.2) — a STATIC member call on a
   ## singleton type, the way `StaticClass.method` reads elsewhere. The receiver
@@ -1690,7 +1728,7 @@ proc asStaticMemberCall(tc: var TypeChecker, e: Expr): Type =
   let args = if extra != nil: @[e.receiver, extra] else: @[e.receiver]
   setCall(semLayer, e, Expr(span: e.span, kind: exkCall, args: args,
                             callee: Expr(span: e.span, kind: exkVar,
-                                         name: e.fieldName)))
+                                         name: staticCallee(e))))
   sig.ret
 
 proc genericFnSigSig(tc: TypeChecker, name: string, args: seq[Type],
@@ -2729,12 +2767,23 @@ proc variantHint(tc: TypeChecker, subjT: Type): Type =
      tc.typeDecls[r.name].kind == tkSum: return subjT
   nil
 
+proc givesNone(v: Expr): bool =
+  ## Is the value `v`, or an arm of it at any depth, a `none`?
+  if v == nil: return false
+  case v.kind
+  of exkAbsent: true
+  of exkIf: givesNone(v.thenBranch) or givesNone(v.elseBranch)
+  of exkMatch: v.arms.anyIt(givesNone(it.body))
+  else: false
+
 proc synthArm(tc: var TypeChecker, arm: var MatchArm, subjT: Type,
               trackedVar: string, left: seq[string]): Type =
   ## One arm, typed in its own scope with the subject narrowed.
   tc.pushScope()
   tc.bindArmPattern(arm, subjT, trackedVar, left)
-  tc.withExpected(tc.variantHint(subjT)):
+  # A `none` arm is the `T?` the whole match goes to, whatever the subject is.
+  let want = if givesNone(arm.body): tc.expectedType else: tc.variantHint(subjT)
+  tc.withExpected(want):
     result = tc.synthesize(arm.body)
   tc.popScope()
 
@@ -4663,6 +4712,7 @@ proc asDeclaredCall(tc: var TypeChecker, e: Expr, calleeName: string): Type =
     if not bindings.hasKey(g):
       fail("Type Error: cannot infer generic parameter '" & g & "' of call to '" &
            calleeName & "'", e.span)
+  for given in bindings.values: tc.failIfNoLength(calleeDecl, given, e.span)
   substType(ret, bindings)
 
 proc viaTransitionChain(e: Expr): bool =
@@ -5237,6 +5287,15 @@ proc synthNone(tc: var TypeChecker, e: Expr): Type =
   semLayer.setType(e, want)
   want
 
+proc failIfPastWord(tc: TypeChecker, e: Expr, base: string) =
+  ## A literal no place gives a type is an `int`, which a board has 32 bits for.
+  if base != "int" or not wordIs32: return
+  let known = evalConstExpr(tc.module, e)
+  if known.isSome and not fitsIn("int", if tc.negatedLit: -known.get else: known.get):
+    fail(dcTyCastOutOfRange, (if tc.negatedLit: "-" else: "") & e.litValue &
+         " does not fit int, which has 32 bits on this board; give its place " &
+         "the type i64 (`let x: i64 = " & e.litValue & "`)", e.span)
+
 proc synthLit(tc: var TypeChecker, e: Expr): Type =
   ## A literal's type, taking the context's when there is one.
   ##
@@ -5267,6 +5326,7 @@ proc synthLit(tc: var TypeChecker, e: Expr): Type =
       fail(dcTyCastOutOfRange, (if tc.negatedLit: "-" else: "") & e.litValue & " does not fit " & want.name &
            "; write a type it fits, or a smaller value", e.span)
     return tc.namedType(want.name, e.span)
+  failIfPastWord(tc, e, base)
   tc.namedType(base, e.span)
 
 proc synthNullaryCall(tc: var TypeChecker, e: Expr): Type =
@@ -6860,14 +6920,7 @@ proc sendHandlerParams(tc: TypeChecker, actorDecl: Decl, handler: string,
          "an actor has no shutdown, it lives as long as the program",
          actorDecl.span)
   failIfSendToMember(actorDecl, handler)
-  for h in actorDecl.handlers:
-    if found: break
-    if h != nil and h.kind == dkFn and h.name == handler:
-      found = true; return h.fnParams
-    elif h != nil and h.kind == dkSelect:
-      for arm in h.selectArms:
-        if arm.source == handler:
-          found = true; return arm.binding
+  found = actorDecl.findHandlerParams(handler, result)
 
 proc sendPayloadFields(tc: var TypeChecker, e: Expr): seq[FieldInit] =
   ## The payload's fields, typed. A send payload must be a struct literal.
@@ -7122,6 +7175,7 @@ proc synthesizeKind(tc: var TypeChecker, e: Expr): Type =
   of exkCopy:
     # Built after the checker (ownership_nodes): a copy is its value's type.
     semLayer.typeFor(e.copied)
+  of exkEmpty: e.emptyType    # built by cond_statements
   of exkDrop, exkReset:
     # Built after the checker (ownership_nodes, _write): a statement.
     tc.namedType("void", e.span)
@@ -7510,6 +7564,8 @@ proc checkFnBody(tc: var TypeChecker, name: string, params: seq[Param],
   let tailV = implicitTailValue(body)
   if tailV != nil and tailV.kind == exkStruct:
     body.stmts[^1] = tc.constructedAs(tailV, ret)
+  # A tail `none`, by itself or in an arm, says no more than `return none` (#305).
+  if tailV != nil and isWrapper(ret) and givesNone(tailV): injectTailReturn(body)
   tc.closeStubTails(name, body, ret)
   let bodyT = tc.synthesize(body)
   for b in tc.valueStubTails(body, ret): b.stmts[^1].stubPlan = tc.planFor(ret)

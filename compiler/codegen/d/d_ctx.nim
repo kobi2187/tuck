@@ -12,9 +12,8 @@ import std/[tables, sets, strutils]
 import ../../[shape_pool, name_prefix, ast, ast_query, resolution, decl_index, codegen_common]
 
 const dPrims = {
-  # Tuck int is 64-bit (ROADMAP 2026-08-25 ruling 1); D's `int` is 32-bit,
-  # so the bare word maps to `long` — the first hidden Nim-ism this backend
-  # exists to flush out.
+  # Tuck's `int` is the native word: 64 bits on a host, where D's `int` is 32,
+  # so the bare word maps to `long`. `dPrimName` answers for a board.
   "int": "long", "i8": "byte", "i16": "short", "i32": "int", "i64": "long",
   "u8": "ubyte", "u16": "ushort", "u32": "uint", "u64": "ulong",
   "Lease": "uint",   # a Lease is its buffer's address
@@ -41,7 +40,11 @@ proc dPrimName*(name: string): string =
   ## for a CONVERSION call (`{value: n} u64`), where the callee names a type
   ## rather than a fn — a local declaration reaches the same table through
   ## dType, but the call site had nothing.
-  if name in dPrims: dPrims[name] else: ""
+  ##
+  ## `int` is the native word (VISION.md 4.1): 32 bits on a board (#313).
+  if name == "int" and metalBuild: "int"
+  elif name in dPrims: dPrims[name]
+  else: ""
 
 type
   DCodegenCtx* = object
@@ -69,6 +72,7 @@ type
     frameVar*: string       # in a stackless stage (#216): "tuckF"; a return
                             # finishes the frame through `frameRet` instead
     frameRet*: string       # that frame's TuckRetˑf function
+    loopLabels*: int        # labels given to loops so far (codegen_common.labelledLoop)
     frameJumps*: Table[pointer, string]  # break/continue/arm carriers, by
                             # identity, printed as these jumps instead
     currentParams*: seq[FieldDef]  # enclosing fn's params — `input` rebuilds them
@@ -331,7 +335,7 @@ proc dTypeIn*(ctx: var DCodegenCtx, t: Type, mode: TypeMode): string =
   if t == nil: return (if mode == tmRequired: "void" else: "")
   case t.kind
   of tkNamed:
-    if t.name in dPrims: dPrims[t.name]
+    if t.name in dPrims: dPrimName(t.name)
     elif t.name == PendingName:
       # a declaration cannot state a sentinel; a signature position must
       if mode == tmRequired: "void" else: ""

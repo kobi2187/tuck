@@ -2,9 +2,9 @@
 # re-enable interrupts inside outer's block, and a `return` from inside a
 # block must still unmask. Both were broken: exit was an unconditional CPSIE
 # placed after the body text. Prints NEST_OK on metal (QEMU).
-extern [impl: nim "./host_sim/isr_shim", odin "./host_sim", d "./host_sim/isr_shim"]:
+extern [impl: nim "./host_sim/isr_shim", odin "./host_sim", d "./host_sim/isr_shim", c "./host_sim/isr_shim"]:
   fn irqMasked({}) -> bool [irq_safe, no_alloc]
-extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim"]:
+extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim", c "./host_sim/print_shim"]:
   fn say({text: str}) -> void
 
 register FLAG at 0x20000000:

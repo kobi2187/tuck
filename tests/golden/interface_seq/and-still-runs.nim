@@ -41,7 +41,7 @@ proc tuckˑobjectˑCatˑnoise*(self: tuckˑobjectˑCat): int =
 
 proc tuckˑfnˑcount*(xs: seq[tuckˑobjectˑDog]): int =
   var tuckˑvˑs = 0
-  for tuckˑvˑd in xs:
+  for tuckˑvˑd in tuckItems(xs):
     if true:
       tuckˑvˑs = tuckArith(tuckˑvˑs, 1, ovAdd, ovTrap, "int")
   return tuckˑvˑs

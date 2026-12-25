@@ -1,0 +1,33 @@
+# A board's `int` has 32 bits and its `i64` 64, on every backend (#313).
+import seq
+
+type Row = {n: int, w: i64, s: str}
+type Kind:
+  | A({x: int})
+  | B
+
+fn twice[T]({v: T}) -> Seq[T]:
+  return [v, v]
+
+fn wide({w: i64}) -> i64:
+  return w * 4
+
+fn main() -> int:
+  var xs = [1, 2, 3]
+  xs = {items: xs, value: 4} push
+  let t = {v: 5} twice
+  let r: Row = {n: xs.len, w: 3000000000, s: "abc"}
+  let q = {w: r.w} wide
+  let k = Kind.A {x: t[1]}
+  var n = 0
+  match k:
+    A: n = k.x
+    B: n = 0
+  if q != 12000000000:
+    return 1
+  for i, x in xs:
+    n += i * x
+  let u = 7 ~u8
+  let ar: Array[3, int] = [1, 2, 3]
+  n += u ^int + ar[2] + r.s.len
+  return n + -3 + 10 % 4

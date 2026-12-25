@@ -111,7 +111,7 @@ fn main() -> int:
   t.emitsOdin "the caller frees what a borrowing call rebuilt from",
               r"tuckNext1 := tuckˑfnˑrebuild_moved\(tuckˑvˑa, 5\)\n\s*tuckˑtypeˑPair_drop\(tuckˑvˑa\)"
   t.omitsOdin "...and the twin that hands its own back does not",
-              r"defer delete\(q\.items\)"
+              r"tuckFree\(q\.items\)"
   # 2 + 3 + 1 + 1, pinned on all three backends.
   t.hostRuns("a freed parameter is never one the caller still reads", 7)
 
@@ -135,7 +135,7 @@ fn main() -> int:
   t.emits "...is the element's own bits, not a copy",
           r"tuckˑvˑins = tuckBits\(tuck_rt\.tuckAt\(prog"
   t.omits "...and nothing frees it", r"tuckDrop\(tuckˑvˑins"
-  t.omitsOdin "...nor does the Odin body", r"delete\(tuckˑvˑins"
+  t.omitsOdin "...nor does the Odin body", r"(delete|tuckFree)\(tuckˑvˑins"
   t.hostRuns("...and it computes the same", 3)
 
   # The view ends where the source may change: a write to the source while the
@@ -418,7 +418,7 @@ fn main() -> int:
 """
   t.emits "a push onto a field of a local appends in place", r"tuckPush\(tuckˑvˑa\.items"
   t.emitsD "...on D too", r"rt\.tuckPush\(tuckˑvˑa\.items"
-  t.emitsOdin "...and Odin", r"append\(&tuckˑvˑa\.items"
+  t.emitsOdin "...and Odin", r"rt\.tuckPush\(&tuckˑvˑa\.items"
   t.hostRuns("...and the field holds what was pushed", 199)
 
   # A loop whose accesses are proved in range once (bounds_guard): an unchecked
@@ -461,22 +461,374 @@ fn main() -> int:
   t.emitsOdin "...and Odin", r"raw_data\("
   t.hostRuns("...and both the unchecked and the checked copy compute the same", 78)
 
-  # The loop reading what it has built would see a length it has not reached.
+  # The loop may read what it has built: a push counts the length whether or
+  # not it asked for room. And the Seq grows as fast as the index does, so one
+  # guard before the loop answers for every read of it.
   t.src """
 import seq
 
 fn running({n: int}) -> Seq[int]:
-  var out: Seq[int] = [1]
-  for i in 1 ..< n:
-    out = {items: out, value: out[i - 1] + 1} push
+  var out: Seq[int] = [1, 2]
+  for i in 2 ..< n:
+    out = {items: out, value: out[i - 2] + 2} push
   return out
 
 fn main() -> int:
   let xs = {n: 6} running
   return xs[5]
 """
-  t.omits "a loop that reads its own Seq reserves nothing", r"tuckReserve"
+  t.emits "a loop that reads the elements it has pushed reserves its room",
+          r"tuckReserve\(tuckˑvˑout, \(n - 2\)\)"
+  t.emits "...and is guarded by the first turn's read",
+          r"if \(0 >= 0\) and \(1 <= len\(tuckˑvˑout\)\):"
+  t.emits "...so the read is unchecked", r"tuckAtU\(tuckˑvˑout, \(tuckˑvˑi - 2\)\)"
   t.hostRuns("...and the reads see the pushes so far", 6)
+  t.odinTracked("...and Odin's", 6)
+  t.dTracked("...and D's", 6)
+
+  # A loop whose body grows or replaces the list it walks goes over what it was:
+  # the rules hand it a copy, so the runtime's iterator need not ask each turn.
+  t.src """
+import seq
+fn grow({xs: Seq[int]}) -> int:
+  var ys = xs
+  var s = 0
+  for y in ys:
+    s = s + y
+    ys = {items: ys, value: y * 10} push
+  return s + ys.len
+fn swap({xs: Seq[int]}) -> int:
+  var ys = xs
+  var s = 0
+  for y in ys:
+    s = s + y
+    ys = []
+  return s + ys.len
+fn main() -> int:
+  let a = [1, 2, 3]
+  let g = {xs: a} grow
+  let w = {xs: a} swap
+  return g * 10 + w
+"""
+  t.emits "a loop over a Seq asks nothing between turns", r"in tuckItems\(tuckWalk1\):"
+  t.hostRuns("...and one that changes its own Seq walks the old one", 126)
+  t.odinTracked("...without losing a block on Odin", 126)
+
+  # A variant smaller than the largest is built whole on Nim (tuckSum), so an
+  # arm's value stays out of memory; one that owns a text is built as before.
+  t.src """
+type Job:
+  | Idle({ticks: int})
+  | Pair({a: int, b: int})
+  | Named({name: str, n: int})
+
+type Small:
+  | One({x: int})
+  | Two({x: int, y: int})
+  | Off
+
+fn step({s: Small, i: int}) -> Small:
+  match s:
+    One:
+      let t = Small.Two {x: s.x + 1, y: i}
+      return t
+    Two:
+      let t = Small.One {x: s.x + s.y}
+      return t
+    Off:
+      let t = Small.One {x: i}
+      return t
+
+fn weigh({j: Job}) -> int:
+  match j:
+    Idle: return j.ticks
+    Pair: return j.a + j.b
+    Named: return j.n + j.name.len
+
+fn main() -> int:
+  var s = Small.Off
+  for i in 0 ..< 6:
+    s = {s: s, i: i} step
+  let same = Small.Two {x: 7, y: 5}
+  if s != same: return 1
+  let half = "ab"
+  let word = half + "cd"
+  let j1 = Job.Idle {ticks: 1}
+  let j2 = Job.Pair {a: 2, b: 3}
+  let j3 = Job.Named {name: word, n: 30}
+  let w1 = {j: j1} weigh
+  let w2 = {j: j2} weigh
+  let w3 = {j: j3} weigh
+  return w1 + w2 + w3
+"""
+  t.emits "a variant is built through the runtime", r"tuckSum\(tuckˑtypeˑSmall, Two, "
+  t.hostRuns("...with the fields, equality and text it was given", 40)
+  t.odinTracked("...without losing a block on Odin", 40)
+
+  # Odin: a store over an element drops the old one, unless the compiler knows it
+  # owns nothing. An imported type's body is looked up, not assumed plain.
+  t.src """
+import label
+import seq
+
+type Point = {x: int, y: int}
+
+type Mark:
+  | Blank
+  | Text({words: Label})
+
+fn main() -> int:
+  let p = {x: 1, y: 2} Point
+  let q = {x: 30, y: 4} Point
+  var ps: Seq[Point] = [p, p]
+  ps[1] = q
+  var ls: Seq[Label] = []
+  var ms: Seq[Mark] = []
+  for i in 0 ..< 3:
+    let l = {n: i} makeLabel
+    ls = {items: ls, value: l} push
+    let k = {n: i} makeLabel
+    let m = Mark.Text {words: k}
+    ms = {items: ms, value: m} push
+  let fresh = {n: 7} makeLabel
+  ls[1] = fresh
+  let other = {n: 8} makeLabel
+  let again = Mark.Text {words: other}
+  ms[2] = again
+  ms[0] = Mark.Blank
+  let l1 = ls[1]
+  let p1 = ps[1]
+  return p1.x + p1.y + l1.text.len
+"""
+  t.addFile "label.tuck", """
+import str
+
+type Label = {text: str}
+
+fn makeLabel({n: int}) -> Label:
+  let s = n.toStr
+  let t = "no " + s
+  return {text: t} Label
+"""
+  t.emitsOdin "a store over plain elements is only a store", r"tuckPutAt\(tuckˑvˑps"
+  t.emitsOdin "...and one over an imported type that owns text drops it", r"tuckSetAt\(tuckˑvˑls"
+  t.emitsOdin "...inside a sum too", r"tuckSetAt\(tuckˑvˑms"
+  t.hostRuns("...with the same answer everywhere", 38)
+  t.odinTracked("...and every block freed", 38)
+
+  # `==` on Odin comes from the type (`odinEq`): each field here differs in one
+  # row only, so a field the comparison skips changes the answer.
+  t.src """
+import label
+import seq
+
+type Kind:
+  | Plain({n: int})
+  | Tagged({tag: Label, more: Seq[Label]})
+
+type Row = {id: int, w: f64, tag: Label, kinds: Seq[Kind], grid: Seq[Seq[int]], own: Kind}
+
+fn row({id: int, w: f64, name: int, last: int, cell: int}) -> Row:
+  let tag = {n: name} makeLabel
+  let l1 = {n: 1} makeLabel
+  let l2 = {n: last} makeLabel
+  let l3 = {n: 5} makeLabel
+  let k1 = Kind.Plain {n: 3}
+  let k2 = Kind.Tagged {tag: l1, more: [l2]}
+  let own = Kind.Tagged {tag: l3, more: []}
+  return {id: id, w: w, tag: tag, kinds: [k1, k2], grid: [[1], [2, cell]], own: own} Row
+
+fn differ({a: Row, b: Row, bit: int}) -> int:
+  let apart = a != b
+  if a == b: return 0
+  if apart: return bit
+  return 100
+
+fn main() -> int:
+  let a = {id: 1, w: 0.5, name: 2, last: 3, cell: 4} row
+  let same = {id: 1, w: 0.5, name: 2, last: 3, cell: 4} row
+  let b = {id: 9, w: 0.5, name: 2, last: 3, cell: 4} row
+  let c = {id: 1, w: 0.75, name: 2, last: 3, cell: 4} row
+  let d = {id: 1, w: 0.5, name: 9, last: 3, cell: 4} row
+  let e = {id: 1, w: 0.5, name: 2, last: 9, cell: 4} row
+  let f = {id: 1, w: 0.5, name: 2, last: 3, cell: 9} row
+  let r0 = {a: a, b: same, bit: 64} differ
+  let r1 = {a: a, b: b, bit: 1} differ
+  let r2 = {a: a, b: c, bit: 2} differ
+  let r3 = {a: a, b: d, bit: 4} differ
+  let r4 = {a: a, b: e, bit: 8} differ
+  let r5 = {a: a, b: f, bit: 16} differ
+  let rows = [a, b]
+  let twin = [same, b]
+  let r6 = if rows == twin: 32 else: 0
+  return r0 + r1 + r2 + r3 + r4 + r5 + r6
+"""
+  t.addFile "label.tuck", """
+import str
+
+type Label = {text: str, marks: Seq[int]}
+
+fn makeLabel({n: int}) -> Label:
+  let s = n.toStr
+  return {text: s, marks: [n]} Label
+"""
+  t.emitsOdin "Odin: a record's == is a procedure of its own", r"tuckˑtypeˑRow_eq\("
+  t.omitsOdin "...and asks no type information", r"rt.tuckEqual\(a.(tag|own|kinds)"
+  t.hostRuns("...that sees every field, at every depth", 63)
+  t.odinTracked("...and frees what it compared", 63)
+
+  # The element pushed last is kept in a local (fill_last): through the Seq,
+  # each turn waited for the store of the one before it. Only where the text
+  # says the index is the last one, and nothing writes an element.
+  t.src """
+import seq
+
+type P:
+  x: int
+  y: int
+
+fn total({xs: Seq[int]}) -> int:
+  var s = 0
+  for x in xs:
+    s = (s * 31 + x) % 1000003
+  return s
+
+fn row({n: int}) -> int:
+  var cur: Seq[int] = [7]
+  for j in 1 ..< n:
+    cur = {items: cur, value: (cur[j - 1] * 3 + j) % 101} push
+  return {xs: cur} total
+
+fn fibs({n: int}) -> int:
+  var f: Seq[int] = [0]
+  f = {items: f, value: 1} push
+  for i in 2 .. n:
+    f = {items: f, value: (f[i - 1] + f[i - 2]) % 10007} push
+  return {xs: f} total
+
+# starts at 0: the last element is at i + 1
+fn ahead({n: int}) -> int:
+  var f: Seq[int] = [1, 2]
+  for i in 0 ..< n:
+    f = {items: f, value: (f[i + 1] + f[i]) % 10007} push
+  return {xs: f} total
+
+# read after the push: i - 1 is not the last one then
+fn after({n: int}) -> int:
+  var f: Seq[int] = [5]
+  var s = 0
+  for i in 1 ..< n:
+    f = {items: f, value: (f[i - 1] + i) % 97} push
+    s = s + f[i - 1] * 2 + f[i]
+  return s
+
+# an element written in the loop
+fn written({n: int}) -> int:
+  var f: Seq[int] = [5]
+  for i in 1 ..< n:
+    f[i - 1] = 3 * i
+    f = {items: f, value: f[i - 1] + 1} push
+  return {xs: f} total
+
+# longer than the loop's start says: i - 1 is not the last
+fn behind({n: int}) -> int:
+  var f: Seq[int] = [1, 2, 3]
+  for i in 1 ..< n:
+    f = {items: f, value: (f[i - 1] + 1) % 97} push
+  return {xs: f} total
+
+fn records({n: int}) -> int:
+  let one = {x: 1, y: 2} P
+  var f: Seq[P] = [one]
+  for i in 1 ..< n:
+    let q = f[i - 1]
+    let y = f[i - 1].y
+    let r = {x: q.y % 1009, y: (q.x + y) % 1009} P
+    f = {items: f, value: r} push
+  var s = 0
+  for p in f:
+    s = s + p.x * 3 + p.y
+  return s
+
+# two Seqs, each reading the other's last and its own, inside branches
+fn pair({n: int}) -> int:
+  var a: Seq[int] = [1]
+  var b: Seq[int] = [2]
+  for i in 1 ..< n:
+    var v = a[i - 1]
+    if v % 2 == 0:
+      v = v + b[i - 1]
+    a = {items: a, value: (v + 1) % 997} push
+    b = {items: b, value: (b[i - 1] + v) % 991} push
+  return ({xs: a} total) + ({xs: b} total)
+
+# the inner loop's name hides the outer's
+fn hidden({n: int}) -> int:
+  var f: Seq[int] = [1]
+  for i in 1 ..< n:
+    var s = 0
+    for k in 0 ..< i:
+      s = s + f[k] + f[i - 1]
+    f = {items: f, value: s % 89} push
+  return {xs: f} total
+
+fn main() -> int:
+  var s = 0
+  for k in 0 ..< 4:
+    let n = k * k * 7 + k
+    let r1 = {n: n} row
+    let r2 = {n: n} fibs
+    let r3 = {n: n} ahead
+    let r4 = {n: n} after
+    let r5 = {n: n} written
+    let r6 = {n: n} behind
+    let r7 = {n: n} records
+    let r8 = {n: n} pair
+    let r9 = {n: n} hidden
+    for r in [r1, r2, r3, r4, r5, r6, r7, r8, r9]:
+      s = (s * 31 + r) % 1000003
+  return s % 113
+"""
+  t.emits "a loop's read of what it pushed last is a local",
+          r"tuckLast1 = tuckModI\[int\]\(tuckArith\(tuckArith\(tuckLast1, 3"
+  t.emits "...which starts as the last element before it",
+          r"var tuckLast3: int = tuck_rt.tuckAt\(tuckˑvˑf, 1\)"
+  t.emits "...not after the push, where the index is another's",
+          r"tuckArith\(tuckAtU\(tuckˑvˑf, \(tuckˑvˑi - 1\)\), 2, ovMul"
+  t.emits "...not with an element written in the loop",
+          r"tuckPush\(tuckˑvˑf, tuckArith\(tuckAtU\(tuckˑvˑf, \(tuckˑvˑi - 1\)\), 1"
+  t.emits "...nor in a Seq longer than the loop's start says",
+          r"tuckPush\(tuckˑvˑf, tuckModI\[int\]\(tuckArith\(tuckAtU\(tuckˑvˑf, \(tuckˑvˑi - 1\)\), 1"
+  t.hostRuns("...and every one computes what it did", 47)
+
+  # A read the pushes have not reached is still an error, and one that only
+  # the first turns get wrong too.
+  for (index, start) in [("i", "[1]"), ("i - 2", "[1]"), ("i + 1", "[1, 2]")]:
+    t.src """
+import seq
+
+fn main() -> int:
+  var out: Seq[int] = """ & start & """
+
+  for i in 1 ..< 6:
+    out = {items: out, value: out[""" & index & """] + 1} push
+  return out[5]
+"""
+    t.hostRuns("a read of its own Seq at `" & index & "` stops the program", 1,
+               r"index -?\d+ out of bounds for seq of length")
+
+  # Its length is not its elements: that loop asks for room at each push.
+  t.src """
+import seq
+
+fn main() -> int:
+  var out: Seq[int] = []
+  for i in 0 ..< 6:
+    out = {items: out, value: out.len} push
+  return out[5]
+"""
+  t.omits "a loop that reads its own Seq's length reserves nothing", r"tuckReserve"
+  t.hostRuns("...and sees the length so far", 5)
 
   # A bound that calls something is evaluated once, by the loop alone.
   t.src """
@@ -524,12 +876,12 @@ fn main() -> int:
 """
   t.emitsOdin "a payload sum gets a drop derived from its type",
               r"tuckˑtypeˑTree_drop :: proc\(x: tuckˑtypeˑTree\)"
-  t.emitsOdin "...its edge is dropped by calling it", r"for &tuckEl in v\.left \{ tuckˑtypeˑTree_drop\(tuckEl\)"
+  t.emitsOdin "...its edge is dropped by calling it", r"tuckˑtypeˑTree_drop\(v\.left\.at\^\); free\(v\.left\.at\)"
   t.emitsOdin "...and a value of the sum by calling it",
               r"defer tuckˑtypeˑTree_drop\(tuckˑvˑt\)"
   t.omitsOdin "...with no walk of type information left for it",
               r"rt\.tuckDrop\(tuckˑvˑt\)"
-  t.emitsOdin "a Seq literal is one exact allocation", r"rt\.tuckSeqFrom\(\[1\]tuckˑtypeˑTree\{"
+  t.emitsOdin "an edge is one block of its element", r"rt\.tuckEdge\(tuckˑtypeˑTree, "
   t.hostRuns("...and the tree is built, counted and freed", 7)
 
   # The commonest bound of all, `xs.len`, qualifies: reading a length is not a
@@ -550,5 +902,63 @@ fn main() -> int:
 """
   t.emits "a bound that is a Seq's length reserves its room", r"tuckReserve\(tuckˑvˑout, \(getLength\(xs\) - 0\)\)"
   t.hostRuns("...and the doubled Seq is right", 12)
+
+  t.src """
+fn main() -> int:
+  let xs = [3, 4]
+  return xs[0] + xs[1]
+"""
+  t.emitsOdin "a Seq literal is one exact allocation", r"rt\.tuckSeqFrom\(\[2\]int\{3, 4\}\)"
+
+  # Odin's `append`, `delete` and `make` reach a block through the allocator
+  # interface, and a drop read off type information walks it: a push, a Seq's
+  # release, a text and an optional go straight to the runtime's own. The Seqs
+  # here grow past the arena's largest block (4096 bytes).
+  t.src """
+import seq
+import str
+
+type Named = {name: str, tags: Seq[str]}
+
+fn named({i: int}) -> Named?:
+  if i % 3 == 0:
+    return none
+  var tags: Seq[str] = []
+  for j in 0 ..< i % 5:
+    let t = "t" + j.toStr
+    tags = {items: tags, value: t} push
+  return {name: "n" + i.toStr, tags: tags}
+
+fn total({n: int}) -> int:
+  var xs: Seq[int] = []
+  var sum = 0
+  for i in 0 ..< n:
+    if i % 2 == 0:
+      xs = {items: xs, value: i} push
+  for x in xs:
+    sum = sum + x
+  return sum
+
+fn main() -> int:
+  var all: Seq[Named] = []
+  var text = ""
+  for i in 0 ..< 1500:
+    let one = {i: i} named
+    if one.ok:
+      text = text + one.value.name
+      all = {items: all, value: one.value} push
+  let empty = "" + ""
+  let sum = {n: 3000} total
+  let bytes = {t: text} byteCount
+  let line = all.len.toStr + " " + bytes.toStr + " " + sum.toStr + empty
+  return if line == "1000 4262 2248500": 7 else: 1
+"""
+  t.emitsOdin "a push is the runtime's own", r"rt\.tuckPush\(&tuckˑvˑxs, tuckˑvˑi\)"
+  t.emitsOdin "...and so is releasing a Seq of plain values", r"defer rt\.tuckFree\(tuckˑvˑxs\)"
+  t.emitsOdin "an optional record is dropped by the record's own drop",
+              r"tuckˑtypeˑNamed_drop\(tuckˑvˑone\.value\)"
+  t.omitsOdin "...with no walk of type information left for it", r"rt\.tuckDrop\(tuckˑvˑone\)"
+  t.hostRuns("...and texts, optionals and long Seqs come out right", 7)
+  t.odinTracked("...with every block given back once", 7)
 
   t.finish()

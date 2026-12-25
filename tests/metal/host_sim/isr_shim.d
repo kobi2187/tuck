@@ -9,18 +9,18 @@ version (TuckMetal)
 
     extern (C) uint tuck_irq_masked();
 
-    void isrPost(long slot, long value) { tuckIsrPost(slot, value); }
-    long isrTake(long slot) { return tuckIsrTake(slot); }
-    long isrOverruns(long slot) { return tuckIsrOverruns(slot); }
+    void isrPost(ptrdiff_t slot, ptrdiff_t value) { tuckIsrPost(slot, value); }
+    ptrdiff_t isrTake(ptrdiff_t slot) { return tuckIsrTake(slot); }
+    ptrdiff_t isrOverruns(ptrdiff_t slot) { return tuckIsrOverruns(slot); }
     bool irqMasked() { return tuck_irq_masked() != 0; }
 }
 else
 {
-    private __gshared long[16] hostValue;
+    private __gshared ptrdiff_t[16] hostValue;
     private __gshared bool[16] hostPending;
-    private __gshared long[16] hostOverrun;
+    private __gshared ptrdiff_t[16] hostOverrun;
 
-    void isrPost(long slot, long value)
+    void isrPost(ptrdiff_t slot, ptrdiff_t value)
     {
         if (slot < 0 || slot >= 16) return;
         if (hostPending[slot]) { hostOverrun[slot] += 1; return; }
@@ -28,13 +28,13 @@ else
         hostPending[slot] = true;
     }
 
-    long isrTake(long slot)
+    ptrdiff_t isrTake(ptrdiff_t slot)
     {
         if (slot < 0 || slot >= 16 || !hostPending[slot]) return 0;
         hostPending[slot] = false;
         return hostValue[slot];
     }
 
-    long isrOverruns(long slot) { return slot < 0 || slot >= 16 ? 0 : hostOverrun[slot]; }
+    ptrdiff_t isrOverruns(ptrdiff_t slot) { return slot < 0 || slot >= 16 ? 0 : hostOverrun[slot]; }
     bool irqMasked() { return false; }
 }

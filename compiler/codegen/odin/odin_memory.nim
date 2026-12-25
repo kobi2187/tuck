@@ -6,7 +6,7 @@
 import std/[strutils, tables]
 import ../../[ast, ast_query, codegen_common]
 from ../../ast_ops import pathOf, nodes
-from ../../ownership_elab import owning, dropsDeep
+from ../../ownership_elab import owning, dropsDeep, comparedDeep
 import ./odin_ctx
 
 proc genOdinPoolOp*(ctx: var OdinCodegenCtx, e: Expr): string =
@@ -66,7 +66,7 @@ proc genOdinSlabOp*(ctx: var OdinCodegenCtx, e: Expr): string =
 
 proc recordOwns*(ctx: OdinCodegenCtx, d: Decl): bool =
   ## A plain record of this module with a field that owns storage: it gets a
-  ## derived `_drop` (odin_types), like a payload sum.
+  ## derived `_drop` and `_eq` (odin_types), like a payload sum.
   if d.typeBody == nil or d.typeBody.kind != tkRecord or d.generics.len > 0 or
      d.typeExternHeader != "": return false
   for f in d.typeBody.fields:
@@ -82,21 +82,55 @@ proc payloadSumNamed*(ctx: OdinCodegenCtx, t: Type): bool =
   if d.typeBody.kind == tkSum: return sumHasPayload(d.typeBody)
   ctx.recordOwns(d)
 
+proc derivedDrop(ctx: OdinCodegenCtx, t: Type): bool =
+  ## Does `t`, or a Seq of it, drop by procedures derived from its type?
+  ctx.payloadSumNamed(t) or (t != nil and ctx.payloadSumNamed(seqElem(t)))
+
 proc odinDrop*(ctx: var OdinCodegenCtx, t: Type, path: string,
                deep: bool): string =
-  ## What releases the value at `path`: one buffer (`delete`), a procedure
+  ## What releases the value at `path`: one buffer (`tuckFree`), a procedure
   ## derived from its type when it is a payload sum or a Seq of them (rule G,
   ## read off the type once instead of off Odin's type information on every
   ## drop), else the runtime's walk.
-  if not deep: return "delete(" & path & ")"
+  if not deep: return "rt.tuckFree(" & path & ")"
   if ctx.payloadSumNamed(t): return ctx.odinType(t) & "_drop(" & path & ")"
+  if t.isResultCarrierType and t.args.len == 1 and ctx.derivedDrop(t.args[0]):
+    # `none` and an error hold a zero value, which owns nothing.
+    return ctx.odinDrop(t.args[0], path & ".value", true)
   let elem = if t == nil: nil else: seqElem(t)
+  if t.isEdge and ctx.payloadSumNamed(elem):
+    return "if " & path & ".at != nil { " & ctx.odinType(elem) & "_drop(" & path &
+           ".at^); free(" & path & ".at) }"
   if elem != nil and ctx.payloadSumNamed(elem):
     # One statement (a block), because a scope-end drop is `defer`red and a
     # `defer` covers exactly one.
     return "{ for &tuckEl in " & path & " { " & ctx.odinType(elem) &
-           "_drop(tuckEl) }; delete(" & path & ") }"
+           "_drop(tuckEl) }; rt.tuckFree(" & path & ") }"
   "rt.tuckDrop(" & path & ")"
+
+proc derivedEq(ctx: OdinCodegenCtx, t: Type): string =
+  ## The `_eq` generated from `t`'s own shape (odin_types), or "".
+  let sum = payloadSumTypeName(ctx.module, t)
+  if sum != "": ctx.importPrefix(sum) & sum & "_eq"
+  elif ctx.payloadSumNamed(t): ctx.importPrefix(t.name) & t.name & "_eq"
+  else: ""
+
+proc odinEq*(ctx: OdinCodegenCtx, t: Type, a, b: string): string =
+  ## `a == b` for two values of `t`, as an expression: Odin's own operator
+  ## where it has one, a procedure derived from the type for a payload sum, a
+  ## record that owns storage and a Seq or an edge of either, else the
+  ## runtime's walk over type information. `odinDrop`'s twin.
+  let own = ctx.derivedEq(t)
+  if own != "": return own & "(" & a & ", " & b & ")"
+  let elem = if t == nil: nil else: seqElem(t)
+  let each = ctx.derivedEq(elem)
+  if t.isEdge and each != "": return each & "(" & a & ".at^, " & b & ".at^)"
+  if elem != nil and not t.isEdge and each != "":
+    return "rt.tuckSeqEqBy(" & a & ", " & b & ", " & each & ")"
+  if elem != nil and not t.isEdge and not ctx.res.comparedDeep(ctx.module, elem):
+    return "rt.tuckSeqEq(" & a & ", " & b & ")"
+  if ctx.res.comparedDeep(ctx.module, t): return "rt.tuckEqual(" & a & ", " & b & ")"
+  "(" & a & " == " & b & ")"
 
 proc genDrop*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## Release what a place owns (ownership_nodes decided which, and where).

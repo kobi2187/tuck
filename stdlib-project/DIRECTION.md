@@ -16,7 +16,7 @@ Where an older document here disagrees, this one wins. It extends the three-rung
 
 There are three ways to write a satisfier, and one program can use all three:
 
-- a **shim**: `extern [impl: nim "...", odin "...", d "..."]`, binding each backend's own
+- a **shim**: `extern [impl: nim "...", odin "...", d "...", c "..."]`, binding each backend's own
   library (`tests/suites/extern_impl.nim`);
 - an **ffi** extern: `extern [c, header: "..."]`, one C source for primitive operations;
 - **pure Tuck**, over whatever primitives sit below it, possibly replacing them.

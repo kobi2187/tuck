@@ -58,12 +58,12 @@ noreturn tuckFatalAt(string file, size_t line, scope const(char)[] msg) nothrow 
     tuckFatal(msg, "\n  at ", file, ":", d[k .. $]);
 }
 
-void tuckOutOfBounds(long index, long length, string op, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
+void tuckOutOfBounds(ptrdiff_t index, ptrdiff_t length, string op, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
 {
     tuckFatalAt(file, line, "index out of bounds");
 }
 
-void tuckSeqBounds(long index, long length, string op, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
+void tuckSeqBounds(ptrdiff_t index, ptrdiff_t length, string op, string file = __FILE_FULL_PATH__, size_t line = __LINE__) nothrow @nogc
 {
     if (index < 0 || index >= length) tuckOutOfBounds(index, length, op, file, line);
 }
@@ -93,7 +93,7 @@ void tuckInvariantFailed(string cond, string typeName) nothrow @nogc
     tuckFatal("Invariant violated on ", typeName, ": ", cond);
 }
 
-void tuckDepthExceeded(string name, long limit) nothrow @nogc
+void tuckDepthExceeded(string name, ptrdiff_t limit) nothrow @nogc
 {
     tuckFatal("Recursion depth exceeded in ", name);
 }
@@ -170,11 +170,26 @@ T[N] tuckFill(T, size_t N)(T v)
     return r;
 }
 
-// Nothing on a board owns storage a drop must free: frames go back to their
-// block and a value of a plain type owns none.
-void tuckDrop(T)(ref T v) {}
+/// A drop (rule D), as in tuckrt_d: free what `v` owns, deeply, and leave it
+/// empty. A block this runtime did not make (a literal, a slice) stays.
+void tuckDrop(T)(ref T v)
+{
+    import std.traits : isDynamicArray, isStaticArray, hasIndirections;
+    static if (__traits(hasMember, T, "tuckFree")) v.tuckFree();
+    else static if (isDynamicArray!T)
+    {
+        alias E = typeof(v[0]);
+        static if (hasIndirections!E && !is(E == immutable))
+            foreach (ref x; v) tuckDrop(x);
+        seqFree(v.ptr);
+        v = null;
+    }
+    else static if (isStaticArray!T) { foreach (ref x; v) tuckDrop(x); }
+    else static if (is(T == struct)) { foreach (ref f; v.tupleof) tuckDrop(f); }
+}
 
-void tuckReplace(T)(ref T place, T value) { place = value; }
+/// An overwrite: the new value is built, then the old one dropped (rule D).
+void tuckReplace(T)(ref T place, T value) { tuckDrop(place); place = value; }
 
 // --- checked arithmetic (twin of the hosted tuckArith) -------------------------
 
@@ -263,15 +278,15 @@ ulong bitOr(ulong a, ulong b) nothrow @nogc { return a | b; }
 ulong bitXor(ulong a, ulong b) nothrow @nogc { return a ^ b; }
 ulong bitNot(ulong a) nothrow @nogc { return ~a; }
 
-long popCount(ulong a) nothrow @nogc { import core.bitop : popcnt; return popcnt(a); }
-long leadingZeros(ulong a) nothrow @nogc { import core.bitop : bsr; return a == 0 ? 64 : 63 - bsr(a); }
-long trailingZeros(ulong a) nothrow @nogc { import core.bitop : bsf; return a == 0 ? 64 : bsf(a); }
-ulong rotateLeft(ulong a, long by) nothrow @nogc
+ptrdiff_t popCount(ulong a) nothrow @nogc { import core.bitop : popcnt; return popcnt(a); }
+ptrdiff_t leadingZeros(ulong a) nothrow @nogc { import core.bitop : bsr; return a == 0 ? 64 : 63 - bsr(a); }
+ptrdiff_t trailingZeros(ulong a) nothrow @nogc { import core.bitop : bsf; return a == 0 ? 64 : bsf(a); }
+ulong rotateLeft(ulong a, ptrdiff_t by) nothrow @nogc
 {
     immutable n = cast(uint)(by & 63);
     return n == 0 ? a : (a << n) | (a >> (64 - n));
 }
-ulong rotateRight(ulong a, long by) nothrow @nogc
+ulong rotateRight(ulong a, ptrdiff_t by) nothrow @nogc
 {
     immutable n = cast(uint)(by & 63);
     return n == 0 ? a : (a >> n) | (a << (64 - n));
@@ -279,13 +294,13 @@ ulong rotateRight(ulong a, long by) nothrow @nogc
 ulong byteSwap(ulong a) nothrow @nogc { import core.bitop : bswap; return bswap(a); }
 
 /// A shift at or past the width is 0, not undefined (as hosted).
-ulong shiftLeft(ulong a, long by) nothrow @nogc
+ulong shiftLeft(ulong a, ptrdiff_t by) nothrow @nogc
 {
     if (by >= 64 || by < 0) return 0;
     return a << by;
 }
 
-ulong shiftRight(ulong a, long by) nothrow @nogc
+ulong shiftRight(ulong a, ptrdiff_t by) nothrow @nogc
 {
     if (by >= 64 || by < 0) return 0;
     return a >> by;
@@ -293,56 +308,56 @@ ulong shiftRight(ulong a, long by) nothrow @nogc
 
 // --- Seq and Array access -------------------------------------------------------
 
-ref T tuckAt(T)(T[] items, long index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+ref T tuckAt(T)(T[] items, ptrdiff_t index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(index, cast(long) items.length, "at", file, line);
+    tuckSeqBounds(index, cast(ptrdiff_t) items.length, "at", file, line);
     return items[cast(size_t) index];
 }
 
-T at(T)(T[] items, long index, string file = __FILE_FULL_PATH__, size_t line = __LINE__) { return tuckAt(items, index, file, line); }
+T at(T)(T[] items, ptrdiff_t index, string file = __FILE_FULL_PATH__, size_t line = __LINE__) { return tuckAt(items, index, file, line); }
 
-void tuckSetAt(T)(ref T[] items, long index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+void tuckSetAt(T)(ref T[] items, ptrdiff_t index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(index, cast(long) items.length, "setAt", file, line);
+    tuckSeqBounds(index, cast(ptrdiff_t) items.length, "setAt", file, line);
     items[cast(size_t) index] = value;
 }
 
-void setAt(T)(ref T[] items, long index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__) { tuckSetAt(items, index, value, file, line); }
+void setAt(T)(ref T[] items, ptrdiff_t index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__) { tuckSetAt(items, index, value, file, line); }
 
 /// std/seq's `takeOut`: the element at `index`, moved out; `none` is left.
-TuckResult!T takeOut(T)(TuckResult!T[] items, long index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+TuckResult!T takeOut(T)(TuckResult!T[] items, ptrdiff_t index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(index, cast(long) items.length, "takeOut", file, line);
+    tuckSeqBounds(index, cast(ptrdiff_t) items.length, "takeOut", file, line);
     TuckResult!T value = items[cast(size_t) index];
     items[cast(size_t) index] = tnone!T();
     return value;
 }
 
 /// std/seq's `swap`: two elements trade places; nothing is copied.
-void swap(T)(T[] items, long a, long b, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+void swap(T)(T[] items, ptrdiff_t a, ptrdiff_t b, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(a, cast(long) items.length, "swap", file, line);
-    tuckSeqBounds(b, cast(long) items.length, "swap", file, line);
+    tuckSeqBounds(a, cast(ptrdiff_t) items.length, "swap", file, line);
+    tuckSeqBounds(b, cast(ptrdiff_t) items.length, "swap", file, line);
     T t = items[cast(size_t) a];
     items[cast(size_t) a] = items[cast(size_t) b];
     items[cast(size_t) b] = t;
 }
 
-T tuckArrayAt(T, size_t N)(T[N] items, long index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+T tuckArrayAt(T, size_t N)(T[N] items, ptrdiff_t index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(index, cast(long) N, "at", file, line);
+    tuckSeqBounds(index, cast(ptrdiff_t) N, "at", file, line);
     return items[cast(size_t) index];
 }
 
-void tuckArraySetAt(T, size_t N)(ref T[N] items, long index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+void tuckArraySetAt(T, size_t N)(ref T[N] items, ptrdiff_t index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
 {
-    tuckSeqBounds(index, cast(long) N, "setAt", file, line);
+    tuckSeqBounds(index, cast(ptrdiff_t) N, "setAt", file, line);
     items[cast(size_t) index] = value;
 }
 
-long getLength(T)(T x) { return cast(long) x.length; }
+ptrdiff_t getLength(T)(T x) { return cast(ptrdiff_t) x.length; }
 
-long count(T)(T[] items) { return cast(long) items.length; }
+ptrdiff_t count(T)(T[] items) { return cast(ptrdiff_t) items.length; }
 
 /// A new seq of `items` then `value`: nothing shared with `items`.
 T[] push(T)(T[] items, T value)
@@ -853,7 +868,7 @@ private __gshared uint[isrSlotCount] isrValue;     // core.volatile takes unsign
 private __gshared uint[isrSlotCount] isrPending;
 private __gshared uint[isrSlotCount] isrOverrun;
 
-void tuckIsrPost(long slot, long value)
+void tuckIsrPost(ptrdiff_t slot, ptrdiff_t value)
 {
     if (slot < 0 || slot >= isrSlotCount) return;
     immutable i = cast(size_t) slot;
@@ -863,7 +878,7 @@ void tuckIsrPost(long slot, long value)
     volatileStore(&isrPending[i], 1u);
 }
 
-long tuckIsrTake(long slot)
+ptrdiff_t tuckIsrTake(ptrdiff_t slot)
 {
     if (slot < 0 || slot >= isrSlotCount) return 0;
     immutable i = cast(size_t) slot;
@@ -874,7 +889,7 @@ long tuckIsrTake(long slot)
     return v;
 }
 
-long tuckIsrOverruns(long slot)
+ptrdiff_t tuckIsrOverruns(ptrdiff_t slot)
 {
     if (slot < 0 || slot >= isrSlotCount) return 0;
     return volatileLoad(&isrOverrun[cast(size_t) slot]);
@@ -978,7 +993,7 @@ struct SlabChunked(T)
     Page*[SLAB_TOP_N] top;
     uint len;
     int freeHead;
-    long live;
+    ptrdiff_t live;
 
     private enum uint cs = slabChunkShift!T;
 
@@ -1016,7 +1031,7 @@ struct SlabFixed(T, size_t N)
     SlabCell!T[N] cells;
     uint len;
     int freeHead;
-    long live;
+    ptrdiff_t live;
 
     SlabCell!T* cellAt(uint i) { return cells.ptr + i; }
     uint grow() { return len++; }
@@ -1029,7 +1044,7 @@ struct SlabSeq(T)
     size_t cap;
     uint len;
     int freeHead;
-    long live;
+    ptrdiff_t live;
 
     SlabCell!T* cellAt(uint i) { return cells + i; }
     uint grow()
@@ -1104,11 +1119,11 @@ void tuckSlabReset(S)(ref S s) { s.len = 0; s.freeHead = 0; s.live = 0; }
 
 void tuckSlabRelease(S)(ref S s) {}
 
-long tuckSlabCount(S)(ref S s) { return s.live; }
+ptrdiff_t tuckSlabCount(S)(ref S s) { return s.live; }
 
-struct ArenaBudget { long size; long used; }
+struct ArenaBudget { ptrdiff_t size; ptrdiff_t used; }
 
-TuckResult!SlabRef tuckArenaNew(T)(ref SlabChunked!T s, ref ArenaBudget b, long cost, T v)
+TuckResult!SlabRef tuckArenaNew(T)(ref SlabChunked!T s, ref ArenaBudget b, ptrdiff_t cost, T v)
 {
     if (b.used + cost > b.size) return tnone!SlabRef();
     b.used += cost;
@@ -1126,11 +1141,11 @@ void tuckLeaseRelease(uint lease) { tuck_dmb(); }
 /// The run-time shadow of each part's protocol state; zero is `start`.
 __gshared ubyte[64] tuckPartStates;
 
-void tuckPartEnter(long slot, long code) {
+void tuckPartEnter(ptrdiff_t slot, ptrdiff_t code) {
     volatileStore(&tuckPartStates[cast(size_t) slot], cast(ubyte) code);
 }
 
-bool tuckPartIs(long slot, long code) {
+bool tuckPartIs(ptrdiff_t slot, ptrdiff_t code) {
     return volatileLoad(&tuckPartStates[cast(size_t) slot]) == code;
 }
 
@@ -1162,9 +1177,19 @@ private T* seqAlloc(T)(size_t cap)
 
 private SeqHead* seqHeadOf(T)(T* p)
 {
-    if (p is null) return null;
+    // A block's elements start on 8 bytes; a slice of a str may start anywhere,
+    // and a board traps on an unaligned read.
+    if (p is null || (cast(size_t) p & 7) != 0) return null;
     auto h = (cast(SeqHead*) p) - 1;
     return h.magic == seqMagic ? h : null;
+}
+
+private void seqFree(T)(T* p)
+{
+    auto h = seqHeadOf(p);
+    if (h is null) return;
+    h.magic = 0;
+    free(h);
 }
 
 /// A Seq built from its elements.
@@ -1174,6 +1199,10 @@ T[] tuckSeqOf(T, size_t N)(auto ref T[N] a)
     foreach (i; 0 .. N) p[i] = a[i];
     return p[0 .. N];
 }
+
+/// A `str`'s own bytes, in a block of its own (tuckrt_d's twin; druntime's
+/// `idup` is not there under -betterC).
+string tuckStrOwned(string s) { return cast(string) tuckDupSeq!char(s); }
 
 /// A Seq of plain values, copied.
 T[] tuckDupSeq(T)(const(T)[] v)
@@ -1211,7 +1240,7 @@ void tuckPush(T)(ref T[] xs, T v)
     xs[n] = v;
 }
 
-void tuckReserve(T)(ref T[] xs, long extra)
+void tuckReserve(T)(ref T[] xs, ptrdiff_t extra)
 {
     if (extra > 0) seqGrow(xs, xs.length + cast(size_t) extra);
 }
@@ -1222,14 +1251,28 @@ void tuckPushFilled(T)(ref T[] xs, T v)
     xs[$ - 1] = v;
 }
 
-/// A copy that shares no block with `v` (a Seq's elements are plain on a board).
+/// A copy that shares no storage with `v` (rule G), as in tuckrt_d.
 T tuckCopy(T)(T v)
 {
-    static if (is(T == E[], E) && !is(E == immutable))
+    import std.traits : isDynamicArray, isStaticArray;
+    static if (__traits(hasMember, T, "tuckDup")) return v.tuckDup();
+    else static if (isDynamicArray!T)
     {
-        auto p = seqAlloc!E(v.length < 4 ? 4 : v.length);
-        foreach (i; 0 .. v.length) p[i] = v[i];
-        return p[0 .. v.length];
+        alias E = typeof(v[0]);
+        static if (is(E == immutable)) return tuckStrOwned(v);
+        else
+        {
+            auto p = seqAlloc!E(v.length < 4 ? 4 : v.length);
+            foreach (i, ref x; v) p[i] = tuckCopy(x);
+            return p[0 .. v.length];
+        }
+    }
+    else static if (isStaticArray!T || is(T == struct))
+    {
+        T r = v;
+        static if (isStaticArray!T) foreach (i; 0 .. T.length) r[i] = tuckCopy(v[i]);
+        else foreach (i, _; v.tupleof) r.tupleof[i] = tuckCopy(v.tupleof[i]);
+        return r;
     }
     else return v;
 }
@@ -1254,4 +1297,438 @@ void tuckStrAppend(ref string s, string t)
     m = m.ptr[0 .. n + t.length];
     foreach (i; 0 .. t.length) m[n + i] = t[i];
     s = cast(string) m;
+}
+
+// --- std/str (twin of tuckrt_d's, in tuckrt_c's words: no Phobos here) ------------
+
+private extern (C) nothrow @nogc
+{
+    int snprintf(char* s, size_t n, const(char)* fmt, ...);
+    double strtod(const(char)* s, char** end);
+    int atoi(const(char)* s);
+}
+
+private string textOf(scope const(char)[] s) { return tuckStrOwned(cast(string) s); }
+
+string tuckIntText(bool neg, ulong u)
+{
+    char[24] buf = void;
+    size_t i = buf.length;
+    do { buf[--i] = cast(char)('0' + u % 10); u /= 10; } while (u > 0);
+    if (neg) buf[--i] = '-';
+    return textOf(buf[i .. $]);
+}
+
+/// One rule on every backend (A67): the fewest digits that read back as the
+/// same number, laid out as Python's `repr` lays them out.
+string tuckFloatText(double x, bool single)
+{
+    if (x != x) return textOf("nan");
+    if (x == double.infinity) return textOf("inf");
+    if (x == -double.infinity) return textOf("-inf");
+    immutable neg = x < 0 || (x == 0 && 1 / x < 0);
+    if (x == 0) return textOf(neg ? "-0.0" : "0.0");
+    char[64] buf = 0;
+    foreach (p; 0 .. 18)
+    {
+        snprintf(buf.ptr, buf.length, "%.*e", cast(int) p, x);
+        immutable back = strtod(buf.ptr, null);
+        if (single ? cast(float) back == cast(float) x : back == x) break;
+    }
+    char[32] d = void;
+    char[64] o = void;
+    int n = 0, len = 0;
+    size_t c = 0;
+    for (; buf[c] != 0 && buf[c] != 'e'; c++) if (buf[c] >= '0' && buf[c] <= '9') d[n++] = buf[c];
+    immutable int e = buf[c] != 0 ? atoi(buf.ptr + c + 1) : 0;
+    while (n > 1 && d[n - 1] == '0') n--;
+    void put(char ch) { o[len++] = ch; }
+    if (neg) put('-');
+    if (e >= -4 && e < 16)
+    {
+        if (e >= 0)
+        {
+            foreach (i; 0 .. e + 1) put(i < n ? d[i] : '0');
+            put('.');
+            if (n <= e + 1) put('0');
+            foreach (i; e + 1 .. n) put(d[i]);
+        }
+        else
+        {
+            put('0'); put('.');
+            foreach (i; 0 .. -e - 1) put('0');
+            foreach (i; 0 .. n) put(d[i]);
+        }
+    }
+    else
+    {
+        put(d[0]);
+        if (n > 1) put('.');
+        foreach (i; 1 .. n) put(d[i]);
+        put('e'); put(e < 0 ? '-' : '+');
+        immutable a = e < 0 ? -e : e;
+        if (a >= 100) put(cast(char)('0' + a / 100));
+        put(cast(char)('0' + a / 10 % 10)); put(cast(char)('0' + a % 10));
+    }
+    return textOf(o[0 .. len]);
+}
+
+string toStr(T)(T value)
+{
+    static if (is(T == enum))
+    {
+        static foreach (m; __traits(allMembers, T))
+            if (value == __traits(getMember, T, m)) return textOf(m);
+        return textOf("?");
+    }
+    else static if (is(T == bool)) return textOf(value ? "true" : "false");
+    else static if (is(T == double)) return tuckFloatText(value, false);
+    else static if (is(T == float)) return tuckFloatText(value, true);
+    else static if (is(T : const(char)[])) return textOf(value);
+    else static if (is(T : long) || is(T : ulong))
+        return tuckIntText(value < 0, value < 0 ? -cast(ulong) value : cast(ulong) value);
+    else static assert(false, "no text for a " ~ T.stringof ~ " on a board");
+}
+
+ptrdiff_t byteCount(string t) { return cast(ptrdiff_t) t.length; }
+string fromBytes(ubyte[] bytes) { return textOf(cast(const(char)[]) bytes); }
+
+ubyte byteAt(string t, ptrdiff_t index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+{
+    tuckSeqBounds(index, cast(ptrdiff_t) t.length, "byteAt", file, line);
+    return cast(ubyte) t[cast(size_t) index];
+}
+
+string charAt(string s, ptrdiff_t index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+{
+    tuckSeqBounds(index, cast(ptrdiff_t) s.length, "charAt", file, line);
+    return textOf(s[cast(size_t) index .. cast(size_t) index + 1]);
+}
+
+int ord(string ch, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+{
+    tuckSeqBounds(0, cast(ptrdiff_t) ch.length, "ord", file, line);
+    return cast(int) ch[0];
+}
+
+bool containsChar(string s, string ch)
+{
+    for (size_t i = 0; i + ch.length <= s.length; i++) if (s[i .. i + ch.length] == ch) return true;
+    return false;
+}
+
+/// A line ends at \n, \r or \r\n; a last one with no end still counts.
+string[] splitLines(string s)
+{
+    string[] r;
+    size_t from = 0;
+    for (size_t i = 0; i < s.length; i++)
+    {
+        if (s[i] != '\n' && s[i] != '\r') continue;
+        tuckPush(r, textOf(s[from .. i]));
+        if (s[i] == '\r' && i + 1 < s.length && s[i + 1] == '\n') i++;
+        from = i + 1;
+    }
+    if (from < s.length) tuckPush(r, textOf(s[from .. $]));
+    return r;
+}
+
+string joinStr(string[] parts, string sep)
+{
+    size_t n = parts.length > 1 ? sep.length * (parts.length - 1) : 0;
+    foreach (p; parts) n += p.length;
+    if (n == 0) return "";
+    auto o = seqAlloc!char(n);
+    size_t at = 0;
+    foreach (i, p; parts)
+    {
+        if (i > 0) foreach (c; sep) o[at++] = c;
+        foreach (c; p) o[at++] = c;
+    }
+    return cast(string) o[0 .. n];
+}
+
+/// The whole text must be the number; blanks around it are not.
+TuckResult!double parseFloat(string t)
+{
+    if (t.length == 0) return tnone!double();
+    foreach (c; t) if (c == ' ' || (c >= '\t' && c <= '\r') || c == 'x' || c == 'X' || c == 'p' || c == 'P')
+        return tnone!double();
+    auto z = tuckCat(t, "\0");
+    char* end;
+    immutable v = strtod(z.ptr, &end);
+    immutable whole = end == z.ptr + t.length;
+    tuckDrop(z);
+    return whole ? tok(cast(double) v) : tnone!double();
+}
+
+// --- resource tables (twin of tuckrt_d's, without the collector's `~=`) ----------
+
+void tuckResourceMisuse(string table, scope const(char)[] what) nothrow @nogc
+{
+    tuckFatal("TUCK RESOURCE [", table, "]: ", what);
+}
+
+private void resizeTable(ref ResourceEntry[] entries, int cap)
+{
+    while (entries.length < cap) tuckPush(entries, ResourceEntry.init);
+}
+
+/// What an acquire hands back: WHICH entry, and WHICH TENANCY of it. A plain
+/// value, never the resource itself — the ref stays in the table, which is
+/// what closes the fd-reuse bug class by construction.
+struct ResourceHandle
+{
+    int slot;
+    uint gen;
+}
+
+/// When the OS handle actually closes. MARKING is identical under all three,
+/// so buggy code behaves the same way in every mode.
+enum RtResourcePolicy : ubyte
+{
+    Strict, /// close at the mark. Deterministic; the embedded/debug default
+    Lazy,   /// mark only; the inline watermark sweep reclaims
+    Exit,   /// close-all at program end
+}
+
+/// What a CAPPED table does when it fills.
+enum RtOnFull : ubyte
+{
+    Absent, /// report absence; the caller decides (the default)
+    Error,  /// abort, naming the kind and its cap
+}
+
+/// How THIS kind's OS handle is released. A callback because the runtime
+/// cannot know: an fd, an mmap and a TLS session are three different syscalls.
+alias ResourceCloser = void function(long reference);
+
+struct ResourceEntry
+{
+    long reference;  /// the OS handle: an fd, or a pointer cast to int
+    uint gen;        /// tenancy; bumped at the MARK, so the handle dies there
+    bool live;       /// this slot is occupied at all
+    bool finished;   /// marked; awaiting reclamation. Only these are evicted
+    string site;     /// where it was acquired — the report's whole value
+}
+
+struct ResourceTable
+{
+    string kind;
+    int cap;         /// 0 = unbounded (slice-backed); >0 = the bound
+    RtResourcePolicy policy;
+    RtOnFull onFull; /// only consulted when `cap` > 0
+    int sweepBatch;  /// 0 = evict every finished entry; >0 = that many
+    ResourceCloser onFinish;  /// runs at the MARK, always (file: flush)
+    ResourceCloser onClose;   /// runs at reclamation
+    ResourceEntry[] entries;
+    int[] order;     /// registration order — close-all walks it backwards
+    int finishedCount;
+}
+
+void initResourceTable(ref ResourceTable t, string kind, int cap,
+                       RtResourcePolicy policy, int sweepBatch,
+                       RtOnFull onFull = RtOnFull.Absent)
+{
+    t.kind = kind;
+    t.cap = cap;
+    t.policy = policy;
+    t.sweepBatch = sweepBatch;
+    t.onFull = onFull;
+    // A capped kind is array-shaped from the start: the cap is a LINK-TIME
+    // memory budget, not a limit discovered at runtime.
+    if (cap > 0 && t.entries.length < cap)
+        resizeTable(t.entries, cap);
+}
+
+void setResourceHooks(ref ResourceTable t, ResourceCloser onFinish,
+                      ResourceCloser onClose)
+{
+    t.onFinish = onFinish;
+    t.onClose = onClose;
+}
+
+private void rtReclaim(ref ResourceTable t, size_t i)
+{
+    // Never called on a LIVE entry: 7.4 has no time-based eviction, and an
+    // entry nobody finished is still in use by definition.
+    if (!t.entries[i].live || !t.entries[i].finished) return;
+    if (t.onClose !is null) t.onClose(t.entries[i].reference);
+    t.entries[i].live = false;
+    t.entries[i].site = "";
+    t.finishedCount--;
+    foreach (k, slot; t.order)
+        if (slot == cast(int) i)
+        {
+            foreach (j; k + 1 .. t.order.length) t.order[j - 1] = t.order[j];
+            t.order = t.order[0 .. $ - 1];
+            break;
+        }
+}
+
+/// Also the `kind::sweep` an explicit scheduled cleanup calls — the inline
+/// trigger and the explicit one are one function, so a program that sweeps by
+/// hand and one that lets the marks do it cannot drift apart.
+int sweepResources(ref ResourceTable t)
+{
+    int taken = 0;
+    const limit = t.sweepBatch > 0 ? t.sweepBatch : cast(int) t.entries.length;
+    foreach (i; 0 .. t.entries.length)
+    {
+        if (taken >= limit) break;
+        if (t.entries[i].live && t.entries[i].finished)
+        {
+            rtReclaim(t, i);
+            taken++;
+        }
+    }
+    return taken;
+}
+
+private bool rtWatermarkReached(ref ResourceTable t)
+{
+    // ~75% of cap. An uncapped table has no watermark: its bound is the OS
+    // ulimit, and there is no budget to measure against.
+    return t.cap > 0 && (t.finishedCount * 4) >= (t.cap * 3);
+}
+
+/// Exhaustion is ABSENCE, not an error — the caller decides what running out
+/// means, exactly as 7.2's pool does.
+TuckResult!ResourceHandle acquireResource(ref ResourceTable t, long reference,
+                                          string site)
+{
+    // Sizes a capped table on first use, so a table built as a plain literal
+    // behaves exactly as one built through initResourceTable — which is what
+    // lets the backend emit the declaration with no start-up code at all.
+    if (t.cap > 0 && t.entries.length < t.cap) resizeTable(t.entries, t.cap);
+    foreach (i; 0 .. t.entries.length)
+    {
+        if (t.entries[i].live) continue;
+        t.entries[i].gen++;
+        t.entries[i].reference = reference;
+        t.entries[i].live = true;
+        t.entries[i].finished = false;
+        t.entries[i].site = site;
+        tuckPush(t.order, cast(int) i);
+        return tok(ResourceHandle(cast(int) i, t.entries[i].gen));
+    }
+    // The cap is the leak alarm as much as the budget: a table that FILLS is
+    // a bug surfacing early rather than an OOM three days in. Which of those
+    // two readings applies is the kind's own `on_full`.
+    if (t.cap > 0)
+    {
+        if (t.onFull == RtOnFull.Error)
+            tuckResourceMisuse(t.kind,
+                "table is full and the kind declares `on_full: error`");
+        return tnone!ResourceHandle();
+    }
+    ResourceEntry e;
+    e.reference = reference;
+    e.gen = 1;
+    e.live = true;
+    e.site = site;
+    tuckPush(t.entries, e);
+    tuckPush(t.order, cast(int)(t.entries.length - 1));
+    return tok(ResourceHandle(cast(int)(t.entries.length - 1), 1));
+}
+
+private size_t rtEntryFor(ref ResourceTable t, ResourceHandle h, string what)
+{
+    // Every way of being wrong is caught rather than absorbed: out of range,
+    // never handed out, and — the one that matters — a generation that has
+    // moved on, which is a handle held past its finish.
+    //
+    // `what` names the OPERATION, and the message says which slot and which
+    // tenancies — that is the whole diagnosis. Worded exactly as the Nim
+    // runtime words it, so one program reports one thing whichever backend
+    // built it.
+    const i = h.slot;
+    Words w;
+    w.put(what);
+    if (i < 0 || i >= t.entries.length)
+    {
+        w.put(" of a handle that names no slot ("); w.put(i); w.put(")");
+        tuckResourceMisuse(t.kind, w.text);
+    }
+    else if (!t.entries[i].live)
+    {
+        w.put(" of slot "); w.put(i); w.put(", which nobody holds");
+        tuckResourceMisuse(t.kind, w.text);
+    }
+    else if (t.entries[i].gen != h.gen)
+    {
+        w.put(" of a stale handle for slot "); w.put(i); w.put(": tenancy "); w.put(h.gen);
+        w.put(", slot is on "); w.put(t.entries[i].gen);
+        tuckResourceMisuse(t.kind, w.text);
+    }
+    return cast(size_t) i;
+}
+
+/// The only way to reach the OS handle, which is what makes the generation
+/// check unavoidable rather than something a caller can forget.
+long derefResource(ref ResourceTable t, ResourceHandle h)
+{
+    return t.entries[rtEntryFor(t, h, "use")].reference;
+}
+
+/// 7.4's mark: release INTENT, not necessarily release. on_finish runs, the
+/// entry is marked, and the generation bumps — under every policy, so the
+/// handle dies AT THE MARK. Only reclamation is policy, which is what makes
+/// durability independent of sweep timing.
+void finishResource(ref ResourceTable t, ResourceHandle h)
+{
+    const i = rtEntryFor(t, h, "finish");
+    if (t.onFinish !is null) t.onFinish(t.entries[i].reference);
+    t.entries[i].finished = true;
+    t.entries[i].gen++;
+    t.finishedCount++;
+    final switch (t.policy)
+    {
+        case RtResourcePolicy.Strict:
+            rtReclaim(t, i);
+            break;
+        case RtResourcePolicy.Lazy:
+            // Sweeping is INLINE — no thread, no background actor. The
+            // trigger lives in the mark itself, so a loop acquiring ten
+            // thousand times against a cap in the thousands never blocks.
+            if (rtWatermarkReached(t)) sweepResources(t);
+            break;
+        case RtResourcePolicy.Exit:
+            break;
+    }
+}
+
+/// LIFO in REGISTRATION order: files flush before the directories holding
+/// them close, a TLS session shuts down before the socket under it.
+void closeAllResources(ref ResourceTable t)
+{
+    foreach_reverse (slot; t.order)
+    {
+        const i = cast(size_t) slot;
+        if (!t.entries[i].live) continue;
+        if (!t.entries[i].finished && t.onFinish !is null)
+            t.onFinish(t.entries[i].reference);
+        if (t.onClose !is null) t.onClose(t.entries[i].reference);
+        t.entries[i].live = false;
+        t.entries[i].finished = false;
+        t.entries[i].site = "";
+    }
+    t.order = t.order[0 .. 0];
+    t.finishedCount = 0;
+}
+
+int openResourceCount(ref ResourceTable t)
+{
+    int n = 0;
+    foreach (slot; t.order)
+    {
+        const i = cast(size_t) slot;
+        if (t.entries[i].live && !t.entries[i].finished) n++;
+    }
+    return n;
+}
+
+void shutdownResources(ref ResourceTable t)
+{
+    closeAllResources(t);
 }

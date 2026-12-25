@@ -1,5 +1,5 @@
 #!/bin/bash
-# The Benchmarks Game in Tuck: build each program on Nim, Odin and D in
+# The Benchmarks Game in Tuck: build each program on Nim, Odin, D and C99 in
 # release mode, check its output against the C reference, and time the
 # best of three runs against C.
 #
@@ -33,7 +33,7 @@ best_of_3() {          # best_of_3 <exe> <arg>  -> seconds
 
 progs=("$@")
 [ ${#progs[@]} -eq 0 ] && progs=($(cd "$here" && ls -d */ | tr -d /))
-printf "%-16s %8s %16s %16s %16s\n" program C Nim Odin D
+printf "%-16s %8s %16s %16s %16s %16s\n" program C Nim Odin D "Tuck --c"
 for p in "${progs[@]}"; do
   dir="$here/$p"; o="$out/$p"; mkdir -p "$o"
   timeArg=$(sed -n 1p "$dir/size"); checkArg=$(sed -n 2p "$dir/size")
@@ -41,10 +41,11 @@ for p in "${progs[@]}"; do
   want=$("$o/ref" "$checkArg")
   c=$(best_of_3 "$o/ref" "$timeArg")
   row=$(printf "%-16s %8s" "$p" "$c")
-  for b in nim odin d; do
+  for b in nim odin d c99; do
     flag=""; suf=""
     [ $b = odin ] && flag=--odin && suf=_odin
     [ $b = d ] && flag=--dlang && suf=_d
+    [ $b = c99 ] && flag=--c && suf=_c
     if ! "$tuck" b "$dir/$p.tuck" $flag --release --max-fn-lines:0 \
          --max-complexity:0 --stdlib:stdlib-project --root:"$root" -o:"$o" \
          > "$o/build_$b.log" 2>&1; then

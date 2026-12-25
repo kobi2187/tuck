@@ -102,30 +102,23 @@ enum tuckˑtypeˑDecoderState { Idle, Configured, Decoding, Draining }
 
 enum tuckˑregistryˑVideoKind { FrameReady, Overrun, DecodeError }
 
-struct tuckˑregistryˑVideo {
-    tuckˑregistryˑVideoKind tuckTag;
-    long bytes;
-    long dropped;
-    ubyte code;
-}
-
-__gshared tuckˑregistryˑVideo latesttuckˑregistryˑVideo;
+__gshared tuckˑregistryˑVideoKind latesttuckˑregistryˑVideo;
 __gshared bool latestRaisedtuckˑregistryˑVideo;
 
 void raise_tuckˑregistryˑVideo_FrameReady(long bytes) {
-    latesttuckˑregistryˑVideo = tuckˑregistryˑVideo(tuckˑregistryˑVideoKind.FrameReady, bytes: bytes);
+    latesttuckˑregistryˑVideo = tuckˑregistryˑVideoKind.FrameReady;
     latestRaisedtuckˑregistryˑVideo = true;
     tuckˑfnˑVideo_FrameReady(bytes);
 }
 
 void raise_tuckˑregistryˑVideo_Overrun(long dropped) {
-    latesttuckˑregistryˑVideo = tuckˑregistryˑVideo(tuckˑregistryˑVideoKind.Overrun, dropped: dropped);
+    latesttuckˑregistryˑVideo = tuckˑregistryˑVideoKind.Overrun;
     latestRaisedtuckˑregistryˑVideo = true;
     tuckˑfnˑVideo_Overrun(dropped);
 }
 
 void raise_tuckˑregistryˑVideo_DecodeError(ubyte code) {
-    latesttuckˑregistryˑVideo = tuckˑregistryˑVideo(tuckˑregistryˑVideoKind.DecodeError, code: code);
+    latesttuckˑregistryˑVideo = tuckˑregistryˑVideoKind.DecodeError;
     latestRaisedtuckˑregistryˑVideo = true;
     tuckˑfnˑVideo_DecodeError(code);
 }

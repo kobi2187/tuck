@@ -12,7 +12,8 @@ type tuckˑactorˑTrafficLightState* = object
   state*: tuckˑactorˑTrafficLightStateKind
   mailbox*: Mailbox[tuckˑactorˑTrafficLightMsg, 4]
 
-var tuckˑactorˑTrafficLightStorage* = tuckˑactorˑTrafficLightState(state: Red)
+var tuckˑactorˑTrafficLightStorage*: tuckˑactorˑTrafficLightState
+tuckˑactorˑTrafficLightStorage.state = Red
 let tuckˑactorˑTrafficLightSingleton* = addr tuckˑactorˑTrafficLightStorage
 
 proc handleMsg*(self: tuckˑactorˑTrafficLight, msg: tuckˑactorˑTrafficLightMsg) =

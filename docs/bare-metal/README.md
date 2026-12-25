@@ -1,8 +1,9 @@
 # Tuck on bare metal
 
 Tuck programs on Cortex-M microcontrollers: checked by the compiler, built
-freestanding, run under QEMU. Experimental: all three backends on metal (Nim;
-Odin's freestanding target; D through LDC in betterC), two QEMU boards, no
+freestanding, run under QEMU. Experimental: every backend on metal (Nim;
+Odin's freestanding target; D through LDC in betterC; C through
+arm-none-eabi-gcc), two QEMU boards, no
 real hardware yet. What works and what is next is in
 `ROADMAP.md`; why, in `VISION.md`.
 

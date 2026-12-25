@@ -91,7 +91,7 @@ type DroidBuild* = object
   tuckExe*: string
   abis*: seq[AndroidAbi]
   extra*: seq[string]   ## passed on to `tuck b` / `tuck gen` (e.g. --root:)
-  backend*: string      ## "" (Nim), "--odin" or "--dlang": the libraries' backend
+  backend*: string      ## "" (Nim), "--odin", "--dlang" or "--c": the libraries' backend
 
 proc genDir(b: DroidBuild): string = b.root / "app" / "build" / "tuck" / "gen"
 proc libDir(b: DroidBuild, abi: AndroidAbi): string =

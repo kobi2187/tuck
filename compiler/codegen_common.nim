@@ -55,6 +55,12 @@ proc tuckSourceTrailer*(path: string): string =
   if not debugLineTags or path == "": "" else: "\n// @tuck-source " & path & "\n"
 
 var metalBuild* = false
+var kernelBuild* = false
+  ## A module for an operating system's kernel (`--target:linux-kmod`), on the
+  ## C backend: no system layer below it, as on a board, but the host's words,
+  ## and a program that is loaded and unloaded rather than run.
+proc bareBuild*(): bool = metalBuild or kernelBuild
+  ## Nothing below the program but the platform's own few calls.
   ## A board build (`--board:NAME`, bare-metal roadmap Phase 8): the Odin and D
   ## emitters write a `tuck_main` the board's startup calls instead of a hosted
   ## `main`, and the driver copies the metal runtime beside the program. Nim
@@ -447,6 +453,33 @@ proc programRunsActors*(m: Module, real: ModuleMap): bool =
   ## Does any module of the program, this one included, run an actor?
   hasRunningActors(m) or actorBootModules(m, real).len > 0
 
+iterator programActors*(m: Module, real: ModuleMap): (Module, Decl) =
+  ## Every actor of the program, with the module that declares it: `m`'s
+  ## first, then the other modules' (#298).
+  for d in m.decls(dkActor):
+    if not isImportedCopy(d): yield (m, d)
+  for id in actorBootModules(m, real):
+    for d in real[id].decls(dkActor):
+      if not isImportedCopy(d): yield (real[id], d)
+
+proc callsExtern(res: Resolution, m: Module, name: string): bool =
+  for body in m.bodies:
+    for e in body.nodes:
+      let d = res.calleeDecl(m, e)
+      if d != nil and d.isExtern and name in [d.name, d.externEmit]: return true
+
+proc awaitsSignals*(res: Resolution, m: Module, real: ModuleMap): bool =
+  ## Does the program take signals as values (`sys::watchSignal`)? The kernel
+  ## gives a signal to any thread that does not block it, and there it ends the
+  ## process: so in such a program every thread the runtime starts blocks them
+  ## all (A352). In another they do not, because a child process inherits it.
+  result = res.callsExtern(m, "watchSignal")
+  for id, other in real:
+    if result: return
+    result = other.id != m.id and res.callsExtern(other, "watchSignal")
+
+const AwaitSignalsProc* = "tuckAwaitSignals"
+
 proc actorSlotName*(actorType: string): string =
   ## The runtime handle for an actor's thread, named <type>Slot. `Actor.waitUntil`
   ## names the actor at the call site and the emitted call hands the predicate
@@ -495,9 +528,9 @@ proc errNameFor*(module: Module, moduleName, enumName, variant: string): string 
 # prints. One table, so the three backends cannot disagree about which member
 # calls reach the actor's slot.
 const ActorMembers* = {
-  "waitUntil": "tuckWaitOn",
-  "pingUs": "tuckPingUs",
-  "alive": "tuckAlive",
+  actorBuiltin("waitUntil"): "tuckWaitOn",
+  actorBuiltin("pingUs"): "tuckPingUs",
+  actorBuiltin("alive"): "tuckAlive",
   AskField: "tuckAsk"}.toTable
 
 proc actorMemberRt*(e: Expr): string =
@@ -509,6 +542,23 @@ proc actorMemberRt*(e: Expr): string =
      e.callee.kind != exkVar or e.args.len < 2 or e.args[0] == nil or
      e.args[0].kind != exkActorRef: return ""
   ActorMembers.getOrDefault(e.callee.name)
+
+proc bareName*(): string = (if kernelBuild: "in a kernel module" else: "on a board")
+  ## Where a refusal says the program would run.
+
+proc onFinishProc*(f: ResourceOnFinish): string =
+  ## `rtOnFinishProc`, refused where there is no OS to ask (#319).
+  result = rtOnFinishProc(f)
+  if result != "" and bareBuild():
+    quit("tuck: `on_finish: " & (if f == rfFlush: "flush" else: "shutdown") &
+         "` calls the operating system, and there is none " & bareName() &
+         "; do it before `finish`", 1)
+
+proc failIfBarePing*(e: Expr, rt: string) =
+  ## A ping is timed, and a build without an OS has no clock of its own (#319).
+  if bareBuild() and rt in ["tuckPingUs", "tuckAlive"]:
+    quit("tuck: a ping (`.alive`, `.pingUs`) needs a clock, and there is none " &
+         bareName() & " (line " & $e.span.line & ")", 1)
 
 proc actorMemberReads*(e: Expr): string =
   ## The last arguments of a `waitUntil`: `, "Log"` for each other actor its
@@ -1288,3 +1338,31 @@ proc sumTagSuffix*(m: Module, t: Type): string =
   ## What reads the TAG of a value of type `t` where it is a struct: `.kind`
   ## for a sum that carries data on Nim and D, nothing for an enum or a bool.
   if payloadSumTypeName(m, t) != "": ".kind" else: ""
+
+# --- leaving a loop from inside a match ----------------------------------------------
+
+proc collectSwitchBreaks(e: Expr, inMatch: bool, found: var seq[Expr]) =
+  if e == nil or e.kind in {exkFor, exkWhile}: return   # an inner loop has its own
+  if e.kind == exkBreak:
+    if inMatch: found.add e
+    return
+  for c in e.children: collectSwitchBreaks(c, inMatch or e.kind == exkMatch, found)
+
+proc switchBreaks*(body: Expr): seq[Expr] =
+  ## The `break`s of the loop around `body` that sit inside a `match`. Where a
+  ## match prints as a `switch` (Odin, D) a bare `break` there leaves only the
+  ## switch, so the loop takes a label and these name it (#309).
+  collectSwitchBreaks(body, false, result)
+
+proc labelledLoop*(jumps: var Table[pointer, string], labels: var int, body: Expr): string =
+  ## `LABEL: ` for the head of the loop around `body`, or "". Its breaks go
+  ## into `jumps`, which the emitter prints in place of a bare `break`. Asked
+  ## once per printed copy of the loop: a label is used once in a fn.
+  for b in switchBreaks(body):
+    let key = cast[pointer](b)
+    # A stackless stage's own jump out of the loop stays (#216).
+    if key in jumps and not jumps[key].startsWith("break "): continue
+    if result == "":
+      inc labels
+      result = "tuckLoop" & $labels & ": "
+    jumps[key] = "break " & result[0 .. ^3]

@@ -41,23 +41,17 @@ bool tuckˑregisterˑDETECT_IN_EW_LOOP_get() {
 
 enum tuckˑregistryˑIntersectionKind { PhaseChanged, Preempted }
 
-struct tuckˑregistryˑIntersection {
-    tuckˑregistryˑIntersectionKind tuckTag;
-    ubyte to;
-    ubyte source;
-}
-
-__gshared tuckˑregistryˑIntersection latesttuckˑregistryˑIntersection;
+__gshared tuckˑregistryˑIntersectionKind latesttuckˑregistryˑIntersection;
 __gshared bool latestRaisedtuckˑregistryˑIntersection;
 
 void raise_tuckˑregistryˑIntersection_PhaseChanged(ubyte to) {
-    latesttuckˑregistryˑIntersection = tuckˑregistryˑIntersection(tuckˑregistryˑIntersectionKind.PhaseChanged, to: to);
+    latesttuckˑregistryˑIntersection = tuckˑregistryˑIntersectionKind.PhaseChanged;
     latestRaisedtuckˑregistryˑIntersection = true;
     tuckˑfnˑIntersection_PhaseChanged(to);
 }
 
 void raise_tuckˑregistryˑIntersection_Preempted(ubyte source) {
-    latesttuckˑregistryˑIntersection = tuckˑregistryˑIntersection(tuckˑregistryˑIntersectionKind.Preempted, source: source);
+    latesttuckˑregistryˑIntersection = tuckˑregistryˑIntersectionKind.Preempted;
     latestRaisedtuckˑregistryˑIntersection = true;
     tuckˑfnˑIntersection_Preempted(source);
 }

@@ -1,6 +1,6 @@
 # Step 1 of the ISR-discipline slice: [irq] parses, combination rules apply,
 # and the freestanding binary still boots and runs under QEMU.
-extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim"]:
+extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim", c "./host_sim/print_shim"]:
   fn say({text: str}) -> void
 
 register FLAG at 0x20000000:

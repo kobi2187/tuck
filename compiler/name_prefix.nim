@@ -75,6 +75,13 @@ static:
 const AskField* = "ask" & KindSeparator & "field"
   ## The callee of a read an actor answers (actor_reads): no Tuck name.
 
+const ActorWaits* = ["waitUntil", "alive", "pingUs"]
+  ## The members every actor has, and each may keep its caller waiting.
+
+func actorBuiltin*(member: string): string = member & KindSeparator & "actor"
+  ## The callee such a call is given by the checker: no Tuck name, so a fn of
+  ## the program's called `alive` is never taken for it (#315).
+
 proc isMangledName*(name: string): bool =
   ## Already in its output spelling — the pass must be idempotent, since
   ## each backend lowers its own deep copy and re-runs it.

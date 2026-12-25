@@ -21,6 +21,13 @@ tuckˑtypeˑCtx_drop :: proc(x: tuckˑtypeˑCtx) {
   rt.tuckDrop(x.op)
 }
 
+tuckˑtypeˑCtx_eq :: proc(a, b: tuckˑtypeˑCtx) -> bool {
+  if !(a.a == b.a) { return false }
+  if !(a.b == b.b) { return false }
+  if !rt.tuckEqual(a.op, b.op) { return false }
+  return true
+}
+
 tuckˑfnˑplus :: proc (a: int, b: int) -> int {
   return rt.tuckArith(a, b, .Add, .Trap, "int")
 }

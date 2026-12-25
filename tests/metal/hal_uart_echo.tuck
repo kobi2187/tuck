@@ -2,7 +2,7 @@
 
 import seq
 
-extern [impl: nim "./host_sim/hal_shim", odin "./host_sim", d "./host_sim/hal_shim"]:
+extern [impl: nim "./host_sim/hal_shim", odin "./host_sim", d "./host_sim/hal_shim", c "./host_sim/hal_shim"]:
   fn uartHasByte({}) -> bool [io]
   fn uartReadByte({}) -> u8 [io]
   fn uartWriteByte({b: u8}) -> void [io]

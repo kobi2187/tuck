@@ -61,11 +61,11 @@ proc tuckˑfnˑdepth*(e: tuckˑtypeˑExpr): int =
       return tuckArith(1, tuckˑvˑr, ovAdd, ovTrap, "int"))
 
 proc tuckˑfnˑmain*(): int =
-  var tuckˑvˑthree = tuckˑtypeˑExpr(kind: Num, tuckˑvariantˑnum: tuckˑtypeˑExpr_Num(value: 3))
-  var tuckˑvˑfour = tuckˑtypeˑExpr(kind: Num, tuckˑvariantˑnum: tuckˑtypeˑExpr_Num(value: 4))
-  var tuckˑvˑsum = tuckˑtypeˑExpr(kind: Add, tuckˑvariantˑadd: tuckˑtypeˑExpr_Add(left: @[tuckMove(tuckˑvˑthree)], right: @[tuckMove(tuckˑvˑfour)]))
-  var tuckˑvˑneg = tuckˑtypeˑExpr(kind: Neg, tuckˑvariantˑneg: tuckˑtypeˑExpr_Neg(operand: @[tuckCopy(tuckˑvˑsum)]))
-  var tuckˑvˑwhole = tuckˑtypeˑExpr(kind: Add, tuckˑvariantˑadd: tuckˑtypeˑExpr_Add(left: @[tuckMove(tuckˑvˑsum)], right: @[tuckMove(tuckˑvˑneg)]))
+  var tuckˑvˑthree = tuckSum(tuckˑtypeˑExpr, Num, tuckˑvariantˑnum, tuckˑtypeˑExpr_Num(value: 3))
+  var tuckˑvˑfour = tuckSum(tuckˑtypeˑExpr, Num, tuckˑvariantˑnum, tuckˑtypeˑExpr_Num(value: 4))
+  var tuckˑvˑsum = tuckSum(tuckˑtypeˑExpr, Add, tuckˑvariantˑadd, tuckˑtypeˑExpr_Add(left: @[tuckMove(tuckˑvˑthree)], right: @[tuckMove(tuckˑvˑfour)]))
+  var tuckˑvˑneg = tuckSum(tuckˑtypeˑExpr, Neg, tuckˑvariantˑneg, tuckˑtypeˑExpr_Neg(operand: @[tuckCopy(tuckˑvˑsum)]))
+  var tuckˑvˑwhole = tuckSum(tuckˑtypeˑExpr, Add, tuckˑvariantˑadd, tuckˑtypeˑExpr_Add(left: @[tuckMove(tuckˑvˑsum)], right: @[tuckMove(tuckˑvˑneg)]))
   defer: tuckDrop(tuckˑvˑwhole)
   return tuckArith(tuckArith(tuckˑfnˑeval(tuckˑvˑwhole), tuckˑfnˑdepth(tuckˑvˑwhole), ovAdd, ovTrap, "int"), 4, ovSub, ovTrap, "int")
 

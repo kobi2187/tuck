@@ -1,0 +1,9 @@
+# `int` overflows at 32 bits on a board: it traps (#313).
+fn bump({n: int}) -> int:
+  return n + 1
+
+fn main() -> int:
+  let big = {n: 2147483647} bump
+  if big > 2147483000:
+    return 7
+  return 8

@@ -9,28 +9,24 @@ tuckˑtypeˑHz :: distinct u32
 tuckˑtypeˑMilliseconds :: distinct u32
 
 tuckˑregistryˑSystemEventsKind :: enum { PlaybackStarted, PlaybackStopped, HardwareError }
-tuckˑregistryˑSystemEvents :: struct {
-	tuckTag: tuckˑregistryˑSystemEventsKind,
-	code: u8,
-}
 
-latesttuckˑregistryˑSystemEvents: tuckˑregistryˑSystemEvents
+latesttuckˑregistryˑSystemEvents: tuckˑregistryˑSystemEventsKind
 latestRaisedtuckˑregistryˑSystemEvents: bool
 
 raise_tuckˑregistryˑSystemEvents_PlaybackStarted :: proc() {
-	latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents{tuckTag = .PlaybackStarted}
+	latesttuckˑregistryˑSystemEvents = .PlaybackStarted
 	latestRaisedtuckˑregistryˑSystemEvents = true
 	tuckˑfnˑSystemEvents_PlaybackStarted()
 }
 
 raise_tuckˑregistryˑSystemEvents_PlaybackStopped :: proc() {
-	latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents{tuckTag = .PlaybackStopped}
+	latesttuckˑregistryˑSystemEvents = .PlaybackStopped
 	latestRaisedtuckˑregistryˑSystemEvents = true
 	tuckˑfnˑSystemEvents_PlaybackStopped()
 }
 
 raise_tuckˑregistryˑSystemEvents_HardwareError :: proc(code: u8) {
-	latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents{tuckTag = .HardwareError, code = code}
+	latesttuckˑregistryˑSystemEvents = .HardwareError
 	latestRaisedtuckˑregistryˑSystemEvents = true
 	tuckˑfnˑSystemEvents_HardwareError(code)
 }
@@ -101,7 +97,7 @@ tuckˑtypeˑPlayerState_eq :: proc(a, b: tuckˑtypeˑPlayerState) -> bool {
     bv, bok := b.(tuckˑtypeˑPlayerState_Decoding)
     _ = bv
     if !bok { return false }
-    if av.sampleRate != bv.sampleRate { return false }
+    if !(av.sampleRate == bv.sampleRate) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑPlayerState_Paused); aok {
@@ -164,7 +160,7 @@ __validated_tuckˑtypeˑVolume :: proc(v: tuckˑtypeˑVolume) -> tuckˑtypeˑVol
 }
 
 tuckˑtaskˑstreamReader :: proc(streamId: u8, chunks: [dynamic]u32) -> rt.TuckResult(rt.TuckUnit) {
-  defer delete(chunks)
+  defer rt.tuckFree(chunks)
   for tuckˑvˑi in chunks {
       tuckˑvˑbuf := rt.tuckPoolAcquire(&tuckˑpoolˑBufferPool)
       if !(tuckˑvˑbuf.status == .Ok) {

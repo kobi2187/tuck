@@ -1,0 +1,48 @@
+# Resource tables without an operating system (spec 7.4): one with a cap, whose
+# storage the image sets aside, and one that grows. Exits 7 on every backend.
+
+resources:
+  pin   [cap: 2, policy: strict]
+  timer [policy: lazy]
+
+fn openPin({n: int}) -> ?PinHandle [resource: pin]:
+  return acquire n, pin
+
+fn openTimer({n: int}) -> ?TimerHandle [resource: timer]:
+  return acquire n, timer
+
+fn usePin({n: int}) -> bool [resource: pin]:
+  let p = {n: n} openPin
+  if not p.ok:
+    return false
+  finish p.value, pin
+  return true
+
+fn useTimer({n: int}) -> bool [resource: timer]:
+  let t = {n: n} openTimer
+  if not t.ok:
+    return false
+  finish t.value, timer
+  return true
+
+fn full() -> bool [resource: pin]:
+  let a = {n: 1} openPin
+  let b = {n: 2} openPin
+  let over = {n: 3} usePin
+  if a.ok:
+    finish a.value, pin
+  if b.ok:
+    finish b.value, pin
+  return not over
+
+fn main() -> int [resource: pin, resource: timer]:
+  for i in 1 .. 50:
+    if not {n: i} usePin:
+      return 1
+    if not {n: i} useTimer:
+      return 2
+  if not {} full:
+    return 3
+  if not {n: 9} usePin:
+    return 4
+  return 7

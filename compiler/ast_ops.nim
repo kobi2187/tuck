@@ -401,6 +401,7 @@ iterator childSlots*(e: Expr): var Expr =
     of exkCopy: yield e.copied
     of exkDrop: yield e.dropped
     of exkReset: yield e.resetPlace
+    of exkEmpty: discard
 
 proc poolOperands*(e: Expr): seq[Expr] =
   ## A pool op's operands in call order — the handle, then the value — for
@@ -570,20 +571,24 @@ iterator ownExprs*(d: Decl): Expr =
 # hand. These reach everything `childDecls` and `ownExprSlots` do, which is
 # what the id walk (`fillIds`) has always used.
 
+iterator allUnder*(top: Decl): Decl =
+  ## `top`, then every declaration in it, at any depth, in source order.
+  var stack = @[top]
+  while stack.len > 0:
+    let d = stack.pop()
+    if d == nil: continue
+    yield d
+    var kids: seq[Decl]
+    for c in d.childDecls: kids.add c
+    for i in countdown(kids.high, 0): stack.add kids[i]
+
 iterator allDecls*(m: Module): Decl =
   ## Every declaration in the module, at any depth, in SOURCE order: a
   ## declaration, then what it contains. Order matters — passes that number
   ## what they mint (a chain's temp, a hoisted `str`) must number the same
   ## way every run.
   for top in m.decls:
-    var stack = @[top]
-    while stack.len > 0:
-      let d = stack.pop()
-      if d == nil: continue
-      yield d
-      var kids: seq[Decl]
-      for c in d.childDecls: kids.add c
-      for i in countdown(kids.high, 0): stack.add kids[i]
+    for d in top.allUnder: yield d
 
 iterator bodySlots*(m: Module): var Expr =
   ## Every expression any declaration owns, as a replaceable slot.

@@ -11,12 +11,22 @@ tuckˑtypeˑConfig_drop :: proc(x: tuckˑtypeˑConfig) {
   rt.tuckDrop(x.url)
 }
 
+tuckˑtypeˑConfig_eq :: proc(a, b: tuckˑtypeˑConfig) -> bool {
+  if !(a.url == b.url) { return false }
+  return true
+}
+
 tuckˑtypeˑFeed :: struct {
 	title: string,
 }
 
 tuckˑtypeˑFeed_drop :: proc(x: tuckˑtypeˑFeed) {
   rt.tuckDrop(x.title)
+}
+
+tuckˑtypeˑFeed_eq :: proc(a, b: tuckˑtypeˑFeed) -> bool {
+  if !(a.title == b.title) { return false }
+  return true
 }
 
 tuckˑtypeˑSocket :: struct {
@@ -51,7 +61,7 @@ tuckˑtypeˑPlayerState_eq :: proc(a, b: tuckˑtypeˑPlayerState) -> bool {
     bv, bok := b.(tuckˑtypeˑPlayerState_Unloaded)
     _ = bv
     if !bok { return false }
-    if !rt.tuckEqual(av.config, bv.config) { return false }
+    if !tuckˑtypeˑConfig_eq(av.config, bv.config) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑPlayerState_Loading); aok {
@@ -59,8 +69,8 @@ tuckˑtypeˑPlayerState_eq :: proc(a, b: tuckˑtypeˑPlayerState) -> bool {
     bv, bok := b.(tuckˑtypeˑPlayerState_Loading)
     _ = bv
     if !bok { return false }
-    if !rt.tuckEqual(av.config, bv.config) { return false }
-    if av.progress != bv.progress { return false }
+    if !tuckˑtypeˑConfig_eq(av.config, bv.config) { return false }
+    if !(av.progress == bv.progress) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑPlayerState_Ready); aok {
@@ -68,8 +78,8 @@ tuckˑtypeˑPlayerState_eq :: proc(a, b: tuckˑtypeˑPlayerState) -> bool {
     bv, bok := b.(tuckˑtypeˑPlayerState_Ready)
     _ = bv
     if !bok { return false }
-    if !rt.tuckEqual(av.config, bv.config) { return false }
-    if !rt.tuckEqual(av.feed, bv.feed) { return false }
+    if !tuckˑtypeˑConfig_eq(av.config, bv.config) { return false }
+    if !tuckˑtypeˑFeed_eq(av.feed, bv.feed) { return false }
     return true
   }
   return false
@@ -170,8 +180,8 @@ tuckˑtypeˑMqttSession_eq :: proc(a, b: tuckˑtypeˑMqttSession) -> bool {
     bv, bok := b.(tuckˑtypeˑMqttSession_Connecting)
     _ = bv
     if !bok { return false }
-    if av.host != bv.host { return false }
-    if av.port != bv.port { return false }
+    if !(av.host == bv.host) { return false }
+    if !(av.port == bv.port) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑMqttSession_Connected); aok {
@@ -179,8 +189,8 @@ tuckˑtypeˑMqttSession_eq :: proc(a, b: tuckˑtypeˑMqttSession) -> bool {
     bv, bok := b.(tuckˑtypeˑMqttSession_Connected)
     _ = bv
     if !bok { return false }
-    if av.socket != bv.socket { return false }
-    if av.keepalive != bv.keepalive { return false }
+    if !(av.socket == bv.socket) { return false }
+    if !(av.keepalive == bv.keepalive) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑMqttSession_Subscribing); aok {
@@ -188,8 +198,8 @@ tuckˑtypeˑMqttSession_eq :: proc(a, b: tuckˑtypeˑMqttSession) -> bool {
     bv, bok := b.(tuckˑtypeˑMqttSession_Subscribing)
     _ = bv
     if !bok { return false }
-    if av.socket != bv.socket { return false }
-    if av.topic != bv.topic { return false }
+    if !(av.socket == bv.socket) { return false }
+    if !(av.topic == bv.topic) { return false }
     return true
   }
   return false

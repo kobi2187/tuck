@@ -45,6 +45,13 @@ proc dFloatLit(text: string): string =
   let m = uint64(abs(v) * half * half)  # exact: scaling by a power of two
   (if v < 0: "-" else: "") & "0x" & m.toHex.strip(trailing = false, chars = {'0'}) & "p-1074"
 
+proc decimalText(text: string): string =
+  ## A decimal without its leading zeros: Tuck's `010` is ten, and D reads the
+  ## zero as octal (#310). `0x`, `0b` and `0o` stay.
+  if text.len < 2 or text[0] != '0' or text[1] notin Digits + {'_'}: return text
+  result = text.strip(trailing = false, chars = {'0', '_'})
+  if result == "": result = "0"
+
 proc genDLit(e: Expr): string =
   ## A literal in D syntax. Integers get `L` (Tuck's `int` is D's `long`) or
   ## `UL` past the signed range; strings are re-escaped for D; unit prints
@@ -68,10 +75,10 @@ proc genDLit(e: Expr): string =
     # A DECIMAL literal past the signed range needs `UL`: `L` alone makes it
     # a signed long and dmd reports "signed integer overflow" on FNV-1a's
     # offset basis. Equal-length digit strings compare as numbers.
-    elif e.litValue.len > 19 or
-         (e.litValue.len == 19 and e.litValue > "9223372036854775807"):
-      e.litValue & "UL"
-    else: e.litValue & "L"
+    else:
+      let n = decimalText(e.litValue)
+      if n.len > 19 or (n.len == 19 and n > "9223372036854775807"): n & "UL"
+      else: n & "L"
   of lkFloat: dFloatLit(e.litValue)
   of lkBool: e.litValue
 
@@ -81,8 +88,10 @@ proc genDLitTyped*(ctx: var DCodegenCtx, e: Expr): string =
   ## convert long to ubyte" — the checked-arithmetic helper takes both
   ## operands as the same T, so the literal says which.
   let t = ctx.res.typeFor(e)
+  # On a board `int` is one of the narrow ones.
   if e.litKind == lkInt and t != nil and t.kind == tkNamed and
-     t.name in ["i8", "i16", "i32", "u8", "u16", "u32"]:
+     (t.name in ["i8", "i16", "i32", "u8", "u16", "u32"] or
+      t.name == "int" and metalBuild):
     return "cast(" & ctx.dType(t) & ")" & e.litValue
   genDLit(e)
 
@@ -166,12 +175,7 @@ proc genDCopy*(ctx: var DCodegenCtx, e: Expr): string =
   case e.copyKind
   of cpSeq: "rt.tuckDupSeq(" & valStr & ")"
   of cpDeep: "rt.tuckCopy(" & valStr & ")"
-  of cpStatic:                             # a str's own bytes, to drop
-    # In a stackless stage (#216) a bare field inside `with (*tuckF)` must
-    # not be parenthesised: D resolves `(x).idup` as a static member access
-    # ("requires an instance"), while `x.idup` finds the field.
-    if ctx.frameVar != "" and e.copied.kind == exkVar: valStr & ".idup"
-    else: "(" & valStr & ").idup"
+  of cpStatic: "rt.tuckStrOwned(" & valStr & ")"   # a str's own bytes, to drop
 
 proc genDFill*(ctx: var DCodegenCtx, e: Expr): string =
   ## `[v; N]` (R8): `rt.tuckFill`, whose `T[N] r = v` is D's block

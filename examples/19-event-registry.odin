@@ -4,24 +4,18 @@ package main
 import rt "./tuckrt"
 
 tuckˑregistryˑAppEventsKind :: enum { SensorFailure, LowMemory }
-tuckˑregistryˑAppEvents :: struct {
-	tuckTag: tuckˑregistryˑAppEventsKind,
-	port: u8,
-	reason: string,
-	remaining: u32,
-}
 
-latesttuckˑregistryˑAppEvents: tuckˑregistryˑAppEvents
+latesttuckˑregistryˑAppEvents: tuckˑregistryˑAppEventsKind
 latestRaisedtuckˑregistryˑAppEvents: bool
 
 raise_tuckˑregistryˑAppEvents_SensorFailure :: proc(port: u8, reason: string) {
-	latesttuckˑregistryˑAppEvents = tuckˑregistryˑAppEvents{tuckTag = .SensorFailure, port = port, reason = reason}
+	latesttuckˑregistryˑAppEvents = .SensorFailure
 	latestRaisedtuckˑregistryˑAppEvents = true
 	tuckˑfnˑAppEvents_SensorFailure(port, reason)
 }
 
 raise_tuckˑregistryˑAppEvents_LowMemory :: proc(remaining: u32) {
-	latesttuckˑregistryˑAppEvents = tuckˑregistryˑAppEvents{tuckTag = .LowMemory, remaining = remaining}
+	latesttuckˑregistryˑAppEvents = .LowMemory
 	latestRaisedtuckˑregistryˑAppEvents = true
 	tuckˑfnˑAppEvents_LowMemory(remaining)
 }

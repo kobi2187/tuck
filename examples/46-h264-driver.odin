@@ -113,30 +113,24 @@ transitionTo_tuckˑtypeˑDecoderState :: proc(self: ^tuckˑtypeˑDecoderState, t
 }
 
 tuckˑregistryˑVideoKind :: enum { FrameReady, Overrun, DecodeError }
-tuckˑregistryˑVideo :: struct {
-	tuckTag: tuckˑregistryˑVideoKind,
-	bytes: int,
-	dropped: int,
-	code: u8,
-}
 
-latesttuckˑregistryˑVideo: tuckˑregistryˑVideo
+latesttuckˑregistryˑVideo: tuckˑregistryˑVideoKind
 latestRaisedtuckˑregistryˑVideo: bool
 
 raise_tuckˑregistryˑVideo_FrameReady :: proc(bytes: int) {
-	latesttuckˑregistryˑVideo = tuckˑregistryˑVideo{tuckTag = .FrameReady, bytes = bytes}
+	latesttuckˑregistryˑVideo = .FrameReady
 	latestRaisedtuckˑregistryˑVideo = true
 	tuckˑfnˑVideo_FrameReady(bytes)
 }
 
 raise_tuckˑregistryˑVideo_Overrun :: proc(dropped: int) {
-	latesttuckˑregistryˑVideo = tuckˑregistryˑVideo{tuckTag = .Overrun, dropped = dropped}
+	latesttuckˑregistryˑVideo = .Overrun
 	latestRaisedtuckˑregistryˑVideo = true
 	tuckˑfnˑVideo_Overrun(dropped)
 }
 
 raise_tuckˑregistryˑVideo_DecodeError :: proc(code: u8) {
-	latesttuckˑregistryˑVideo = tuckˑregistryˑVideo{tuckTag = .DecodeError, code = code}
+	latesttuckˑregistryˑVideo = .DecodeError
 	latestRaisedtuckˑregistryˑVideo = true
 	tuckˑfnˑVideo_DecodeError(code)
 }

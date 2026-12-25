@@ -75,7 +75,7 @@ import call_args
 import ownership_nodes
 from ownership_elab import uniqueNames
 import cond_statements
-import append_fill, bounds_guard, arith_fits
+import append_fill, fill_last, bounds_guard, arith_fits
 import ownership_check
 import ownership_write
 import ownership_rules
@@ -92,7 +92,7 @@ type
     ## Module level, not local to the driver's argument parser where it used
     ## to be: it is a fact about the compiler, and three modules now need to
     ## name it.
-    bkNim, bkOdin, bkDlang
+    bkNim, bkOdin, bkDlang, bkC
 
   BackendTree* = object
     ## One backend's private copy of the program, ready to emit.
@@ -109,6 +109,7 @@ proc name*(b: Backend): string =
   of bkNim: "nim"
   of bkOdin: "odin"
   of bkDlang: "d"
+  of bkC: "c"
 
 proc rebasedImplModule(module, srcDir, outDir: string): string =
   ## Rewrite one `impl: <backend> "..."` module string from source-relative
@@ -226,6 +227,7 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
     uniqueNames(semLayer, lm.m)                # a shadowing local is renamed
     materializeAppends(semLayer, lm.m)
     markFills(semLayer, lm.m)                  # a counted loop that pushes (#210)
+    carryLastPushed(semLayer, lm.m)            # `xs[i - 1]` it just pushed
     markBoundsGuards(semLayer, lm.m)           # accesses a loop proves in range
     markFitting(semLayer, lm.m)                # sums that cannot overflow
     dumpParams(semLayer, lm.m)                 # TUCK_DEBUG_OWN=params (P)

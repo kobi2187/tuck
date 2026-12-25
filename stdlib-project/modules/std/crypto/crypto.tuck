@@ -30,7 +30,7 @@ import num
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
-extern [impl: nim "./shim/crypto_shim", odin "./shim", d "./shim/crypto_shim"]:
+extern [impl: nim "./shim/crypto_shim", odin "./shim", d "./shim/crypto_shim", c "./shim/crypto_shim"]:
   fn cryptoHash({kind: int, data: Seq[u8]}) -> Seq[u8] [pure]
   fn cryptoHmac({kind: int, key: Seq[u8], data: Seq[u8]}) -> Seq[u8] [pure]
   fn cryptoPbkdf2({kind: int, pass: Seq[u8], salt: Seq[u8], iterations: int, outLen: int}) -> Seq[u8] [pure]

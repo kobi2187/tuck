@@ -432,7 +432,7 @@ proc walkExpr(c: var Check, e: Expr, use: Use) =
      exkSlabRef, exkArenaRef, exkCombinator, exkOrdinal, exkValidate,
      exkIfaceCall, exkIfaceIs, exkLatestIs, exkIs, exkIfacePayload, exkWrapOk, exkAbsent,
      exkPoolOp, exkSlabOp, exkSlabCell, exkArenaReset, exkAppend, exkCopy,
-     exkDrop:
+     exkDrop, exkEmpty:
     c.step(e, use)
 
 proc checkFn(res: Resolution, m: Module, d: Decl): seq[string] =

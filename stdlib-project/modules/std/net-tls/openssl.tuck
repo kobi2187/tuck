@@ -23,7 +23,7 @@ type TlsFault:
   | VerifyFailed
   | BadCertificate
 
-extern [impl: nim "./shim/openssl_shim", odin "./shim", d "./shim/openssl_shim"]:
+extern [impl: nim "./shim/openssl_shim", odin "./shim", d "./shim/openssl_shim", c "./shim/openssl_shim"]:
   fn certFromPem({pem: str}) -> int [io: net]
   fn certSubject({h: int}) -> Seq[u8] [io: net]
   fn certIssuer({h: int}) -> Seq[u8] [io: net]

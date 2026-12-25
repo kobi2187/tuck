@@ -8,7 +8,7 @@
 # buffer holds IS the memory there, which is what a DMA stream reads. Scratch
 # is placed by the linker: it must land in RAM, word-aligned.
 
-extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim"]:
+extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim", c "./host_sim/print_shim"]:
   fn say({text: str}) -> void
 
 buffer Pulses: Array[17, u32] at 0x2000F000

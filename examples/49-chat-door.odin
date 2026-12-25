@@ -34,8 +34,8 @@ tuckˑtypeˑLogin_eq :: proc(a, b: tuckˑtypeˑLogin) -> bool {
     bv, bok := b.(tuckˑtypeˑLogin_Asked)
     _ = bv
     if !bok { return false }
-    if av.link != bv.link { return false }
-    if av.name != bv.name { return false }
+    if !(av.link == bv.link) { return false }
+    if !(av.name == bv.name) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑLogin_Accepted); aok {
@@ -43,9 +43,9 @@ tuckˑtypeˑLogin_eq :: proc(a, b: tuckˑtypeˑLogin) -> bool {
     bv, bok := b.(tuckˑtypeˑLogin_Accepted)
     _ = bv
     if !bok { return false }
-    if av.link != bv.link { return false }
-    if av.name != bv.name { return false }
-    if av.user != bv.user { return false }
+    if !(av.link == bv.link) { return false }
+    if !(av.name == bv.name) { return false }
+    if !(av.user == bv.user) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑLogin_Refused); aok {
@@ -53,7 +53,7 @@ tuckˑtypeˑLogin_eq :: proc(a, b: tuckˑtypeˑLogin) -> bool {
     bv, bok := b.(tuckˑtypeˑLogin_Refused)
     _ = bv
     if !bok { return false }
-    if av.link != bv.link { return false }
+    if !(av.link == bv.link) { return false }
     return true
   }
   return false
@@ -154,7 +154,7 @@ tuckˑtypeˑConn_eq :: proc(a, b: tuckˑtypeˑConn) -> bool {
     bv, bok := b.(tuckˑtypeˑConn_Open)
     _ = bv
     if !bok { return false }
-    if av.link != bv.link { return false }
+    if !(av.link == bv.link) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑConn_Authed); aok {
@@ -162,8 +162,8 @@ tuckˑtypeˑConn_eq :: proc(a, b: tuckˑtypeˑConn) -> bool {
     bv, bok := b.(tuckˑtypeˑConn_Authed)
     _ = bv
     if !bok { return false }
-    if av.link != bv.link { return false }
-    if av.user != bv.user { return false }
+    if !(av.link == bv.link) { return false }
+    if !(av.user == bv.user) { return false }
     return true
   }
   if av, aok := a.(tuckˑtypeˑConn_Closed); aok {
@@ -284,7 +284,7 @@ tuckˑobjectˑServerˑadmit :: proc (self: ^tuckˑobjectˑServer, i: int, key: i
   #partial switch tuckˑm0 in tuckˑvˑs.value.conn
   {
   case tuckˑtypeˑConn_Authed:
-      append(&self^.active, tuckˑvˑs.value)
+      rt.tuckPush(&self^.active, tuckˑvˑs.value)
       return true
   case:
       _ = tuckˑvˑs

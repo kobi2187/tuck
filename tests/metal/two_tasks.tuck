@@ -3,7 +3,7 @@
 # No OS, no heap, no mmap, no stack switching.
 # main prints one line at the end reporting whether both tasks completed.
 
-extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim"]:
+extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim", c "./host_sim/print_shim"]:
   fn say({text: str}) -> void [io]
 
 register LED_A at 0x20000000:

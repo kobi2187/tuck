@@ -114,7 +114,8 @@ proc genDCritical*(ctx: var DCodegenCtx, e: Expr): string =
 proc genDWhile*(ctx: var DCodegenCtx, e: Expr): string =
   ## A `while` loop; a condition-less `loop` is `while (true)`.
   let cond = if e.whileCond == nil: "true" else: ctx.genDExpr(e.whileCond)
-  ctx.indD & "while (" & cond & ") {\n" & ctx.genDNested(e.whileBody) &
+  let label = labelledLoop(ctx.frameJumps, ctx.loopLabels, e.whileBody)
+  ctx.indD & label & "while (" & cond & ") {\n" & ctx.genDNested(e.whileBody) &
     ctx.indD & "}"
 
 proc dForVars(e: Expr): string =
@@ -146,7 +147,8 @@ proc genDFor*(ctx: var DCodegenCtx, e: Expr): string =
       reserve.add ctx.indD & "rt.tuckReserve(" & ctx.genDAssignTarget(t) & ", " & n & ");\n"
   let guards = loopGuards(e)
   if guards.len == 0:
-    return reserve & ctx.indD & "foreach (" & dForVars(e) & "; " & iterStr & ") {\n" &
+    let label = labelledLoop(ctx.frameJumps, ctx.loopLabels, e.body)
+    return reserve & ctx.indD & label & "foreach (" & dForVars(e) & "; " & iterStr & ") {\n" &
       ctx.genDNested(e.body) & ctx.indD & "}"
   # Its accesses are proved in range before the loop: an unchecked copy under
   # the guard, the original (checked) otherwise (bounds_guard).
@@ -158,9 +160,9 @@ proc genDFor*(ctx: var DCodegenCtx, e: Expr): string =
   let head = "foreach (" & dForVars(e) & "; " & iterStr & ") {\n"
   inc ctx.indent
   ctx.fastLoops.incl e.id
-  let fast = ctx.indD & head & ctx.genDNested(e.body) & ctx.indD & "}"
+  let fast = ctx.indD & labelledLoop(ctx.frameJumps, ctx.loopLabels, e.body) & head & ctx.genDNested(e.body) & ctx.indD & "}"
   ctx.fastLoops.excl e.id
-  let slow = ctx.indD & head & ctx.genDNested(e.body) & ctx.indD & "}"
+  let slow = ctx.indD & labelledLoop(ctx.frameJumps, ctx.loopLabels, e.body) & head & ctx.genDNested(e.body) & ctx.indD & "}"
   dec ctx.indent
   reserve & outer & "if (" & conds.join(" && ") & ") {\n" & fast & "\n" & outer &
     "} else {\n" & slow & "\n" & outer & "}"

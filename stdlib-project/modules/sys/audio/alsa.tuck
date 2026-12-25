@@ -19,7 +19,7 @@ type AudioFault:
   | NoDevice
   | BadFormat
 
-extern [impl: nim "./shim/alsa_shim", odin "./shim", d "./shim/alsa_shim"]:
+extern [impl: nim "./shim/alsa_shim", odin "./shim", d "./shim/alsa_shim", c "./shim/alsa_shim"]:
   fn pcmOpen({device: str, rate: int, channels: int}) -> int [io: sys]
   fn pcmWrite({h: int, data: Seq[u8], frameBytes: int}) -> int [io: sys]
   fn pcmDrain({h: int}) -> void [io: sys]

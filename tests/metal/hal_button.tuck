@@ -1,6 +1,6 @@
 # Stage 3 — button input + debounce, no allocation, no heap.
 
-extern [impl: nim "./host_sim/hal_shim", odin "./host_sim", d "./host_sim/hal_shim"]:
+extern [impl: nim "./host_sim/hal_shim", odin "./host_sim", d "./host_sim/hal_shim", c "./host_sim/hal_shim"]:
   fn buttonPressed({}) -> bool [io]
   fn ledOn({}) -> void [io]
   fn ledOff({}) -> void [io]

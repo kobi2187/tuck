@@ -454,6 +454,7 @@ private bool tuckLendUntil(int fd, bool write, long timeoutMs)
         {
             // Nothing else can make progress: just wait on the fd itself.
             pfd.revents = 0;
+            aboutToSleep();
             immutable left = timeoutMs < 0 ? -1 : cast(int)(timeoutMs - spent);
             return poll(&pfd, 1, left) > 0;
         }
@@ -524,10 +525,18 @@ bool tuckAwaitReadOrTimeout(long fd, long timeoutMs)
     return readable;
 }
 
+/// A thread that sleeps holds no staged message: what it waits for may depend
+/// on one of them, sent by a task it ran since it last looked (A354).
+private void aboutToSleep()
+{
+    static if (tuckBatchMode) tuckFlushStaged();
+}
+
 /// Process one batch of events. Returns true if anything was resumed.
 private bool runOnce(int timeoutMs = 100)
 {
     initLoop();
+    if (timeoutMs != 0) aboutToSleep();
     epoll_event[64] events;
     int n = epoll_wait(gLoop.epfd, events.ptr, 64, timeoutMs);
     if (n <= 0) return false;
@@ -581,6 +590,29 @@ void tuckRun()
 }
 
 void tuckStop() { stopped = true; }
+
+private __gshared bool signalsAwaited;
+
+/// The program takes signals as values (`sys::watchSignal`): emitted at the top
+/// of its entry, before any thread is started.
+void tuckAwaitSignals() { signalsAwaited = true; }
+
+/// Start `t`. The kernel gives a signal to any thread that does not block it,
+/// and there it would end the process: so in such a program `t` blocks them
+/// (A352), all but those a fault raises. The real-time ones stay druntime's.
+private void startDeaf(Thread t)
+{
+    import core.sys.posix.signal;
+    if (!signalsAwaited) { t.start(); return; }
+    sigset_t all, had;
+    sigemptyset(&all);
+    foreach (n; 1 .. 32)
+        if (n != SIGSEGV && n != SIGBUS && n != SIGFPE && n != SIGILL && n != SIGTRAP && n != SIGABRT)
+            sigaddset(&all, n);
+    pthread_sigmask(SIG_BLOCK, &all, &had);
+    t.start();
+    pthread_sigmask(SIG_SETMASK, &had, null);
+}
 
 void tuckAsyncInit()
 {
@@ -670,7 +702,7 @@ private void ensureBlockingThread()
     import core.thread : Thread;
     auto th = new Thread(&blockingWorker);
     th.isDaemon = true;
-    th.start();
+    startDeaf(th);
     gBlockingStarted = true;
 }
 
@@ -1275,7 +1307,7 @@ private void* startThread(DrainProc drain, string name)
     // that exit forever instead.
     t.isDaemon = true;
     slot.thread = t;
-    t.start();
+    startDeaf(t);
     return cast(void*) slot;
 }
 

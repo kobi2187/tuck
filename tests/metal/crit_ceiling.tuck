@@ -9,7 +9,7 @@
 # The second block calls an extern, which may touch anything: its ceiling
 # cannot be known, so it masks everything (PRIMASK) and both lines wait.
 
-extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim"]:
+extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim", c "./host_sim/print_shim"]:
   fn say({text: str}) -> void
 
 register NVIC_ISPR0 at 0xE000E200:

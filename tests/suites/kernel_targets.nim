@@ -51,7 +51,8 @@ proc linuxReady(): bool =
   loadableKernel() != "" and findExe("qemu-system-x86_64") != "" and
     findExe("busybox") != "" and findExe("cpio") != ""
 
-proc loads(t: var T, name, src, slot, exercise: string, wants: seq[string]) =
+proc loads(t: var T, name, src, slot, exercise: string, wants: seq[string],
+           backend = "") =
   ## Build `src` for Linux and load it under QEMU; every text in `wants`
   ## must appear (`KLOG:` kernel log, `OUT:` the exercise's output).
   let outDir = getTempDir() / ("tuck-kmod-" & slot)
@@ -59,7 +60,7 @@ proc loads(t: var T, name, src, slot, exercise: string, wants: seq[string]) =
   # Built against the kernel it is booted into (the loader reads vermagic).
   let kdir = "/lib/modules" / loadableKernel() / "build"
   let cmd = "TUCK_KDIR=" & quoteShell(kdir) & " ./tuck b " & quoteShell(src) &
-            " --target:linux-kmod -o:" &
+            " --target:linux-kmod " & backend & " -o:" &
             quoteShell(outDir) & " >" & quoteShell(outDir & ".log") & " 2>&1 || " &
             "{ echo BUILD_FAILED; tail -40 " & quoteShell(outDir & ".log") & "; exit 3; }; " &
             "TUCK_KMOD_EXERCISE=" & quoteShell(exercise) &
@@ -76,11 +77,12 @@ proc loads(t: var T, name, src, slot, exercise: string, wants: seq[string]) =
   if rc == 0 and missing.len == 0: t.ok name
   else: t.no name, "rc=" & $rc & ", missing " & $missing & ": " & text
 
-proc windowsBuilds(t: var T, name, src, slot: string, imports: seq[string]) =
+proc windowsBuilds(t: var T, name, src, slot: string, imports: seq[string],
+                   backend = "") =
   ## Build `src` as a Windows driver and check its PE header and imports.
   let outDir = getTempDir() / ("tuck-kmd-" & slot)
   let sys = outDir / (src.extractFilename.changeFileExt("") & ".sys")
-  let cmd = "./tuck b " & quoteShell(src) & " --target:windows-kmd -o:" &
+  let cmd = "./tuck b " & quoteShell(src) & " --target:windows-kmd " & backend & " -o:" &
             quoteShell(outDir) & " >" & quoteShell(outDir & ".log") & " 2>&1 || " &
             "{ echo BUILD_FAILED; tail -40 " & quoteShell(outDir & ".log") & "; exit 3; }; " &
             "x86_64-w64-mingw32-objdump -p " & quoteShell(sys) & "; " &
@@ -114,26 +116,43 @@ proc run*(t: var T) =
         "fn main() -> int:\n  return 0\n"
   t.kernelSays "bind is refused: a kernel has no vector table", "linux-kmod",
                "TK-KN03"
+  # A348: the default mode reached a kernel build, so TUCK_CONCURRENCY=stackful
+  # emitted tasks for a scheduler no kernel has.
+  let stackful = t.needCmd(@["./tuck", "c", Kdir / "async" / "kasync.tuck",
+                             "--target:linux-kmod", "--concurrency:stackful",
+                             "-o:" & getTempDir() / "tuck-kmod-stackful"])
+  if t.phase != pCollect:
+    let (rc, text) = resultOf(t, stackful)
+    if rc == 1 and "a kernel module is stackless" in text:
+      t.ok "a kernel module refuses --concurrency:stackful"
+    else: t.no "a kernel module refuses --concurrency:stackful", "rc=" & $rc & ": " & text
   # --- Linux: built with kbuild, loaded under QEMU ----------------------------
-  t.loads("a Tuck module loads, prints from main, and unload runs at rmmod",
-          Kdir / "hello" / "hello_kmod.tuck", "hello", "",
+  for (b, on) in [("", ""), ("--c", " (C)")]:
+    t.loads("a Tuck module loads, prints from main, and unload runs at rmmod" & on,
+          Kdir / "hello" / "hello_kmod.tuck", "hello" & b, "",
           @["insmod rc: 0", "KLOG: hello from Tuck, sum 55", "rmmod rc: 0",
-            "KLOG: goodbye from Tuck"])
-  t.loads("a character device answers each read from Tuck code (1, 4, 9)",
-          Kdir / "chardev" / "tuckcount.tuck", "chardev",
+            "KLOG: goodbye from Tuck"], b)
+    t.loads("a character device answers each read from Tuck code (1, 4, 9)" & on,
+          Kdir / "chardev" / "tuckcount.tuck", "chardev" & b,
           "cat /dev/tuckcount; cat /dev/tuckcount; cat /dev/tuckcount",
           @["insmod rc: 0", "OUT: 1", "OUT: 4", "OUT: 9",
-            "KLOG: tuckcount: /dev/tuckcount is up", "KLOG: tuckcount: removed"])
-
-  t.loads("the runtime works in the kernel on two CPUs: Seq, nested critical:, pool, slab, errors",
-          Kdir / "runtime" / "kruntime.tuck", "runtime", "",
-          @["insmod rc: 0", "KLOG: KRUNTIME_OK"])
+            "KLOG: tuckcount: /dev/tuckcount is up", "KLOG: tuckcount: removed"], b)
+    t.loads("the runtime works in the kernel on two CPUs: Seq, nested critical:, pool, slab, errors" & on,
+          Kdir / "runtime" / "kruntime.tuck", "runtime" & b, "",
+          @["insmod rc: 0", "KLOG: KRUNTIME_OK"], b)
+    t.loads("tasks and a bounded actor run in the thread that loads the module" & on,
+          Kdir / "async" / "kasync.tuck", "async" & b, "",
+          @["insmod rc: 0", "KLOG: KASYNC_OK", "rmmod rc: 0"], b)
+    t.loads("resource tables work in the kernel, and unload cleanly" & on,
+          Kdir / "resources" / "kresources.tuck", "resources" & b, "",
+          @["insmod rc: 0", "KLOG: KRESOURCES_OK", "rmmod rc: 0"], b)
 
   # --- Windows: built with mingw-w64, inspected ------------------------------
-  t.windowsBuilds("the same hello builds as a Windows driver",
-                  Kdir / "hello" / "hello_kmod.tuck", "hello",
-                  @["DbgPrint", "ExAllocatePoolWithTag"])
-  t.windowsBuilds("a WDM device driver links with its C half",
-                  Kdir / "wincount" / "wincount.tuck", "wincount",
-                  @["IoCreateDevice", "IoCreateSymbolicLink"])
+  for (b, on) in [("", ""), ("--c", " (C)")]:
+    t.windowsBuilds("the same hello builds as a Windows driver" & on,
+                  Kdir / "hello" / "hello_kmod.tuck", "hello" & b,
+                  @["DbgPrint", "ExAllocatePoolWithTag"], b)
+    t.windowsBuilds("a WDM device driver links with its C half" & on,
+                  Kdir / "wincount" / "wincount.tuck", "wincount" & b,
+                  @["IoCreateDevice", "IoCreateSymbolicLink"], b)
   t.finish()

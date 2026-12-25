@@ -172,6 +172,8 @@ proc parseActorDecl(p: var Parser, sp: Span): Decl =
   var fields: seq[FieldDef]
   var members: seq[Decl]
   p.parseObjectBody(fields, members)
+  for h in members:
+    if h.kind == dkFn: h.ownsMessage = h.isOnHandler
   Decl(span: sp, kind: dkActor, name: name, actorGenerics: generics,
        attrs: attrs, actorFields: fields, handlers: members)
 

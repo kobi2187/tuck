@@ -114,9 +114,9 @@ proc genGuardedFor(ctx: var OdinCodegenCtx, e: Expr, ind, head: string,
   let ind2 = ind & "  "
   inc ctx.indent
   ctx.fastLoops.incl e.id
-  let fast = ind2 & head & ctx.genIndented(e.body) & "\n" & ind2 & "}"
+  let fast = ind2 & labelledLoop(ctx.frameJumps, ctx.loopLabels, e.body) & head & ctx.genIndented(e.body) & "\n" & ind2 & "}"
   ctx.fastLoops.excl e.id
-  let slow = ind2 & head & ctx.genIndented(e.body) & "\n" & ind2 & "}"
+  let slow = ind2 & labelledLoop(ctx.frameJumps, ctx.loopLabels, e.body) & head & ctx.genIndented(e.body) & "\n" & ind2 & "}"
   dec ctx.indent
   ind & "if " & cond & " {\n" & fast & "\n" & ind & "} else {\n" & slow & "\n" & ind & "}"
 
@@ -146,8 +146,9 @@ proc genFor*(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =
       reserve.add ind & "rt.tuckReserve(&" & ctx.genOdinAssignTarget(t) & ", " & n & ")\n"
   let guards = loopGuards(e)
   if guards.len == 0:
+    let label = labelledLoop(ctx.frameJumps, ctx.loopLabels, e.body)
     let bodyStr = ctx.genIndented(e.body)
-    return reserve & ind & "for " & vars & " in " & iterStr & " {\n" & bodyStr & "\n" & ind & "}"
+    return reserve & ind & label & "for " & vars & " in " & iterStr & " {\n" & bodyStr & "\n" & ind & "}"
   reserve & ctx.genGuardedFor(e, ind, "for " & vars & " in " & iterStr & " {\n", guards)
 
 proc genWhile*(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =
@@ -158,10 +159,11 @@ proc genWhile*(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =
   ## never been built on Odin.
   ##
   ## A condition-less `loop:` is Odin's bare `for { }`, not `for true { }`.
+  let label = labelledLoop(ctx.frameJumps, ctx.loopLabels, e.whileBody)
   let bodyStr = ctx.genIndented(e.whileBody)
   if e.whileCond == nil:
-    return ind & "for {\n" & bodyStr & "\n" & ind & "}"
-  ind & "for " & ctx.genOdinExpr(e.whileCond) & " {\n" & bodyStr &
+    return ind & label & "for {\n" & bodyStr & "\n" & ind & "}"
+  ind & label & "for " & ctx.genOdinExpr(e.whileCond) & " {\n" & bodyStr &
     "\n" & ind & "}"
 
 proc genDefer*(ctx: var OdinCodegenCtx, e: Expr, ind: string): string =

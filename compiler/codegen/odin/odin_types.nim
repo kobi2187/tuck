@@ -6,7 +6,7 @@
 
 import std/[strutils, sets]
 import ../../[ast, ast_query, codegen_common]
-from ../../ownership_elab import owning, dropsDeep, comparedDeep
+from ../../ownership_elab import owning, dropsDeep
 import ./odin_ctx, ./odin_expr
 import ./odin_fns
 
@@ -57,8 +57,16 @@ proc variantTagList*(d: Decl, withValues = false): string =
 proc genVariantStruct*(ctx: var OdinCodegenCtx, d: Decl, v: VariantDef,
                       ind: string): string =
   ## One variant of a payload union, as its own struct.
+  ##
+  ## In a RECURSIVE sum no variant is empty (#329). Odin gives a union with one
+  ## sized variant that variant's own LLVM type, padded to the union's size;
+  ## reaching the union through the variant, which is then still being made, it
+  ## takes it for 0 bytes and pads too much, and every store of the union runs
+  ## past its block. With two sized variants it uses the size it knows.
   let vName = d.name & "_" & v.name
-  if v.fields.len == 0: return ind & vName & " :: struct {}\n"
+  if v.fields.len == 0:
+    let body = if d.typeBody.recursive: "_: u8" else: ""
+    return ind & vName & " :: struct {" & body & "}\n"
   var fieldLines: seq[string]
   for f in v.fields:
     fieldLines.add(ind & "\t" & f.name & ": " & ctx.odinType(f.typ) & ",")
@@ -89,47 +97,13 @@ proc genPayloadUnion*(ctx: var OdinCodegenCtx, d: Decl, kindName: string,
   if hasTransitions:
     result.add(genTagProjection(d, kindName, ind))
 
-proc sumNamesIn(m: Module): HashSet[string] =
-  ## The names of every payload-carrying sum declared in `m`. A field of one
-  ## of these types needs its own equality proc, not `==`, when a containing
-  ## sum's equality is generated.
-  for d in m.decls(dkType):
-    if d != nil and d.typeBody != nil and d.typeBody.kind == tkSum and
-       sumHasPayload(d.typeBody):
-      result.incl(d.name)
+proc fieldsDiffer(ctx: OdinCodegenCtx, fields: seq[FieldDef], a, b, ind: string): string =
+  ## The lines that return false when a field of `a` differs from `b`'s.
+  for f in fields:
+    result.add(ind & "if !" & ctx.odinEq(f.typ, a & "." & f.name, b & "." & f.name) &
+               " { return false }\n")
 
-proc odinFieldNeq(ctx: OdinCodegenCtx, f: FieldDef, ind: string,
-                  sums: HashSet[string]): string =
-  ## The lines that return false when this field differs.
-  ##
-  ## Odin will not compare anything holding a dynamic array — not the union,
-  ## not the variant struct, not the array — so a Seq field is compared
-  ## element by element, and an element that is itself a payload sum goes
-  ## through that sum's own generated `_eq`. Any other field that owns storage
-  ## (a sum, a record holding one, a Seq of either) is walked by the runtime
-  ## (`tuckEqual`): `!=` on it did not build (A225).
-  let elem = seqElem(f.typ)
-  if elem == nil and ctx.res.comparedDeep(ctx.module, f.typ):
-    return ind & "if !rt.tuckEqual(av." & f.name & ", bv." & f.name &
-           ") { return false }\n"
-  if elem == nil:
-    return ind & "if av." & f.name & " != bv." & f.name & " { return false }\n"
-  result = ind & "if len(av." & f.name & ") != len(bv." & f.name &
-           ") { return false }\n"
-  result.add(ind & "for i := 0; i < len(av." & f.name & "); i += 1 {\n")
-  let a = "av." & f.name & "[i]"
-  let b = "bv." & f.name & "[i]"
-  if elem.kind == tkNamed and elem.name in sums:
-    result.add(ind & "  if !" & elem.name & "_eq(" & a & ", " & b &
-               ") { return false }\n")
-  elif ctx.res.comparedDeep(ctx.module, elem):
-    result.add(ind & "  if !rt.tuckEqual(" & a & ", " & b &
-               ") { return false }\n")
-  else:
-    result.add(ind & "  if " & a & " != " & b & " { return false }\n")
-  result.add(ind & "}\n")
-
-proc genSumEqProc(ctx: OdinCodegenCtx, d: Decl, ind: string, sums: HashSet[string]): string =
+proc genSumEqProc(ctx: OdinCodegenCtx, d: Decl, ind: string): string =
   ## Structural `==` for a payload sum, as a PROC: Odin has no operator
   ## overloading, so odin_ops.genBinary routes `==`/`!=` here.
   ##
@@ -148,8 +122,7 @@ proc genSumEqProc(ctx: OdinCodegenCtx, d: Decl, ind: string, sums: HashSet[strin
     result.add(ind & "    bv, bok := b.(" & vName & ")\n")
     result.add(ind & "    _ = bv\n")
     result.add(ind & "    if !bok { return false }\n")
-    for f in v.fields:
-      result.add(ctx.odinFieldNeq(f, ind & "    ", sums))
+    result.add(ctx.fieldsDiffer(v.fields, "av", "bv", ind & "    "))
     result.add(ind & "    return true\n")
     result.add(ind & "  }\n")
   result.add(ind & "  return false\n" & ind & "}\n")
@@ -208,6 +181,15 @@ proc genRecordDropProc(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
   "\n" & ind & d.name & "_drop :: proc(x: " & d.name & ") {\n" & lines &
     ind & "}\n"
 
+proc genRecordEqProc(ctx: OdinCodegenCtx, d: Decl, ind: string): string =
+  ## `R_eq`: `==` for a record that owns storage, field by field. Odin's own
+  ## operator does not compare one that holds a Seq, and the runtime's walk
+  ## over type information took ten times as long.
+  if not ctx.recordOwns(d): return ""
+  "\n" & ind & d.name & "_eq :: proc(a, b: " & d.name & ") -> bool {\n" &
+    ctx.fieldsDiffer(d.typeBody.fields, "a", "b", ind & "  ") &
+    ind & "  return true\n" & ind & "}\n"
+
 proc genSumType*(ctx: var OdinCodegenCtx, d: Decl): string =
   ## A sum type is a plain enum unless it carries payloads or declares
   ## transitions.
@@ -223,7 +205,7 @@ proc genSumType*(ctx: var OdinCodegenCtx, d: Decl): string =
              ctx.genPayloadUnion(d, kindName, hasTransitions, ind)
            else:
              ind & d.name & " :: enum { " & variantTagList(d) & " }\n"
-  if hasPayload: result.add(ctx.genSumEqProc(d, ind, sumNamesIn(ctx.module)))
+  if hasPayload: result.add(ctx.genSumEqProc(d, ind))
   if hasPayload: result.add(genSumIsProcs(d, ind))
   if hasPayload: result.add(ctx.genSharedFields(d, ind))
   if hasPayload and d.generics.len == 0: result.add(ctx.genSumDropProc(d, ind))
@@ -286,6 +268,7 @@ proc genRecordType*(ctx: var OdinCodegenCtx, d: Decl): string =
             d.name & " {\n" & ind & "\tvalidate_" & d.name & "(v)\n" &
             ind & "\treturn v\n" & ind & "}\n")
   res.add(ctx.genRecordDropProc(d, ind))
+  res.add(ctx.genRecordEqProc(d, ind))
   # manager types carry functionality: member fns join the catalog
   for member in d.typeMembers:
     if member.kind == dkFn:

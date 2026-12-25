@@ -1921,7 +1921,7 @@ convention: it is what keeps the no-aliasing guarantee true at the one place
 the language cannot see the other side of.
 
 **How Tuck reaches the machine.** Three mechanisms, all declared:
-- `extern [impl: nim "...", odin "...", d "..."]` binds each backend's own
+- `extern [impl: nim "...", odin "...", d "...", c "..."]` binds each backend's own
   library;
 - `extern [c, header: "..."]` binds one C source on every backend;
 - `register` and the hardware declarations (Part 8) give memory-mapped I/O

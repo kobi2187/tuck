@@ -57,6 +57,7 @@ type
     frameVar*: string      # in a stackless stage (#216): "tuckF"; a return
                            # finishes the frame through `frameRet` instead
     frameRet*: string      # that frame's TuckRetˑf proc
+    loopLabels*: int        # labels given to loops so far (codegen_common.labelledLoop)
     frameJumps*: Table[pointer, string]  # break/continue/arm carriers, by
                            # identity, printed as these jumps instead
     currentParams*: seq[FieldDef]  # enclosing fn's params — `input` rebuilds them
@@ -211,6 +212,7 @@ proc odinAppType*(ctx: var OdinCodegenCtx, t: Type): string =
         let inner = ctx.odinType(t.args[0])
         return "rt.TuckResult(" &
                (if inner == "void": "rt.TuckUnit" else: inner) & ")"
+    of EdgeName: return "rt.TuckEdge(" & ctx.odinType(t.args[0]) & ")"
     of "Seq":
       var parts: seq[string]
       for a in t.args: parts.add(ctx.odinType(a))

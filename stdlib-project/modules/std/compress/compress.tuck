@@ -29,7 +29,7 @@ import num
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
-extern [impl: nim "./shim/compress_shim", odin "./shim", d "./shim/compress_shim"]:
+extern [impl: nim "./shim/compress_shim", odin "./shim", d "./shim/compress_shim", c "./shim/compress_shim"]:
   fn zCompress({format: int, level: int, data: Seq[u8]}) -> Seq[u8] [pure]
   fn zUncompress({format: int, data: Seq[u8], limit: int}) -> Seq[u8] [pure]
   fn zstdCompress({level: int, data: Seq[u8]}) -> Seq[u8] [pure]

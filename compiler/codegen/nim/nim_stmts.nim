@@ -130,7 +130,9 @@ proc genStmtCode(ctx: var CodegenCtx, s: Expr, ind: string): string =
     code = "discard " & code
   if code == "": return ""
   let layout = ownsItsLayout(ctx.res, s)
-  if ctx.lineInfo and ctx.srcPath != "" and s.span.line > 0:
+  # A `defer` belongs to the block it stands in: inside the pragma's own block
+  # it would run right there. Its body's statements carry their lines.
+  if ctx.lineInfo and ctx.srcPath != "" and s.span.line > 0 and s.kind != exkDefer:
     return ctx.genLineWrapped(s, code, ind, layout)
   if layout: code else: ind & "  " & code
 

@@ -241,7 +241,7 @@ proc enqueue*[T; Cap: static int](mb: var Mailbox[T, Cap], msg: T): bool =
         return false          # full: `[queue: N]` messages already wait
       st.opened = tuckMonoNs()
     let b = st.cur
-    b.msgs[b.n] = msg
+    tuckStore(b.msgs[b.n], msg)    # handed over: `=` copies its texts
     inc b.n
     inc st.sends
     if b.n >= st.room:
@@ -260,7 +260,7 @@ proc enqueue*[T; Cap: static int](mb: var Mailbox[T, Cap], msg: T): bool =
     if mb.fill[c] >= Cap:
       release(mb.lock)
       return false            # full: the actor's on_full decides (R6)
-    mb.buf[c][mb.fill[c]] = msg
+    tuckStore(mb.buf[c][mb.fill[c]], msg)    # handed over: `=` copies its texts
     inc mb.fill[c]
     release(mb.lock)
     return true

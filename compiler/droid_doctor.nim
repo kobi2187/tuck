@@ -162,7 +162,7 @@ proc androidChecks(cs: var seq[Check], scope: Scope) =
 
 proc otherBackendChecks(cs: var seq[Check], scope: Scope) =
   ## Odin and D for `--lib` and Android (DESIGN.md step 9): optional, as Nim
-  ## is the default backend, so never MISSING.
+  ## is the default backend, so never MISSING. C (`--c`) needs the NDK alone.
   if scope < scAndroid: return
   let odin = findExe("odin")
   cs.add("--odin / --dlang (optional)", "Odin", odin != "",

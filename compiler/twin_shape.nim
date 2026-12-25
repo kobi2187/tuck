@@ -196,7 +196,8 @@ proc ownsHeap*(m: Module, t: Type, depth = 0): bool =
     # whole alloc tier read as owning nothing, and the container-threading
     # benchmark was linear on Odin and D (which look through the twin's own
     # predicate) and quadratic on Nim, which consults this one.
-    if t.base != nil and t.base.kind == tkNamed and t.base.name == "Seq": true
+    if t.base != nil and t.base.kind == tkNamed and
+       t.base.name in ["Seq", EdgeName]: true
     elif ownsHeap(m, genericBaseBody(m, t), depth + 1): true
     else: anyOwnsHeap(m, t.args, depth + 1)
   of tkRecord: fieldsOwnHeap(m, t.fields, depth + 1)

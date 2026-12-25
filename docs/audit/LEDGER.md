@@ -153,6 +153,46 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | Every `findDecl`/`findFn` read its module from the top | A337 | an index per module, renewed when `ast.declsChanged` says so (`-d:checkIndex` compares the two); `scaling` |
 | An `elif` chain of 600 or a sum of 1000 terms crashed a debug compiler, and each `elif` was printed one level further in on Nim and Odin | A338 | `deep_stack` raises the stack limit; `genIf` prints the chain flat; `scaling` |
 | `--dlang` under stackless printed its jumps in an order that changed from run to run | A339 | `stages.jumps` keeps insertion order |
+| GitHub #307 `--stdlib:DIR` read DIR itself where the modules are in `DIR/modules` | A340 | `selectStdlib` looks in `modules/` first |
+| GitHub #309 a `break` in a match arm left only the `switch` on Odin and D, and the loop went on | A341 | `codegen_common.labelledLoop`: the loop takes a label those breaks name |
+| GitHub #310 `010` did not build on D, which reads it as octal | A342 | `decimalText` drops the zeros |
+| `xs[i] == a + b` never freed the text on Odin and C: an element read counted as an effect, and nothing after one is lifted | A343 | `ownership_write.pure` accepts `readsElement` |
+| A message's text and containers leaked on Odin and C: a send hands its payload over (rule T), and no handler freed it | A344 | `Decl.ownsMessage`, asked by `ownership_elab.consumesWhy`; the Odin send no longer copies what the sender gave away, and frees what `on_full: drop` drops |
+| the result of a task nobody awaits was never freed on Odin | A345 | `tuckSlFinish` in `tuck_sl.odin`; stackful: `unawaitedCall` in `odin_calls.nim` |
+| A task's loop that pushes and waits wrote past its Seq on D: cut into stages it lost the `reserve` and kept the unchecked pushes | A346 | `stages.unfill` |
+| An actor's fn called `drain` or `handle`, or `sendX` beside `on X`, was defined twice in C | A347 | the `ˑˑ` names in `c_actors.nim` |
+| A kernel build took the default concurrency mode, so `TUCK_CONCURRENCY=stackful` made a module with tasks fail to build | A348 | a kernel is stackless, as a board is (`tuck.nim`) |
+| An extern that only an actor's handler, a select arm or an initialiser calls was missing from `tuck iface` and `tuck mock`, so such a library did not build | A349 | `mock_surface.reach` walks every expression a declaration owns, from `everyRoot` |
+| A D library never started its actors or ran its module's statements: `_init` only started D's runtime | A350 | `tuckLibBegin`, the entry point's boot, in `d_emit.nim` |
+| A Nim stackful library crashed when a thread other than `_init`'s awaited a task: only that thread had a reactor | A351 | `threadLoop()` in `tuck_async.nim` |
+| An awaited signal (`sys::watchSignal`) ended a program that has an actor, or whose task had read a file: the runtime's other threads did not block it (#317) | A352 | `codegen_common.awaitsSignals`; `startedDeaf`, `createDeaf`, `startDeaf`, `start_deaf` |
+| A program's fn called `alive`, `pingUs` or `waitUntil` was called in place of the actors' own member (#315) | A353 | `name_prefix.actorBuiltin` |
+| Under `--actors:batch` a message a task sent while main waited stayed staged on main's thread, and the program hung (#318) | A354 | `aboutToSleep` in the three runtimes; `tests/stackless/late_batch.tuck` |
+| With `--debug-lines` on Nim, so on every board, a `defer` ran where it stood: a value that owns storage was freed before its next use, and a `defer:` of the program ran at once (#314) | A355 | `genStmtCode` in `nim_stmts.nim` never wraps an `exkDefer` |
+| On a board D freed no value that owns storage, and a copy shared what it held: a loop that built lists ran out of heap, and changing a copied list of records changed the original | A356 | `tuckDrop`, `tuckReplace`, `tuckCopy` in `tuckrt_d_metal/tuck_rt.d`; `tests/metal/owned_values.tuck` |
+| An owned copy of a string literal did not build for a board on Odin and D | A357 | `tuckStrOwned` in both metal runtimes; `examples/49-chat-door.tuck` |
+| With `import seq`, `.len` was accepted on any type, and the target's compiler refused the program (#312) | A358 | `failIfNoLength` in `typecheck.nim` |
+| An argument copied for a call was copied once more for every list its record holds, and the first copies leaked (#308) | A359 | `resetMoves` in `ownership_write.nim` leaves a copied read alone |
+| An `if` or `match` used as a value leaked what its branches built on the way, and a local that one branch moved (#321) | A360 | `cond_statements.nim` writes it as the statement it stands for; `exkEmpty` |
+| On D every message leaked a copy of its payload: the call site copied it, and the send fn again | A361 | `genDSend` in `d_actors.nim` hands it on; `dTracked` in the harness |
+| On a board D gave `int` 64 bits, and cut an `i64` for a C function to 32; a number too big for the board's `int` was found by Odin's compiler or not at all (#313) | A362 | `dPrimName` in `d_ctx.nim`; `wordIs32` in `typecheck_util.nim` |
+| `import str`, and joining two strings, did not build for a board on Odin and D (#320) | A363 | `tuckrt_metal/tuck_text.odin`; std/str in `tuckrt_d_metal/tuck_rt.d` |
+| On a board `resources` did not build on Odin and D, and a ping or `on_finish` ended in the target compiler's error on Nim, Odin and D (#319) | A364 | `tuckrt/tuck_resources.odin` (shared), `tuckrt_d_metal/tuck_rt.d`; `onFinishProc`, `failIfBarePing` in `codegen_common.nim` |
+| `let g = f().tag` never freed the rest of the call's result (#296) | A365 | `takesField`, `liftOperands` in `ownership_write.nim` |
+| `s.w` in a match arm called the fn `w` instead of reading the arm's field (#304) | A366 | `payloadHere`, `asVariantPayloadField` in `typecheck.nim` |
+| `none` was refused as a tail value or an arm, and did not build beside a plain value (#305) | A367 | `givesNone`, `synthArm` in `typecheck.nim`; `lowerReturns` in `lowering_optional.nim` |
+| In `return f(v) + g(v)`, `f` was given `v` to free and `g` read it (#323) | A368 | `deadAfter` in `ownership_write.nim` |
+| Nim lost a copy of each message, awaited result, returned unnamed record and checked record; a result awaited into a variable leaked the old one on Nim, Odin and D (#324) | A369 | `byBits`, `genValidated` in `nim_calls.nim`; `enqueue`, `tuckSlFinish`; `awaitsInto`, `copyInstead` in `ownership_write.nim` |
+| Under stackful, a task that moved or wrote its own parameter did not build on Odin (#325) | A360 | `shadowWritten` in `odin_fns.nim` |
+| Nim took minutes to build an actor with a large mailbox (#297) | A370 | storage declared without a value, fields assigned: `nim_actors.nim` |
+| The tracked builds listed an imported actor's state as leaks (#298) | A371 | `programActors` in `codegen_common.nim`; `actorFieldReleases` in `odin_emit.nim`, `d_emit.nim` |
+| A type could not be renamed at its import (#203) | A372 | `typeRenames` in `import_renames.nim`; `Names`, `refuseOldName` in `type_identity.nim` |
+| A record literal in a send, a task call or a raise did not build on Nim, Odin and D (#326) | A373 | `recordArg`, `settleMessagePayload`, `raiseArgs` in `lowering.nim` |
+| A send's fields (Odin, D) and a raise's (Nim, Odin, D) were passed in the order written (#327) | A374 | as A373 |
+| A raise kept its payload as the registry's latest: a leak per raise on Nim, freed texts on Odin and D (#328) | A375 | `latestSet` in the three `*_registry.nim` |
+| Odin wrote a recursive sum with one data-carrying variant past the end of its block: 168 bytes into 88 (#329) | A376 | `genVariantStruct`: no variant of a recursive sum is empty |
+| `==` on an imported sum with data did not build on Odin (#330) | A377 | `genDeepEquality` names the package |
+| `xs.len.toStr` was refused by the C backend: "does not yet support the type 'int'" (#331) | A378 | `typeAt` gives a length and an ordinal through `canon`, as every other type |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

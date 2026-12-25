@@ -8,7 +8,7 @@ import ../../[bounds_guard, ast, resolution, ast_query, codegen_common]
 from ../../ownership_rules import isPlaceRead
 from ../../ownership_elab import owning
 import ./nim_type, ./nim_ctx
-import ./nim_stmts
+import ./nim_stmts, ./nim_calls
 
 # exkReturn emission: auto-wrapped tok()/terr() results, typed struct
 # literals, invariant-carrying returns, or a plain return.
@@ -77,9 +77,9 @@ proc genPlainReturn(ctx: var CodegenCtx, e: Expr): string =
     # production site: return value of an invariant-carrying type.
     # `validatesItself` keeps a construction from being wrapped twice — it
     # already validated at the construction site, on this same value.
-    let tmp = ctx.freshName("tuckInv")
-    return "return (let " & tmp & " = " & ctx.genExpr(e.returnVal) & "; validate(" &
-      tmp & "); " & tmp & ")"
+    return "return " & ctx.genValidated(ctx.res.typeFor(e.returnVal), ctx.genExpr(e.returnVal))
+  elif e.returnVal.kind == exkStruct:
+    return "return " & ctx.byBits(ctx.res.typeFor(e.returnVal), ctx.genExpr(e.returnVal))
   else: return "return " & ctx.genExpr(e.returnVal)
 
 proc genReturn*(ctx: var CodegenCtx, e: Expr): string =
@@ -138,10 +138,18 @@ proc guardCond(ctx: var CodegenCtx, guards: seq[Guard]): string =
               " <= len(" & ctx.genExpr(g.recv) & "))"
   parts.join(" and ")
 
+proc walked(ctx: var CodegenCtx, e: Expr): string =
+  ## What a `for` goes over: a Seq by the runtime's own iterator, which does not
+  ## ask after each turn whether the Seq changed.
+  result = ctx.genExpr(e.iterable)
+  if e.iter != nil and e.iter.kind == pkVar and e.iterable.kind == exkVar and
+     seqElem(ctx.res.typeFor(e.iterable)) != nil:
+    result = "tuckItems(" & result & ")"
+
 proc genFor*(ctx: var CodegenCtx, e: Expr, ind: string): string =
   ## A `for` loop; the loop pattern's names become Nim's loop variables.
   let iterStr = loopVarNames(e.iter)
-  let iterable = ctx.genExpr(e.iterable)
+  let iterable = ctx.walked(e)
   var reserve = ""
   if e.fillTargets.len > 0:     # a counted loop that pushes: room first (#210)
     let r = e.iterable

@@ -149,7 +149,7 @@ tuckˑtypeˑConn tuckˑfnˑfinishLogin(tuckˑtypeˑConn c, tuckˑtypeˑLogin l) 
 tuckˑtypeˑConn tuckˑfnˑlogin(tuckˑtypeˑConn c, long key) {
     switch (c.kind) {
     case tuckˑtypeˑConnKind.Open:
-        tuckˑtypeˑLogin tuckˑvˑasked = tuckˑtypeˑLogin(kind: tuckˑtypeˑLoginKind.Asked, tuckˑvariantˑasked: tuckˑtypeˑLogin_Asked(link: c.tuckˑvariantˑopen.link, name: ("ann").idup));
+        tuckˑtypeˑLogin tuckˑvˑasked = tuckˑtypeˑLogin(kind: tuckˑtypeˑLoginKind.Asked, tuckˑvariantˑasked: tuckˑtypeˑLogin_Asked(link: c.tuckˑvariantˑopen.link, name: rt.tuckStrOwned("ann")));
         tuckˑtypeˑLogin tuckˑvˑverdict = tuckˑfnˑcheckKey(tuckˑvˑasked, key);
         scope(exit) rt.tuckDrop(tuckˑvˑverdict);
         return tuckˑfnˑfinishLogin(c, tuckˑvˑverdict);

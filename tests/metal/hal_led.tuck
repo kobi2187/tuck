@@ -4,7 +4,7 @@
 import seq
 
 # HAL shim: implemented per target (host sim prints; device hits MMIO).
-extern [impl: nim "./host_sim/hal_shim", odin "./host_sim", d "./host_sim/hal_shim"]:
+extern [impl: nim "./host_sim/hal_shim", odin "./host_sim", d "./host_sim/hal_shim", c "./host_sim/hal_shim"]:
   fn ledOn({}) -> void [io]
   fn ledOff({}) -> void [io]
   fn delayMs({ms: int}) -> void [io]

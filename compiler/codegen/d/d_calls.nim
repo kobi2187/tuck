@@ -240,7 +240,7 @@ proc asDPrimConversion(ctx: var DCodegenCtx, e: Expr,
   ## identifier because D spells it `ulong`. The same table dType uses answers
   ## it. Odin needed no equivalent: its own primitive names ARE Tuck's.
   let prim = dPrimName(calleeStr)
-  if prim == "" or prim == calleeStr: return ""
+  if prim == "" or prim == calleeStr and prim != "int": return ""
   let arg = ctx.genDCallArgs(e).join(", ")
   # NARROWING needs a cast, not a type constructor: `ubyte(x)` where x is a
   # ulong is "cannot implicitly convert expression of type ulong to ubyte" —
@@ -265,6 +265,7 @@ proc genDActorMember(ctx: var DCodegenCtx, e: Expr): string =
   ## Twin of the Nim and Odin versions.
   let rt = actorMemberRt(e)
   if rt == "": return ""
+  failIfBarePing(e, rt)
   # No `&` here: a `:fnRef` already emits D's address-of, and adding one gave
   # `&&tuck_done`.
   "rt." & rt & "(" & ctx.dActorPkg(e.args[0].refName) &
@@ -473,7 +474,7 @@ proc dBufferOrLeaseField(ctx: var DCodegenCtx, e: Expr): string =
   if e.receiver.kind == exkBufferRef:
     if e.fieldName in ["address", "lend"]:
       return "cast(uint)cast(size_t)&" & e.receiver.refName
-    return "cast(long)" & e.receiver.refName & ".length"
+    return "cast(" & dPrimName("int") & ")" & e.receiver.refName & ".length"
   let leaseT = ctx.res.typeFor(e.receiver)
   if leaseT != nil and leaseT.kind == tkNamed and leaseT.name == "Lease":
     if e.fieldName == "release": return "rt.tuckLeaseRelease(" & ctx.genDExpr(e.receiver) & ")"
@@ -481,9 +482,10 @@ proc dBufferOrLeaseField(ctx: var DCodegenCtx, e: Expr): string =
   ""
 
 proc dShareType*(t: string): string =
-  ## A share's plain type in D (Tuck's `int` is 64-bit: `long`).
+  ## A share's plain type in D.
   case t
-  of "int", "i64": "long"
+  of "int": dPrimName("int")
+  of "i64": "long"
   of "i8": "byte"
   of "i16": "short"
   of "i32": "int"
@@ -535,7 +537,7 @@ proc genDField*(ctx: var DCodegenCtx, e: Expr): string =
     # cast: D's .length is size_t (unsigned); Tuck's len is a signed int.
     # Unsigned would poison later arithmetic (n - bigger wraps, comparisons
     # promote) — hidden Nim-ism #3, Nim's .len is already signed.
-    return "cast(long) " & ctx.genDExpr(e.receiver) & ".length"
+    return "cast(" & dPrimName("int") & ") " & ctx.genDExpr(e.receiver) & ".length"
   if ctx.res.hasCall(e):
     # A `..` chain feeding this call was already lowered into statements
     # (lowering_chains) — the receiver here can never be exkChain.

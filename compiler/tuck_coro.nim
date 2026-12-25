@@ -852,10 +852,19 @@ proc waitTimer*(loop: EventLoop, timeoutMs: int) =
   loop.waiters[timerFd] = loop.selector.getData(timerFd)
   coroYield()
 
+var beforeSleep*: proc () {.nimcall, gcsafe.}
+  ## Run by a thread about to wait for the reactor or an fd: under
+  ## `--actors:batch` it hands over the messages the thread has staged, or what
+  ## it waits for may depend on one of them (A354).
+
+proc aboutToSleep*() =
+  if beforeSleep != nil: beforeSleep()
+
 proc runOnce*(loop: EventLoop, timeoutMs: int = 100): bool =
   ## Process one batch of I/O events. Returns true if any events were processed.
   ## timeoutMs: How long to wait for events (default 100ms)
 
+  if timeoutMs != 0: aboutToSleep()
   # Use std/selectors to wait for I/O events (cross-platform)
   var readyKeys = loop.selector.select(timeoutMs)
   defer: tuckDrop(readyKeys)         # `select` hands back a fresh seq each time

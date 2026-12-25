@@ -1,0 +1,28 @@
+# A task sends after main has begun to wait: under --actors:batch its message
+# is staged on main's thread, which must hand it over before it sleeps (A354).
+# Exits 42.
+import time
+
+actor Tally:
+  sum: int = 0
+
+  on add({n: int}):
+    sum += n
+
+task feeder({n: int}) -> {v: int} [io]:
+  {ms: 5} time::sleepMs
+  Tally send add {n: n}
+  return {v: n}
+
+fn first() -> bool:
+  return Tally.sum == 7
+
+fn main() -> int [io]:
+  {n: 7} feeder
+  Tally.waitUntil {pred: :first}
+  {n: 35} feeder
+  var looks = 0
+  for Tally.sum == 7 and looks < 2000:
+    {ms: 2} time::sleepMs
+    looks += 1
+  return Tally.sum

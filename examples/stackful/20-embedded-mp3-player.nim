@@ -71,22 +71,20 @@ proc validate*(self: tuckˑtypeˑVolume) =
     if not ((self.level <= 100'u8)): tuckInvariantFailed("level <= 100", "Volume")
 
 type tuckˑregistryˑSystemEventsKind* = enum PlaybackStarted, PlaybackStopped, HardwareError
-type tuckˑregistryˑSystemEvents* = ref object
-  tuckTag*: tuckˑregistryˑSystemEventsKind
-  code*: uint8
 
-var latesttuckˑregistryˑSystemEvents*: tuckˑregistryˑSystemEvents
+var latesttuckˑregistryˑSystemEvents*: tuckˑregistryˑSystemEventsKind
+var latestRaisedtuckˑregistryˑSystemEvents*: bool
 
 proc raise_tuckˑregistryˑSystemEvents_PlaybackStarted*() =
-  latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents(tuckTag: PlaybackStarted)
+  (latesttuckˑregistryˑSystemEvents, latestRaisedtuckˑregistryˑSystemEvents) = (tuckˑregistryˑSystemEventsKind.PlaybackStarted, true)
   tuckˑfnˑSystemEvents_PlaybackStarted()
 
 proc raise_tuckˑregistryˑSystemEvents_PlaybackStopped*() =
-  latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents(tuckTag: PlaybackStopped)
+  (latesttuckˑregistryˑSystemEvents, latestRaisedtuckˑregistryˑSystemEvents) = (tuckˑregistryˑSystemEventsKind.PlaybackStopped, true)
   tuckˑfnˑSystemEvents_PlaybackStopped()
 
 proc raise_tuckˑregistryˑSystemEvents_HardwareError*(code: uint8) =
-  latesttuckˑregistryˑSystemEvents = tuckˑregistryˑSystemEvents(tuckTag: HardwareError, code: code)
+  (latesttuckˑregistryˑSystemEvents, latestRaisedtuckˑregistryˑSystemEvents) = (tuckˑregistryˑSystemEventsKind.HardwareError, true)
   tuckˑfnˑSystemEvents_HardwareError(code)
 
 
@@ -126,7 +124,7 @@ var tuckˑpoolˑBufferPool* = ObjectPool[array[512, uint8], 4]()
 proc tuckˑtaskˑstreamReader*(streamId: uint8, chunks: seq[uint32]): TuckResult[tuple[]] =
   var chunks = tuckBits(chunks)
   defer: tuckDrop(chunks)
-  for tuckˑvˑi in chunks:
+  for tuckˑvˑi in tuckItems(chunks):
     if true:
       var tuckˑvˑbuf = tuckPoolAcquire(tuckˑpoolˑBufferPool)
       if not tuckˑvˑbuf.ok:
@@ -146,7 +144,9 @@ type tuckˑactorˑDecoderState* = object
   vol*: tuckˑtypeˑVolume
   mailbox*: Mailbox[tuckˑactorˑDecoderMsg, 8]
 
-var tuckˑactorˑDecoderStorage* = tuckˑactorˑDecoderState(state: tuckˑtypeˑPlayerState(kind: Idle), vol: (let tuckInv1 = tuckˑtypeˑVolume(level: 80'u8); validate(tuckInv1); tuckInv1))
+var tuckˑactorˑDecoderStorage*: tuckˑactorˑDecoderState
+tuckˑactorˑDecoderStorage.state = tuckˑtypeˑPlayerState(kind: Idle)
+tuckˑactorˑDecoderStorage.vol = (let tuckInv1 = tuckˑtypeˑVolume(level: 80'u8); validate(tuckInv1); tuckInv1)
 let tuckˑactorˑDecoderSingleton* = addr tuckˑactorˑDecoderStorage
 
 proc handleMsg*(self: tuckˑactorˑDecoder, msg: tuckˑactorˑDecoderMsg) =
@@ -157,12 +157,12 @@ proc handleMsg*(self: tuckˑactorˑDecoder, msg: tuckˑactorˑDecoderMsg) =
       (case self.state.kind
       of Idle:
         if true:
-          self.state = tuckˑtypeˑPlayerState(kind: Decoding, tuckˑvariantˑdecoding: tuckˑtypeˑPlayerState_Decoding(sampleRate: rate))
+          self.state = tuckSum(tuckˑtypeˑPlayerState, Decoding, tuckˑvariantˑdecoding, tuckˑtypeˑPlayerState_Decoding(sampleRate: rate))
           raise_tuckˑregistryˑSystemEvents_PlaybackStarted()
           tuckˑregisterˑDAC_CR_EN_set(true)
       of Paused:
         if true:
-          self.state = tuckˑtypeˑPlayerState(kind: Decoding, tuckˑvariantˑdecoding: tuckˑtypeˑPlayerState_Decoding(sampleRate: rate))
+          self.state = tuckSum(tuckˑtypeˑPlayerState, Decoding, tuckˑvariantˑdecoding, tuckˑtypeˑPlayerState_Decoding(sampleRate: rate))
           raise_tuckˑregistryˑSystemEvents_PlaybackStarted()
           tuckˑregisterˑDAC_CR_EN_set(true)
       of Decoding:

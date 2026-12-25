@@ -3,7 +3,7 @@
 # one block apart, and the cell reads as present once handed out (the
 # hardware fills it). No peripheral here: QEMU's boards model no DMA.
 
-extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim"]:
+extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim", c "./host_sim/print_shim"]:
   fn say({text: str}) -> void
 
 pool Blocks = Array[64, u8] [count: 2]

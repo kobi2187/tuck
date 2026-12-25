@@ -62,13 +62,24 @@ proc isFixedArray*(t: Type): bool =
   t != nil and t.kind == tkApp and t.base != nil and
     t.base.kind == tkNamed and t.base.name == "Array"
 
+const EdgeName* = "tuckEdge"
+  ## The container `lowering_recursive` gives a recursive sum's edge: a Seq of
+  ## exactly one to every rule about values (`seqElem`), and to the emitters a
+  ## type of its own, which C and Odin print as a pointer (#205). No type of a
+  ## program has the name: theirs are mangled.
+
+proc isEdge*(t: Type): bool =
+  t != nil and t.kind == tkApp and t.base != nil and
+    t.base.kind == tkNamed and t.base.name == EdgeName
+
 proc seqElem*(t: Type): Type =
   ## The element type of a `Seq[T]`, or nil for anything else. One predicate
   ## for the several places that used to re-test `tkApp and base.name ==
   ## "Seq"` by hand — the D backend's own type mapping, declaration types,
   ## `.len`/`.dup` decisions, and lowering_d's Seq-copy marking pass.
   if t != nil and t.kind == tkApp and t.base != nil and
-     t.base.kind == tkNamed and t.base.name == "Seq" and t.args.len == 1:
+     t.base.kind == tkNamed and t.base.name in ["Seq", EdgeName] and
+     t.args.len == 1:
     t.args[0]
   else: nil
 
@@ -745,7 +756,7 @@ proc implicitTailValue*(body: Expr): Expr =
      exkCombinator, exkActorRef, exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef, exkSlabRef, exkArenaRef,
      exkMixinRef, exkCritical, exkDefer, exkFinish, exkAcquire, exkOrdinal, exkValidate,
      exkIfaceCall, exkIfaceIs, exkLatestIs, exkStateIs, exkIs, exkShareRef, exkIfacePayload, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset, exkWrapOk,
-     exkAbsent, exkCopy:
+     exkAbsent, exkCopy, exkEmpty:
     lastS
 
 proc raisesInArm(v: Expr): bool =
@@ -1015,6 +1026,25 @@ proc programHasTasks*(m: Module, real: ModuleMap): bool =
   for _, other in real:
     for d in other.decls:
       if d != nil and d.kind == dkTask: return true
+
+proc findHandlerParams*(actorDecl: Decl, handler: string, params: var seq[Param]): bool =
+  ## The params of the message `handler`: an `on <name>` block's, OR an
+  ## `on select` message arm's (spec §9.3). False when there is none.
+  for h in actorDecl.handlers:
+    if h != nil and h.kind == dkFn and h.name == handler:
+      params = h.fnParams
+      return true
+    elif h != nil and h.kind == dkSelect:
+      for arm in h.selectArms:
+        if arm.source == handler:
+          params = arm.binding
+          return true
+
+proc sendOrTaskPayload*(e: Expr): Expr =
+  ## The payload of a send, or the one argument of a call.
+  if e.kind == exkSend: e.sendPayload
+  elif e.kind == exkCall and e.args.len == 1: e.args[0]
+  else: nil
 
 proc taskCallee*(res: Resolution, m: Module, call: Expr): Decl =
   ## The TASK a call spawns, or nil. By the call's edge first: a task an

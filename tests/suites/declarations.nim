@@ -450,10 +450,11 @@ fn main() -> int:
   return 0
 """
   t.okCheck "a registry with a payload-carrying event checks"
-  # `tuckTag`, not `kind`: the registry type flattens every event's payload
-  # fields in beside its discriminator, so an event payload named `kind` used
-  # to emit the field twice. Codegen's own name moved; see codegen_common.
-  t.emits "the registry type indents every field alike", r"\n  tuckTag\*: "
+  # A registry's type used to hold every event's payload beside its kind, and
+  # its indentation and a payload named `kind` each broke it once. It is the
+  # kind alone now (#328), with no field to clash.
+  t.emits "a registry keeps the kind of its latest event, and no payload",
+          r"var latesttuckˑregistryˑSystemEvents\*: tuckˑregistryˑSystemEventsKind\n"
   # The duplicate forward declaration has no emitted-text assertion: what
   # made it a defect is that nim REFUSES it, so hostBuilds below is the guard
   # that actually holds — and is the one this whole family was missing.

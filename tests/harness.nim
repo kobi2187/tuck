@@ -28,6 +28,7 @@
 ## The assertions look identical at the call site; `phase` is what differs.
 
 import std/[os, osproc, strutils, strformat, tables, sets, re, streams, monotimes, times, locks]
+from std/posix import nil
 
 type
   Verb* = enum
@@ -773,6 +774,16 @@ proc spawn(argv: seq[string]): Process {.gcsafe.} =
       result = startProcess(argv[0], args = argv[1 .. ^1],
                             options = {poUsePath, poStdErrToStdOut})
 
+proc closeOnce(child: Process) =
+  ## The parent's two pipe ends, each closed ONCE. `Process.close` closes the
+  ## output pipe twice under `poStdErrToStdOut` (its `errHandle` is a copy of
+  ## `outHandle`), and between the two another thread's file can get the
+  ## number: its read then fails with "Bad file descriptor" (#31), and a
+  ## directory it was listing seems to end early, so `removeDir` found it
+  ## "not empty" and took the whole CI run down (2026-12-25).
+  child.outputStream.close()
+  discard posix.close(cint(child.inputHandle))
+
 proc shOnce(argv: seq[string]): tuple[rc: int, output: string, ebadf: string]
            {.gcsafe.} =
   ## Runs `argv` to completion, capturing stdout and stderr together. A pipe
@@ -805,7 +816,7 @@ proc shOnce(argv: seq[string]): tuple[rc: int, output: string, ebadf: string]
   except IOError, OSError:
     readFailed = getCurrentExceptionMsg()
   let rc = child.waitForExit()
-  child.close()
+  child.closeOnce()
   {.cast(gcsafe).}:
     if getEnv("TUCK_TEST_PROFILE").len > 0:
       # Beside the pool's lines, marked `sh`: these run outside the pool, so
@@ -823,7 +834,8 @@ proc sh*(argv: seq[string]): tuple[rc: int, output: string] {.gcsafe.} =
   ## shape, and expressing ~100 sequential dependencies as pool edges would
   ## obscure rather than parallelize it.
   ##
-  ## RETRIED ONCE ON EBADF, because everything structural has been ruled out.
+  ## RETRIED ONCE ON EBADF. The cause was found on 2026-12-25 (`closeOnce`), so
+  ## this should not fire again; what follows is what was known before.
   ## The failure was hunted on 2026-09-12: it happens with the suite's collect
   ## passes running strictly sequentially and no pool alive, so it is not a
   ## race between our own children; the fd count is flat at 4 across all 40
@@ -874,7 +886,7 @@ type LibBackend* = tuple
   missing: string      ## why it cannot run here, "" when it can
 
 proc libBackends*(): seq[LibBackend] =
-  ## The three backends a `--lib` build runs on (docs/android/DESIGN.md
+  ## The backends a `--lib` build runs on (docs/android/DESIGN.md
   ## step 9), each with the directory of its compiler, so a suite runs one
   ## script per backend and `tuck` finds the same compiler the harness did.
   result.add (label: "Nim", flag: "", pathDir: "", missing: "")
@@ -886,6 +898,7 @@ proc libBackends*(): seq[LibBackend] =
   result.add (label: "D", flag: "--dlang",
               pathDir: (if dc == "": "" else: dc.parentDir),
               missing: (if dc == "": "no ldmd2 or dmd" else: ""))
+  result.add (label: "C", flag: "--c", pathDir: "", missing: "")
 
 proc skipBackend*(t: var T, b: LibBackend, name: string) =
   ## A backend that cannot run here: SKIP, except Odin under
@@ -943,6 +956,25 @@ proc stageOdinPkg*(dir, odinSrc: string) =
 # because dmd is absent would hide a real Odin failure. The pass message says
 # which backends actually ran, so a green line cannot be misread as three.
 
+const CNotYet* = "C backend does not yet support"
+  ## What `--c` says of a construct it has no code for (c_ctx.cUnsupported).
+
+proc cLeg(t: var T, run: bool, tracked = false): int =
+  ## `tuck b --c` on the current snippet and, with `run`, the program: one work
+  ## item, since a TinyCC build costs less than a process slot. `tracked` counts
+  ## every block; one never freed exits 90.
+  let dir = t.curDir / (if tracked: "ctracked" else: "c")
+  let go = if run: "exec timeout 10 " & dir / "t_c" else: "true"
+  let extra = if tracked: "TUCK_C_EXTRA=-DTUCK_TRACK " else: ""
+  t.needCmdAfter(@["sh", "-c", extra & tuckExe & " b " & t.curDir / "t.tuck" & " --c -o:" & dir &
+                   " --root:" & t.root & " > " & dir & ".log 2>&1 || { rc=$?; cat " & dir &
+                   ".log; exit $rc; }; " & go],
+                 t.need(vCheck), proc (dir: string) = discard, dir, verb = vRun)
+
+proc cRefused(t: var T, idx: int): bool =
+  ## Did the C backend say it cannot do this one yet? Then it is no leg.
+  CNotYet in t.resultOf(idx)[1]
+
 proc runsOdin*(t: var T, name: string, want: int) =
   ## Build the current snippet's Odin and run it, asserting the exit code. For a
   ## behaviour only Odin can get wrong (a backend-specific runtime path), where
@@ -972,7 +1004,7 @@ proc runsOdin*(t: var T, name: string, want: int) =
   if rc == want: t.ok name
   else: t.no name, "exit " & $rc & ", want " & $want
 
-proc hostRuns*(t: var T, name: string, code: int, pattern = "") =
+proc hostRuns*(t: var T, name: string, code: int, pattern = "", cCode = -1) =
   ## Build AND RUN on every available backend, asserting the same exit code —
   ## and, when `pattern` is given, that each one's output matches it.
   ##
@@ -985,6 +1017,9 @@ proc hostRuns*(t: var T, name: string, code: int, pattern = "") =
   ##
   ## Output is matched against the combined streams: a diagnostic of this kind
   ## goes to stderr, and which stream it lands on is not the thing under test.
+  ##
+  ## `cCode`: what C exits with instead, for a program that asks whether an
+  ## actor runs BESIDE `main`: C's never do (`--actors:single`).
   let nimB = t.need(vBuild)
   let nimR = t.need(vRun, dep = nimB)
   let odinExe = findOdin()
@@ -1009,15 +1044,18 @@ proc hostRuns*(t: var T, name: string, code: int, pattern = "") =
                            e, proc (dir: string) = discard, dir)
     dR = t.needCmdAfter(@["timeout", "10", dir / "prog"], b,
                         proc (dir: string) = discard, dir, verb = vRun)
+  let cR = t.cLeg(run = true)
   if t.phase == pCollect: return
   if t.wasSkipped(nimR): t.skip name; return
 
   var ran: seq[string]
-  for (label, idx) in [("nim", nimR), ("odin", odinR), ("d", dR)]:
+  for (label, idx) in [("nim", nimR), ("odin", odinR), ("d", dR), ("c", cR)]:
     if idx < 0 or t.skippedCmd(idx): continue
+    if label == "c" and t.cRefused(idx): continue
     let (rc, output) = t.resultOf(idx)
-    if rc != code:
-      t.no name, label & " exited " & $rc & ", wanted " & $code &
+    let want = if label == "c" and cCode >= 0: cCode else: code
+    if rc != want:
+      t.no name, label & " exited " & $rc & ", wanted " & $want &
                  (if output.strip == "": " (NO OUTPUT)"
                   else: ": " & tailLines(output, 2))
       return
@@ -1034,6 +1072,7 @@ proc odinTracked*(t: var T, name: string, code: int) =
   ## and run, asserting the program still answers `code`. A leak or a bad
   ## free exits 90 instead, and the report names each leak's site.
   ##
+  ## C frees by hand too, and runs the same way where it has code for it.
   ## Odin is the backend that frees by hand, so it is the one where an
   ## ownership decision can be wrong at run time; Nim and D have ARC and a
   ## collector. `hostRuns` cannot see a leak (the answer is right), and
@@ -1051,16 +1090,41 @@ proc odinTracked*(t: var T, name: string, code: int) =
                          e, proc (dir: string) = stageOdinPkg(dir, src), proj)
   let r = t.needCmdAfter(@["timeout", "10", proj / "prog"], b,
                          proc (dir: string) = discard, proj, verb = vRun)
+  let c = t.cLeg(run = true, tracked = true)
   if t.phase != pReport: return
   if t.skippedCmd(r):
     t.skip name
     return
   let (rc, output) = t.resultOf(r)
-  if rc == code: t.ok name & "  [odin, tracked]"
+  let withC = not t.cRefused(c)
+  let (crc, cout) = t.resultOf(c)
+  if rc == code and withC and crc != code:
+    t.no name, "c exited " & $crc & ", wanted " & $code & ": " & tailLines(cout, 3)
+  elif rc == code: t.ok name & (if withC: "  [odin, c, tracked]" else: "  [odin, tracked]")
   else:
     t.no name, "exited " & $rc & ", wanted " & $code &
                (if output.strip == "": " (NO OUTPUT)"
                 else: ": " & tailLines(output, 3))
+
+proc dTracked*(t: var T, name: string, code: int) =
+  ## Build on D with its leak check compiled in (`-version=tuckTrack`) and run,
+  ## asserting the program answers `code`. Bytes never freed exit 90. It does
+  ## not see blocks of the runtime's small-block arena.
+  let dmd = findDmd()
+  if dmd.len == 0:
+    if t.phase == pReport: t.skip name
+    return
+  let dir = t.curDir / "dtracked"
+  let r = t.needCmdAfter(@["sh", "-c", "PATH=" & dmd.parentDir & ":$PATH; export PATH; TUCK_DMD_EXTRA=-version=tuckTrack " & tuckExe & " b " &
+                   t.curDir / "t.tuck" & " --dlang -o:" & dir & " --root:" & t.root & " > " & dir &
+                   ".log 2>&1 || { rc=$?; cat " & dir & ".log; exit $rc; }; exec timeout 10 " &
+                   dir / "t_d"],
+                 t.need(vCheck), proc (dir: string) = discard, dir, verb = vRun)
+  if t.phase != pReport: return
+  if t.skippedCmd(r): t.skip name; return
+  let (rc, output) = t.resultOf(r)
+  if rc == code: t.ok name & "  [d, tracked]"
+  else: t.no name, "exited " & $rc & ", wanted " & $code & ": " & tailLines(output, 3)
 
 proc hostPeakRss*(t: var T, name: string, budgetKB: int) =
   ## Build and run on EVERY available backend, asserting each exits 0 and
@@ -1158,6 +1222,7 @@ proc hostBuilds*(t: var T, name: string) =
     dB = t.needCmdAfter(@[dmdExe, "-i", "-I" & dir, dir / "t.d",
                           dir / "minicoro.a", "-of=" & dir / "prog"],
                         e, proc (dir: string) = discard, dir)
+  let cB = t.cLeg(run = false)
   if t.phase == pCollect: return
   if t.wasSkipped(nimB): t.skip name; return
 
@@ -1167,9 +1232,10 @@ proc hostBuilds*(t: var T, name: string) =
                tailLines(t.item(nimB).output, 2)
     return
   ran.add "nim"
-  for (label, idx) in [("odin", odinB), ("d", dB)]:
+  for (label, idx) in [("odin", odinB), ("d", dB), ("c", cB)]:
     if idx < 0: continue
     if t.skippedCmd(idx): continue
+    if label == "c" and t.cRefused(idx): continue
     let (rc, output) = t.resultOf(idx)
     if rc != 0:
       # The rc is in the message on purpose. A host compiler that REJECTS a

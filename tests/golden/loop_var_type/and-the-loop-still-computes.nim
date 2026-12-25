@@ -8,7 +8,7 @@ type tuckˑtypeˑP* = object
 
 proc tuckˑfnˑtotal*(xs: seq[tuckˑtypeˑP]): int =
   var tuckˑvˑs = 0
-  for tuckˑvˑx in xs:
+  for tuckˑvˑx in tuckItems(xs):
     if true:
       tuckˑvˑs = tuckArith(tuckˑvˑs, tuckˑvˑx.n, ovAdd, ovTrap, "int")
   return tuckˑvˑs

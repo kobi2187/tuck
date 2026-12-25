@@ -23,7 +23,7 @@ TRec_status!(long) tuckˑfnˑfetch(T0)(T0 p0) {
 
 
 void tuckˑfnˑmain() {
-    TRec_url_timeout!(string, long) tuckˑvˑconfig = TRec_url_timeout!(string, long)(url: ("https://api.example.com").idup, timeout: 100L);
+    TRec_url_timeout!(string, long) tuckˑvˑconfig = TRec_url_timeout!(string, long)(url: rt.tuckStrOwned("https://api.example.com"), timeout: 100L);
     scope(exit) rt.tuckDrop(tuckˑvˑconfig.url);
     TRec_status!(long) tuckˑvˑresult = tuckˑfnˑfetch(tuckˑvˑconfig.url);
     return;

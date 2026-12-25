@@ -94,24 +94,20 @@ proc tuckˑdecisionˑroute*(nal: tuckˑtypeˑNalKind, configured: bool, midFrame
     return tuckˑtypeˑAction.configure)
 
 type tuckˑregistryˑVideoKind* = enum FrameReady, Overrun, DecodeError
-type tuckˑregistryˑVideo* = ref object
-  tuckTag*: tuckˑregistryˑVideoKind
-  bytes*: int
-  dropped*: int
-  code*: uint8
 
-var latesttuckˑregistryˑVideo*: tuckˑregistryˑVideo
+var latesttuckˑregistryˑVideo*: tuckˑregistryˑVideoKind
+var latestRaisedtuckˑregistryˑVideo*: bool
 
 proc raise_tuckˑregistryˑVideo_FrameReady*(bytes: int) =
-  latesttuckˑregistryˑVideo = tuckˑregistryˑVideo(tuckTag: FrameReady, bytes: bytes)
+  (latesttuckˑregistryˑVideo, latestRaisedtuckˑregistryˑVideo) = (tuckˑregistryˑVideoKind.FrameReady, true)
   tuckˑfnˑVideo_FrameReady(bytes)
 
 proc raise_tuckˑregistryˑVideo_Overrun*(dropped: int) =
-  latesttuckˑregistryˑVideo = tuckˑregistryˑVideo(tuckTag: Overrun, dropped: dropped)
+  (latesttuckˑregistryˑVideo, latestRaisedtuckˑregistryˑVideo) = (tuckˑregistryˑVideoKind.Overrun, true)
   tuckˑfnˑVideo_Overrun(dropped)
 
 proc raise_tuckˑregistryˑVideo_DecodeError*(code: uint8) =
-  latesttuckˑregistryˑVideo = tuckˑregistryˑVideo(tuckTag: DecodeError, code: code)
+  (latesttuckˑregistryˑVideo, latestRaisedtuckˑregistryˑVideo) = (tuckˑregistryˑVideoKind.DecodeError, true)
   tuckˑfnˑVideo_DecodeError(code)
 
 
@@ -130,7 +126,11 @@ type tuckˑactorˑPipelineState* = object
   configured*: bool
   mailbox*: Mailbox[tuckˑactorˑPipelineMsg, 8]
 
-var tuckˑactorˑPipelineStorage* = tuckˑactorˑPipelineState(state: tuckˑtypeˑDecoderState.Idle, decoded: 0, dropped: 0, configured: false)
+var tuckˑactorˑPipelineStorage*: tuckˑactorˑPipelineState
+tuckˑactorˑPipelineStorage.state = tuckˑtypeˑDecoderState.Idle
+tuckˑactorˑPipelineStorage.decoded = 0
+tuckˑactorˑPipelineStorage.dropped = 0
+tuckˑactorˑPipelineStorage.configured = false
 let tuckˑactorˑPipelineSingleton* = addr tuckˑactorˑPipelineStorage
 
 proc handleMsg*(self: tuckˑactorˑPipeline, msg: tuckˑactorˑPipelineMsg) =

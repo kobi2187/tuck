@@ -3,7 +3,7 @@
 # tried to build the drone (tests/metal/devices/drone) on D. Prints BITS_OK on
 # metal (QEMU); the exit status is the number of wrong answers.
 import bits
-extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim"]:
+extern [impl: nim "./host_sim/print_shim", odin "./host_sim", d "./host_sim/print_shim", c "./host_sim/print_shim"]:
   fn say({text: str}) -> void
 
 fn wrong({got: int, want: int}) -> int:

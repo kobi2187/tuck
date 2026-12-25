@@ -11,7 +11,7 @@ version (TuckMetal)
 
     void ledOn() { tuckPuts("LED ON\n"); }
     void ledOff() { tuckPuts("LED OFF\n"); }
-    void delayMs(long ms) {}
+    void delayMs(ptrdiff_t ms) {}
     void regWrite(uint a, uint value) {}
     uint regRead(uint a) { return 0; }
     bool buttonPressed() { return false; }
@@ -41,7 +41,7 @@ else
         writeln("LED OFF");
     }
 
-    void delayMs(long ms)
+    void delayMs(ptrdiff_t ms)
     {
         // No wall-clock wait: virtual time is the QEMU loop's job.
     }

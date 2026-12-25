@@ -32,14 +32,15 @@
 # wrapper, generated merge/shift helpers, and a rewritten `match`), and it can
 # replace this one behind the same author-facing surface, which is the reason
 # the boxing lives in a pass rather than in the emitters.
-import ast, tables, sets
+import ast, ast_query, tables, sets
 import resolution
 
-proc seqOf(t: Type): Type =
-  ## `Seq[t]` as a type node, spanned where `t` was written — the handle a
-  ## recursive edge becomes.
+proc edgeOf(t: Type): Type =
+  ## The handle a recursive edge to a `t` becomes, spanned where `t` was
+  ## written: a Seq of one under a name of its own (`EdgeName`), so that C and
+  ## Odin can print it as the pointer it is.
   Type(span: t.span, kind: tkApp, args: @[t],
-       base: Type(span: t.span, kind: tkNamed, name: "Seq"))
+       base: Type(span: t.span, kind: tkNamed, name: EdgeName))
 
 proc recursiveSumNames(m: Module): HashSet[string] =
   ## The sums markRecursiveSums flagged. Keyed by NAME because a field's type
@@ -77,7 +78,7 @@ proc boxEdgeDecls(m: Module, names: HashSet[string]): Edges =
       for f in v.fields.mitems:
         if f.typ != nil and f.typ.kind == tkNamed and f.typ.name in names:
           boxed[(v.name, f.name)] = f.typ.name
-          f.typ = seqOf(f.typ)
+          f.typ = edgeOf(f.typ)
     if boxed.len > 0: result[d.name] = boxed
 
 proc edgeElem(res: Resolution, e: Expr, edges: Edges): string =
@@ -99,7 +100,7 @@ proc wrapValue(res: Resolution, value: Expr, elemT: Type): Expr =
   ## type in compound literal" without one, and a node this pass invents has
   ## no type unless it is given one.
   result = Expr(span: value.span, kind: exkList, items: @[value])
-  res.setType(result, seqOf(elemT))
+  res.setType(result, edgeOf(elemT))
 
 proc unwrapRead(res: Resolution, e: Expr, elemT: Type) =
   ## `e.edge` -> `e.edge[0]`: the language's own element read, a bracket,
@@ -115,7 +116,7 @@ proc unwrapRead(res: Resolution, e: Expr, elemT: Type) =
   ## its own argument, and recur forever.
   let inner = Expr(span: e.span, kind: exkField,
                    receiver: e.receiver, fieldName: e.fieldName)
-  res.setType(inner, seqOf(elemT))
+  res.setType(inner, edgeOf(elemT))
   let zero = Expr(span: e.span, kind: exkLit, litKind: lkInt, litValue: "0")
   res.setType(zero, Type(span: e.span, kind: tkNamed, name: "int"))
   let call = Expr(span: e.span, kind: exkCall, args: @[inner, zero],

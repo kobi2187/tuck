@@ -14,6 +14,11 @@ tuckˑtypeˑCalc_drop :: proc(x: tuckˑtypeˑCalc) {
   rt.tuckDrop(x.add)
 }
 
+tuckˑtypeˑCalc_eq :: proc(a, b: tuckˑtypeˑCalc) -> bool {
+  if !rt.tuckEqual(a.add, b.add) { return false }
+  return true
+}
+
 tuckˑfnˑplus :: proc (a: int, b: int) -> int {
   return rt.tuckArith(a, b, .Add, .Trap, "int")
 }

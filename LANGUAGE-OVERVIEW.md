@@ -1615,14 +1615,15 @@ In the importing module `putEntry` means `kvmap::put` everywhere, calls and
 `:putEntry` references alike, and `x.putEntry` (`compiler/import_renames.nim`).
 The old name leaves the scope (ruled 2026-12-22): a bare `put` is then
 `files`'s, or not declared, and `kvmap::put` still names this one. Renaming a name the module does not export,
-or onto a name the importer already declares, is refused. A TYPE is not
-renamed this way: a colliding type is written qualified (`mod::Type`, below).
+or onto a name the importer already declares, is refused. A type is renamed
+the same way: after `import shapes {Box -> Crate}`, `Crate` is `shapes::Box`
+wherever a type is named, and `Box` is free for the importer's own.
 
 **Two names Nim reads as one are refused** (`TK-TY50`). It ignores case and
 `_`, so `mapSet` and `Map_set` may not be in one scope, and names two imports
 bring in share one (ruled 2026-12-22). Rename the fn at its import:
 `import haxe {Map_set -> hxSet}`. A type or a const is renamed where it is
-declared.
+declared (Nim still sees a renamed type by its own name).
 
 **Nothing may follow a `return`, `break`, `continue` or `sys::exit` in its
 block** (`TK-ST03`, ruled 2026-12-22 and 23): it would never run.
@@ -1708,7 +1709,9 @@ extern [impl: nim "std/strutils", odin "core:strings"]:
 ```
 
 `./` or `../` marks a path relative to the .tuck source and gets rebased off
-the output dir; anything else is a backend module name passed through.
+the output dir; anything else is a backend module name passed through. For
+`--c`, `c "./shim/x"` is the C file `shim/x.c`, which includes `tuck_shim.h`
+and defines `tuck_<name>` for each fn.
 
 **(c) `[c, header:, lib:]`** — direct C FFI:
 

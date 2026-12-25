@@ -28,7 +28,7 @@ proc genOdinResourceTables*(d: Decl, ind: string): string =
   ## declaration, and the runtime sizes a capped table on first acquire.
   for k in d.resKinds:
     result.add(ind & resourceHandleName(k.name) & " :: rt.ResourceHandle\n")
-    let onFin = rtOnFinishProc(k.onFinish)
+    let onFin = onFinishProc(k.onFinish)
     result.add(ind & resourceTableName(k.name) & ": rt.ResourceTable = {kind = " &
                escape(k.name) & ", cap = " & $k.cap & ", policy = " &
                odinPolicyName(k.policy) & ", onFull = " &
