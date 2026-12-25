@@ -1546,3 +1546,60 @@ checks are already off in release, and the hot bounds checks are Tuck's own
 `tuckAt`/`tuckSetAt` (removed by the bounds-guard pass), which the flag does not
 touch. Not adopted; it would only disable Nim's range/nil/assert checks in the
 runtime. A Tuck-level `--unchecked` would be the way to drop checks everywhere.
+
+## Benchmarks Game with the C99 backend beside the others (2026-12-25)
+
+`benches/game/run.sh`, best of three, `--release` (Nim by clang, D by LDC, C99
+by the default C compiler), each against hand-written C under `gcc -O2`.
+
+```
+program                 C              Nim             Odin                D         Tuck --c
+ackermann           0.244     1.403 (5.7x)     1.326 (5.4x)     1.106 (4.5x)     1.116 (4.5x)
+binarytrees         0.376     0.809 (2.1x)     1.512 (4.0x)     0.585 (1.5x)     0.951 (2.5x)
+brainfuck           0.023     0.044 (1.9x)     0.027 (1.1x)     0.037 (1.6x)     0.030 (1.3x)
+collatz             0.674     0.938 (1.3x)      0.617 (.9x)     0.858 (1.2x)     0.710 (1.0x)
+divisors           12.713      9.846 (.7x)      8.773 (.6x)      8.272 (.6x)      8.778 (.6x)
+fannkuch            0.296     0.556 (1.8x)     0.359 (1.2x)     0.343 (1.1x)     0.396 (1.3x)
+fasta               0.501     0.525 (1.0x)     0.523 (1.0x)     0.543 (1.0x)      0.472 (.9x)
+fib                 0.103     0.309 (3.0x)     0.283 (2.7x)     0.258 (2.5x)     0.318 (3.0x)
+floatloop           0.319      0.316 (.9x)      0.294 (.9x)     0.366 (1.1x)     0.320 (1.0x)
+gcdsum              1.816      1.451 (.7x)      1.435 (.7x)      1.410 (.7x)      1.444 (.7x)
+hashmap             0.131     0.265 (2.0x)     0.161 (1.2x)     0.232 (1.7x)     0.160 (1.2x)
+havlak              0.036     0.088 (2.4x)     0.075 (2.0x)     0.093 (2.5x)     0.058 (1.6x)
+heapsort            0.202     0.456 (2.2x)     0.207 (1.0x)     0.218 (1.0x)     0.206 (1.0x)
+jsonparse           0.112     0.149 (1.3x)     0.454 (4.0x)     0.233 (2.0x)     0.331 (2.9x)
+knucleotide         0.195     0.354 (1.8x)     0.313 (1.6x)     0.463 (2.3x)     0.287 (1.4x)
+lcs                 0.045     0.109 (2.4x)     0.090 (2.0x)     0.089 (1.9x)     0.060 (1.3x)
+levenshtein         0.044     0.124 (2.8x)     0.121 (2.7x)     0.115 (2.6x)     0.118 (2.6x)
+life                0.071     0.105 (1.4x)      0.069 (.9x)     0.080 (1.1x)     0.080 (1.1x)
+mandelbrot          5.016     5.182 (1.0x)     5.431 (1.0x)     5.434 (1.0x)     5.644 (1.1x)
+matmul              0.063     0.169 (2.6x)     0.089 (1.4x)     0.083 (1.3x)     0.096 (1.5x)
+nbody               0.320     0.419 (1.3x)     0.442 (1.3x)      0.304 (.9x)     0.399 (1.2x)
+permute             0.212     0.657 (3.0x)     0.348 (1.6x)     0.295 (1.3x)     0.248 (1.1x)
+pidigits            1.400      1.139 (.8x)      1.210 (.8x)      0.913 (.6x)      0.946 (.6x)
+qsort               0.121     0.164 (1.3x)     0.121 (1.0x)     0.124 (1.0x)      0.112 (.9x)
+queens              0.030     0.038 (1.2x)     0.049 (1.6x)     0.037 (1.2x)     0.041 (1.3x)
+records             0.037     0.119 (3.2x)     0.097 (2.6x)     0.070 (1.8x)     0.086 (2.3x)
+regexredux          0.125     0.322 (2.5x)     0.563 (4.5x)     0.332 (2.6x)     0.395 (3.1x)
+revcomp             0.158     0.255 (1.6x)     0.254 (1.6x)     0.186 (1.1x)     0.165 (1.0x)
+richards            0.091     0.269 (2.9x)     0.117 (1.2x)     0.151 (1.6x)     0.168 (1.8x)
+scheduler           0.247     0.855 (3.4x)     0.465 (1.8x)     0.859 (3.4x)     0.805 (3.2x)
+sieve               0.135     0.192 (1.4x)     0.181 (1.3x)     0.175 (1.2x)     0.169 (1.2x)
+slabtrees           0.287     0.483 (1.6x)     0.400 (1.3x)     0.396 (1.3x)     0.300 (1.0x)
+spectralnorm        0.263     0.598 (2.2x)     0.320 (1.2x)     0.313 (1.1x)     0.355 (1.3x)
+strbuild            0.124      0.106 (.8x)     0.192 (1.5x)     0.136 (1.0x)      0.115 (.9x)
+tak                 0.173     0.338 (1.9x)     0.178 (1.0x)     0.218 (1.2x)     0.215 (1.2x)
+wordcount           0.008    0.099 (12.3x)    0.148 (18.5x)     0.067 (8.3x)    0.094 (11.7x)
+```
+
+- **A loop that pushes to a Seq it also indexes** (`row[j - 1]`, the rolling rows
+  of `lcs` and `levenshtein`) reserves its room once, and one guard before the
+  loop answers for its reads: the Seq grows as fast as the index. `lcs` on Odin
+  0.263 -> 0.090 s, on D 0.162 -> 0.089 s; `levenshtein` on D 0.199 -> 0.115 s.
+- **Odin's slab** worked out its chunk size in a loop at every access, which LLVM
+  did not fold. `slabtrees` on Odin 1.834 -> 0.400 s.
+- `ackermann`, `fib`: most of the distance is clang against gcc on the same C
+  file (`ackermann.c` 1.27 s by clang, 0.27 s by gcc). `wordcount.c` counts in
+  an array of 1000 numbers where the Tuck program hashes text.
+- What leads the rest on Odin is the number of small blocks (`binarytrees`,
+  `jsonparse`, `regexredux`: 28-41% in the block allocator): #205.

@@ -23,8 +23,9 @@
 #     every iteration reaches its push, so the room reserved is the room used
 #   - a push at the top of the body's own statements (not inside an `if`),
 #     to a local that is not declared in the body
-#   - and the local mentioned nowhere else in the body: not read (it would see
-#     a length the loop has not reached), not passed on, not pushed twice
+#   - and the local used for nothing else in the body but its elements
+#     (`row[j - 1]`, read or written: a push counts the length either way): not
+#     passed on, not assigned, not pushed twice
 #
 # `fillTargets` on the loop names what to reserve; each qualifying push is
 # marked `appendFilled`. Every emitter prints both; a backend whose append is
@@ -76,16 +77,23 @@ proc mentions(body: Expr, name: string): int =
   for n in body.nodes:
     if n.kind == exkVar and n.name == name: inc result
 
+proc elementUses(body: Expr, name: string): int =
+  ## How often `name` is only the Seq of a `name[i]`.
+  for n in body.nodes:
+    if n.kind == exkBracket and n.brReceiver != nil and
+       n.brReceiver.kind == exkVar and n.brReceiver.name == name: inc result
+
 proc declaredIn(body: Expr, name: string): bool =
   for n in body.nodes:
     if n.kind == exkAssign and n.isDecl and n.target != nil and
        n.target.kind == exkVar and n.target.name == name: return true
 
 proc fillable(res: Resolution, loop: Expr, body: Expr, push: Expr): bool =
-  ## Is this top-level push the only thing the body does with its target?
+  ## Is this top-level push the only thing the body does with its target,
+  ## besides its elements?
   let t = push.appendTarget
   push.appendsElement and t != nil and t.kind == exkVar and
-    not res.isOwnerField(t) and body.mentions(t.name) == 1 and
+    not res.isOwnerField(t) and body.mentions(t.name) == 1 + body.elementUses(t.name) and
     not body.declaredIn(t.name) and
     (loop.iterable == nil or loop.iterable.kind != exkVar or
      loop.iterable.name != t.name)

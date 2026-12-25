@@ -35,6 +35,10 @@
 #     loop never assigns (`i * n + j` over `j`, with `i * n` as `inv`);
 #   - `xs` is not assigned, appended to, or handed to a parameter that keeps it
 #     anywhere in the loop (an element write is fine: the length is the same).
+#   - or `xs` is what the loop fills (`append_fill`): pushed to exactly once a
+#     turn and otherwise only indexed. At turn `i` it is `i - lo` longer than
+#     before the loop, so `xs[i - 1]` is in range on every turn if it is on the
+#     first, and the guard is about that one: `lo + inv + cmax < xs.len`.
 # Anything else keeps its check.
 #
 # The decision is recorded in two tables keyed by node id (as twin_calls does),
@@ -287,9 +291,19 @@ proc bound(res: Resolution, at, inv: Expr, c: int): Expr =
       binOp: (if c < 0: boSub else: boAdd), right: number(abs(c))), t)
     res.markArith(result, aaSaturates)
 
-proc guardOf(res: Resolution, range: Expr, c: Candidate): Guard =
+proc fills(loop: Expr, name: string): bool =
+  ## Does the loop push to `name` exactly once a turn?
+  for t in loop.fillTargets:
+    if t.name == name: return true
+
+proc guardOf(res: Resolution, loop: Expr, c: Candidate): Guard =
+  let range = loop.iterable
+  let low = res.bound(range.left, c.inv, c.lo)
+  if loop.fills(c.recv.name):        # it grows as fast as the index does
+    return Guard(recv: c.recv, low: low,
+                 high: res.bound(range.left, c.inv, c.hi + 1))
   let past = if range.binOp == boRangeIncl: 1 else: 0
-  Guard(recv: c.recv, low: res.bound(range.left, c.inv, c.lo),
+  Guard(recv: c.recv, low: low,
         high: res.bound(range.right, c.inv, c.hi + past))
 
 proc isInt64(res: Resolution, e: Expr): bool =
@@ -308,8 +322,9 @@ proc guardLoop(res: Resolution, m: Module, memo: var ConsumeMemo, loop: Expr) =
   if v in assigned: return          # a nested name shadows the loop's
   var guards: seq[Guard]
   for c in res.collect(m, loop, v, assigned):
-    if not res.keepsLength(m, memo, loop.body, c.recv.name): continue
-    guards.add res.guardOf(it, c)
+    if not loop.fills(c.recv.name) and
+       not res.keepsLength(m, memo, loop.body, c.recv.name): continue
+    guards.add res.guardOf(loop, c)
     for id in c.accesses: loopOfAccess[id] = loop.id
     for id in c.sums: loopOfSum[id] = loop.id
   if guards.len > 0: guardsByLoop[loop.id] = guards

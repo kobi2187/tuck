@@ -461,7 +461,9 @@ fn main() -> int:
   t.emitsOdin "...and Odin", r"raw_data\("
   t.hostRuns("...and both the unchecked and the checked copy compute the same", 78)
 
-  # The loop reading what it has built would see a length it has not reached.
+  # The loop may read what it has built: a push counts the length whether or
+  # not it asked for room. And the Seq grows as fast as the index does, so one
+  # guard before the loop answers for every read of it.
   t.src """
 import seq
 
@@ -475,8 +477,43 @@ fn main() -> int:
   let xs = {n: 6} running
   return xs[5]
 """
-  t.omits "a loop that reads its own Seq reserves nothing", r"tuckReserve"
+  t.emits "a loop that reads the elements it has pushed reserves its room",
+          r"tuckReserve\(tuckˑvˑout, \(n - 1\)\)"
+  t.emits "...and is guarded by the first turn's read",
+          r"if \(0 >= 0\) and \(1 <= len\(tuckˑvˑout\)\):"
+  t.emits "...so the read is unchecked", r"tuckAtU\(tuckˑvˑout, \(tuckˑvˑi - 1\)\)"
   t.hostRuns("...and the reads see the pushes so far", 6)
+  t.odinTracked("...and Odin's", 6)
+  t.dTracked("...and D's", 6)
+
+  # A read the pushes have not reached is still an error, and one that only
+  # the first turns get wrong too.
+  for (index, start) in [("i", "[1]"), ("i - 2", "[1]"), ("i + 1", "[1, 2]")]:
+    t.src """
+import seq
+
+fn main() -> int:
+  var out: Seq[int] = """ & start & """
+
+  for i in 1 ..< 6:
+    out = {items: out, value: out[""" & index & """] + 1} push
+  return out[5]
+"""
+    t.hostRuns("a read of its own Seq at `" & index & "` stops the program", 1,
+               r"index -?\d+ out of bounds for seq of length")
+
+  # Its length is not its elements: that loop asks for room at each push.
+  t.src """
+import seq
+
+fn main() -> int:
+  var out: Seq[int] = []
+  for i in 0 ..< 6:
+    out = {items: out, value: out.len} push
+  return out[5]
+"""
+  t.omits "a loop that reads its own Seq's length reserves nothing", r"tuckReserve"
+  t.hostRuns("...and sees the length so far", 5)
 
   # A bound that calls something is evaluated once, by the loop alone.
   t.src """

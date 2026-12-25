@@ -12,7 +12,7 @@ every Tuck program gets faster, not just the benchmark. A program changes only
 when it is not idiomatic, or when it hits a gap in the language or stdlib
 (which is then fixed, and the program written the natural way).
 
-    benches/game/run.sh            # build on Nim, Odin and D; check; time
+    benches/game/run.sh            # build on Nim, Odin, D and C99; check; time
     benches/game/run.sh nbody      # one program
 
     benches/compare.py run         # all four backends, --release

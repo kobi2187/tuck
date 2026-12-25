@@ -735,10 +735,11 @@ SlabCell :: struct($T: typeid) {
 }
 
 // log2 of the cells per chunk: the most that fit in SLAB_CHUNK_BYTES, >= 1.
-slab_chunk_shift :: proc "contextless" ($T: typeid) -> u32 {
-	s: u32 = 0
-	for (2 << s) * size_of(SlabCell(T)) <= SLAB_CHUNK_BYTES do s += 1
-	return s
+// Every access asks, and LLVM does not fold a loop that counts it: a leading-zero
+// count of a constant is one.
+slab_chunk_shift :: #force_inline proc "contextless" ($T: typeid) -> u32 {
+	FIT :: SLAB_CHUNK_BYTES / size_of(SlabCell(T))
+	return 63 - u32(intrinsics.count_leading_zeros(u64(max(FIT, 1))))
 }
 
 SlabChunked :: struct($T: typeid) {
