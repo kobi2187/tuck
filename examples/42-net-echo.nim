@@ -433,7 +433,7 @@ proc TuckXˑtuckˑtaskˑclientˑ1(tuckF: ptr TuckFˑtuckˑtaskˑclient) =
 
 
 proc tuckˑfnˑdone*(): bool =
-  return tuckˑactorˑResultSingleton.ready
+  return tuckPeek(tuckˑactorˑResultSingleton.ready)
 
 proc tuckˑfnˑmain*(): int =
   var tuckˑvˑl = tuckˑmodˑnet.listen(34593)
@@ -444,6 +444,6 @@ proc tuckˑfnˑmain*(): int =
       tuckWaitOn(tuckˑactorˑResultSlot, tuckˑfnˑdone)
       tuckˑmodˑnet.close(tuckˑvˑl.value.fd)
       tuckˑmodˑscheduler.stop()
-      return tuckˑactorˑResultSingleton.code
+      return tuckPeek(tuckˑactorˑResultSingleton.code)
   return 1
 

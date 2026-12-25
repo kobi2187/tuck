@@ -87,7 +87,7 @@ proc tuckˑtaskˑclient*(port: int): void =
   return
 
 proc tuckˑfnˑdone*(): bool =
-  return tuckˑactorˑResultSingleton.ready
+  return tuckPeek(tuckˑactorˑResultSingleton.ready)
 
 proc tuckˑfnˑmain*(): int =
   tuckTurn()
@@ -102,6 +102,6 @@ proc tuckˑfnˑmain*(): int =
       tuckˑmodˑnet.close(tuckˑvˑl.value.fd)
       tuckTurn()
       tuckˑmodˑscheduler.stop()
-      return tuckˑactorˑResultSingleton.code
+      return tuckPeek(tuckˑactorˑResultSingleton.code)
   return 1
 

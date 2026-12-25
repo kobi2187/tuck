@@ -185,7 +185,13 @@ when TuckActorsBatch:
     ## message type of its own; an actor's `[urgent]` mailbox shares its
     ## ordinary one's type, and their sends landed in one staging buffer,
     ## handed to whichever mailbox registered first.
-    var all {.threadvar.}: seq[ptr Staging[T, Cap]]
+    # A library's callers and its thread share theirs, under its gate: the
+    # app's threads come and go, and each would leave its own behind.
+    when defined(tuckLib):
+      var libs {.global.}: seq[ptr Staging[T, Cap]]
+    var own {.threadvar.}: seq[ptr Staging[T, Cap]]
+    template all(): untyped =
+      (when defined(tuckLib): (if tuckOnActor(): addr own else: addr libs) else: addr own)[]
     for st in all:
       if st.mb == addr mb: return st
     # One per (thread, mailbox), for the thread's life: never freed.

@@ -51,7 +51,7 @@ sendFinish_tuckˑactorˑAccumulator :: proc(self: ^tuckˑactorˑAccumulator) {
 }
 
 tuckˑfnˑready :: proc () -> bool {
-  return tuckˑactorˑAccumulatorSingleton.done
+  return rt.tuckPeek(tuckˑactorˑAccumulatorSingleton.done)
 }
 
 tuckˑfnˑmain :: proc () -> int {
@@ -63,7 +63,7 @@ tuckˑfnˑmain :: proc () -> int {
   sendFinish_tuckˑactorˑAccumulator(&tuckˑactorˑAccumulatorSingleton)
   rt.tuckTurn()
   rt.tuckWaitOn(tuckˑactorˑAccumulatorSlot, tuckˑfnˑready)
-  return tuckˑactorˑAccumulatorSingleton.total
+  return rt.tuckPeek(tuckˑactorˑAccumulatorSingleton.total)
 }
 
 main :: proc() {

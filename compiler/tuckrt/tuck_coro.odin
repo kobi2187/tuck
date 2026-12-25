@@ -198,18 +198,36 @@ Scheduler :: struct {
 	inited:      bool,
 }
 
-when TUCK_LIB {
-	@(private) globalScheduler: Scheduler   // the library's, under its gate (tuck_lib.odin)
-} else {
-	@(private, thread_local) globalScheduler: Scheduler   // per thread — see activeCoroutine above
+// What a program has once a thread (see activeCoroutine above). In a library all
+// the threads that share the gate share one, and each actor's has its own
+// (tuck_lib.odin).
+@(private)
+Side :: struct {
+	scheduler:      Scheduler,
+	slHead, slTail: ^TuckFrameHdr,   // the frames ready to run (tuck_sl.odin)
+	calls:          int,             // since the scheduler ran this one
+	idleWorkers:    [dynamic]^TuckSlWorker,
+	flushHooks:     [dynamic]FlushHook,
+}
+@(private, thread_local) ownSide: Side
+
+@(private)
+side :: #force_inline proc "contextless" () -> ^Side {
+	when TUCK_LIB && !TUCK_ACTORS_SINGLE {
+		return &ownSide if onActor else &librarySide
+	} else when TUCK_LIB {
+		return &librarySide
+	} else {
+		return &ownSide
+	}
 }
 
 @(private)
 initScheduler :: proc() {
 	context.allocator = tuckRuntimeAllocator()   // lives as long as the program
-	if !globalScheduler.inited {
-		queue.init(&globalScheduler.readyQueue)
-		globalScheduler.inited = true
+	if !side().scheduler.inited {
+		queue.init(&side().scheduler.readyQueue)
+		side().scheduler.inited = true
 	}
 }
 
@@ -221,7 +239,7 @@ initScheduler :: proc() {
 ready :: proc(coro: ^Coroutine) {
 	if coro == nil || isFinished(coro) do return
 	initScheduler()
-	queue.push_back(&globalScheduler.readyQueue, coro)
+	queue.push_back(&side().scheduler.readyQueue, coro)
 }
 
 schedule :: proc(coro: ^Coroutine) {
@@ -238,11 +256,11 @@ spawn :: proc(fn: proc()) -> ^Coroutine {
 hasPending :: proc() -> bool {
 	initScheduler()
 	// Stackless frames (#216) are ready work too (tuck_coro.nim's runNext).
-	return queue.len(globalScheduler.readyQueue) > 0 || tuckSlHasReady()
+	return queue.len(side().scheduler.readyQueue) > 0 || tuckSlHasReady()
 }
 
 currentCoroutine :: proc() -> ^Coroutine {
-	return globalScheduler.currentCoro
+	return side().scheduler.currentCoro
 }
 
 @(private) LOOK_EVERY :: 64
@@ -276,24 +294,24 @@ runNext :: proc() -> bool {
 	if sinceLook >= LOOK_EVERY do lookAround()
 	// Stackless frames (#216) are ready work too: every loop that waits by
 	// stepping the scheduler must run them (tuck_coro.nim's runNext).
-	framed = !(framed && queue.len(globalScheduler.readyQueue) > 0) && tuckSlRunOne()
+	framed = !(framed && queue.len(side().scheduler.readyQueue) > 0) && tuckSlRunOne()
 	if framed do return true
-	if queue.len(globalScheduler.readyQueue) == 0 do return false
+	if queue.len(side().scheduler.readyQueue) == 0 do return false
 
-	coro := queue.pop_front(&globalScheduler.readyQueue)
+	coro := queue.pop_front(&side().scheduler.readyQueue)
 	if isFinished(coro) {
 		// Defensive: `ready` already refuses to queue a finished coroutine,
 		// so this should not happen in practice. Destroy rather than leak
 		// if it ever does.
 		destroyCoroutine(coro)
-		return queue.len(globalScheduler.readyQueue) > 0
+		return queue.len(side().scheduler.readyQueue) > 0
 	}
 
-	globalScheduler.currentCoro = coro
-	when TUCK_LIB { tuck_gate_touch() }
-	tuckCalls = 0
+	side().scheduler.currentCoro = coro
+	when TUCK_LIB { if inLibrary() do tuck_gate_touch() }
+	side().calls = 0
 	resume(coro)
-	globalScheduler.currentCoro = nil
+	side().scheduler.currentCoro = nil
 
 	// No re-queue decision made here: every suspend point already made it.
 	// coroYield() re-schedules itself before suspending; parkCurrent and
@@ -405,8 +423,10 @@ unwatch :: proc(fd: linux.Fd, isTimer: bool) {
 @(private)
 tuckLendUntil :: proc(fd: int, write: bool, timeoutMs: int) -> bool {
 	when TUCK_LIB {
-		if tuckSlDriving > 0 do tuckSlCannotPark()
-		return waitOutside(fd, write, timeoutMs)
+		if inLibrary() {
+			if tuckSlDriving > 0 do tuckSlCannotPark()
+			return waitOutside(fd, write, timeoutMs)
+		}
 	}
 	initLoop()
 	start := time.tick_now()
@@ -521,9 +541,9 @@ runOnce :: proc(timeoutMs: int = 100) -> bool {
 	if timeoutMs != 0 do aboutToSleep()
 	events: [64]linux.EPoll_Event
 	// A library's thread: the callers have the gate while it sleeps.
-	when TUCK_LIB { if timeoutMs != 0 do tuck_gate_sleep() }
+	when TUCK_LIB { if timeoutMs != 0 && inLibrary() do tuck_gate_sleep() }
 	n, err := linux.epoll_wait(gLoop.epfd, &events[0], 64, i32(timeoutMs))
-	when TUCK_LIB { if timeoutMs != 0 do tuck_gate_woke() }
+	when TUCK_LIB { if timeoutMs != 0 && inLibrary() do tuck_gate_woke() }
 	if err != nil || n <= 0 do return false
 
 	// A read racing a timeout can land BOTH sides in one batch, so a
@@ -667,9 +687,9 @@ ensureBlockingThread :: proc() {
 // and parking would deadlock.
 tuckSubmitBlocking :: proc(fn: BlockingFn, arg: rawptr) {
 	if activeCoroutine == nil {
-		when TUCK_LIB { tuckLibLeave() }   // the caller's own thread blocks
+		when TUCK_LIB { if inLibrary() do tuckLibLeave() }   // the caller's own thread blocks
 		fn(arg)
-		when TUCK_LIB { tuckLibEnter() }
+		when TUCK_LIB { if inLibrary() do tuckLibEnter() }
 		return
 	}
 	initLoop()
@@ -838,6 +858,23 @@ checkWaiters :: proc(slot: ^ActorSlot) {
 		// `waitUntil`.
 		free(w)
 	}
+	tellLibrary()
+}
+
+// What this actor just did, a thread inside the library may be waiting for.
+@(private)
+tellLibrary :: proc() {
+	when TUCK_LIB && !TUCK_ACTORS_SINGLE { tuck_gate_changed() }
+}
+@(private) gRoomWanted: bool // ATOMIC: one there waits for room in some mailbox
+@(private)
+tellOfRoom :: proc() {
+	when TUCK_LIB && !TUCK_ACTORS_SINGLE {
+		if intrinsics.atomic_load_explicit(&gRoomWanted, .Relaxed) &&
+		   intrinsics.atomic_exchange(&gRoomWanted, false) {
+			tellLibrary()
+		}
+	}
 }
 
 @(private)
@@ -928,6 +965,7 @@ answerProbe :: proc(slot: ^ActorSlot) {
 	slot.answered = p
 	intrinsics.atomic_store_explicit(&slot.ackAt, nowNs(), .Relaxed)
 	intrinsics.atomic_store_explicit(&slot.ackId, p, .Release)
+	tellLibrary()
 }
 
 // Make the copies other threads wait for (tuckAsk), on the actor's own thread,
@@ -943,6 +981,7 @@ answerAsks :: proc(slot: ^ActorSlot) {
 		intrinsics.atomic_store_explicit(&ask.done, true, .Release)
 		ask = next
 	}
+	tellLibrary()
 }
 
 // An actor that waits for another one still answers reads of its own fields,
@@ -963,6 +1002,7 @@ tuckCheckWaiters :: proc() {
 		answerAsks(gMySlot)
 		checkWaiters(gMySlot)
 		wakeWatchers(gMySlot)
+		tellOfRoom()
 	}
 }
 
@@ -1014,6 +1054,7 @@ actorMain :: proc(t: ^thread.Thread) {
 	when ODIN_PLATFORM_SUBTARGET == .Android { context.assertion_failure_proc = tuckAssertionFailure }
 	context.allocator = tuckTrackAllocator()
 	slot := (^ActorSlot)(t.data)
+	when TUCK_LIB && !TUCK_ACTORS_SINGLE { onActor = true }
 	tuckAsyncInit()          // this thread's own scheduler and reactor
 	gMySlot = slot
 	spinBudget := ActorSpinMin   // each actor earns its own
@@ -1105,16 +1146,13 @@ FlushHook :: struct {
 	key:      rawptr, // the mailbox
 }
 
-@(private, thread_local)
-gFlushHooks: [dynamic]FlushHook
-
 tuckRegisterFlush :: proc(flush, flushDue: proc(p: rawptr) -> bool, data, key: rawptr) {
 	context.allocator = tuckRuntimeAllocator()
-	append(&gFlushHooks, FlushHook{flush, flushDue, data, key})
+	append(&side().flushHooks, FlushHook{flush, flushDue, data, key})
 }
 
 tuckFindStaging :: proc(key: rawptr) -> rawptr {
-	for h in gFlushHooks do if h.key == key do return h.data
+	for h in side().flushHooks do if h.key == key do return h.data
 	return nil
 }
 
@@ -1132,7 +1170,7 @@ wakeAllParked :: proc() {
 // Hand over every run this thread holds, then make sure someone drains it.
 tuckFlushStaged :: proc() {
 	handed := false
-	for h in gFlushHooks do if h.flush(h.data) do handed = true
+	for h in side().flushHooks do if h.flush(h.data) do handed = true
 	if handed do wakeAllParked()
 }
 
@@ -1140,7 +1178,7 @@ tuckFlushStaged :: proc() {
 // because the run that needs it is the one nobody is sending to any more.
 tuckFlushDueStaged :: proc() {
 	handed := false
-	for h in gFlushHooks do if h.flushDue(h.data) do handed = true
+	for h in side().flushHooks do if h.flushDue(h.data) do handed = true
 	if handed do wakeAllParked()
 }
 
@@ -1252,6 +1290,12 @@ tuckWaitOn :: proc(handle: rawptr, pred: proc() -> bool, reads: ..string) {
 		for {
 			n, _ := linux.read(fds[0], ([^]byte)(&b)[:1])
 			if n == 1 do break
+			when TUCK_LIB {
+				if inLibrary() {
+					tuckGiveWay()
+					continue
+				}
+			}
 			answerWhileWaiting()
 			if hasPending() { runNext() } else { runOnce(1) }
 		}
@@ -1264,8 +1308,10 @@ tuckWaitOn :: proc(handle: rawptr, pred: proc() -> bool, reads: ..string) {
 answerStep :: proc() {
 	// One step of a client waiting on the actor: let something else run.
 	when TUCK_LIB {
-		tuckGiveWay(1)
-		return
+		if inLibrary() {
+			tuckGiveWay(1)
+			return
+		}
 	}
 	answerWhileWaiting()
 	if inCoroutine() {
@@ -1298,7 +1344,7 @@ askSlot :: proc(slot: ^ActorSlot, ask: ^ActorAsk) {
 	for steps := 0; !intrinsics.atomic_load_explicit(&ask.done, .Acquire); steps += 1 {
 		answerStep()
 		// The actor is inside a long handler: stop burning a core on it.
-		if steps > ASK_SPINS && !inCoroutine() && !hasPending() do time.sleep(ASK_NAP)
+		if steps > ASK_SPINS && !inLibrary() && !inCoroutine() && !hasPending() do time.sleep(ASK_NAP)
 	}
 }
 
@@ -1307,6 +1353,15 @@ answersItself :: proc(handle: rawptr) -> bool {
 	// Is the reader already where the actor's fields may be read: on its
 	// thread, in a program with one thread, or before the actor was started?
 	when TUCK_ACTORS_SINGLE { return true } else { return handle == nil || gMySlot == (^ActorSlot)(handle) }
+}
+
+// A number of an actor's, which its thread may change at any time: the compiler may
+// keep no copy of it from one look to the next (#367). A loop that waits for one
+// sends nothing meanwhile, so this looks at the deadline of what is staged.
+tuckPeek :: #force_inline proc(x: $T) -> T {
+	intrinsics.atomic_signal_fence(.Seq_Cst)
+	when TUCK_ACTORS_BATCH { tuckFlushDueStaged() }
+	return x
 }
 
 // A read of a text, list or record of another actor (`Log.name`): `read` copies
@@ -1469,8 +1524,11 @@ tuckAwaitRoom :: proc(handle: rawptr, actor: string) {
 	when TUCK_ACTORS_BATCH { tuckFlushStaged() }
 	tuckNotifySend(handle)
 	when TUCK_LIB {
-		tuckGiveWay()
-		return
+		if inLibrary() {
+			when !TUCK_ACTORS_SINGLE { intrinsics.atomic_store(&gRoomWanted, true) }
+			tuckGiveWay(-1 when TUCK_ACTORS_SINGLE else 1)
+			return
+		}
 	}
 	answerWhileWaiting()
 	if inCoroutine() {
@@ -1493,8 +1551,10 @@ tuckAwaitRoom :: proc(handle: rawptr, actor: string) {
 runTasksUntil :: proc(pred: proc() -> bool) {
 	for !pred() {
 		when TUCK_LIB {
-			tuckGiveWay(10)
-			continue
+			if inLibrary() {
+				tuckGiveWay(10)
+				continue
+			}
 		}
 		if inCoroutine() {
 			coroYield()
@@ -1585,7 +1645,7 @@ newAsyncResult :: proc($T: typeid) -> ^TuckAsyncResult(T) {
 }
 
 awaitResult :: proc(slot: ^TuckAsyncResult($T)) -> T {
-	when TUCK_LIB { for !slot.done do tuckGiveWay() }
+	when TUCK_LIB { if inLibrary() do for !slot.done do tuckGiveWay() }
 	for !slot.done {
 		if inCoroutine() {
 			coroYield()
@@ -1620,12 +1680,6 @@ TuckSlWorker :: struct {
 	parked: bool,
 }
 
-when TUCK_LIB {
-	@(private) slIdleWorkers: [dynamic]^TuckSlWorker   // the library's, as the frames
-} else {
-	@(private, thread_local) slIdleWorkers: [dynamic]^TuckSlWorker
-}
-
 @(private)
 slWorkerMain :: proc() {
 	w := (^TuckSlWorker)(context.user_ptr)
@@ -1633,7 +1687,7 @@ slWorkerMain :: proc() {
 		w.body(w.frame)
 		w.done = true
 		if w.parked do tuckSlReady(w.frame) // the frame waited for this
-		append(&slIdleWorkers, w)
+		append(&side().idleWorkers, w)
 		parkSuspend() // idle (not requeued) until the next statement
 	}
 }
@@ -1641,8 +1695,8 @@ slWorkerMain :: proc() {
 tuckSlOnStack :: proc(f: ^TuckFrameHdr, next: TuckStageFn, body: proc(env: rawptr)) -> TuckHop {
 	f.stage = next
 	w: ^TuckSlWorker
-	if len(slIdleWorkers) > 0 {
-		w = pop(&slIdleWorkers)
+	if len(side().idleWorkers) > 0 {
+		w = pop(&side().idleWorkers)
 	} else {
 		w = new(TuckSlWorker)
 		context.user_ptr = w
@@ -1653,7 +1707,7 @@ tuckSlOnStack :: proc(f: ^TuckFrameHdr, next: TuckStageFn, body: proc(env: rawpt
 	w.done = false
 	w.parked = false
 	when TUCK_LIB {
-		if tuck_gate_ours() == 0 {   // a stack runs on the library's thread alone
+		if inLibrary() && tuck_gate_ours() == 0 {   // a stack runs on the library's thread alone
 			w.parked = true
 			ready(w.co)
 			return TuckHop{}
@@ -1672,12 +1726,12 @@ tuckSlOnStack :: proc(f: ^TuckFrameHdr, next: TuckStageFn, body: proc(env: rawpt
 // The idle workers, freed: called before the exit-time leak report, which
 // would otherwise count every pooled helper stack as a leak.
 tuckSlReleaseWorkers :: proc() {
-	for w in slIdleWorkers {
+	for w in side().idleWorkers {
 		destroyCoroutine(w.co)
 		free(w)
 	}
-	delete(slIdleWorkers)
-	slIdleWorkers = nil
+	delete(side().idleWorkers)
+	side().idleWorkers = nil
 }
 
 // A pure actor (no handler can pause, #216): under --actors:single it runs as

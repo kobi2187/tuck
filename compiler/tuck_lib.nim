@@ -27,7 +27,9 @@ proc workLeft(): cint =
 
 proc tuckLibEnter*() {.inline.} = tuckGateTake()
   ## Tuck code follows: at the start of an export, and after the app's own code.
-proc tuckLibLeave*() {.inline.} = tuckGateGive(workLeft())
+proc tuckLibLeave*() {.inline.} =
+  aboutToSleep()          # what was sent in here is on its way (--actors:batch)
+  tuckGateGive(workLeft())
   ## None does: at the end of an export, and before the app's own code.
 
 proc step(): bool =
@@ -45,6 +47,9 @@ proc turn(): bool =
   ## One step, or a turn for the idle; false when there is neither.
   var steps {.global.}: uint32
   let loop = getEventLoop()
+  if tuckGateServe() != 0:             # an actor's call into the app
+    progress = true
+    return true
   if step():
     inc steps
     if loop.waiters.len > 0 and (steps and 63) == 0: discard loop.runOnce(0)
@@ -71,7 +76,9 @@ proc tuckGiveWay*(ms = -1) =
     idleLast = me
     coroYield()
   elif tuckGateOurs() == 0:
-    if not tuckSlRunOne(): tuckGateWait(ms, workLeft())
+    if not tuckSlRunOne():
+      aboutToSleep()
+      tuckGateWait(ms, workLeft())
   elif not turn():
     discard getEventLoop().runOnce(if ms in 1 .. NapMs: ms else: NapMs)
 
@@ -84,6 +91,13 @@ proc runForever() {.cdecl.} =
     elif tuckGateCrowded() != 0:
       tuckLibLeave()
       tuckLibEnter()
+
+proc tuckOnLibrary*(run: proc (env: pointer) {.cdecl.}, env: pointer,
+                    meanwhile: proc () {.cdecl.}) =
+  ## `run(env)` for an actor on a thread of its own, made by the library's: the
+  ## app's code is called from no other thread that the app did not start.
+  aboutToSleep()
+  tuckGateErrand(run, env, meanwhile)
 
 proc tuckLibStart*(deaf: bool) =
   ## Start the library's thread: the end of `tuck_<m>_init`.

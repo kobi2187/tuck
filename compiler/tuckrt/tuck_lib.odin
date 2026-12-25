@@ -29,8 +29,16 @@ foreign tuck_gate_o {
 	tuck_gate_sleep :: proc() ---
 	tuck_gate_woke :: proc() ---
 	tuck_gate_bell :: proc() -> i32 ---
+	tuck_gate_changed :: proc() ---
+	tuck_gate_serve :: proc() -> i32 ---
+	tuck_gate_errand :: proc(run: proc "c" (env: rawptr), env: rawptr, meanwhile: proc "c" ()) ---
 	tuck_gate_start :: proc(run: proc "c" (), deaf: i32) -> i32 ---
 }
+
+@(private) librarySide: Side // what the threads that share the gate share, under it
+// Is this an actor's own thread? It has a scheduler of its own and stays outside
+// the gate.
+@(thread_local) onActor: bool
 
 @(private) GATE_READY :: 1   // as `work`: something can run now
 @(private) GATE_LOOKING :: 2 // ...a task waits for what Tuck code may have changed
@@ -50,7 +58,21 @@ workLeft :: proc() -> i32 {
 // Tuck code follows: at the start of an export, and after the app's own code.
 tuckLibEnter :: proc() { tuck_gate_take() }
 // None does: at the end of an export, and before the app's own code.
-tuckLibLeave :: proc() { tuck_gate_give(workLeft()) }
+tuckLibLeave :: proc() {
+	aboutToSleep() // what was sent in here is on its way (--actors:batch)
+	tuck_gate_give(workLeft())
+}
+
+// `run(env)` calls the app's own function. For an actor on a thread of its own it
+// is made by the library's thread: the app's code is called from no other that
+// the app did not start.
+tuckCallApp :: proc(run: proc "c" (env: rawptr), env: rawptr) {
+	aboutToSleep()
+	tuck_gate_errand(run, env, proc "c" () {
+		context = runtime.default_context()
+		answerWhileWaiting()
+	})
+}
 
 // Run one piece of ready work. A task that looks at its condition and finds it
 // unchanged is no progress (tuckGiveWay puts `progress` back).
@@ -70,6 +92,10 @@ step :: proc() -> bool {
 // One step, or a turn for the idle; false when there is neither.
 @(private)
 turn :: proc() -> bool {
+	if tuck_gate_serve() != 0 {   // an actor's call into the app
+		progress = true
+		return true
+	}
 	if step() {
 		steps += 1
 		if len(gLoop.waiters) > 0 && steps & 63 == 0 do runOnce(0)
@@ -97,7 +123,10 @@ tuckGiveWay :: proc(ms := -1) {
 		idleLast = me
 		parkSuspend()
 	} else if tuck_gate_ours() == 0 {
-		if !tuckSlRunOne() do tuck_gate_wait(i64(ms), workLeft())
+		if !tuckSlRunOne() {
+			aboutToSleep()
+			tuck_gate_wait(i64(ms), workLeft())
+		}
 	} else if !turn() {
 		runOnce(ms if ms > 0 && ms < NAP_MS else NAP_MS)
 	}
@@ -145,7 +174,13 @@ tuckLibStart :: proc() {
 	}
 }
 
+	// Does this thread share the library's scheduler? An actor on a thread of its
+	// own waits as it does in a program.
+	inLibrary :: proc() -> bool {
+		when TUCK_ACTORS_SINGLE { return true } else { return !onActor }
+	}
 } else {
+	inLibrary :: proc() -> bool { return false }
 	// A program's calls are its own: nothing to guard.
 	tuckGiveWay :: proc(ms := -1) {}
 	@(private) waitOutside :: proc(fd: int, write: bool, timeoutMs: int) -> bool { return false }

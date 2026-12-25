@@ -1075,20 +1075,21 @@ proc hostRuns*(t: var T, name: string, code: int, pattern = "", cCode = -1) =
   if ran.len == 0: t.skip name
   else: t.ok name & "  [" & ran.join(", ") & "]"
 
-proc builtRuns*(t: var T, name, backend: string, code: int) =
-  ## `tuck b` with ONE backend's flag (`--odin`, `--dlang`, `--c`), run,
-  ## asserting the exit code: for a program one of the others cannot build.
+proc builtRuns*(t: var T, name, backend: string, code: int, flags = "") =
+  ## `tuck b` with ONE backend's flag (`--odin`, `--dlang`, `--c`; "" is Nim)
+  ## and any other `flags`, run, asserting the exit code: for a program one of
+  ## the others cannot build, or a build the other verbs do not make.
   let missing = (backend == "--odin" and findOdin().len == 0) or
                 (backend == "--dlang" and findDmd().len == 0)
   if missing:
     if t.phase == pReport: t.skip name
     return
-  let dir = t.curDir / "built" & backend
-  let bin = "t_" & (if backend == "--dlang": "d" else: backend[2 .. ^1])
+  let dir = t.curDir / "built" & (backend & flags).multiReplace((":", "_"), (" ", ""))
+  let bin = if backend == "": "t" else: "t_" & (if backend == "--dlang": "d" else: backend[2 .. ^1])
   let path = if backend == "--dlang": "PATH=" & findDmd().parentDir & ":$PATH; export PATH; "
              else: ""
   let r = t.needCmdAfter(@["sh", "-c", path & tuckExe & " b " & t.curDir / "t.tuck" &
-                   " " & backend & " -o:" & dir & " --root:" & t.root & " > " & dir &
+                   " " & backend & " " & flags & " -o:" & dir & " --root:" & t.root & " > " & dir &
                    ".log 2>&1 || { cat " & dir & ".log; exit 99; }; exec timeout 10 " &
                    dir / bin],
                  t.need(vCheck), proc (dir: string) = discard, dir, verb = vRun)

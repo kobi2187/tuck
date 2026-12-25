@@ -431,7 +431,8 @@ var dExprGen*: proc(ctx: var DCodegenCtx, e: Expr): string {.nimcall.}
 
 proc genDExpr*(ctx: var DCodegenCtx, e: Expr): string =
   ## One expression as D text: the dispatch in d_expr.nim.
-  dExprGen(ctx, e)
+  result = dExprGen(ctx, e)
+  if ctx.res.isOthersWord(e): result = "rt.tuckPeek(" & result & ")"
 
 proc genDOperand*(ctx: var DCodegenCtx, e: Expr): string =
   ## `e` as what a `.member` follows: bracketed, unless it is a name. D reads

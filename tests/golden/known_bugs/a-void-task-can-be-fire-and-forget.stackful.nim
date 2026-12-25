@@ -44,7 +44,7 @@ proc tuckˑtaskˑfire*(): void =
   return
 
 proc tuckˑfnˑdone*(): bool =
-  return (tuckˑactorˑSinkSingleton.hits == 5)
+  return (tuckPeek(tuckˑactorˑSinkSingleton.hits) == 5)
 
 proc tuckˑfnˑmain*(): int =
   tuckSpawnJob(tuckˑtaskˑfire)
@@ -52,5 +52,5 @@ proc tuckˑfnˑmain*(): int =
   tuckWaitOn(tuckˑactorˑSinkSlot, tuckˑfnˑdone)
   tuckTurn()
   tuckˑmodˑscheduler.stop()
-  return tuckˑactorˑSinkSingleton.hits
+  return tuckPeek(tuckˑactorˑSinkSingleton.hits)
 

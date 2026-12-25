@@ -362,7 +362,7 @@ TuckXˑtuckˑtaskˑclientˑ1 :: proc(tuckF: ^TuckFˑtuckˑtaskˑclient) {
 }
 
 tuckˑfnˑdone :: proc () -> bool {
-  return tuckˑactorˑResultSingleton.ready
+  return rt.tuckPeek(tuckˑactorˑResultSingleton.ready)
 }
 
 tuckˑfnˑmain :: proc () -> int {
@@ -373,7 +373,7 @@ tuckˑfnˑmain :: proc () -> int {
       rt.tuckWaitOn(tuckˑactorˑResultSlot, tuckˑfnˑdone)
       tuckˑmodˑnet.close(tuckˑvˑl.value.fd)
       tuckˑmodˑscheduler.stop()
-      return tuckˑactorˑResultSingleton.code
+      return rt.tuckPeek(tuckˑactorˑResultSingleton.code)
   }
   return 1
 }

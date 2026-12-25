@@ -1735,9 +1735,6 @@ when isMainModule:
     if m != amSingle and target.lacks(fcThreads):
       die("tuck: --actors:" & $m & " runs actors on threads, and there are none " &
           target.name)
-    if "--lib" in opts and m != amSingle:
-      die("tuck: a library runs its actors on one thread of its own, " &
-          "so it takes no --actors:" & $m)
   # C's default is the mode its fastest compiler can build: TinyCC has no
   # thread-local variables, which a thread per actor needs. A library's is the
   # same on every backend: one thread runs Tuck code at a time (#316).

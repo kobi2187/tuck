@@ -37,7 +37,12 @@ import ./tuck_coro
 import ./tuck_sl   # stackless frames (#216): their parking statements run here
 when defined(tuckLib):
   import ./tuck_gate, ./tuck_lib   # a library's: calls from any thread (#316)
-  export tuckLibEnter, tuckLibLeave
+  export tuckLibEnter, tuckLibLeave, tuckOnActor, tuckPerSide
+  template tuckLibSide(): bool = not tuckOnActor()
+    ## Does this thread share the library's scheduler? An actor on a thread of
+    ## its own waits as it does in a program.
+else:
+  template tuckLibSide(): bool = false
 import std/tables
 import ./tuck_mem
 import ./tuck_say   # tuckSay: stderr, logcat on Android, the console on metal
@@ -115,7 +120,7 @@ type
     done, parked: bool
 
 when defined(tuckLib):
-  var slIdleWorkers: seq[ptr TuckSlWorker]                 ## the library's, as the frames
+  tuckPerSide(slIdleWorkers, seq[ptr TuckSlWorker])        ## the library's, as the frames
 else:
   var slIdleWorkers {.threadvar.}: seq[ptr TuckSlWorker]   ## per thread, as the frames
 
@@ -141,7 +146,7 @@ proc tuckSlOnStack*(f: ptr TuckFrameHdr, next: TuckStageFn,
   w.done = false
   w.parked = false
   when defined(tuckLib):
-    if tuckGateOurs() == 0:    # a stack runs on the library's thread alone
+    if tuckLibSide() and tuckGateOurs() == 0:    # a stack runs on the library's thread alone
       w.parked = true
       schedule(w.co)
       return tuckNoStep
@@ -158,8 +163,11 @@ proc tuckSlAwaitMain*[T](s: ptr TuckSlot[T]): T =
   ## statements that wait) and the reactor — until the slot is done, the way
   ## awaitResult does for a coroutine task.
   while not s.done:
-    when defined(tuckLib): tuckGiveWay()
-    else:
+    when defined(tuckLib):
+      if tuckLibSide():
+        tuckGiveWay()
+        continue
+    when not defined(tuckLib) or not defined(tuckActorsSingle):
       if runNext(): continue
       if threadLoop().waiters.len == 0:
         quit "tuck: deadlock — an awaited task can never finish (stackless)"
@@ -198,8 +206,9 @@ proc tuckLendUntil(fd: int, events: cshort, timeoutMs: int): bool =
   let start = tuckMonoNs()
   var p = tuckposix.TPollfd(fd: cint(fd), events: events)
   when defined(tuckLib):
-    if tuckSlDriving > 0: tuckSlCannotPark()
-    return waitOutside(p, timeoutMs)
+    if tuckLibSide():
+      if tuckSlDriving > 0: tuckSlCannotPark()
+      return waitOutside(p, timeoutMs)
   while true:
     p.revents = 0
     if tuckposix.poll(addr p, 1, 0) > 0: return true
@@ -349,9 +358,11 @@ proc tuckSubmitBlocking*(fn: BlockingFn, arg: pointer) =
   ## Called from the main context (no coroutine), this runs the work inline:
   ## there is nothing to yield to, and parking would deadlock.
   if not inCoroutine():
-    when defined(tuckLib): tuckLibLeave()   # the caller's own thread blocks
+    when defined(tuckLib):
+      if tuckLibSide(): tuckLibLeave()   # the caller's own thread blocks
     fn(arg)
-    when defined(tuckLib): tuckLibEnter()
+    when defined(tuckLib):
+      if tuckLibSide(): tuckLibEnter()
     return
   ensureBlockingThread()
   var done: array[2, cint]
@@ -438,7 +449,8 @@ proc awaitResult*[T](slot: TuckAsyncResult[T]): T =
   ## (non-coroutine) context: drive the scheduler until done, then return.
   ## The slot was this await's alone: its value moves out and it is freed.
   when defined(tuckLib):
-    while not slot.done: tuckGiveWay()
+    if tuckLibSide():
+      while not slot.done: tuckGiveWay()
   if running() != nil:
     while not slot.done: tuckYield()
   else:
@@ -841,9 +853,11 @@ type
       ## timeout is the one that never got it. See tuckFlushDueStaged.
     data*: pointer
 
-var gFlushHooks {.threadvar.}: seq[FlushHook]
-  ## Per THREAD: each thread flushes only what it staged, which is why
-  ## staging needs no lock of its own.
+when defined(tuckLib): tuckPerSide(gFlushHooks, seq[FlushHook])
+else:
+  var gFlushHooks {.threadvar.}: seq[FlushHook]
+# Per THREAD: each thread flushes only what it staged, which is why staging
+# needs no lock of its own. (A library's callers share, under its gate.)
 
 proc tuckRegisterFlush*(flush: proc(p: pointer): bool {.nimcall, gcsafe.},
                         flushDue: proc(p: pointer): bool {.nimcall, gcsafe.},
@@ -983,6 +997,19 @@ var gHandling {.threadvar.}: bool
   ## Is this thread's actor inside a handler? A task it started may wait for
   ## room in its mailbox; the handler, which would make the room, may not.
 
+when defined(tuckLib) and not TuckActorsSingle:
+  var gRoomWanted: bool
+    ## ATOMIC: a sender inside the library waits for room in some mailbox.
+
+  proc tellLibrary() {.inline.} = tuckGateChanged()
+    ## What this actor just did, a thread inside the library may be waiting for.
+  proc tellOfRoom() {.inline.} =
+    if atomicLoadN(addr gRoomWanted, ATOMIC_RELAXED) and
+        atomicExchangeN(addr gRoomWanted, false, ATOMIC_ACQ_REL): tellLibrary()
+else:
+  template tellLibrary() = discard
+  template tellOfRoom() = discard
+
 proc wakeHeld(slot: ptr ActorSlot) {.inline.} =
   ## Wake an actor whose lock the caller holds, from whichever sleep it is in.
   slot.pending = true
@@ -1059,6 +1086,15 @@ proc tuckFlushDueStaged*() {.gcsafe.} = ({.cast(gcsafe).}:
     if h.flushDue(h.data): handedOver = true
   if handedOver: wakeAllParked())
 
+proc tuckPeek*[T](x: T): T {.inline.} =
+  ## A number of an actor's, which its thread may change at any time: the C
+  ## compiler may keep no copy of it from one look to the next (#367). A loop
+  ## that waits for one sends nothing meanwhile, so this looks at the deadline
+  ## of what is staged.
+  {.emit: "__asm__ volatile(\"\" ::: \"memory\");".}
+  when TuckActorsBatch: tuckFlushDueStaged()
+  x
+
 # A COROUTINE NEVER MIGRATES BETWEEN THREADS, and that is now load-bearing.
 #
 # minicoro is multithread-safe (`mco_current_co` is MCO_THREAD_LOCAL and we do
@@ -1106,6 +1142,7 @@ proc checkWaiters(slot: ptr ActorSlot) =
     let fd = w.doneFd
     discard write(fd, addr b, 1)
     discard close(fd)
+  tellLibrary()
   tuckDrop(woken)
 
 proc wakeWatchers(slot: ptr ActorSlot) =
@@ -1157,6 +1194,7 @@ proc answerProbe(slot: ptr ActorSlot) {.inline.} =
   slot.answered = p
   atomicStoreN(addr slot.ackAt, nowNs(), ATOMIC_RELAXED)
   atomicStoreN(addr slot.ackId, p, ATOMIC_RELEASE)
+  tellLibrary()
 
 proc answerAsks(slot: ptr ActorSlot) {.inline.} =
   ## Make the copies other threads wait for (tuckAsk), on the actor's own
@@ -1169,6 +1207,7 @@ proc answerAsks(slot: ptr ActorSlot) {.inline.} =
     ask.run(ask)
     atomicStoreN(addr ask.done, true, ATOMIC_RELEASE)
     ask = next
+  tellLibrary()
 
 proc answerWhileWaiting() {.inline.} =
   ## An actor that waits for another one still answers reads of its own fields,
@@ -1191,6 +1230,7 @@ proc tuckCheckWaiters*() =
       answerAsks(gMySlot)
       checkWaiters(gMySlot)
       wakeWatchers(gMySlot)
+      tellOfRoom()
 
 proc handleMail(slot: ptr ActorSlot): bool {.inline.} =
   ## Handle what is in the mailbox; false when it was empty.
@@ -1272,6 +1312,7 @@ proc actorMain(slot: ptr ActorSlot) {.thread.} =
   ## been an unbounded busy loop, while going straight to the condvar pays a
   ## futex round trip for a lull that usually ends in nanoseconds. The budget
   ## is what keeps both from being wrong for the other's workload.
+  when defined(tuckLib) and not TuckActorsSingle: tuckActorThread = true
   tuckAsyncInit()
   gMySlot = slot
   var spinBudget = ActorSpinMin   ## local: each actor earns its own
@@ -1477,8 +1518,13 @@ proc tuckAwaitRoom*(handle: pointer, actor: string) =
                     "or a larger `queue`")
   when TuckActorsBatch: tuckFlushStaged()
   tuckNotifySend(handle)
-  when defined(tuckLib): tuckGiveWay()
-  elif TuckActorsSingle:
+  if tuckLibSide():
+    when defined(tuckLib):
+      when not TuckActorsSingle:
+        atomicStoreN(addr gRoomWanted, true, ATOMIC_RELEASE)
+      tuckGiveWay(when TuckActorsSingle: -1 else: 1)
+    return
+  when TuckActorsSingle:
     if inCoroutine(): tuckYield() else: discard pumpOnce()
   else:
     answerWhileWaiting()
@@ -1554,6 +1600,10 @@ proc tuckWaitOn*(handle: pointer, pred: proc(): bool,
   else:
     discard fcntl(fds[0], F_SETFL, O_NONBLOCK)
     while read(fds[0], addr b, 1) != 1:
+      when defined(tuckLib):
+        if tuckLibSide():
+          tuckGiveWay()
+          continue
       answerWhileWaiting()
       discard pumpOnce()   # runs a task, or polls the reactor for 1ms
   discard close(fds[0])
@@ -1564,8 +1614,9 @@ proc pingStep() =
   ## One step of a client waiting on a probe: let something else run, the way
   ## a send waiting for room does (tuckAwaitRoom).
   when defined(tuckLib):
-    tuckGiveWay(1)
-    return
+    if tuckLibSide():
+      tuckGiveWay(1)
+      return
   answerWhileWaiting()
   if inCoroutine(): tuckYield()
   else:
@@ -1626,7 +1677,7 @@ proc askSlot(slot: ptr ActorSlot, ask: ptr ActorAsk) =
     pingStep()
     # The actor is inside a long handler: stop burning a core on it.
     inc steps
-    if steps > AskSpins and not inCoroutine() and not hasPending():
+    if steps > AskSpins and not tuckLibSide() and not inCoroutine() and not hasPending():
       discard usleep(AskNapUs)
 
 proc answersItself(handle: pointer): bool {.inline.} =
@@ -1755,16 +1806,24 @@ proc runTasksUntil*(pred: proc(): bool) =
   ## cooperative. `<Actor>.waitUntil` (tuckWaitOn) is the one that registers
   ## with the actor and blocks.
   while not pred():
-    when defined(tuckLib): tuckGiveWay(10)
-    else:
-      if nothingLeft():
-        return
-      discard pumpOnce()
+    when defined(tuckLib):
+      if tuckLibSide():
+        tuckGiveWay(10)
+        continue
+    if nothingLeft():
+      return
+    discard pumpOnce()
 
 when defined(tuckLib):
   proc tuckLibBegin*() =
     ## The end of `tuck_<m>_init`: start the library's own thread.
     tuckLibStart(signalsAwaited)
+
+  proc answerInErrand() {.cdecl.} = answerWhileWaiting()
+  proc tuckCallApp*(run: proc (env: pointer) {.cdecl.}, env: pointer) =
+    ## A call of the app's own function, from an actor on a thread of its own:
+    ## `run(env)` makes it on the library's thread.
+    tuckOnLibrary(run, env, answerInErrand)
 
 proc stop*() =
   ## `scheduler::stop` — the std name for tuckStop.

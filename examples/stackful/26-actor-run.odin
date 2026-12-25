@@ -43,7 +43,7 @@ sendAdd_tuckˑactorˑCounter :: proc(self: ^tuckˑactorˑCounter, n: int) {
 }
 
 tuckˑfnˑsumReady :: proc () -> bool {
-  return (tuckˑactorˑCounterSingleton.total == 55)
+  return (rt.tuckPeek(tuckˑactorˑCounterSingleton.total) == 55)
 }
 
 tuckˑfnˑmain :: proc () -> int {
@@ -53,7 +53,7 @@ tuckˑfnˑmain :: proc () -> int {
   }
   rt.tuckTurn()
   rt.tuckWaitOn(tuckˑactorˑCounterSlot, tuckˑfnˑsumReady)
-  return tuckˑactorˑCounterSingleton.total
+  return rt.tuckPeek(tuckˑactorˑCounterSingleton.total)
 }
 
 main :: proc() {

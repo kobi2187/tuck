@@ -110,7 +110,7 @@ tuckˑtaskˑclient :: proc(port: int) {
 }
 
 tuckˑfnˑdone :: proc () -> bool {
-  return tuckˑactorˑResultSingleton.ready
+  return rt.tuckPeek(tuckˑactorˑResultSingleton.ready)
 }
 
 tuckˑfnˑmain :: proc () -> int {
@@ -135,7 +135,7 @@ tuckˑfnˑmain :: proc () -> int {
       tuckˑmodˑnet.close(tuckˑvˑl.value.fd)
       rt.tuckTurn()
       tuckˑmodˑscheduler.stop()
-      return tuckˑactorˑResultSingleton.code
+      return rt.tuckPeek(tuckˑactorˑResultSingleton.code)
   }
   return 1
 }

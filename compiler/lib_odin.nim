@@ -19,7 +19,7 @@
 #
 # The package is built with `-build-mode:shared`; the emitted `main` stays,
 # an ordinary proc nobody calls.
-import std/[json, strutils]
+import std/[json, sequtils, strutils]
 
 proc odinType(spelled: string): string =
   ## The Odin type the Odin backend emits for a boundary type Tuck spells so.
@@ -188,6 +188,28 @@ proc hostResult(call: string, res: JsonNode, gated: bool): string =
      of "bytes": "\tdefer libc.free(tuckR.data)\n\treturn tuckLibBytesIn(tuckR)\n"
      else: "\treturn " & odinType(res["spelled"].getStr) & "(tuckR)\n")
 
+proc hostHop(called: string, i: JsonNode): string =
+  ## The body of a host import in a gated library, as in lib_target.nim: the
+  ## library's thread makes the call for an actor with a thread of its own.
+  let res = i["result"]
+  let void = res["kind"].getStr == "void"
+  var names, fields, sent: seq[string]
+  for p in i["params"]:
+    let n = p["name"].getStr
+    names.add n
+    fields.add "p_" & n & ": " & odinType(p["type"]["spelled"].getStr)
+    sent.add "e.p_" & n
+  let inits = names.mapIt("p_" & it & " = " & it).join(", ")
+  if not void: fields.add "back: " & odinType(res["spelled"].getStr)
+  "\tif rt.onActor {\n" &
+    "\t\tEnv :: struct {" & fields.join(", ") & "}\n" &
+    "\t\tenv := Env{" & inits & "}\n" &
+    "\t\trt.tuckCallApp(proc \"c\" (at: rawptr) {\n" &
+    "\t\t\tcontext = tuckLibContext()\n\t\t\te := (^Env)(at)\n" &
+    "\t\t\t" & (if void: "" else: "e.back = ") & called & "(" & sent.join(", ") & ")\n" &
+    "\t\t}, &env)\n\t\treturn" & (if void: "" else: " env.back") & "\n\t}\n" &
+    "\t" & (if void: "" else: "return ") & called & "(" & names.join(", ") & ")\n"
+
 proc hostProc(i: JsonNode, install: string, gated: bool): string =
   let n = i["name"].getStr
   let res = i["result"]
@@ -197,10 +219,13 @@ proc hostProc(i: JsonNode, install: string, gated: bool): string =
     params.add pn & ": " & odinType(p["type"]["spelled"].getStr)
     args.add hostArg(pn, p["type"])
   let ret = if res["kind"].getStr == "void": "" else: " -> " & odinType(res["spelled"].getStr)
-  n & " :: proc(" & params.join(", ") & ")" & ret & " {\n" &
+  let sig = " :: proc(" & params.join(", ") & ")" & ret & " {\n"
+  let called = "tuckHost_" & n
+  (if gated: "@(private=\"file\")\n" & called else: n) & sig &
     "\tif tuckLibHost." & n & " == nil {\n\t\ttuckLibPanic(\"" & n &
     "\", \"called before the app installed it (" & install & ")\")\n\t}\n" &
-    hostResult("tuckLibHost." & n & "(" & args.join(", ") & ")", res, gated) & "}\n\n"
+    hostResult("tuckLibHost." & n & "(" & args.join(", ") & ")", res, gated) & "}\n\n" &
+    (if gated: n & sig & hostHop(called, i) & "}\n\n" else: "")
 
 proc hostSection(report: JsonNode, gated: bool): string =
   let install = report["lifecycle"]{"install"}.getStr

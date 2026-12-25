@@ -97,7 +97,7 @@ void tuckˑtaskˑclient(long port) {
 }
 
 bool tuckˑfnˑdone() {
-    return tuckˑactorˑResultSingleton.ready;
+    return rt.tuckPeek(tuckˑactorˑResultSingleton.ready);
 }
 
 long tuckˑfnˑmain() {
@@ -112,7 +112,7 @@ long tuckˑfnˑmain() {
         tuckˑmodˑnet.close(tuckˑvˑl.value.fd);
         rt.tuckTurn();
         tuckˑmodˑscheduler.stop();
-        return tuckˑactorˑResultSingleton.code;
+        return rt.tuckPeek(tuckˑactorˑResultSingleton.code);
     }
     return 1L;
 }

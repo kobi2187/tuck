@@ -193,7 +193,8 @@ var nimExprGen*: proc(ctx: var CodegenCtx, e: Expr): string {.nimcall.}
 
 proc genExpr*(ctx: var CodegenCtx, e: Expr): string =
   ## One expression as Nim text: the dispatch in nim_expr.nim.
-  nimExprGen(ctx, e)
+  result = nimExprGen(ctx, e)
+  if ctx.res.isOthersWord(e): result = "tuckPeek(" & result & ")"
 
 var nimDeclGen*: proc(ctx: var CodegenCtx, d: Decl): string {.nimcall.}
   ## The declaration dispatch, installed by nim_decl.nim at load. A record's

@@ -42,7 +42,7 @@ proc registerActortuckˑactorˑAccumulator*() =
   tuckˑactorˑAccumulatorSlot = tuckStartActorFrame(draintuckˑactorˑAccumulator)
 
 proc tuckˑfnˑready*(): bool =
-  return tuckˑactorˑAccumulatorSingleton.done
+  return tuckPeek(tuckˑactorˑAccumulatorSingleton.done)
 
 proc tuckˑfnˑmain*(): int =
   for tuckˑvˑi in (1 .. 10):
@@ -52,5 +52,5 @@ proc tuckˑfnˑmain*(): int =
   sendWaiting(tuckˑactorˑAccumulatorSingleton.mailbox, tuckˑactorˑAccumulatorMsg(tuckTag: msgFinish), tuckˑactorˑAccumulatorSlot, "Accumulator")
   tuckNotifySend(tuckˑactorˑAccumulatorSlot)
   tuckWaitOn(tuckˑactorˑAccumulatorSlot, tuckˑfnˑready)
-  return tuckˑactorˑAccumulatorSingleton.total
+  return tuckPeek(tuckˑactorˑAccumulatorSingleton.total)
 

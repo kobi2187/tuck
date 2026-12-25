@@ -11,7 +11,6 @@ import std/[sets, strutils, tables]
 import ../../[ast, ast_query, actor_mode, codegen_common, concurrency, resolution]
 import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops, ./c_registry, ./c_store
 
-proc actorThreads*(): bool = actorPolicy.mode != amSingle and not bareBuild()
 
 type Actor = object
   d: Decl
@@ -158,13 +157,8 @@ proc actorNamed(ctx: var CCodegenCtx, name: string): Actor =
 # --- using one ---------------------------------------------------------------------------
 
 proc actorField*(ctx: var CCodegenCtx, e: Expr): string =
-  ## `Log.count`, from outside or in the actor's own code. Its thread may be
-  ## writing the word: the C compiler must read it each time it is asked for.
-  let state = ctx.actorNamed(e.receiver.refName).state
-  result = state & "." & cName(e.fieldName)
-  if not actorThreads() or ctx.owner == state: return
-  let s = ctx.shapeFor(e)
-  if s.kind in {skInt, skFloat, skBool, skEnum}: result = "(*(volatile " & s.c & " *)&" & result & ")"
+  ## `Log.count`, from outside or in the actor's own code.
+  ctx.actorNamed(e.receiver.refName).state & "." & cName(e.fieldName)
 
 proc genCSend*(ctx: var CCodegenCtx, e: Expr) =
   ## `Actor send handler {payload}`.

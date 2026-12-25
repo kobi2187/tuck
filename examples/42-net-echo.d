@@ -492,7 +492,7 @@ void TuckXˑtuckˑtaskˑclientˑ1(TuckFˑtuckˑtaskˑclient* tuckF)
 }
 
 bool tuckˑfnˑdone() {
-    return tuckˑactorˑResultSingleton.ready;
+    return rt.tuckPeek(tuckˑactorˑResultSingleton.ready);
 }
 
 long tuckˑfnˑmain() {
@@ -503,7 +503,7 @@ long tuckˑfnˑmain() {
         rt.tuckWaitOn(tuckˑactorˑResultSlot, &tuckˑfnˑdone);
         tuckˑmodˑnet.close(tuckˑvˑl.value.fd);
         tuckˑmodˑscheduler.stop();
-        return tuckˑactorˑResultSingleton.code;
+        return rt.tuckPeek(tuckˑactorˑResultSingleton.code);
     }
     return 1L;
 }

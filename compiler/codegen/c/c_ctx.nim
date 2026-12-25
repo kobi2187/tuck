@@ -229,7 +229,8 @@ var cStmtGen*: proc(ctx: var CCodegenCtx, s: Expr) {.nimcall.}
 
 proc genCExpr*(ctx: var CCodegenCtx, e: Expr): string =
   ## One expression as C text; what must run before it is already in `buf`.
-  cExprGen(ctx, e)
+  result = cExprGen(ctx, e)
+  if ctx.res.isOthersWord(e): result = "tk_peek(" & result & ")"
 
 proc genCStmt*(ctx: var CCodegenCtx, s: Expr) =
   ## One statement, written to `buf`.

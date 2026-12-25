@@ -22,6 +22,7 @@ import tuck_say : tuckSay;
 import tuck_arena;
 import tuck_sl;   // stackless frames are ready work too (#216)
 import tuck_gate;
+public import tuck_gate : tuckOnActor;   // a library's calls into the app ask it
 import core.stdc.stdlib : abort;
 import core.sys.posix.unistd : read, write, close, pipe2, pipe;
 import core.sys.posix.fcntl : fcntl, F_SETFL, O_NONBLOCK;
@@ -215,8 +216,7 @@ private struct ReadyRing
     size_t tail;   /// next free slot
     size_t cap;
 }
-version (TuckLib) private __gshared ReadyRing ring;   // the library's, under its gate
-else private ReadyRing ring;
+mixin TuckPerSide!(ReadyRing, "ring");
 private bool stopped;
 
 private void growQueue()
@@ -447,8 +447,11 @@ private bool tuckLendUntil(int fd, bool write, long timeoutMs)
     import core.time : MonoTime;
     static if (tuckLib)
     {
-        if (tuckSlDriving > 0) tuckSlCannotPark();
-        return waitOutside(fd, write, timeoutMs);
+        if (tuckInLibrary)
+        {
+            if (tuckSlDriving > 0) tuckSlCannotPark();
+            return waitOutside(fd, write, timeoutMs);
+        }
     }
     initLoop();
     immutable start = MonoTime.currTime;
@@ -562,9 +565,9 @@ private bool runOnce(int timeoutMs = 100)
     if (timeoutMs != 0) aboutToSleep();
     epoll_event[64] events;
     // A library's thread: the callers have the gate while it sleeps.
-    static if (tuckLib) if (timeoutMs != 0) tuck_gate_sleep();
+    static if (tuckLib) if (timeoutMs != 0 && tuckInLibrary) tuck_gate_sleep();
     int n = epoll_wait(gLoop.epfd, events.ptr, 64, timeoutMs);
-    static if (tuckLib) if (timeoutMs != 0) tuck_gate_woke();
+    static if (tuckLib) if (timeoutMs != 0 && tuckInLibrary) tuck_gate_woke();
     if (n <= 0) return false;
 
     // A read racing a timeout can land BOTH sides in one batch, so a
@@ -620,7 +623,7 @@ private void stepOne()
     framed = !(framed && coroCount > 0) && tuckSlRunOne();
     if (framed) return;
     auto c = takeReady();
-    static if (tuckLib) tuck_gate_touch();
+    static if (tuckLib) if (tuckInLibrary) tuck_gate_touch();
     tuckCalls = 0;
     resume(c);
     if (c.state == CoroutineState.Finished) destroyCoroutine(c);
@@ -773,9 +776,9 @@ void tuckSubmitBlocking(BlockingFn fn, void* arg)
 {
     if (activeCoroutine is null)
     {
-        static if (tuckLib) tuckLibLeave();   // the caller's own thread blocks
+        static if (tuckLib) if (tuckInLibrary) tuckLibLeave();   // the caller's own thread blocks
         fn(arg);
-        static if (tuckLib) tuckLibEnter();
+        static if (tuckLib) if (tuckInLibrary) tuckLibEnter();
         return;
     }
     initLoop();
@@ -841,8 +844,8 @@ void spawnResult(T, F, Args...)(TuckAsyncResult!T slot, F fn, Args args)
 T tuckSlAwaitMain(T)(TuckSlot!T* s)
 {
     initLoop();
-    static if (tuckLib) while (!s.done) tuckGiveWay();
-    else while (!s.done)
+    static if (tuckLib) if (tuckInLibrary) while (!s.done) tuckGiveWay();
+    while (!s.done)
     {
         if (readyCount > 0) { stepOne(); continue; }
         if (gLoop.waiters.count == 0)
@@ -859,7 +862,7 @@ T awaitResult(T)(TuckAsyncResult!T slot)
 {
     while (!slot.done)
     {
-        static if (tuckLib) tuckGiveWay();
+        if (tuckInLibrary) tuckGiveWay();
         else if (inCoroutine())
             tuckYield();
         else
@@ -1039,7 +1042,22 @@ private void checkWaiters(ActorSlot* slot)
         write(fd, &b, 1);
         close(fd);
     }
+    tellLibrary();
     tuckFreeBlock(cast(void*) woken.ptr);
+}
+
+/// What this actor just did, a thread inside the library may be waiting for.
+private void tellLibrary()
+{
+    static if (tuckLib && !tuckSingle) tuck_gate_changed();
+}
+private shared bool gRoomWanted;   /// one there waits for room in some mailbox
+private void tellOfRoom()
+{
+    import core.atomic : MemoryOrder, atomicExchange;
+    static if (tuckLib && !tuckSingle)
+        if (atomicLoad!(MemoryOrder.raw)(gRoomWanted) && atomicExchange(&gRoomWanted, false))
+            tellLibrary();
 }
 
 /// Wake an actor whose lock the caller holds, from whichever sleep it is in.
@@ -1133,6 +1151,7 @@ private void answerProbe(ActorSlot* slot)
     slot.answered = p;
     atomicStore!(MemoryOrder.raw)(slot.ackAt, nowNs());
     atomicStore!(MemoryOrder.rel)(slot.ackId, p);
+    tellLibrary();
 }
 
 /// Make the copies other threads wait for (tuckAsk), on the actor's own thread,
@@ -1150,6 +1169,7 @@ private void answerAsks(ActorSlot* slot)
         atomicStore!(MemoryOrder.rel)(ask.done, true);
         ask = next;
     }
+    tellLibrary();
 }
 
 /// An actor that waits for another one still answers reads of its own fields,
@@ -1171,6 +1191,7 @@ void tuckCheckWaiters()
         answerAsks(gMySlot);
         checkWaiters(gMySlot);
         wakeWatchers(gMySlot);
+        tellOfRoom();
     }
 }
 
@@ -1215,6 +1236,7 @@ private void napInReactor(ActorSlot* slot)
 
 private void actorMain(ActorSlot* slot)
 {
+    static if (tuckLib && !tuckSingle) tuckOnActor = true;
     tuckAsyncInit();          // this thread's own scheduler and reactor
     gMySlot = slot;
     int spinBudget = ActorSpinMin;   // each actor earns its own
@@ -1307,7 +1329,7 @@ private struct FlushHook
     void* key;                       /// the mailbox
 }
 
-private FlushHook[] gFlushHooks;
+mixin TuckPerSide!(FlushHook[], "gFlushHooks");
 
 void tuckRegisterFlush(bool function(void*) flush, bool function(void*) flushDue,
                        void* data, void* key)
@@ -1484,7 +1506,8 @@ private void waitOnThread(void* handle, bool function() pred, scope string[] rea
         while (read(fds[0], &b, 1) != 1)
         {
             answerWhileWaiting();
-            if (readyCount > 0) stepOne();
+            if (tuckInLibrary) tuckGiveWay();
+            else if (readyCount > 0) stepOne();
             else runOnce(1);
         }
     }
@@ -1631,7 +1654,11 @@ void tuckAwaitRoom(void* handle, string actor)
     static if (tuckBatchMode) tuckFlushStaged();
     tuckNotifySend(handle);
     answerWhileWaiting();
-    static if (tuckLib) tuckGiveWay();
+    if (tuckInLibrary)
+    {
+        static if (!tuckSingle) atomicStore(gRoomWanted, true);
+        tuckGiveWay(tuckSingle ? -1 : 1);
+    }
     else if (inCoroutine()) tuckYield();     // re-queues the caller first
     else if (gMySlot is slot) handleMail(slot);   // a frame it started
     else if (readyCount > 0) stepOne();
@@ -1673,7 +1700,7 @@ long tuckPingNs(void* handle, long withinMs)
 private void answerStep()
 {
     answerWhileWaiting();
-    static if (tuckLib) tuckGiveWay(1);
+    if (tuckInLibrary) tuckGiveWay(1);
     else if (inCoroutine()) tuckYield();
     else if (readyCount > 0) stepOne();
     else static if (tuckSingle) runOnce(1);
@@ -1698,7 +1725,7 @@ void tuckAskSlot(void* handle, ActorAsk* ask)
     {
         answerStep();
         // The actor is inside a long handler: stop burning a core on it.
-        if (steps > askSpins && !inCoroutine() && readyCount == 0)
+        if (steps > askSpins && !tuckInLibrary && !inCoroutine() && readyCount == 0)
             Thread.sleep(dur!"usecs"(50));
     }
 }
@@ -1709,6 +1736,27 @@ bool tuckAnswersItself(void* handle)
 {
     static if (tuckSingle) return true;
     else return handle is null || gMySlot is cast(ActorSlot*) handle;
+}
+
+/// A number of an actor's, which its thread may change at any time: the compiler
+/// may keep no copy of it from one look to the next (#367). A loop that waits for
+/// one sends nothing meanwhile, so this looks at the deadline of what is staged.
+T tuckPeek(T)(T x)
+{
+    lookAgain();
+    static if (tuckBatchMode) tuckFlushDueStaged();
+    return x;
+}
+version (LDC) private void lookAgain()
+{
+    import ldc.llvmasm : __asm;
+    pragma(inline, true);
+    __asm("", "~{memory}");
+}
+else private void lookAgain()          // dmd keeps nothing across a call
+{
+    pragma(inline, false);
+    asm { nop; }
 }
 
 /// A read of a text, list or record of another actor (`Log.name`): `read`
@@ -1754,9 +1802,9 @@ bool tuckAlive(void* handle, long withinMs)
 /// declares `on_full: drop`.
 void runTasksUntil(bool function() pred)
 {
-    static if (tuckLib) while (!pred()) tuckGiveWay(10);
-    else while (!pred())
+    while (!pred())
     {
+        if (tuckInLibrary) { tuckGiveWay(10); continue; }
         if (nothingLeft()) break;
         if (readyCount > 0) stepOne();
         else runOnce(10);
@@ -1786,8 +1834,7 @@ private struct TuckSlWorker
 // The idle ones, linked through themselves: a D array that is popped and then
 // appended to is allocated again each time (it guards the elements it dropped),
 // and every wait does both.
-version (TuckLib) private __gshared TuckSlWorker* slIdleWorkers;   // the library's, as the frames
-else private TuckSlWorker* slIdleWorkers;                          // thread-local, as the frames
+mixin TuckPerSide!(TuckSlWorker*, "slIdleWorkers");
 
 /// Apart from `tuckSlOnStack`, as D makes room for what a delegate captures
 /// whenever the fn around it is entered: there, at every wait.
@@ -1822,7 +1869,7 @@ TuckHop tuckSlOnStack(TuckFrameHdr* f, TuckStageFn next, void function(void*) bo
     w.frame = f;
     w.done = false;
     w.parked = false;
-    static if (tuckLib) if (tuck_gate_ours() == 0)   // a stack runs on the library's thread alone
+    static if (tuckLib) if (tuckInLibrary && tuck_gate_ours() == 0)   // a stack runs on the library's thread alone
     {
         w.parked = true;
         schedule(w.co);
@@ -1856,6 +1903,7 @@ void* tuckStartActorFrame(DrainProc drain, string name = "")
 // the gate (compiler/tuckrt_c/tuck_gate.c). A caller runs ready frames itself
 // and never resumes a coroutine: a stack goes on where it started, so
 // coroutines and the reactor are the library's thread's alone.
+static if (!tuckLib) void tuckGiveWay(int ms = -1) {}   // a program's calls are its own
 static if (tuckLib)
 {
     private enum napMs = 10;                    /// between two looks, when nothing says to look
@@ -1873,7 +1921,24 @@ static if (tuckLib)
     /// Tuck code follows: at the start of an export, and after the app's own code.
     void tuckLibEnter() { tuck_gate_take(); }
     /// None does: at the end of an export, and before the app's own code.
-    void tuckLibLeave() { tuck_gate_give(workLeft()); }
+    void tuckLibLeave()
+    {
+        aboutToSleep();     // what was sent in here is on its way (--actors:batch)
+        tuck_gate_give(workLeft());
+    }
+
+    /// `run(env)` calls the app's own function. For an actor on a thread of its
+    /// own it is made by the library's thread: the app's code is called from no
+    /// other that the app did not start.
+    void tuckCallApp(void function(void*) run, void* env)
+    {
+        static extern (C) void meanwhile() { answerWhileWaiting(); }
+        static struct Errand { void function(void*) run; void* env; }
+        static extern (C) void made(void* at) { auto e = cast(Errand*) at; e.run(e.env); }
+        auto e = Errand(run, env);
+        aboutToSleep();
+        tuck_gate_errand(&made, &e, &meanwhile);
+    }
 
     /// Run one piece of ready work. A task that looks at its condition and finds
     /// it unchanged is no progress (tuckGiveWay puts `progress` back).
@@ -1890,6 +1955,7 @@ static if (tuckLib)
     /// One step, or a turn for the idle; false when there is neither.
     private bool turn()
     {
+        if (tuck_gate_serve()) return progress = true;   // an actor's call into the app
         if (step())
         {
             if (gLoop.waiters.count > 0 && (++steps & 63) == 0) runOnce(0);
@@ -1920,7 +1986,12 @@ static if (tuckLib)
             idleLast = me;
             suspend();
         }
-        else if (tuck_gate_ours() == 0) { if (!tuckSlRunOne()) tuck_gate_wait(ms, workLeft()); }
+        else if (tuck_gate_ours() == 0) 
+        {
+            if (tuckSlRunOne()) return;
+            aboutToSleep();
+            tuck_gate_wait(ms, workLeft());
+        }
         else if (!turn()) runOnce(ms > 0 && ms < napMs ? ms : napMs);
     }
 

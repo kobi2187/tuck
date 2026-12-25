@@ -18,7 +18,7 @@
 # A thread druntime did not start may call in (a JVM thread, Android's
 # Dispatchers.IO): the runtime keeps no per-thread constructor, and with the
 # collector off nothing scans its stack, so it is not attached.
-import std/[json, strutils]
+import std/[json, sequtils, strutils]
 
 proc dType(spelled: string): string =
   ## The D type the D backend emits for a boundary type Tuck spells so.
@@ -175,6 +175,26 @@ proc hostResult(call: string, res: JsonNode, gated: bool): string =
      of "bytes": Freed & "    return tuckLibBytesIn(tuckR);\n"
      else: "    return cast(" & dType(res["spelled"].getStr) & ") tuckR;\n")
 
+proc hostHop(called: string, i: JsonNode): string =
+  ## The body of a host import in a gated library, as in lib_target.nim: the
+  ## library's thread makes the call for an actor with a thread of its own.
+  let res = i["result"]
+  let void = res["kind"].getStr == "void"
+  var names, fields: seq[string]
+  for p in i["params"]:
+    let n = p["name"].getStr
+    names.add n
+    fields.add dType(p["type"]["spelled"].getStr) & " p_" & n & "; "
+  if not void: fields.add dType(res["spelled"].getStr) & " back; "
+  "    if (rt.tuckOnActor) {\n" &
+    "        static struct Env { " & fields.join("") & "}\n" &
+    "        auto env = Env(" & names.join(", ") & ");\n" &
+    "        rt.tuckCallApp(function(void* at) {\n            auto e = cast(Env*) at;\n" &
+    "            " & (if void: "" else: "e.back = ") & called & "(" &
+    names.mapIt("e.p_" & it).join(", ") & ");\n        }, &env);\n" &
+    "        return" & (if void: "" else: " env.back") & ";\n    }\n" &
+    "    " & (if void: "" else: "return ") & called & "(" & names.join(", ") & ");\n"
+
 proc hostFn(i: JsonNode, install: string, gated: bool): string =
   let n = i["name"].getStr
   let res = i["result"]
@@ -184,10 +204,13 @@ proc hostFn(i: JsonNode, install: string, gated: bool): string =
     params.add dType(p["type"]["spelled"].getStr) & " " & pn
     args.add hostArg(pn, p["type"])
   let ret = if res["kind"].getStr == "void": "void" else: dType(res["spelled"].getStr)
-  ret & " " & n & "(" & params.join(", ") & ") {\n" &
+  let sig = "(" & params.join(", ") & ") {\n"
+  let called = "tuckHost_" & n
+  (if gated: "private " & ret & " " & called else: ret & " " & n) & sig &
     "    if (tuckLibHost." & n & " is null)\n        tuckLibPanic(\"" & n &
     "\", \"called before the app installed it (" & install & ")\");\n" &
-    hostResult("tuckLibHost." & n & "(" & args.join(", ") & ")", res, gated) & "}\n\n"
+    hostResult("tuckLibHost." & n & "(" & args.join(", ") & ")", res, gated) & "}\n\n" &
+    (if gated: ret & " " & n & sig & hostHop(called, i) & "}\n\n" else: "")
 
 proc hostSection(report: JsonNode, gated: bool): string =
   let install = report["lifecycle"]{"install"}.getStr

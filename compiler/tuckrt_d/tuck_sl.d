@@ -10,7 +10,7 @@
 module tuck_sl;
 
 import tuck_say : tuckSay;
-import tuck_gate : tuckLib, tuck_gate_touch;
+import tuck_gate : tuckLib, tuckOnActor, tuckInLibrary, TuckPerSide, tuck_gate_touch;
 import core.stdc.stdlib : exit;
 
 alias TuckStageFn = TuckHop function(void* env);
@@ -38,8 +38,8 @@ struct TuckSlot(T)
 
 // A library's are the whole library's, under its gate; a program's are
 // thread-local (D's default), as tuck_sl.nim says.
-version (TuckLib) private __gshared TuckFrameHdr* slHead, slTail;
-else private TuckFrameHdr* slHead, slTail;
+mixin TuckPerSide!(TuckFrameHdr*, "slHead");
+mixin TuckPerSide!(TuckFrameHdr*, "slTail");
 
 /// How many drivers are running stages on this thread: a blocking wait made
 /// inside a stage (tuckLendUntil) checks it, see tuckSlCannotPark.
@@ -73,8 +73,7 @@ void tuckSlDrive(TuckHop h)
 // TuckTurn of them in a row goes to the back of the queue first: a task whose
 // calls never have to wait would otherwise keep the thread (tuck_sl.nim).
 enum TuckTurn = 16;
-version (TuckLib) __gshared int tuckCalls;
-else int tuckCalls;             /// since the scheduler ran this one
+mixin TuckPerSide!(int, "tuckCalls");     /// since the scheduler ran this one
 
 /// Ahead of a call into the user's own foreign code, which may take any time.
 void tuckTurnEnds() { tuckCalls = TuckTurn; }
@@ -87,7 +86,7 @@ bool tuckSlRunOne()
     if (f is null) return false;
     slHead = f.next;
     if (slHead is null) slTail = null;
-    static if (tuckLib) tuck_gate_touch();
+    static if (tuckLib) if (tuckInLibrary) tuck_gate_touch();
     tuckCalls = 0;
     tuckSlDrive(TuckHop(f.stage, f));
     return true;

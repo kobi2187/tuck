@@ -74,8 +74,8 @@ when defined(freestanding):
   var slHead, slTail: ptr TuckFrameHdr
     ## Single thread on bare metal: no threadvar, no TLS read_tp.
 elif defined(tuckLib):
-  var slHead, slTail: ptr TuckFrameHdr
-    ## The whole library's: guarded by its gate (tuck_lib.nim).
+  tuckPerSide(slHead, ptr TuckFrameHdr)   ## guarded by its gate (tuck_lib.nim)
+  tuckPerSide(slTail, ptr TuckFrameHdr)
 else:
   var slHead {.threadvar.}, slTail {.threadvar.}: ptr TuckFrameHdr
     ## Per THREAD: a thread-mode actor's handler that spawns a task queues its
@@ -121,7 +121,8 @@ when not defined(freestanding):
   const TuckTurn* {.intdefine.} = 16
 
   when defined(tuckLib):
-    var tuckCalls*: int                     ## since the scheduler ran this one
+    tuckPerSide(calls, int)
+    template tuckCalls*(): untyped = calls    ## since the scheduler ran this one
   else:
     var tuckCalls* {.threadvar.}: int
 
@@ -147,7 +148,8 @@ proc tuckSlRunOne*(): bool =
     tuckIrqOn(saved)
   if f == nil: return false
   tuckEventPost(2'u8, cast[uint32](cast[int](f)))
-  when defined(tuckLib): tuckGateTouch()
+  when defined(tuckLib):
+    if not tuckOnActor(): tuckGateTouch()
   when not defined(freestanding): tuckCalls = 0
   tuckSlDrive(TuckHop(fn: f.stage, env: f))
   true
@@ -309,10 +311,12 @@ proc tuckSlFreeList[T](_: typedesc[T]): ptr ptr TuckFrameHdr {.inline.} =
   ## A library's frame may start on one thread and end on another, so there
   ## the list is shared, under the gate.
   when defined(tuckLib):
-    var head {.global.}: ptr TuckFrameHdr
-  else:
-    var head {.global, threadvar.}: ptr TuckFrameHdr
-  addr head
+    var libs {.global.}: ptr TuckFrameHdr
+  when not defined(tuckLib) or not defined(tuckActorsSingle):
+    var own {.global, threadvar.}: ptr TuckFrameHdr
+  when not defined(tuckLib): addr own
+  elif defined(tuckActorsSingle): addr libs
+  else: (if tuckOnActor(): addr own else: addr libs)
 
 proc tuckSlAlloc*[T](_: typedesc[T]): ptr T {.inline.} =
   ## A zeroed frame of type T, reused from T's freelist when one is free.

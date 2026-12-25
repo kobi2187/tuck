@@ -130,7 +130,7 @@ used it in practice.
 | Failure | a Tuck fn that can fail makes the Kotlin call throw `TuckException`. |
 | Annotation | pure + non-blocking + numbers only → `@CriticalNative`; other exports → `@FastNative`. |
 | Blocking fns | a Kotlin `suspend fun` on `Dispatchers.IO`, so it cannot freeze the UI thread (ANR). |
-| Threads | any exported fn may be called from any thread. The call's own code runs on that thread, any waiting included; tasks and actors run on the library's one thread. So a host fn is called on the caller's thread by the call's own code, and on the library's by a task or an actor's handler. It may call back in. |
+| Threads | any exported fn may be called from any thread. The call's own code runs on that thread, any waiting included; tasks, and actors unless `--actors:thread` or `batch` gives them their own, run on the library's one thread. A host fn is called on the caller's thread by the call's own code, and on the library's one thread by a task or an actor's handler, in every mode. It may call back in. |
 | Android | `minSdk 26` (Android 8.0, required by `@CriticalNative`). |
 | ABIs (v1) | `arm64-v8a`, `x86_64` (emulator). `armeabi-v7a` later. |
 | Backends | Nim first; Odin and D in step 9 (built: same ABI, same bindings). |
@@ -546,9 +546,17 @@ JNI glue are unchanged; only the library's own entry differs:
   timers and the tasks that wait, and sleeps when there is nothing to do; so a
   task that a call leaves behind goes on by itself. A library without tasks or
   actors has neither lock nor thread.
-  - One thread runs Tuck code at a time, so actors and tasks need no locks of
-    their own and `--actors:thread` / `batch` are refused with `--lib`. A
-    host fn, a sleep and a file read hold nobody up.
+  - By default (`--actors:single`) one thread runs Tuck code at a time, so
+    actors and tasks need no locks of their own. A host fn, a sleep and a file
+    read hold nobody up.
+  - `--actors:thread` and `--actors:batch` give each actor a thread of its own,
+    outside the lock, so they run on several cores at once. The app sees no
+    difference in which thread calls it: an actor's call of a host fn is handed
+    to the library's one thread, and the actor waits for it there. So the app's
+    code is never entered by two actors at once, and needs no thread safety for
+    them. While it waits the actor still answers reads of its own fields, so
+    the host fn may call in and read them. With `batch`, a call hands over
+    what it sent before it returns to the app.
   - A call that awaits a task waits on its own thread while the library's runs
     the task. The task never moves to the caller: it may outlive the call (a
     `timeout`), and a stack cannot change threads halfway.

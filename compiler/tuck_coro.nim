@@ -562,8 +562,8 @@ type
     currentCoro: Coroutine
 
 when defined(tuckLib):
-  var globalScheduler: Scheduler
-    ## The whole library's, guarded by its gate (tuck_lib.nim).
+  tuckPerSide(globalScheduler, Scheduler)
+  # The whole library's, guarded by its gate (tuck_lib.nim).
 else:
   var globalScheduler {.threadvar.}: Scheduler
     ## Thread-local scheduler instance
@@ -653,7 +653,8 @@ proc runNext*(): bool =
     return globalScheduler.readyCount > 0
 
   globalScheduler.currentCoro = coro
-  when defined(tuckLib): tuckGateTouch()
+  when defined(tuckLib):
+    if not tuckOnActor(): tuckGateTouch()
   tuckCalls = 0
   dbg "[Scheduler] Resuming coroutine..."
   coro.resume()
@@ -896,7 +897,9 @@ proc selectReady(loop: EventLoop, timeoutMs: int): seq[ReadyKey] =
   ## its own thread: the callers have the gate while it sleeps.
   if timeoutMs == 0: return loop.selector.select(0)
   aboutToSleep()
-  when defined(tuckLib): tuckGateSleep()
+  when defined(tuckLib):
+    if tuckOnActor(): return loop.selector.select(timeoutMs)
+    tuckGateSleep()
   result = loop.selector.select(timeoutMs)
   when defined(tuckLib): tuckGateWoke()
 

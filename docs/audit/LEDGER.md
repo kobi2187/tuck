@@ -224,6 +224,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | `tuck ch --board:X` accepted a program the board cannot run, and `--actors:thread` there (#362) | A405 | `run_target`: one record of what the target has; `target_rules.checkTarget` (TK-TG01) |
 | `echo` of a float, `splitLines`, `fileExists` of a folder and `runTasksUntil` with nothing left to run differed between the runtimes (#364) | A407 | one answer each; `tests/suites/runtime_contract.nim` calls every extern of `std/` on all four backends, and on a board |
 | `echo` and `toStr` of a list, a record or a sum printed each host's own form, with Tuck's internal names on Odin and D, and C refused (#365) | A408 | the text is the value as Tuck writes it; `contract_text.tuck` on all four backends and a board |
+| a loop that waits for another actor's number never ended in a release build on Nim, Odin and D, and under `--actors:batch` on every backend when it had just sent (#367) | A409 | such a read is marked `othersWord` once and read anew by all four; `actor_mode` |
 | D's `monoNs` overflowed and began again from 0 every 18.4 s, so a loop that waited across it never ended (#368) | A410 | `convClockFreq`, as the runtime's own clock had; A410 in `known_bugs` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |

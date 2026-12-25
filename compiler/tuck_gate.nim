@@ -18,3 +18,25 @@ proc tuckGateWoke*() {.importc: "tuck_gate_woke", cdecl.}
 proc tuckGateBell*(): cint {.importc: "tuck_gate_bell", cdecl.}
 proc tuckGateStart*(run: proc () {.cdecl.}, deaf: cint): cint {.
   importc: "tuck_gate_start", cdecl.}
+proc tuckGateChanged*() {.importc: "tuck_gate_changed", cdecl, gcsafe.}
+proc tuckGateServe*(): cint {.importc: "tuck_gate_serve", cdecl.}
+proc tuckGateErrand*(run: proc (env: pointer) {.cdecl.}, env: pointer,
+                     meanwhile: proc () {.cdecl.}) {.importc: "tuck_gate_errand", cdecl.}
+
+when defined(tuckActorsSingle):
+  template tuckOnActor*(): bool = false
+else:
+  var tuckActorThread* {.threadvar.}: bool
+  template tuckOnActor*(): bool = tuckActorThread
+    ## Is this an actor's own thread? It has a scheduler of its own and stays
+    ## outside the gate; every other thread shares the library's.
+
+template tuckPerSide*(name, T: untyped) =
+  ## A runtime variable a program has once a thread: here, one for all the
+  ## threads that share the gate, and one for each actor's.
+  var libs {.gensym.}: T
+  when defined(tuckActorsSingle):
+    template name(): untyped = libs
+  else:
+    var own {.gensym, threadvar.}: T
+    template name(): untyped = (if tuckOnActor(): addr own else: addr libs)[]

@@ -108,6 +108,9 @@ type
       ## handler's, an invariant's), not a param or local shadowing one: only
       ## the checker's scopes can tell, and every backend prints it as
       ## `self.<name>`.
+    othersWord: bool
+      ## A number of another actor's, whose thread may change it at any time: it
+      ## is read again each time it is asked for (compiler/actor_reads.nim).
     rare: RareFacts
 
   Resolution* = ref object
@@ -415,6 +418,8 @@ proc rare(r: Resolution, e: Expr): RareFacts =
   if f.rare == nil: f.rare = RareFacts()
   f.rare
 
+proc markOthersWord*(r: Resolution, e: Expr) = r.fact(e).othersWord = true
+
 template read(r: Resolution, node: NodeId, missing, value: untyped): untyped =
   ## `value`, written over `it`, the record of `node`; `missing` when it has none.
   block:
@@ -424,6 +429,9 @@ template read(r: Resolution, node: NodeId, missing, value: untyped): untyped =
         let it {.inject.} = f
         got = value
     got
+
+proc isOthersWord*(r: Resolution, e: Expr): bool =
+  e != nil and r.read(e.id, false, it.othersWord)
 
 template readRare(r: Resolution, e: Expr, missing, value: untyped): untyped =
   ## The same over `it`, the rare facts of `e`.

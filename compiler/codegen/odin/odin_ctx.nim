@@ -368,7 +368,8 @@ var odinExprGen*: proc(ctx: var OdinCodegenCtx, e: Expr): string {.nimcall.}
 
 proc genOdinExpr*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## One expression as Odin text: the dispatch in odin_expr.nim.
-  odinExprGen(ctx, e)
+  result = odinExprGen(ctx, e)
+  if ctx.res.isOthersWord(e): result = "rt.tuckPeek(" & result & ")"
 
 var odinDeclGen*: proc(ctx: var OdinCodegenCtx, d: Decl): string {.nimcall.}
   ## The declaration dispatch, installed by odin_decl.nim at load.

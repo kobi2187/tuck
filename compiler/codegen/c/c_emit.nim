@@ -3,7 +3,7 @@
 # The whole program as one C file: index what every module declares, ask for
 # the entry module's fns, then write bodies until nothing asks for another.
 import std/[json, os, sets, strutils, tables]
-import ../../[ast, ast_query, codegen_common, concurrency, modules, resolution]
+import ../../[ast, ast_query, codegen_common, actor_mode, concurrency, modules, resolution]
 import ./c_bodies, ./c_lib, ./c_expr, ./c_fns, ./c_frames
 from ../../mangle import mangleName, nkFn
 

@@ -2,7 +2,6 @@
  * is. tuck_task.h has the fields. */
 enum { LOOK = 1, TELL = 2 };          /* tk_actor.asked */
 static tk_actor *actors;              /* all of them, before main's first line */
-OWN tk_actor *me;                     /* null: main's thread */
 static int wide_waits;
 static bool ended;
 
@@ -123,8 +122,6 @@ typedef struct run {
   uint64_t opened;
   _Alignas(max_align_t) char msgs[];
 } run;
-OWN run *runs;
-OWN int sends;
 
 static bool hand_over(run *r) {
   if (!r->n) return false;
@@ -139,26 +136,27 @@ static bool hand_over(run *r) {
   if (rung) ring(&r->to->bell);
   return true;
 }
-static void hand_over_all(void) { for (run *r = runs; r; r = r->next) hand_over(r); }
+static void hand_over_all(void) { for (run *r = my.runs; r; r = r->next) hand_over(r); }
 /* A run is old whether or not anyone still sends to its actor. */
 static void hand_over_old(void) {
   if (TUCK_BATCH_TIMEOUT_MS == 0) return;
   uint64_t now = tk_mono_ns();
-  for (run *r = runs; r; r = r->next)
+  for (run *r = my.runs; r; r = r->next)
     if (r->n && now - r->opened >= (uint64_t)TUCK_BATCH_TIMEOUT_MS * 1000000u) hand_over(r);
 }
+void tk_peeked(void) { hand_over_old(); }
 static int64_t run_length(tk_box *box) {
   return TUCK_BATCH_COUNT > 0 && TUCK_BATCH_COUNT < box->cap ? TUCK_BATCH_COUNT : box->cap;
 }
 static run *run_for(tk_actor *a, tk_box *box, size_t size) {
-  for (run *r = runs; r; r = r->next) if (r->box == box) return r;
+  for (run *r = my.runs; r; r = r->next) if (r->box == box) return r;
   run *r = calloc(1, sizeof *r + (size_t)run_length(box) * size);
   if (!r) die(70, "tuck: out of memory");
   r->to = a;
   r->box = box;
   r->size = size;
-  r->next = runs;
-  return runs = r;
+  r->next = my.runs;
+  return my.runs = r;
 }
 static bool open_run(run *r, bool will_wait) {
   tk_box *b = r->box;
@@ -176,12 +174,12 @@ static bool keep(tk_actor *a, tk_box *box, const void *msg, size_t size, bool wi
   if (!r->n && !open_run(r, will_wait)) return false;
   memcpy(r->msgs + (size_t)r->n++ * size, msg, size);
   if (r->n == r->room) hand_over(r);
-  if (++sends >= SENDS_PER_SWEEP) { sends = 0; hand_over_old(); }
+  if (++my.sends >= SENDS_PER_SWEEP) { my.sends = 0; hand_over_old(); }
   return true;
 }
 static void forget_runs(void) {       /* at the thread's end: all handed over */
-  for (run *r = runs, *next; r; r = next) { next = r->next; free(r); }
-  runs = 0;
+  for (run *r = my.runs, *next; r; r = next) { next = r->next; free(r); }
+  my.runs = 0;
 }
 #else
 static void forget_runs(void) {}
@@ -191,13 +189,16 @@ static void forget_runs(void) {}
 static void rest(tk_actor *a) {
   hand_over_all();                    /* so an actor at rest holds no message */
   pthread_mutex_lock(&a->lock);
-  bool now = !a->mail && !a->idle && !waiting;
+  bool now = !a->mail && !a->idle && !my.waiting;
   if (now) a->idle = true;
   pthread_mutex_unlock(&a->lock);
   if (now && __atomic_sub_fetch(&busy, 1, __ATOMIC_SEQ_CST) == 0) ring(&main_bell);
 }
 static void *actor_main(void *arg) {
   tk_actor *a = me = arg;
+#ifdef TUCK_LIB
+  here = &own;
+#endif
   hear(&a->bell);
   for (;;) {
     if (a->drain()) continue;
@@ -214,10 +215,15 @@ static void *actor_main(void *arg) {
 }
 
 /* --- from any thread ----------------------------------------------------------- */
+#ifdef TUCK_LIB
+static void step_in(void) { here = &library; my_bell = &main_bell; }
+static void tk_threads_init(void) {}
+#else
 static void tk_threads_init(void) {
   bell_new(&main_bell);
   hear(&main_bell);
 }
+#endif
 void tk_actor_start(tk_actor *a, bool (*drain)(void), bool pure) {
   (void)pure;                         /* its thread's stack serves it either way */
   a->drain = drain;

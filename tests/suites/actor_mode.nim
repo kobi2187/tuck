@@ -66,6 +66,99 @@ proc assertRunsAs(t: var T, name: string, buildIdx, runIdx, wantExit: int) =
   else: t.no name, "exit " & $rc & " (want " & $wantExit &
                    ", the sum the actor accumulated): " & outp
 
+const Meet = """
+actor Left:
+  here: int = 0
+  done: int = 0
+  on go():
+    here = 1
+    for Right.here == 0:
+      done = 0
+    done = 1
+
+actor Right:
+  here: int = 0
+  done: int = 0
+  on go():
+    here = 1
+    for Left.here == 0:
+      done = 0
+    done = 1
+
+fn met() -> bool:
+  return Left.done == 1
+
+fn main() -> int [io]:
+  Left send go
+  Right send go
+  Left.waitUntil {pred: :met}
+  return 3
+"""
+
+const Looks = """
+import seq
+type Tally = {times: int, total: int}
+type Phase:
+  | Idle
+  | Busy
+
+actor Work [queue: 4]:
+  tally: Tally = {times: 0, total: 0}
+  items: Seq[int] = []
+  grid: Array[4, int] = [0; 4]
+  phase: Phase = Idle
+  share: f64 = 0.0
+
+  on step({n: int}):
+    var i = 0
+    for i < 3000000:
+      i += 1
+    tally.total += i
+    if n == 1:
+      tally.times = 1
+    elif n == 2:
+      items = {items: items, value: n} push
+    elif n == 3:
+      grid[2] = 7
+    elif n == 4:
+      phase = Busy
+    else:
+      share = 1.5
+
+fn main() -> int [io]:
+  var looks = 0
+  Work send step {n: 1}
+  for Work.tally.times == 0:
+    looks += 1
+  Work send step {n: 2}
+  for Work.items.len == 0:
+    looks += 1
+  Work send step {n: 3}
+  for Work.grid[2] == 0:
+    looks += 1
+  Work send step {n: 4}
+  for Work.phase == Idle:
+    looks += 1
+  Work send step {n: 5}
+  for Work.share < 1.0:
+    looks += 1
+  return 4
+"""
+
+proc loopsThatWait(t: var T) =
+  ## A loop that waits for another actor's number reads it each time (#367).
+  ## `Looks` waits for a number in a record, a length, an array's element, an
+  ## enum and a float; under batch it also sends, and then only looks.
+  for b in [("Nim", ""), ("Odin", "--odin"), ("D", "--dlang"), ("C", "--c")]:
+    t.src Meet
+    t.builtRuns "two actors wait for each other's number, --release [" & b[0] & "]", b[1], 3,
+                "--release --actors:thread"
+    t.src Looks
+    t.builtRuns "main waits for an actor's numbers, --release [" & b[0] & "]", b[1], 4,
+                "--release --actors:thread --max-fn-lines:0"
+    t.builtRuns "...and what it sent is not kept back under batch [" & b[0] & "]", b[1], 4,
+                "--actors:batch"
+
 proc run*(t: var T) =
   ## Registers the `--actors:MODE` CLI assertions: accepted modes and batch
   ## knobs, the refused combinations, and each mode's build running.
@@ -291,4 +384,5 @@ fn main() -> int [io]:
   t.assertRunsAs("C13: on_full: assert stops a full mailbox under --actors:batch",
                  assertBuild, assertRun, 1)
 
+  t.loopsThatWait()
   t.finish()

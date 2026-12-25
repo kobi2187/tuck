@@ -48,7 +48,7 @@ void sendAdd_tuckˑactorˑCounter(ref tuckˑactorˑCounter self, long n) {
 
 
 bool tuckˑfnˑsumReady() {
-    return (tuckˑactorˑCounterSingleton.total == 55L);
+    return (rt.tuckPeek(tuckˑactorˑCounterSingleton.total) == 55L);
 }
 
 long tuckˑfnˑmain() {
@@ -56,7 +56,7 @@ long tuckˑfnˑmain() {
         sendAdd_tuckˑactorˑCounter(tuckˑactorˑCounterSingleton, tuckˑvˑi);
     }
     rt.tuckWaitOn(tuckˑactorˑCounterSlot, &tuckˑfnˑsumReady);
-    return tuckˑactorˑCounterSingleton.total;
+    return rt.tuckPeek(tuckˑactorˑCounterSingleton.total);
 }
 
 int main(string[] args) {

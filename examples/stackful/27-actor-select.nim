@@ -42,7 +42,7 @@ proc registerActortuckˑactorˑAccumulator*() =
   tuckˑactorˑAccumulatorSlot = tuckStartActor(draintuckˑactorˑAccumulator)
 
 proc tuckˑfnˑready*(): bool =
-  return tuckˑactorˑAccumulatorSingleton.done
+  return tuckPeek(tuckˑactorˑAccumulatorSingleton.done)
 
 proc tuckˑfnˑmain*(): int =
   for tuckˑvˑi in (1 .. 10):
@@ -55,5 +55,5 @@ proc tuckˑfnˑmain*(): int =
   tuckNotifySend(tuckˑactorˑAccumulatorSlot)
   tuckTurn()
   tuckWaitOn(tuckˑactorˑAccumulatorSlot, tuckˑfnˑready)
-  return tuckˑactorˑAccumulatorSingleton.total
+  return tuckPeek(tuckˑactorˑAccumulatorSingleton.total)
 
