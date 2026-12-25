@@ -1399,17 +1399,31 @@ tuckDrainActors :: proc() {
 		return
 	}
 	for looks := 0; ; looks += 1 {
-		allIdle := true
-		sync.lock(&gSlotsLock)
-		for s in gActorSlots {
-			sync.lock(&s.lock)
-			if s.pending || s.working || (s.hasTasks && !gStopped) do allIdle = false
-			sync.unlock(&s.lock)
-		}
-		sync.unlock(&gSlotsLock)
-		if allIdle do return
+		if allActorsIdle() do return
 		if looks > ASK_SPINS do time.sleep(ASK_NAP) // a task of an actor's still waits
 	}
+}
+
+@(private)
+allActorsIdle :: proc() -> bool {
+	allIdle := true
+	sync.lock(&gSlotsLock)
+	for s in gActorSlots {
+		sync.lock(&s.lock)
+		if s.pending || s.working || (s.hasTasks && !gStopped) do allIdle = false
+		sync.unlock(&s.lock)
+	}
+	sync.unlock(&gSlotsLock)
+	return allIdle
+}
+
+// Nothing on this thread can run or wake, and no actor on a thread of its own is
+// busy: no condition that does not hold by now ever will.
+@(private)
+nothingLeft :: proc() -> bool {
+	if hasPending() || len(gLoop.waiters) > 0 do return false
+	when TUCK_ACTORS_BATCH { tuckFlushStaged() }
+	when TUCK_ACTORS_SINGLE { return true } else { return allActorsIdle() }
 }
 
 // Emitted by each send after enqueue, NAMING the actor it wrote to.
@@ -1485,6 +1499,7 @@ runTasksUntil :: proc(pred: proc() -> bool) {
 		if inCoroutine() {
 			coroYield()
 		} else {
+			if nothingLeft() do return
 			if !runNext() do runOnce(10)
 		}
 	}

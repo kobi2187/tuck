@@ -66,7 +66,7 @@ proc callWrites*(res: Resolution, m: Module, stmt: Expr, root: string): bool =
   for c in callSites(res, stmt):
     # A call of the actor's own member may write any of its fields (audit
     # O2: `replace` wrote `recs` and a view of `recs[0]` was read after it).
-    if c.id.isSet and res.actorMemberCalls.hasKey(c.id): return true
+    if res.actorMemberOf(c)[0] != "": return true
     let mem = memberCallDecl(res, m, c)
     if mem != nil and res.writesSelf(mem) and c.args.len > 0 and
        rootName(c.args[0]) == root: return true

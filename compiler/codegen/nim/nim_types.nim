@@ -187,7 +187,7 @@ proc genRecordType*(ctx: var CodegenCtx, d: Decl): string =
   var res = "type " & d.name & "*" & tGen & " = object\n" & fieldsBody & "\n"
   var invariantChecks: seq[string]
   # The predicate's bare names are the type's fields; the checker
-  # recorded them (Resolution.ownerFields), so they print as `self.<name>`.
+  # recorded them (resolution.isOwnerField), so they print as `self.<name>`.
   var checkCtx = CodegenCtx(definedVars: initHashSet[string](), indent: 0,
                             res: ctx.res)
   for member in d.typeMembers:

@@ -33,31 +33,97 @@ type
     bySlot*: HashSet[CellKey]          ## a call through a fn value
     byRaise*: Table[string, HashSet[CellKey]]  ## a raise, by its raise proc's name
 
+  VariantSets* = Table[string, seq[string]]
+    ## Each tracked var -> the variants it can hold (spec 4.4b).
+
+  RareFacts = ref object
+    ## The facts few nodes have, apart so that a node with none costs nothing.
+    shortcut: string
+      ## The errors policy drops this statement's `!T`: the call it names.
+    slotEffects: Option[seq[EffectMarker]]
+      ## A call THROUGH a fn-valued slot (a `fnsig` field, param or local): no
+      ## single callee, so what it may do is the slot type's effect contract.
+      ## The effect pass charges it to the caller; a call through a slot with
+      ## no record fails `assertCallEdges` (audit E1).
+    argFields: seq[string]
+      ## How a call's payload maps onto its callee's parameters, decided once
+      ## by checkCallArgs: `argFields[i]` names the payload FIELD that
+      ## satisfies param i, matched by name, or by type when the names differ.
+    callParams: Option[seq[string]]    ## ...and each param's own name
+    slab: Decl
+      ## A field read or written THROUGH a slab reference (`r.data`): the
+      ## slab. lowering_slab routes each one through the checked cell.
+    variants: seq[string]
+      ## The variants a tracked var can hold at this READ of it, as the
+      ## checker's flow knew them; the session check reads a handle's state.
+    payloadOwners: seq[string]
+      ## The variants a payload-sum field access can find the field in. More
+      ## than one when several states share the field: each backend then asks
+      ## the live one.
+    variantsBefore: Option[VariantSets]
+      ## Just before this binding of a tracked var: every tracked var's set.
+    variantsAtExits: seq[(int, VariantSets)]
+      ## At each exit of this body, its `defer:` blocks run: the line and sets.
+    optWrap: Type
+      ## A plain `T` the checker accepted into a `T?` place it has no other
+      ## way to reach (a payload or construction field, a positional
+      ## argument): the `?T` it goes into, for lowering_optional.
+    satStore: string
+      ## A `+ - *` chain STORED into a `[saturating]` type (spec 4.1), at its
+      ## outermost node: the type's base integer (`u16`). Each emitter
+      ## computes the chain on a saturating 64-bit intermediate, clamped once.
+    actorMember: (string, string)
+      ## A call to an actor's member `fn`: (the actor, the member), both as
+      ## written (A24). Printed as the member's proc with `self` passed on.
+    ifaceInstance: seq[Type]
+      ## A call to a fn with a type param bounded by an INTERFACE: what each
+      ## type param is here, in declaration order, nil where unbound.
+      ## iface_generics clones the callee once per object type from it.
+    callTypeArgs: seq[Type]
+      ## The types a generic call resolved its callee's type params to, in
+      ## declaration order. Only where a backend cannot recover them: a type
+      ## param no parameter mentions is solved from the group conformance.
+    wrap: tuple[objName, iface: string]
+      ## A concrete object enters an interface slot here (spec 5.3): the
+      ## emitters print the tagged variant instead of the bare value.
+    ifaceCall: tuple[iface, member: string]
+      ## A call through an interface value: which implementation runs is
+      ## carried by the value.
+
+  NodeFacts = object
+    ## Everything known about ONE node besides its syntax. One record, so a
+    ## copied node takes all of it (`copyMeaning`): when each fact was a table
+    ## of its own, a copy lost every one its list forgot.
+    call: Option[Expr]
+      ## Sugar that turned out to be a call: `x.f`, a bare nullary `f`,
+      ## `xs[i]` and `xs[i] = v` resolve to an ordinary call once the checker
+      ## knows the types.
+    typ: Type                          ## what the checker inferred
+    decl: NodeId                       ## the declaration it refers to
+    arith: ArithAs
+      ## `+ - *` that does NOT follow its type's overflow policy
+    isAsync: bool                      ## a call whose callee is `[io]`
+    ownerField: bool
+      ## A bare name that is the OWNER's field (an object member's, an actor
+      ## handler's, an invariant's), not a param or local shadowing one: only
+      ## the checker's scopes can tell, and every backend prints it as
+      ## `self.<name>`.
+    rare: RareFacts
+
   Resolution* = ref object
     ## A REF, so it can be handed from stage to stage rather than reached for.
     ## As a plain object every `proc(res: Resolution)` would have copied a
     ## dozen tables; as a ref the pipeline can pass the one layer along and
     ## the pass-ordering constraint stops being a comment.
-    ##
-    ## Sugar that turned out to be a call. One table, because callNode,
-    ## varCallNode, brCallNode and brAssignNode were always the same idea:
-    ## `x.f`, a bare nullary `f`, `xs[i]` and `xs[i] = v` all resolve to an
-    ## ordinary call once the checker knows the types.
-    calls*: Table[NodeId, Expr]
-    types*: Table[NodeId, Type]        # what the checker inferred
+    facts: Table[NodeId, NodeFacts]
+      ## What the checker and the passes after it found out about each node.
+    anyIfaceInstance*: bool            ## some node has `ifaceInstance` facts
     unlinked: seq[Type]
-      # ...and those of them no module has linked to their declarations yet
-    shortcuts*: Table[NodeId, string]  # errors-policy drop sites
-    asyncCalls*: HashSet[NodeId]       # call sites whose callee is [io] —
-                                       # codegen awaits/yields them (async)
-    slotCalls*: Table[NodeId, seq[EffectMarker]]
-      # a call THROUGH a fn-valued slot (a `fnsig` field, param or local): no
-      # single callee, so what it may do is the slot type's effect contract,
-      # recorded by the checker. The effect pass charges it to the caller; a
-      # call through a slot with no record fails `assertCallEdges` (audit E1).
+      # the types recorded for nodes that no module has linked to their
+      # declarations yet
     # Name resolution, recorded once by the checker and read by every later
-    # pass. `decls` is the index — "give me that declaration" — and `declOf`
-    # is the edge a reference has to its target: "what does this name mean".
+    # pass. `decls` is the index — "give me that declaration" — and
+    # `NodeFacts.decl` is the edge a reference has to its target: "what does this name mean".
     # Together they replace asking the module "which decl is named X", which
     # is a scan of the declaration list per question.
     decls*: Table[NodeId, Decl]        # id -> the declaration itself
@@ -78,10 +144,9 @@ type
       ## Every object member with a body the program declares, by module,
       ## object and name (`memberKey`). An importer sees another module's
       ## object with its members as signatures only (A222).
-    declOf*: Table[NodeId, NodeId]     # referring node -> declaration id
     # Whole-program name -> Decl, for the five kinds a bare Capitalized name
-    # can reference OUTRIGHT (not through `decls`/`declOf`, which are
-    # per-NODE edges recorded once a reference is already known — these are
+    # can reference OUTRIGHT (not through `declFor`, whose edges are
+    # per NODE, recorded once a reference is already known — these are
     # the NAME->Decl step that answers "is this string a declared actor/
     # register/registry/pool/mixin" at all). Built once, whole-program, by
     # resolveDeclRefs (compiler/resolve_refs.nim) between load and
@@ -154,53 +219,8 @@ type
     # for every module in the program, so a const two imports away was
     # reachable by bare name (audit M3).
     constsByModule*: Table[ModuleId, Table[string, Decl]]
-    # How a call's payload maps onto its callee's parameters, decided once by
-    # checkCallArgs. `argFields[i]` names the payload FIELD that satisfies
-    # param i — matched by name, or by type when the names differ — and
-    # `callParams[i]` is that param's own name. Codegen and lowering read
-    # these instead of re-deriving the mapping, which misses by-type matches.
-    argFields*: Table[NodeId, seq[string]]
-    callParams*: Table[NodeId, seq[string]]
-    slabDerefs*: Table[NodeId, Decl]
-      ## A field read or written THROUGH a slab reference (`r.data`), keyed by
-      ## the field access, holding the slab. lowering_slab routes each one
-      ## through the checked cell.
     cellChanges*: CellFacts
       ## Which slab cells each fn may change (cell_changes).
-    variantsAt*: Table[NodeId, seq[string]]
-      ## spec 4.4b: the variants a tracked var can hold at each READ of it,
-      ## as the checker's flow knew them. The session check (system layer)
-      ## reads a handle's state here at each device operation.
-    payloadOwners*: Table[NodeId, seq[string]]
-      ## The variants a payload-sum field access (keyed by the access) can find
-      ## the field in, as the checker's flow knew them. More than one when
-      ## several states share the field: each backend then asks the live one.
-    bindVariants*: Table[NodeId, Table[string, seq[string]]]
-      ## ...and just before each binding of a tracked var (keyed by the
-      ## binding): what every other tracked var can hold there.
-    exitVariants*: Table[NodeId, seq[(int, Table[string, seq[string]])]]
-      ## ...and at each exit of a body (keyed by the body), its `defer:`
-      ## blocks run: the line, and every tracked var's set.
-    optWraps*: Table[NodeId, Type]
-      ## A plain `T` the checker accepted into a `T?` place it has no other
-      ## way to reach — a payload field, a construction field, a positional
-      ## argument — keyed by the value, holding the `?T` it goes into.
-      ## lowering_optional wraps each one; assignments and returns it wraps
-      ## on its own.
-    arithAs*: Table[NodeId, ArithAs]
-      ## `+ - *` that is NOT to follow its type's overflow policy, and what it
-      ## does instead (ArithAs).
-    satStores*: Table[NodeId, string]
-      ## A `+ - *` chain whose value is STORED into a `[saturating]` type
-      ## (spec 4.1: construction, `let`/`var` init, assignment, field set),
-      ## keyed by the chain's outermost node, holding the type's base integer
-      ## (`u16`). lowering_saturating marks them; each emitter computes the
-      ## chain on a saturating 64-bit intermediate and clamps it once.
-    actorMemberCalls*: Table[NodeId, (string, string)]
-                    ## A call to an actor's member `fn`, by the call's id, to
-                    ## (the actor, the member), both as written (A24). The
-                    ## emitters print it as the actor's member proc with
-                    ## `self` passed on.
     selfWriters*: HashSet[NodeId]
                     ## The object members that change `self` — directly, or
                     ## by calling such a member on `self` or on one of its
@@ -208,49 +228,21 @@ type
                     ## checkSelfWrites, ruled 2026-09-28). A member NOT here
                     ## only reads, so every backend takes its `self` by value
                     ## and it may be called on a parameter or a `let`.
-    ifaceInstances*: Table[NodeId, seq[Type]]
-                    ## A call to a fn with a type param bounded by an
-                    ## INTERFACE (`fn join[T: AudioSource]`): what each of the
-                    ## callee's type params is at this call, in declaration
-                    ## order, nil where unbound. iface_generics clones the
-                    ## callee once per object type from it.
-    callTypeArgs*: Table[NodeId, seq[Type]]
-                    ## The concrete types a generic call resolved its callee's
-                    ## type params to, in the callee's declaration order. Only
-                    ## recorded where a backend cannot recover them: a type
-                    ## param that appears in no parameter (`[C: Indexable[E], E]`
-                    ## returning E) is solved from the group conformance, and
-                    ## no host language can infer it from the arguments.
-    # Interface wraps (spec §5.3). `wraps` marks the expression where a concrete
-    # object enters an interface slot, so codegen emits the tagged variant there
-    # instead of the bare value. `ifacePairs` is the DEMAND SET: exactly the
-    # (object, interface) combinations some wrap actually asked for.
-    #
-    # Demand-driven on purpose. Emitting a variant branch for every declared
-    # `satisfies` would generate code for pairs no program uses — an object may
-    # satisfy an interface it is never passed as. Collecting from call sites
-    # instead means an unused `satisfies` costs the conformance check and
-    # nothing else. Safe because the checker completes before codegen begins
-    # (tuck.nim: checkOrDie, then mangleProgram, then emitNim), so the set is
-    # closed by the time anything reads it.
-    wraps*: Table[NodeId, tuple[objName, iface: string]]
     ifacePairs*: HashSet[tuple[objName, iface: string]]
-    ifaceCalls*: Table[NodeId, tuple[iface, member: string]]
+      ## The interface wraps some node asked for: exactly the (object,
+      ## interface) pairs that get a branch in the tagged variant. A
+      ## `satisfies` no program uses costs its conformance check and nothing
+      ## else. The checker completes before codegen, so the set is closed by
+      ## the time anything reads it.
     lastUses*: HashSet[NodeId]
+      ## Nodes analysis_liveness proved are a local's FINAL read, so the copy
+      ## made for them is unobservable and may be a move. A set of its own,
+      ## not a node fact: it is about where a read sits, so a copied node does
+      ## not have it, and the liveness check swaps the whole set.
     ssaGraphs*: Table[(NodeId, SsaStage), CachedSsa]
       ## Every body's SSA graph, per stage — see ssa_cache.ssaOf. Here rather
       ## than in a global so it is reset exactly when the rest of the
       ## semantic layer is: a graph describes nodes this layer describes.
-      ## Nodes analysis_liveness proved are a local's FINAL read, so the copy
-      ## made for them is unobservable and may be a move. A set rather than a
-      ## table: the only question asked is yes/no.
-    ownerFields*: HashSet[NodeId]
-      ## Bare names that are the OWNER's field — an object member's, an actor
-      ## handler's, an invariant's — and not a param or local shadowing one.
-      ## Only the checker's scopes can tell those apart, so it records the
-      ## answer and every backend prints `self.<name>` for exactly these.
-      ## Deciding it in each backend by "is the name one of the fields" read
-      ## a handler's param `total` as the field `total`.
 
 proc poolHandleName*(pool: string): string =
   ## The handle type a `pool` declaration introduces: `<Pool>Handle`. Named in
@@ -413,39 +405,50 @@ proc grafted*(e: Expr): Expr =
     for ch in n.children: stack.add ch
   e
 
-proc carry[V](t: var Table[NodeId, V], src, dst: NodeId) {.inline.} =
-  ## `dst` gets what `src` has in `t`, when it has anything.
-  if src in t: t[dst] = t[src]
+proc fact(r: Resolution, e: Expr): var NodeFacts =
+  ## The record of `e`, to write into. Gives `e` an id if it has none.
+  ensureId(e)
+  r.facts.mgetOrPut(e.id, NodeFacts())
+
+proc rare(r: Resolution, e: Expr): RareFacts =
+  let f = addr r.fact(e)
+  if f.rare == nil: f.rare = RareFacts()
+  f.rare
+
+template read(r: Resolution, node: NodeId, missing, value: untyped): untyped =
+  ## `value`, written over `it`, the record of `node`; `missing` when it has none.
+  block:
+    var got = missing
+    if node.isSet:
+      r.facts.withValue(node, f):
+        let it {.inject.} = f
+        got = value
+    got
+
+template readRare(r: Resolution, e: Expr, missing, value: untyped): untyped =
+  ## The same over `it`, the rare facts of `e`.
+  block:
+    var got = missing
+    if e != nil and e.id.isSet:
+      r.facts.withValue(e.id, f):
+        let it {.inject.} = f.rare
+        if it != nil: got = value
+    got
 
 proc copyMeaning(r: Resolution, src, dst: NodeId) =
-  ## Carry what a node MEANS to its copy: its type, what it resolved to, its
-  ## call's argument mapping. Not `lastUses` — whether a read
-  ## is the last one depends on the body it sits in, and a copy sits in a
-  ## different one; left unstamped it is merely not moved, which is safe.
-  r.calls.carry(src, dst)
-  r.types.carry(src, dst)
-  r.shortcuts.carry(src, dst)
-  if src in r.asyncCalls: r.asyncCalls.incl dst
-  r.slotCalls.carry(src, dst)
-  r.declOf.carry(src, dst)
-  r.argFields.carry(src, dst)
-  r.callParams.carry(src, dst)
-  r.optWraps.carry(src, dst)
-  r.satStores.carry(src, dst)
-  r.arithAs.carry(src, dst)
-  r.slabDerefs.carry(src, dst)
-  r.callTypeArgs.carry(src, dst)
-  r.wraps.carry(src, dst)
-  r.ifaceCalls.carry(src, dst)
-  # Which variants a payload field is read in: a copy that lost it named the
-  # field in the sum's FIRST variant that has one, so emptying a name moved
-  # out of `Ready` wrote through `Hello` (A223).
-  r.payloadOwners.carry(src, dst)
-  r.variantsAt.carry(src, dst)
-  # An actor field read stays one through a copy: `v with {a: 0}` in a
-  # member fn copies `v` into every field it keeps, and the copies printed
-  # as a bare `v` (A123).
-  if src in r.ownerFields: r.ownerFields.incl dst
+  ## Give a node's copy everything known about the node, except what depends
+  ## on the place it stood in: whether a read is the last one (`lastUses`,
+  ## unstamped is merely not moved), and the states at a binding or an exit.
+  var f: NodeFacts
+  r.facts.withValue(src, known): f = known[]
+  do: return
+  if f.rare != nil:
+    var rare = new RareFacts
+    rare[] = f.rare[]
+    rare.variantsBefore = none(VariantSets)
+    rare.variantsAtExits.setLen 0
+    f.rare = rare
+  r.facts[dst] = f
 
 proc renumber(r: Resolution, orig, copy: Expr) =
   ## Walk an original and its deepCopy in step, giving each copied node a
@@ -483,18 +486,17 @@ proc setCall*(r: Resolution, e: Expr, call: Expr) =
   ## Records `call` as what node `e` resolved to (a field read that is really
   ## a member call, a payload call's resolved form). Gives `e` an id if needed.
   if e == nil: return
-  ensureId(e)
-  r.calls[e.id] = call
+  r.fact(e).call = some(call)
   if call != nil: e.endsProgram = call.endsProgram
 
 proc call*(r: Resolution, e: Expr): Expr =
   ## The resolved call for this node, or nil if it did not resolve to one.
   if e == nil or not e.id.isSet: return nil
-  if r.calls.hasKey(e.id): r.calls[e.id] else: nil
+  r.read(e.id, Expr(nil), it.call.get(nil))
 
 proc hasCall*(r: Resolution, e: Expr): bool =
   ## Did the checker resolve `e` to a call? Cheaper than `call(e) != nil`.
-  e != nil and e.id.isSet and r.calls.hasKey(e.id)
+  e != nil and r.read(e.id, false, it.call.isSome)
 
 proc operandSlots(call: Expr): seq[ptr Expr] =
   ## The operands of a stamped element call, in order: the payload's fields as
@@ -527,8 +529,7 @@ proc markAsync*(r: Resolution, e: Expr) =
   ## Flag a call site as async — its callee carries [io], so codegen emits the
   ## suspend/await transform (the effect marker IS the async annotation).
   if e == nil: return
-  ensureId(e)
-  r.asyncCalls.incl(e.id)
+  r.fact(e).isAsync = true
 
 proc raisesDeferred*(r: Resolution, raised: string): bool =
   ## Does raising `Registry.Event` only QUEUE it? An event with a delivery
@@ -546,20 +547,19 @@ proc raisesDeferred*(r: Resolution, raised: string): bool =
 proc markSlotCall*(r: Resolution, e: Expr, effects: seq[EffectMarker]) =
   ## `e` calls through a slot whose type promises `effects`.
   if e == nil: return
-  ensureId(e)
-  r.slotCalls[e.id] = effects
+  r.rare(e).slotEffects = some(effects)
 
 proc isSlotCall*(r: Resolution, e: Expr): bool =
-  e != nil and e.id.isSet and r.slotCalls.hasKey(e.id)
+  r.readRare(e, false, it.slotEffects.isSome)
 
 proc slotEffects*(r: Resolution, e: Expr): seq[EffectMarker] =
   ## What a call through a slot may do (empty unless `isSlotCall`).
-  if e != nil and e.id.isSet: r.slotCalls.getOrDefault(e.id) else: @[]
+  r.readRare(e, newSeq[EffectMarker](), it.slotEffects.get(@[]))
 
 proc isAsync*(r: Resolution, e: Expr): bool =
   ## Is `e` a call site of an `[io]` callee — one the task transform must
   ## suspend at?
-  e != nil and e.id.isSet and e.id in r.asyncCalls
+  e != nil and r.read(e.id, false, it.isAsync)
 
 proc ifaceSpelling*(iface: string): string =
   ## An interface as the passes after the checker name it. One that
@@ -575,59 +575,32 @@ proc markWrap*(r: Resolution, e: Expr, objName, iface: string) =
   ## value, copying the object in, and records the pair as demanded so the
   ## variant gets a branch for it.
   if e == nil: return
-  ensureId(e)
   let spelled = ifaceSpelling(iface)
-  r.wraps[e.id] = (objName: objName, iface: spelled)
+  r.rare(e).wrap = (objName: objName, iface: spelled)
   r.ifacePairs.incl((objName: objName, iface: spelled))
 
 proc wrapOf*(r: Resolution, e: Expr): tuple[objName, iface: string] =
   ## The interface wrap recorded on `e` — which object enters which interface
   ## slot here — or two empty strings when `e` is not wrapped.
-  if e == nil or not e.id.isSet: return (objName: "", iface: "")
-  r.wraps.getOrDefault(e.id, (objName: "", iface: ""))
+  r.readRare(e, (objName: "", iface: ""), it.wrap)
 
 proc markIfaceCall*(r: Resolution, e: Expr, iface, member: string) =
   ## Flag `a.noise` as a call THROUGH an interface value: codegen switches on
   ## the value's tag rather than emitting a direct call, because which
   ## implementation runs is carried by the value, not known here.
   if e == nil: return
-  ensureId(e)
-  r.ifaceCalls[e.id] = (iface: ifaceSpelling(iface), member: member)
+  r.rare(e).ifaceCall = (iface: ifaceSpelling(iface), member: member)
 
 proc ifaceCallOf*(r: Resolution, e: Expr): tuple[iface, member: string] =
   ## The interface call recorded on `e` — the interface and the member called
   ## through it — or two empty strings when `e` is an ordinary access.
-  if e == nil or not e.id.isSet: return (iface: "", member: "")
-  r.ifaceCalls.getOrDefault(e.id, (iface: "", member: ""))
+  r.readRare(e, (iface: "", member: ""), it.ifaceCall)
 
 proc newResolution*(): Resolution =
-  ## An empty semantic layer with every table initialised. Use
+  ## An empty semantic layer. Use
   ## `resetResolution` to clear the program-wide `semLayer`; this is for
   ## a layer of one's own.
-  Resolution(calls: initTable[NodeId, Expr](),
-             types: initTable[NodeId, Type](),
-             shortcuts: initTable[NodeId, string](),
-             asyncCalls: initHashSet[NodeId](),
-             slotCalls: initTable[NodeId, seq[EffectMarker]](),
-             decls: initTable[NodeId, Decl](),
-             declOf: initTable[NodeId, NodeId](),
-             argFields: initTable[NodeId, seq[string]](),
-             callParams: initTable[NodeId, seq[string]](),
-             optWraps: initTable[NodeId, Type](),
-             variantsAt: initTable[NodeId, seq[string]](),
-             payloadOwners: initTable[NodeId, seq[string]](),
-             bindVariants: initTable[NodeId, Table[string, seq[string]]](),
-             exitVariants: initTable[NodeId, seq[(int, Table[string, seq[string]])]](),
-             satStores: initTable[NodeId, string](),
-             arithAs: initTable[NodeId, ArithAs](),
-             slabDerefs: initTable[NodeId, Decl](),
-             callTypeArgs: initTable[NodeId, seq[Type]](),
-             wraps: initTable[NodeId, tuple[objName, iface: string]](),
-             ifacePairs: initHashSet[tuple[objName, iface: string]](),
-             ifaceCalls: initTable[NodeId, tuple[iface, member: string]](),
-             lastUses: initHashSet[NodeId](),
-             ssaGraphs: initTable[(NodeId, SsaStage), CachedSsa](),
-             ownerFields: initHashSet[NodeId]())
+  Resolution()
 
 # The program-wide semantic layer. The compiler processes one program per
 # run, so a single instance is the honest model; passing it through every
@@ -794,21 +767,19 @@ proc poolOfHandleType*(name: string): Decl =
 proc setStepCall*(r: Resolution, s: ChainStep, call: Expr) =
   ## Records the call a chain step resolved to, keyed by the step's own id.
   ## A step without an id cannot carry one and is skipped.
-  if s.id.isSet: r.calls[s.id] = call
+  if s.id.isSet: r.facts.mgetOrPut(s.id, NodeFacts()).call = some(call)
 
 proc stepCall*(r: Resolution, s: ChainStep): Expr =
   ## The call a chain step resolved to, or nil. Shared by every backend, so a
   ## pass must copy it (`freshCopy`) before putting it into a tree.
-  if not s.id.isSet: return nil
-  if r.calls.hasKey(s.id): r.calls[s.id] else: nil
+  r.read(s.id, Expr(nil), it.call.get(nil))
 
 # --- types and shortcut sites ----------------------------------------------
 
 proc setType*(r: Resolution, e: Expr, t: Type) =
   ## Records `t` as the checked type of `e`, giving `e` an id if it has none.
   if e == nil: return
-  ensureId(e)
-  r.types[e.id] = t
+  r.fact(e).typ = t
   if t != nil: r.unlinked.add t
 
 proc typed*(r: Resolution, e: Expr, t: Type): Expr =
@@ -829,7 +800,7 @@ proc takeUnlinked*(r: Resolution): seq[Type] =
 proc typeFor*(r: Resolution, e: Expr): Type =
   ## The checker's type for this node, or nil if it was never typed.
   if e == nil or not e.id.isSet: return nil
-  if r.types.hasKey(e.id): r.types[e.id] else: nil
+  r.read(e.id, Type(nil), it.typ)
 
 # --- name resolution ---------------------------------------------------------
 
@@ -857,9 +828,8 @@ proc resolveTo*(r: Resolution, e: Expr, d: Decl) =
   ## checker already resolved the name, so the answer costs nothing to keep.
   if e == nil or d == nil: return
   ensureDeclId(d)
-  ensureId(e)
   r.decls[d.id] = d
-  r.declOf[e.id] = d.id
+  r.fact(e).decl = d.id
 
 proc programFn*(r: Resolution, key: string): Decl =
   ## A fn of the whole program by its call key (`ast_ops.callKey`): a Tuck fn
@@ -889,8 +859,7 @@ proc declFor*(r: Resolution, e: Expr): Decl =
   ## The declaration this expression refers to, or nil if the checker never
   ## resolved it (sketch code, a local, a builtin).
   if e == nil or not e.id.isSet: return nil
-  if not r.declOf.hasKey(e.id): return nil
-  r.decls.getOrDefault(r.declOf[e.id], nil)
+  r.decls.getOrDefault(r.read(e.id, NodeId(0), it.decl), nil)
 
 proc resolveTypeTo*(r: Resolution, t: Type, d: Decl) =
   ## Record that this type reference names that declaration. A tkNamed carries
@@ -899,125 +868,105 @@ proc resolveTypeTo*(r: Resolution, t: Type, d: Decl) =
   ensureDeclId(d)
   if not t.id.isSet: t.id = newNodeId()
   r.decls[d.id] = d
-  r.declOf[t.id] = d.id
+  r.facts.mgetOrPut(t.id, NodeFacts()).decl = d.id
 
 proc declForType*(r: Resolution, t: Type): Decl =
   ## The declaration a named type refers to, or nil if never resolved.
   if t == nil or not t.id.isSet: return nil
-  if not r.declOf.hasKey(t.id): return nil
-  r.decls.getOrDefault(r.declOf[t.id], nil)
+  r.decls.getOrDefault(r.read(t.id, NodeId(0), it.decl), nil)
 
 proc setArgFields*(r: Resolution, e: Expr, fields: seq[string]) =
   ## Which payload field feeds each param, in param order.
   if e == nil: return
-  ensureId(e)
-  r.argFields[e.id] = fields
+  r.rare(e).argFields = fields
 
 proc markSlabDeref*(r: Resolution, e: Expr, slab: Decl) =
   ## `e` (`r.data`) reads or writes a field of the cell a reference names.
   if e == nil: return
-  ensureId(e)
-  r.slabDerefs[e.id] = slab
+  r.rare(e).slab = slab
 
 proc slabDerefOf*(r: Resolution, e: Expr): Decl =
   ## The slab whose cell the field access `e` goes through, or nil.
-  if e == nil or not e.id.isSet: return nil
-  r.slabDerefs.getOrDefault(e.id, nil)
+  r.readRare(e, Decl(nil), it.slab)
 
 proc notePayloadOwners*(r: Resolution, e: Expr, owners: seq[string]) =
   ## The access `e` finds its field in one of `owners` (see payloadOwners). A
   ## body read more than once (a loop, a `defer:`) keeps every owner seen.
-  ensureId(e)
-  let known = r.payloadOwners.getOrDefault(e.id)
-  r.payloadOwners[e.id] = known & owners.filterIt(it notin known)
+  let known = r.rare(e)
+  for o in owners:
+    if o notin known.payloadOwners: known.payloadOwners.add o
 
 proc payloadOwnersOf*(r: Resolution, e: Expr): seq[string] =
   ## The variants `e`'s field can be found in, or empty when none is recorded.
-  if e == nil or not e.id.isSet: return
-  r.payloadOwners.getOrDefault(e.id)
+  r.readRare(e, newSeq[string](), it.payloadOwners)
 
 proc markOptWrap*(r: Resolution, e: Expr, place: Type) =
-  ## `e`, a plain `T`, goes into the `?T` place `place` (see optWraps).
+  ## `e`, a plain `T`, goes into the `?T` place `place` (see optWrap).
   if e == nil: return
-  ensureId(e)
-  r.optWraps[e.id] = place
+  r.rare(e).optWrap = place
 
 proc markArith*(r: Resolution, e: Expr, how: ArithAs) =
   ## `e` is arithmetic a pass built, or proved something about.
-  ensureId(e)
-  r.arithAs[e.id] = how
+  r.fact(e).arith = how
 
 proc arithMark*(r: Resolution, e: Expr): ArithAs =
-  if e == nil or not e.id.isSet: aaPolicy
-  else: r.arithAs.getOrDefault(e.id, aaPolicy)
+  if e == nil: aaPolicy else: r.read(e.id, aaPolicy, it.arith)
 
 proc markSatStore*(r: Resolution, e: Expr, base: string) =
   ## `e`, a `+ - *` chain, is stored into a `[saturating]` type over `base`.
   assert e != nil and e.kind == exkBinary, "a saturating store marks a chain"
-  ensureId(e)
-  r.satStores[e.id] = base
+  r.rare(e).satStore = base
 
 proc satStoreBase*(r: Resolution, e: Expr): string =
   ## The base integer `e` is clamped to as a saturating store, or "".
-  if e == nil or not e.id.isSet: return ""
-  r.satStores.getOrDefault(e.id, "")
+  r.readRare(e, "", it.satStore)
 
 proc optWrapOf*(r: Resolution, e: Expr): Type =
   ## The `?T` place `e` was accepted into as a plain `T`, or nil.
-  if e == nil or not e.id.isSet: return nil
-  r.optWraps.getOrDefault(e.id, nil)
+  r.readRare(e, Type(nil), it.optWrap)
 
 proc argFieldsFor*(r: Resolution, e: Expr): seq[string] =
   ## Empty when the checker recorded no mapping — callers fall back to
   ## matching by param name.
-  if e == nil or not e.id.isSet: return @[]
-  r.argFields.getOrDefault(e.id, @[])
+  r.readRare(e, newSeq[string](), it.argFields)
 
 proc setCallParams*(r: Resolution, e: Expr, params: seq[string]) =
   ## The callee's parameter names, in declaration order.
   if e == nil: return
-  ensureId(e)
-  r.callParams[e.id] = params
+  r.rare(e).callParams = some(params)
 
 proc knownCallParams*(r: Resolution, e: Expr): Option[seq[string]] =
   ## The callee's params as the checker recorded them, or none when it
   ## recorded nothing. NOT `callParamsFor`'s empty list, which cannot tell a
   ## callee that takes no params from one the checker never resolved.
-  if e == nil or not e.id.isSet or e.id notin r.callParams:
-    return none(seq[string])
-  some(r.callParams[e.id])
+  r.readRare(e, none(seq[string]), it.callParams)
 
 proc callParamsFor*(r: Resolution, e: Expr): seq[string] =
   ## Empty when the callee was never resolved, or is not one whose payload
   ## may be exploded (a member fn, a task) — callers leave the call alone.
-  if e == nil or not e.id.isSet: return @[]
-  r.callParams.getOrDefault(e.id, @[])
+  r.knownCallParams(e).get(@[])
 
 proc setCallTypeArgs*(r: Resolution, e: Expr, args: seq[Type]) =
   ## The callee's type arguments, in its own generic-parameter order.
   if e == nil or args.len == 0: return
-  ensureId(e)
-  r.callTypeArgs[e.id] = args
+  r.rare(e).callTypeArgs = args
 
 proc callTypeArgsFor*(r: Resolution, e: Expr): seq[Type] =
   ## Empty when the call needs no explicit type arguments — which is the
   ## common case, since a type param mentioned by a parameter is inferred by
   ## every backend's own host language.
-  if e == nil or not e.id.isSet: return @[]
-  r.callTypeArgs.getOrDefault(e.id, @[])
+  r.readRare(e, newSeq[Type](), it.callTypeArgs)
 
 proc setShortcut*(r: Resolution, e: Expr, site: string) =
   ## Marks statement `e` as one whose dropped `!T` the errors policy routes to
   ## the global handler, naming the call `site` for the report.
   if e == nil: return
-  ensureId(e)
-  r.shortcuts[e.id] = site
+  r.rare(e).shortcut = site
 
 proc shortcut*(r: Resolution, e: Expr): string =
   ## Non-empty when the errors policy routes this statement's dropped !T
   ## to the global handler.
-  if e == nil or not e.id.isSet: return ""
-  r.shortcuts.getOrDefault(e.id, "")
+  r.readRare(e, "", it.shortcut)
 
 proc markLastUse*(r: Resolution, e: Expr) =
   ## Record that `e` is the final read of its binding.
@@ -1028,12 +977,11 @@ proc markLastUse*(r: Resolution, e: Expr) =
 proc markOwnerField*(r: Resolution, e: Expr) =
   ## Records that the bare name `e` is the owner's field (read as
   ## `self.<name>`), not a param or local shadowing it.
-  ensureId(e)
-  r.ownerFields.incl(e.id)
+  r.fact(e).ownerField = true
 
 proc isOwnerField*(r: Resolution, e: Expr): bool =
-  ## Is this bare name the enclosing owner's field (see `ownerFields`)?
-  e != nil and e.kind == exkVar and e.id in r.ownerFields
+  ## Is this bare name the enclosing owner's field (see `ownerField`)?
+  e != nil and e.kind == exkVar and r.read(e.id, false, it.ownerField)
 
 proc markLastUseId*(r: Resolution, id: NodeId) =
   ## The same, for a caller holding the node's id rather than the node.
@@ -1087,11 +1035,51 @@ proc escapeStringLit*(v: string): string =
     else: result.add(c)
 
 
+proc markActorMember*(r: Resolution, e: Expr, actor, member: string) =
+  ## `e` calls the member `fn` of the actor it stands in.
+  r.rare(e).actorMember = (actor, member)
+
+proc noteVariants*(r: Resolution, e: Expr, can: seq[string]) =
+  ## What the tracked var `e` reads can hold here.
+  r.rare(e).variants = can
+
+proc variantsOf*(r: Resolution, e: Expr): seq[string] =
+  r.readRare(e, newSeq[string](), it.variants)
+
+proc noteBinding*(r: Resolution, e: Expr, before: VariantSets) =
+  ## What every tracked var can hold just before the binding `e`.
+  r.rare(e).variantsBefore = some(before)
+
+proc variantsBefore*(r: Resolution, e: Expr): Option[VariantSets] =
+  ## The same, read back; none when `e` binds nothing tracked.
+  r.readRare(e, none(VariantSets), it.variantsBefore)
+
+proc noteExit*(r: Resolution, body: Expr, line: int, sets: VariantSets) =
+  r.rare(body).variantsAtExits.add (line, sets)
+
+proc exitsOf*(r: Resolution, body: Expr): seq[(int, VariantSets)] =
+  ## Each exit of `body` the checker passed, with every tracked var's set.
+  r.readRare(body, newSeq[(int, VariantSets)](), it.variantsAtExits)
+
+proc setIfaceInstance*(r: Resolution, e: Expr, args: seq[Type]) =
+  r.rare(e).ifaceInstance = args
+  r.anyIfaceInstance = true
+
+proc ifaceInstanceOf*(r: Resolution, e: Expr): seq[Type] =
+  r.readRare(e, newSeq[Type](), it.ifaceInstance)
+
+iterator recordedTypes*(r: Resolution): Type =
+  for f in r.facts.values:
+    if f.typ != nil: yield f.typ
+
+iterator recordedCalls*(r: Resolution): Expr =
+  for f in r.facts.values:
+    if f.call.isSome and f.call.get != nil: yield f.call.get
+
 proc actorMemberOf*(res: Resolution, e: Expr): (string, string) =
   ## The (actor, member) a call to an actor member `fn` names, as written, or
   ## ("", "") for any other call.
-  if e != nil and res.actorMemberCalls.hasKey(e.id): res.actorMemberCalls[e.id]
-  else: ("", "")
+  res.readRare(e, ("", ""), it.actorMember)
 
 iterator printed*(e: Expr, res: Resolution): Expr =
   ## Every node under `e`, and under the calls printed in a node's place.

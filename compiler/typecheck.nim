@@ -1212,8 +1212,7 @@ proc checkActorCall(tc: var TypeChecker, e: Expr, name: string) =
   let handlers = tc.actorHandlerOwner.getOrDefault(name)
   # Inside an actor, its OWN member: whichever other actor also has one.
   if tc.currentActor != "" and tc.currentActor in members:
-    ensureId(e)       # a nullary call is built by the checker, id-less so far
-    semLayer.actorMemberCalls[e.id] = (tc.currentActor, name)
+    semLayer.markActorMember(e, tc.currentActor, name)
     # The member may write any field: what was known of its state ends here.
     # Whether a guard on one does (audit T3), `arm_subject` asks of the member.
     tc.forgetStates("self")
@@ -3981,8 +3980,7 @@ proc recordIfaceInstance(tc: TypeChecker, fnName: string, sig: FnSig,
   if not bounded: return
   var args: seq[Type]
   for g in sig.generics: args.add(bindings.getOrDefault(g))
-  ensureId(e)
-  semLayer.ifaceInstances[e.id] = args
+  semLayer.setIfaceInstance(e, args)
 
 proc checkWholeBind(tc: var TypeChecker, fnName: string, sig: FnSig, arg: Expr,
                     t: Type, bindings: var Table[string, Type]): bool =
@@ -5495,8 +5493,7 @@ proc synthVar(tc: var TypeChecker, e: Expr): Type =
     tc.markUsed(e.name)
     let key = tc.stateKey(e)
     if tc.varVariants.hasKey(key):               # spec 4.4b, read by the session check
-      ensureId(e)
-      semLayer.variantsAt[e.id] = tc.varVariants[key]
+      semLayer.noteVariants(e, tc.varVariants[key])
     if tc.resolvesToOwnerField(e.name): semLayer.markOwnerField(e)
     # A BARE read hands the whole value somewhere — returned, passed on,
     # discarded — so both questions travel with it. Reading it as the
@@ -6186,8 +6183,7 @@ proc noteExit(tc: var TypeChecker, line: int) =
   ## The variant sets at an exit of the body being checked.
   let body = tc.bodyBlock
   if body == nil or tc.varVariants.len == 0: return
-  ensureId(body)
-  semLayer.exitVariants.mgetOrPut(body.id, @[]).add (line, tc.varVariants)
+  semLayer.noteExit(body, line, tc.varVariants)
 
 proc noteFallOff(tc: var TypeChecker, body: Expr) =
   ## A body that can run off its end: that end is an exit too (its defers ran).
@@ -6306,8 +6302,7 @@ proc synthDeclAssign(tc: var TypeChecker, e: Expr) =
   let given = tc.statesGiven(valT, e.assignVal)
   tc.bindName(e.target.name, valT, e.isMutable, span = e.span, site = e)
   if tc.transType(valT) != "":
-    ensureId(e)
-    semLayer.bindVariants[e.id] = tc.varVariants     # the others, read by `[exclusive]`
+    semLayer.noteBinding(e, tc.varVariants)     # the others, read by `[exclusive]`
   tc.noteDeclared(e, valT, given)
   if isWrapper(valT):
     tc.rememberErrTypes(e.target.name, e.assignVal)
@@ -8863,7 +8858,7 @@ proc checkIfaceMatchesComplete(mods: seq[tuple[name, path: string, m: Module]]) 
 
 proc selfRooted(res: Resolution, e: Expr): bool =
   ## Does `e` name `self` or a place inside it — `self.n`, `self.inner`, or
-  ## a field written bare (an owner field, Resolution.ownerFields)?
+  ## a field written bare (an owner field, resolution.isOwnerField)?
   var r = assignRoot(e)
   # An element write goes THROUGH the place: `self.cells[i] = v` changes self
   # as surely as `self.cells = ...` does (issue #100). assignRoot stops at an

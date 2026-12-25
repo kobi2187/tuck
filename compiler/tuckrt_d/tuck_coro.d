@@ -1522,6 +1522,16 @@ void tuckDrainActors()
     retireActors();
 }
 
+/// Nothing on this thread can run or wake, and no actor on a thread of its own
+/// is busy: no condition that does not hold by now ever will.
+private bool nothingLeft()
+{
+    if (readyCount > 0 || gLoop.waiters.length > 0) return false;
+    static if (tuckBatchMode) tuckFlushStaged();
+    static if (tuckSingle) return true;
+    else return gSlotsLock is null || allActorsIdle();
+}
+
 private bool allActorsIdle()
 {
     bool allIdle = true;
@@ -1747,9 +1757,7 @@ void runTasksUntil(bool function() pred)
     static if (tuckLib) while (!pred()) tuckGiveWay(10);
     else while (!pred())
     {
-        // Nothing queued and nothing parked on the reactor: no progress
-        // possible, and spinning further would never make pred() true.
-        if (readyCount == 0 && gLoop.waiters.length == 0) break;
+        if (nothingLeft()) break;
         if (readyCount > 0) stepOne();
         else runOnce(10);
     }

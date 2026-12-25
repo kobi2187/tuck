@@ -184,10 +184,11 @@ proc containsChar*(s: string, ch: string): bool =
     if s[i] == ch[0] and equalMem(unsafeAddr s[i], unsafeAddr ch[0], ch.len): return true
 
 proc splitLines*(s: string): seq[string] =
-  ## `s` split at line breaks (`\n`, `\r\n`), without the breaks.
+  ## The lines of `s`, without what ends them: `\n`, `\r\n` or `\r`. The last
+  ## one needs no ending.
   var start, i = 0
   while i <= s.len:
-    if i == s.len or s[i] in {'\r', '\n'}:
+    if (if i == s.len: start < s.len else: s[i] in {'\r', '\n'}):
       tuckPush(result, s[start ..< i])
       if i < s.len and s[i] == '\r' and i + 1 < s.len and s[i + 1] == '\n': inc i
       start = i + 1

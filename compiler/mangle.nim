@@ -535,13 +535,13 @@ proc mangleProgram*(res: Resolution, mods: seq[Module]) =
 
   # Type and Expr are ref objects, so renaming through the value the table
   # yields updates what the table holds — no write-back needed.
-  for t in res.types.values:
+  for t in res.recordedTypes:
     mangleType(t, names)
   # Stamped call Exprs are renamed here too; mangleExpr's own recursion into
   # res.call() is then redundant but harmless, mangleName being
   # idempotent.
   var locals = initHashSet[string]()
-  for e in res.calls.values:
+  for e in res.recordedCalls:
     if cast[pointer](e) notin reachedCalls: mangleExpr(res, e, names, locals)
 
 proc numberEventHandlers(m: Module) =

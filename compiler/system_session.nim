@@ -27,14 +27,14 @@
 # and tested at run time (`is`); a value changes only when the code assigns
 # it, so the type checker follows it (spec 4.4b: branches, loops to a
 # fixpoint, `defer:` where it runs, `match` narrowing) and this check reads
-# what it recorded (resolution.variantsAt / bindVariants / exitVariants):
+# what it recorded (resolution.variantsOf / variantsBefore / exitsOf):
 #   * an operation of the device given a session needs EVERY variant the
 #     session can hold there to allow it (one taken out of a collection can
 #     hold any: `match` it first);
 #   * a session a fn binds is in an `end:` state at every exit of the fn;
 #   * `handle T [exclusive]`: no other T may be open where one is bound.
 # A parameter is the caller's: it is not held to the end states.
-import std/[strutils, tables, sets, sequtils, algorithm]
+import std/[strutils, tables, sets, sequtils, algorithm, options]
 import ast, ast_ops, resolution, diagnostics, system_check, typecheck_util
 
 type
@@ -76,9 +76,9 @@ proc checkCall(w: var Walk, call: Expr, op: Decl) =
   let allowed = w.sourcesOf(label)
   if allowed.len == 0: return                  # the protocol does not constrain it
   for n in call.nodes:
-    if n.kind != exkVar or not n.id.isSet or n.id notin w.res.variantsAt: continue
+    if n.kind != exkVar: continue
     if not w.isHandleType(w.res.typeFor(n)): continue
-    let can = w.res.variantsAt[n.id].sorted
+    let can = w.res.variantsOf(n).sorted
     let bad = can.filterIt(it notin allowed)
     if bad.len == 0: continue
     w.report(call.span.line, n.name & "." & label & " is out of order: " & w.dev.name &
@@ -89,7 +89,7 @@ proc checkCall(w: var Walk, call: Expr, op: Decl) =
 proc isBinding(w: Walk, n: Expr): bool =
   ## A `let`/`var` of the handle type the checker tracked.
   n.kind == exkAssign and n.isDecl and n.target != nil and n.target.kind == exkVar and
-    n.id.isSet and n.id in w.res.bindVariants and w.isHandleType(w.res.typeFor(n.assignVal))
+    w.res.variantsBefore(n).isSome and w.isHandleType(w.res.typeFor(n.assignVal))
 
 proc boundSessions(w: Walk, body: Expr): Table[string, int] =
   ## The sessions this body binds: a local of the handle type -> its line.
@@ -98,8 +98,8 @@ proc boundSessions(w: Walk, body: Expr): Table[string, int] =
 
 proc checkExits(w: var Walk, body: Expr, bound: Table[string, int]) =
   ## A session the fn bound is in an end state at every exit.
-  if w.dev.perEnds.len == 0 or not body.id.isSet: return
-  for (line, sets) in w.res.exitVariants.getOrDefault(body.id):
+  if w.dev.perEnds.len == 0: return
+  for (line, sets) in w.res.exitsOf(body):
     for v in toSeq(bound.keys).sorted:
       if v notin sets: continue
       let open = sets[v].filterIt(it notin w.dev.perEnds).sorted
@@ -113,7 +113,7 @@ proc checkExclusive(w: var Walk, body: Expr, bound: Table[string, int]) =
   ## `handle T [exclusive]`: no other T open where one is bound.
   for n in body.nodes:
     if not w.isBinding(n): continue
-    let before = w.res.bindVariants[n.id]
+    let before = w.res.variantsBefore(n).get
     for v in toSeq(before.keys).sorted:
       if v == n.target.name or v notin bound: continue
       let open = before[v].filterIt(it notin w.dev.perEnds)

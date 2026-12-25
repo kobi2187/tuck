@@ -186,8 +186,8 @@ proc writtenCells(res: Resolution, m: Module, call: Expr): Keys =
 
 proc ownMember*(res: Resolution, m: Module, call: Expr): Decl =
   ## The actor's own member that `call` runs, or nil.
-  if not call.id.isSet or not res.actorMemberCalls.hasKey(call.id): return nil
-  let (owner, name) = res.actorMemberCalls[call.id]
+  let (owner, name) = res.actorMemberOf(call)
+  if owner == "": return nil
   for d in m.decls(dkActor):
     if d.name != owner: continue
     for c in d.childDecls:

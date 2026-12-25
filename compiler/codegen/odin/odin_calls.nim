@@ -204,7 +204,7 @@ proc genCallWithArgs(ctx: var OdinCodegenCtx, e: Expr, calleeStr: string,
     return ctx.validatorName(invRet) & "(" & calleeStr & "(" &
            args.join(", ") & "))"
   case callForm(ctx.res, ctx.module, e)
-  of cfEcho: (if metalBuild: "rt.tuckEcho(" else: "fmt.println(") & args.join(", ") & ")"
+  of cfEcho: "rt.tuckEcho(" & args.join(", ") & ")"
   of cfSizeOf: "size_of(" & args.join(", ") & ")"
   of cfAlignOf: "align_of(" & args.join(", ") & ")"
   of cfRuntime: genRtCall(calleeStr[calleeStr.rfind('.') + 1 .. ^1], args)

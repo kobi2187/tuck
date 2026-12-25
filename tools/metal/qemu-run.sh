@@ -124,7 +124,8 @@ echo "=== qemu run (${TUCK_SIM_SECONDS:-10}s, board=$BOARD, ${QEMU_EXTRA:-realti
 printf '%b' "${TUCK_SIM_INPUT:-}" | timeout "${TUCK_SIM_SECONDS:-10}" qemu-system-arm -M "$MACHINE" \
   $QEMU_EXTRA \
   -semihosting-config enable=on,target=native \
-  -nographic -kernel "$ELF" 2>&1 | head -40
+  -nographic -kernel "$ELF" 2>&1 |
+  awk 'NR <= 1000; NR == 1001 { print "(tuck sim: the rest of the output is not shown)"; exit }'
 QEMU_RC=${PIPESTATUS[1]}   # [0] is the printf feeding the serial port
 # The board exits QEMU through semihosting with main's return value (0 = the
 # program returned 0). A fault exits 1 after printing its FAULT line. 124 is

@@ -70,8 +70,8 @@ left is ordered by what unblocks what. There are **no open bug pins**.
      promptly.
    - #17: the spelling of variant sets in fn signatures. The semantics are ruled.
    - #57: which single-expression positions take a block.
-2. **Architecture: decide once, print three times.** #106 (written runtime contract,
-   one runtime test suite) first, then #24 (stage boundaries). #24's decision on an
+2. **Architecture: decide once, print three times.** #106 first (its runtime contract
+   and suite are built: `tests/suites/runtime_contract.nim`), then #24 (stage boundaries). #24's decision on an
    indexing stage waits on #106, #22 and #23.
 3. **The effect system's cheap payoffs, cheapest first.**
    - #63: the per-fn effect report. **Built 2026-10-25**: `tuck effects FILE
@@ -114,8 +114,8 @@ refusal.
   feature lands when it passes on all three, or with a pinned, tracked gap.
 - **Decide once, print three times.** This generalises the lowering rule above:
   decisions about how features combine are made in the shared lowering, and emitters
-  print them. The runtime API each backend provides is written down, and one runtime
-  test suite runs on all three (#106).
+  print them. The runtime API each backend provides is `std/`'s externs, and one runtime
+  test suite calls all of them on all four (`runtime_contract`, #106).
 - **Stdlib: a contract and blessed implementations**, mixed per group (shim, ffi, pure
   Tuck). See `stdlib-project/DIRECTION.md`.
 - **Real programs.** Two or three programs of 5,000-10,000 lines, written alongside the

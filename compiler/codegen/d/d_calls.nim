@@ -299,7 +299,7 @@ proc genDCall*(ctx: var DCodegenCtx, e: Expr): string =
   if invRet != "":
     return ctx.validatorNameD(invRet) & "(" & calleeStr & "(" & args.join(", ") & "))"
   case callForm(ctx.res, ctx.module, e)
-  of cfEcho: return (if metalBuild: "rt.tuckEcho(" else: "writeln(") & args.join(", ") & ")"
+  of cfEcho: return "rt.tuckEcho(" & args.join(", ") & ")"
   of cfSizeOf: return args.join(", ") & ".sizeof"      # D's are properties
   of cfAlignOf: return args.join(", ") & ".alignof"
   of cfOffsetOf: return dUnsupported("offsetof (no D translation verified yet)")

@@ -1,0 +1,131 @@
+# The runtime contract, the system: `std/sys`, `std/time`, `std/random` and the
+# console's input, printed alike on every backend. Run with the arguments
+# `one "two words"` and the line `typed` on its input.
+import console
+import random
+import str
+import sys
+import time
+
+fn arguments() [io]:
+  "arguments" echo
+  let n = argCount
+  n.total echo
+  for i in 1 .. n.total:      # 0 is the program, which the count leaves out
+    let a = {index: i} argAt
+    a.arg echo
+  let past = {index: 99} argAt
+  past.arg echo
+  let line = readLine
+  match line:
+    ok: line.value.line echo
+    err: "no line" echo
+  let ended = readConsoleLine      # its other name
+  match ended:
+    ok: ended.value.line echo
+    err: "no line" echo
+
+fn known({name: str}) [io]:
+  let v = {name: name} getEnv
+  if v.ok:
+    v.value.value echo
+  else:
+    "unset" echo
+
+fn surroundings() [io]:
+  "environment" echo
+  {name: "CONTRACT_X"} known
+  let set = {name: "CONTRACT_X", value: "é 1"} setEnv
+  set.code echo
+  {name: "CONTRACT_X"} known
+  let unset = {name: "CONTRACT_X"} unsetEnv
+  unset.code echo
+  {name: "CONTRACT_X"} known
+  let went = {path: "/"} changeDir
+  went.code echo
+  let here = currentDir
+  here.path echo
+  let nowhere = {path: "/contract_none"} changeDir
+  let failed = nowhere.code != 0
+  failed echo
+  let exe = exePath
+  let absolute = {s: exe.path, index: 0} charAt
+  absolute echo
+  let cpus = cpuCount
+  let some = cpus.cores > 0
+  some echo
+  let host = hostName
+  let named = {t: host.name} byteCount
+  let hasName = named > 0
+  hasName echo
+  let os = osName
+  os.name echo
+
+fn commands() [io]:
+  "commands" echo
+  {line: "exit 3"} runCommand echo
+  let got = {line: "echo out; echo err >&2; exit 4"} captureCommand
+  got.code echo
+  got.output echo
+
+fn pipes() [io]:
+  "a process" echo
+  let p = {argv: "cat"} spawnProcess
+  let early = {pid: p.pid} pollProcess
+  early.ok echo
+  let silent = {fd: p.output, max: 10, timeoutMs: 20} fdReadWithin
+  silent.ok echo
+  let sent = {fd: p.input, data: "hello"} fdWrite
+  sent.sent echo
+  let within = {fd: p.output, max: 3, timeoutMs: 2000} fdReadWithin
+  if within.ok:
+    within.value.data echo
+  let rest = {fd: p.output, max: 10} fdRead
+  rest.data echo
+  {fd: p.input} fdClose
+  let over = {fd: p.output, max: 10} fdRead
+  over.data echo
+  let ended = {pid: p.pid} waitProcess
+  ended.code echo
+  let argv = {parts: ["sleep", "30"], sep: "\0"} joinStr
+  let q = {argv: argv} spawnProcess
+  let killed = {pid: q.pid, sig: 9} killProcess
+  killed.code echo
+  let died = {pid: q.pid} waitProcess
+  died.code echo
+
+fn signals() [io]:
+  "signals" echo
+  {number: 10} watchSignal
+  let quiet = {timeoutMs: 10} nextSignal
+  quiet.ok echo
+  {number: 10} raiseSignal
+  let came = {timeoutMs: 2000} nextSignal
+  if came.ok:
+    came.value.number echo
+
+fn clocks() [io]:
+  "clocks" echo
+  let a = monoNs
+  {ms: 20} sleepMs
+  let b = monoNs
+  let slept = b.ns - a.ns
+  let inTime = slept >= 20000000 and slept < 2000000000
+  inTime echo
+  let t = nowMs
+  let thisCentury = t.epochMs > 1700000000000 and t.epochMs < 4000000000000
+  thisCentury echo
+  let s1 = osSeed
+  let s2 = osSeed
+  let differ = s1.seed != s2.seed
+  differ echo
+
+fn main() -> int [io]:
+  arguments
+  surroundings
+  commands
+  pipes
+  signals
+  clocks
+  {text: "to stderr"} printError
+  {code: 5} exit

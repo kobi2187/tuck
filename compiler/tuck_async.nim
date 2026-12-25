@@ -1734,9 +1734,16 @@ proc pumpOnce(): bool =
   discard threadLoop().runOnce(1)
   hasPending()
 
+proc nothingLeft(): bool =
+  ## Nothing on this thread can run or wake, and no actor on a thread of its own
+  ## is busy: no condition that does not hold by now ever will.
+  if hasPending() or threadLoop().waiters.len > 0: return false
+  when TuckActorsBatch: tuckFlushStaged()
+  when TuckActorsSingle: true else: not gSlotsReady or allActorsIdle()
+
 proc runTasksUntil*(pred: proc(): bool) =
   ## `scheduler::runTasksUntil` — run THIS thread's coroutines until `pred`
-  ## holds.
+  ## holds, or nothing is left that could make it hold.
   ##
   ## It DRIVES; it does not wait. Every pumpOnce advances a task on this thread
   ## or polls this thread's reactor, so it can only make a condition true if
@@ -1748,7 +1755,11 @@ proc runTasksUntil*(pred: proc(): bool) =
   ## cooperative. `<Actor>.waitUntil` (tuckWaitOn) is the one that registers
   ## with the actor and blocks.
   while not pred():
-    when defined(tuckLib): tuckGiveWay(10) else: discard pumpOnce()
+    when defined(tuckLib): tuckGiveWay(10)
+    else:
+      if nothingLeft():
+        return
+      discard pumpOnce()
 
 when defined(tuckLib):
   proc tuckLibBegin*() =

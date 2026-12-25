@@ -147,7 +147,7 @@ proc genDValidate*(ctx: var DCodegenCtx, d: Decl): string =
   ## is written to the ruling rather than inheriting the bug.
   ##
   ## The predicate's bare names are the type's fields; the checker recorded
-  ## them (Resolution.ownerFields), so they print as `self.<name>`.
+  ## them (resolution.isOwnerField), so they print as `self.<name>`.
   var checks: seq[string]
   for member in d.typeMembers:
     if member != nil and member.kind == dkExpr:

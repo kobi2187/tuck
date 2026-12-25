@@ -119,7 +119,7 @@ type
 proc sumFieldRead*(res: Resolution, m: Module, e: Expr,
                    narrowed = ""): SumFieldRead =
   ## `c.link` on a payload sum: the checker recorded which variants `c` can be
-  ## in here (resolution.payloadOwners). One is read directly, several through
+  ## in here (resolution.payloadOwnersOf). One is read directly, several through
   ## the accessor. A node a pass built has no record: the arm's variant
   ## (`narrowed`) decides, else the first to declare the name.
   let sum = payloadSumTypeName(m, res.typeFor(e.receiver))

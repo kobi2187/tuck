@@ -6,7 +6,7 @@
 ## (`tuckˑobjectˑFlacˑsampleRate`), so a body calling `a.sampleRate` on an
 ## `a: T` has nothing to call until T is known. The checker checks the
 ## generic body once, against the contract (typecheck.asBoundIfaceCall), and
-## records what T is at every call (`Resolution.ifaceInstances`). This pass
+## records what T is at every call (`resolution.ifaceInstanceOf`). This pass
 ## then clones the fn once per object type — T replaced, a concrete name,
 ## `join_Flac` — and points each call at its clone, and the program is
 ## checked again. Every clone is ordinary concrete code: its member calls
@@ -180,7 +180,7 @@ proc genericsOf(res: Resolution, prog: Program): Table[string, Generic] =
   ## Every interface-bounded fn in the program, by name, with the module that
   ## declares it (whose interfaces bound it). None when no call to one was
   ## checked: this is asked once per module, and most programs have none.
-  if res.ifaceInstances.len == 0: return
+  if not res.anyIfaceInstance: return
   for (name, _, m) in prog:
     for d in m.decls:
       let idx = boundedByIface(m, d)
@@ -212,10 +212,9 @@ proc expandIfaceGenerics*(res: Resolution, prog: var Program, at: int,
   for body in m.bodies:
     for n in nodes(body):
       let name = calleeName(n)
-      if name notin generic or not n.id.isSet or
-         n.id notin res.ifaceInstances: continue
+      if name notin generic or res.ifaceInstanceOf(n).len == 0: continue
       let g = generic[name]
-      let args = concreteArgs(prog, res.ifaceInstances[n.id], g.idx)
+      let args = concreteArgs(prog, res.ifaceInstanceOf(n), g.idx)
       if args.len == 0: continue
       let inst = instName(name, args)
       if inst notin declared:

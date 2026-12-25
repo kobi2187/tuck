@@ -423,15 +423,32 @@ containsChar :: proc(s: string, ch: string) -> bool {
 	return strings.contains(s, ch)
 }
 
+// A line ends at `\n`, `\r\n` or `\r`, and the last one needs no ending. Every
+// line is its own copy: an extern's result is fresh (it never views an argument
+// it does not declare `[view: x]`), so the caller owns, and frees, each one.
 splitLines :: proc(s: string) -> [dynamic]string {
-	// Every line is its own copy: an extern's result is fresh (it never
-	// views an argument it does not declare `[view: x]`), so the caller
-	// owns, and frees, each one.
-	lines, _ := strings.split_lines(s)
-	defer delete(lines)
-	result := make([dynamic]string, len(lines))
-	for line, i in lines do result[i] = strings.clone(line)
+	result: [dynamic]string
+	from := 0
+	for i := 0; i <= len(s); i += 1 {
+		end := i == len(s)
+		if end ? from == len(s) : s[i] != '\n' && s[i] != '\r' { continue }
+		append(&result, strings.clone(s[from:i]))
+		if !end && s[i] == '\r' && i + 1 < len(s) && s[i + 1] == '\n' { i += 1 }
+		from = i + 1
+	}
 	return result
+}
+
+// `v echo`: a float in Tuck's one text for it, as `toStr`; the rest as Odin
+// prints it.
+tuckEcho :: proc(x: $T) {
+	when T == f64 || T == f32 {
+		text := toStr(x)
+		fmt.println(text)
+		delete(text)
+	} else {
+		fmt.println(x)
+	}
 }
 
 ord :: proc(ch: string) -> int {

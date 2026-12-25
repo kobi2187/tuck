@@ -235,7 +235,7 @@ proc genRecordType*(ctx: var OdinCodegenCtx, d: Decl): string =
             (if fieldsBody != "": fieldsBody & "\n" else: "") & ind & "}\n"
   var invariantChecks: seq[string]
   # The predicate's bare names are the type's fields; the checker recorded
-  # them (Resolution.ownerFields), so they print as `self.<name>`.
+  # them (resolution.isOwnerField), so they print as `self.<name>`.
   # Built only for a type that has an invariant: the context holds the module
   # by value, so making one copies every declaration (once per type, that made
   # the emit quadratic in the number of types, #23).

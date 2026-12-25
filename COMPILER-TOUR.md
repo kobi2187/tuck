@@ -226,6 +226,13 @@ A second pass confirming effects add up across the whole program. It runs
 the shared semantic side-table, so if the effect pass ran first, its notes
 would be wiped before codegen ever saw them.
 
+What a pass knows about a node beside its syntax is ONE record, `NodeFacts`
+(`resolution.nim`), by node id: its type, the call it stands for, the declaration
+it names, and rarer facts. A copied node takes the whole record, less what
+depends on where it stood (`copyMeaning`). When each fact was a table of its own,
+a copy lost the ones the copying code forgot. A new fact is a field there with a
+setter and a reader, never a new table.
+
 This is a recurring theme in compilers — passes share state, and the ordering
 constraints between them are real but invisible. When you find one, write it
 down. (In this codebase it's written on `checkOrDie` in `tuck.nim`.)
@@ -414,6 +421,11 @@ ways from its twins:
 - **Expressions may print statements first.** C leaves the order of arguments
   open, so what must run earlier is named above the line (`temp`).
 
+- **One contract for the four runtimes (#106).** Each backend keeps a runtime in
+  its own language; `tests/suites/runtime_contract.nim` keeps them in step. The
+  programs in `tests/contract/` call every extern of `std/`, errors and edge
+  cases included, and every backend prints the same text (so does a board, for
+  what it has). An extern no program calls fails the suite.
 - **One storage runtime.** Slabs, pools and resources share `tuck_store.c`, whose
   tables know a cell's size and not its type, as `tk_seq` does. Every reference
   is a `tk_ref {slot, gen}`. It is linked only into a program that uses it.

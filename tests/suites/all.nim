@@ -82,6 +82,7 @@ import recursive_types
 import resources
 import resources_rt
 import roadmap
+import runtime_contract
 import safer_logic
 import scaling
 import sim_host
@@ -195,6 +196,7 @@ let registry: seq[Entry] = @[
   ("resources",           SuiteProc(resources.run),           false),
   ("resources_rt",        SuiteProc(resources_rt.run),        false),
   ("roadmap",             SuiteProc(roadmap.run),             false),
+  ("runtime_contract",    SuiteProc(runtime_contract.run),    false),
   ("safer_logic",         SuiteProc(safer_logic.run),         true),
   ("scaling",             SuiteProc(scaling.run),             false),
   ("sim_host",            SuiteProc(sim_host.run),            false),

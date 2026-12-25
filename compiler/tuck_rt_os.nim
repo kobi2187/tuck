@@ -147,7 +147,7 @@ proc fileExists*(path: string): bool =
   ## NOT offloaded: a stat is a metadata lookup, microseconds on any live
   ## filesystem. Paying a thread handoff and a pipe round-trip for it would
   ## cost more than the call.
-  os.fileExists(path)
+  os.fileExists(path) or os.dirExists(path)
 
 proc listDir*(path: string): seq[string] =
   ## The names (not paths) of what is directly inside `path`, sorted; empty

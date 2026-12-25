@@ -925,10 +925,34 @@ bool containsChar(string s, string ch)
     return s.canFind(ch);
 }
 
+/// A line ends at `\n`, `\r\n` or `\r`, and the last one needs no ending. Each
+/// is its own copy, the caller's to free.
 string[] splitLines(string s)
 {
-    import std.string : stdSplitLines = splitLines;
-    return stdSplitLines(s);
+    string[] r;
+    size_t from = 0;
+    for (size_t i = 0; i <= s.length; i++)
+    {
+        immutable end = i == s.length;
+        if (end ? from == s.length : s[i] != '\n' && s[i] != '\r') continue;
+        tuckPush(r, s[from .. i].idup);
+        if (!end && s[i] == '\r' && i + 1 < s.length && s[i + 1] == '\n') i++;
+        from = i + 1;
+    }
+    return r;
+}
+
+/// `v echo`: a float in Tuck's one text for it, as `toStr`; the rest as D
+/// prints it.
+void tuckEcho(T)(T x)
+{
+    static if (is(T == double) || is(T == float))
+    {
+        auto text = toStr(x);
+        stdout.writeln(text);
+        tuckDrop(text);
+    }
+    else stdout.writeln(x);
 }
 
 int ord(string ch)

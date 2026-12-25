@@ -197,7 +197,7 @@ fn main() -> int:
            r"\(\(tuckˑvˑc == 3L\) \? 10L : 20L\)"
   t.emitsD "M2: index+value loop is D's native two-variable foreach",
            r"foreach \(tuckˑvˑi, tuckˑvˑx; tuckˑvˑxs\)"
-  t.emitsD "M2: echo maps to writeln", r"writeln\(tuckˑvˑtotal\)"
+  t.emitsD "M2: echo is the runtime's", r"rt\.tuckEcho\(tuckˑvˑtotal\)"
   t.omitsD "M2: nothing reaches for a runtime concat helper", "tuckConcat"
   t.runsD "M2: strings, loop and lists compute 38", 38, dmdExe
 

@@ -271,6 +271,7 @@ tools/             cyc.nim (complexity), emit_examples.sh, svd2tuck/ (SVD -> reg
 platforms/android/envelope/  what `tuck droid new` renders (Gradle, Activity)
 tools/metal/       qemu-run.sh / host-run.sh / gdb-run.sh: what `tuck sim` drives
 boards/            Cortex-M startup, linker scripts, picolibc build (bare metal)
+tests/contract/    one program per part of std/, and the text every backend prints
 tests/metal/       the bare-metal programs, with their host shims
 docs/bare-metal/   the bare-metal vision, roadmap, design notes and review
 benches/           measurements, with SCORES.md as the ledger

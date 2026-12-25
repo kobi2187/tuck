@@ -176,7 +176,7 @@ proc cloneWithCalls(res: Resolution, m: Module): Module =
     for n in ahead.pop.nodes:
       if not res.hasCall(n) or done.containsOrIncl(n.id): continue
       let call = clone(res.call(n), seen)
-      res.calls[n.id] = call
+      res.setCall(n, call)
       ahead.add call
 
 proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution,
