@@ -35,6 +35,11 @@ shared static this() {
     tuckArenaInit();
 }
 
+/// Nor does it at the end of the program, where D would have it look once more.
+/// It stops every thread for that, and goes on to take the heap away while a
+/// worker is still waking up from the stop: the program crashed (#350).
+extern (C) __gshared string[] rt_options = ["gcopt=cleanup:none"];
+
 /// `-version=tuckTrack`: the bytes the program allocated and never freed,
 /// reported at exit (the allocation tracker's counterpart on Odin). Zero
 /// when the ownership rules' drops free everything. Without the version

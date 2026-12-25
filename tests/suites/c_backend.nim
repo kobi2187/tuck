@@ -53,7 +53,9 @@ fn twice({n: int}) -> int:
 """
   for flag in ["", " --odin", " --dlang", " --c"]:
     t.cScript "--lib --release" & flag & " does not replace the app's malloc",
-      absolutePath("./tuck") & " b t.tuck --lib --release" & flag & " -o:o --root:" & t.root &
+      # Side by side, so each has a folder of its own.
+      "mkdir -p lib" & flag.strip & " && cd lib" & flag.strip & " && " &
+      absolutePath("./tuck") & " b ../t.tuck --lib --release" & flag & " -o:o --root:" & t.root &
       " > log 2>&1 || { cat log; exit 99; }; nm -D --defined-only o/libt*.so | grep -wE 'malloc|free|calloc|realloc'; [ $? = 1 ]"
   # An actor in a long handler: main goes on, and a ping says it is busy. Under
   # `single` the handler would run inside the ping. Nothing is left unfreed.

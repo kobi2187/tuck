@@ -15841,19 +15841,21 @@ fn main() -> int [io]:
 import net
 import fs
 import str
-import text
 
 # The KB this program holds: the second number of `statm`, in pages.
 fn held() -> int [io]:
   let got = {path: "/proc/self/statm"} readFile
   if not got.ok:
     return 0
-  let parts = {t: got.value.content, at: " "} split
-  let pages = parts[1]
+  let text = got.value.content
+  var word = 0
   var n = 0
-  for i in 0 ..< pages.len:
-    let digit = {t: pages, index: i} byteAt
-    n = n * 10 + (digit ^int) - 48
+  for i in 0 ..< text.len:
+    let c = {t: text, index: i} byteAt
+    if c == 32:
+      word += 1
+    elif word == 1:
+      n = n * 10 + (c ^int) - 48
   return n * 4
 
 fn sizeOf({text: str, more: str?}) -> int:
@@ -15960,5 +15962,32 @@ fn main() -> int [io]:
   return r
 """
   t.hostRuns "A393: a fn that waits, called without braces", 28
+
+  # A394 (#350): D's last collection stopped the runtime's own thread and took
+  # the heap from under it: a program that had read a file in a task crashed
+  # as it ended, once in some 40 runs on a busy machine.
+  t.src """
+import fs
+
+task reads() -> int [io]:
+  let r = {path: "/etc/hostname"} readFile
+  if r.ok:
+    return 5
+  return 1
+
+fn main() -> int [io]:
+  let r = reads
+  return r
+"""
+  let ends = t.needCmd(@["sh", "-c", "cd " & quoteShell(t.curDir) & " && " &
+    quoteShell(absolutePath("./tuck")) & " b t.tuck --dlang -o:ends --root:" & quoteShell(t.root) &
+    " > ends.log 2>&1 || { cat ends.log; exit 99; }; seq 600 | xargs -P 16 -I@ sh -c " &
+    "'timeout 20 ends/t_d; [ $? = 5 ] || echo crashed' | sort | uniq -c"], verb = vBuild)
+  if t.phase != pCollect:
+    const name = "A394: a D program whose task read a file ends, 600 times (regression guard)"
+    if t.skippedCmd(ends): t.skip name
+    else:
+      let (rc, output) = t.resultOf(ends)
+      if rc == 0 and output.strip == "": t.ok name else: t.no name, output.strip
 
   t.finish()

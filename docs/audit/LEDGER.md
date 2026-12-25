@@ -208,6 +208,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | D: a loop in a task that fills a list from another did not build: `(xs).length` inside `with` reads as a type (#345) | A391 | `d_ctx.nim` `genDOperand`: a name takes no brackets |
 | Every `recv` leaked its whole buffer on Odin and D, and at the end of a connection on Nim; each wait leaked on Odin and D too. On Nim a plain value given as an optional was copied and the copy lost (#346) | A392 | `roomToRead` in the three runtimes; `runOnce` in `tuck_coro.odin`, `newWorker` in `tuck_coro.d`; `exkWrapOk` in `nim_expr.nim` goes in by its bits |
 | A fn that waits, called in a task as a statement by its bare name (`rest`), ran on the frame's own stack and stopped the program (#347) | A393 | `bare_calls.nim`: such a name, or a field read, becomes the call it stands for |
+| A D program with a thread of the runtime's (a task had read a file, an actor) crashed now and then as it ended: D's last collection stops every thread, then frees the heap while one still wakes (#350) | A394 | `rt_options` in `tuck_rt.d`: no collection at the end |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |
