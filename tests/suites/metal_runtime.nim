@@ -322,7 +322,7 @@ fn main() -> int:
     let script = t.root / "tools" / "metal" / "gdb-run.sh"
     let idx = t.needCmd(@["env", "TUCK_SKIP_TUCK_BUILD=1",
                           "TUCK_OUT_DIR=" & getTempDir() / "tuck-metal-gdb",
-                          script, "task_await", "10", "3411"], vRun)
+                          script, "task_await", "10"], vRun)
     let ready = findExe("qemu-system-arm") != "" and
                 findExe("arm-none-eabi-gcc") != "" and
                 (findExe("gdb-multiarch") != "" or findExe("arm-none-eabi-gdb") != "")

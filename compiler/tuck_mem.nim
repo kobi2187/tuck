@@ -3,7 +3,7 @@
 ## calls (see the comment below). Imported by tuck_rt, which re-exports it, and
 ## by tuck_async / tuck_coro, which manage their own storage the same way.
 import std/typetraits
-import ./tuck_say   # tuckSay: stderr, logcat on Android, the console on metal
+import ./tuck_say   # tuckStop: a message, then exit 1
 
 # --- memory: the ownership rules, printed ------------------------------------
 # A Tuck program is compiled with `--mm:none -d:useMalloc`: no collector, no
@@ -41,15 +41,14 @@ when defined(release) and defined(linux) and not defined(tuckNoArena):
 proc cMalloc(n: csize_t): pointer {.importc: "malloc", header: "<stdlib.h>".}
 proc cRealloc(p: pointer, n: csize_t): pointer {.importc: "realloc", header: "<stdlib.h>".}
 
-proc outOfMemory() {.noinline, noreturn.} =
+proc outOfMemory() {.noreturn, codegenDecl: tuckStopDecl.} =
   ## No block to be had: the program stops here, not at a write through nil,
   ## which a board without an MPU lets pass.
   when defined(freestanding):
     proc tuckFatal(msg: cstring) {.importc: "tuck_fatal", noreturn.}
     tuckFatal("tuck heap exhausted")
   else:
-    tuckSay("out of memory")
-    quit(1)
+    tuckStop("out of memory")
 
 template orStop(p: pointer): pointer =
   let got = p

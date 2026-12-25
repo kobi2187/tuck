@@ -59,6 +59,7 @@ int main(void) {
 """
 
 const PanicC = """
+#include <stdint.h>
 #include <string.h>
 #include "t.h"
 int main(int argc, char** argv) {
@@ -67,6 +68,8 @@ int main(int argc, char** argv) {
     TuckStr r = tuck_t_greetUser(7);   /* no install: the slot is empty */
     return (int)r.len;
   }
+  if (argc > 1 && strcmp(argv[1], "less") == 0)
+    return (int)tuck_t_less(INT64_MIN);
   return (int)tuck_t_pick(5);          /* three elements */
 }
 """
@@ -308,6 +311,7 @@ fn sum3({a: int, b: int, c: int}) -> int [io]:
 public:
   greetUser
   pick
+  less
 
 extern:
   fn userName({id: int}) -> str [io]
@@ -318,6 +322,12 @@ fn greetUser({id: int}) -> str [io]:
 fn pick({i: int}) -> int:
   let xs = [10, 20, 30]
   return xs[i]
+
+fn same({i: int}) -> int:
+  return i
+
+fn less({i: int}) -> int:
+  return {i: i - 1} same
 """
   # A snippet each: one directory per build, or two pool jobs write one .so.
   t.src PanicLib
@@ -326,6 +336,9 @@ fn pick({i: int}) -> int:
   t.src PanicLib
   t.buildAndCall "--lib: a runtime check inside an export stops and says why", PanicC,
     "", "index 5 out of bounds for seq of length 3"
+  t.src PanicLib
+  t.buildAndCall "--lib: an overflow inside an export stops and says why", PanicC,
+    "less", "verflow"
   # C has the one mode, so it is named for a run in the other. A task left by
   # a call goes on by itself on C alone so far (#316).
   t.src AsyncLib

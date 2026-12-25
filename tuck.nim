@@ -2804,7 +2804,12 @@ when isMainModule:
             if d != nil and d.kind == dkExtern and
                d.mixinMembers.anyIt(it.kind == dkFn and it.externImpl.len > 0):
               emittedNim.add ""
-        let nimOpts = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & nimFlags & asyncFlags & osDefine(emittedNim) &
+        # Nim's own defects end the program too, so no caller need look for
+        # one. Tuck's checks are the runtime's (tuckStop); what is left is
+        # Nim written by hand (`impl: nim`). A library's exports do look: Nim
+        # says a defect on stderr, which on Android goes nowhere.
+        let panicFlag = if libBuild: "" else: "--panics:on "
+        let nimOpts = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & panicFlag & nimFlags & asyncFlags & osDefine(emittedNim) &
                      systemSlotFlags &
                      nimDefinesFor(actorPolicy) & invFlag &
                      speedFlags &

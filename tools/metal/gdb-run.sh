@@ -7,9 +7,10 @@
 # Usage: ./gdb-run.sh STAGE LINE [PORT]
 #   STAGE  a stage name (task_await) or a .tuck path
 #   LINE   the line in that .tuck file to break at
-#   PORT   gdbstub TCP port (default 3333; give each parallel caller its own)
+#   PORT   a gdbstub TCP port, to reach it from elsewhere. By default it is a
+#          socket file of this run's own, so parallel runs cannot meet on one.
 set -u
-STAGE="$1"; LINE="$2"; PORT="${3:-3333}"
+STAGE="$1"; LINE="$2"; PORT="${3:-}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BASE="$(basename "$STAGE" .tuck)"
 GDB="$(command -v gdb-multiarch || command -v arm-none-eabi-gdb || true)"
@@ -21,13 +22,17 @@ ELF="$OUT/$BASE"
 if [ ! -f "$ELF" ]; then echo "!!! no ELF produced (see $OUT.build.log)"; exit 1; fi
 BOARD="${TUCK_BOARD:-lm3s6965evb}"
 MACHINE="$(sed -n 's/^qemu[[:space:]]*=[[:space:]]*//p' "$ROOT/boards/$BOARD/board.conf" | head -1)"
+SOCK="$(mktemp -d)"   # short: a socket's path has about 100 characters
+if [ -n "$PORT" ]; then STUB="tcp::$PORT"; REMOTE=":$PORT"
+else STUB="unix:$SOCK/gdb,server=on,wait=off"; REMOTE="$SOCK/gdb"; fi
 qemu-system-arm -M "$MACHINE" -semihosting-config enable=on,target=native \
-  -nographic -kernel "$ELF" -gdb "tcp::$PORT" -S >"$OUT.qemu.log" 2>&1 &
+  -nographic -kernel "$ELF" -gdb "$STUB" -S >"$OUT.qemu.log" 2>&1 &
 QPID=$!
-trap 'kill $QPID 2>/dev/null' EXIT
+trap 'kill $QPID 2>/dev/null; rm -rf "$SOCK"' EXIT
 sleep 0.5
+if ! kill -0 "$QPID" 2>/dev/null; then echo "!!! QEMU did not start:"; cat "$OUT.qemu.log"; exit 1; fi
 LOG="$(timeout 30 "$GDB" -q -batch -ex 'set debuginfod enabled off' \
-  -ex "target remote :$PORT" -ex "break $BASE.tuck:$LINE" -ex continue \
+  -ex "target remote $REMOTE" -ex "break $BASE.tuck:$LINE" -ex continue \
   -ex bt -ex 'kill' "$ELF" 2>&1)"
 echo "$LOG"
 echo "$LOG" | grep -q "^#0 .* at .*$BASE.tuck:$LINE" || exit 1

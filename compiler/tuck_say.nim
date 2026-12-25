@@ -24,3 +24,25 @@ proc tuckSay*(msg: string) =
   when defined(freestanding): tuckBoardPuts(cstring(msg & "\n"))
   elif defined(android): tuckLog(tuckLogError, msg)
   else: stderr.writeLine(msg)   # host only
+
+# A proc that ends the program, said to the C compiler. Nim keeps its own
+# `noreturn` to itself under --exceptions:goto (a raise there does return, with
+# a flag set), so the C compiler thought the code after a failed check ran on,
+# and made every later check of the same index and every reload again. Not on a
+# board: there the address a stop was called from names the failing line.
+const tuckStopDecl* =
+  when defined(freestanding): "N_LIB_PRIVATE __attribute__((noinline)) $# $#$#"
+  else: "N_LIB_PRIVATE __attribute__((noreturn, noinline, cold)) $# $#$#"
+
+when not defined(freestanding):
+  proc tuckStopNow(msg: string) {.exportc: "tuck_stop_now", noreturn, codegenDecl: tuckStopDecl.} =
+    tuckSay(msg)
+    quit(1)
+
+  proc tuckStop*(msg: string) {.importc: "tuck_stop_now", noreturn, codegenDecl: tuckStopDecl.}
+    ## A runtime check that stops the program (an index out of bounds, an
+    ## overflow, a pool out of room): the message, then exit 1. Nothing can
+    ## catch one, so it is not an exception. Reached as a C name because Nim
+    ## takes a C fn never to raise: printing may (an IOError), and through this
+    ## one place every `xs[i]` and `+` would, with the error flag read after
+    ## each. `--panics:on` (tuck.nim) says the same of Nim's own defects.

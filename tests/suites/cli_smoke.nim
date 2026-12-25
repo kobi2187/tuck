@@ -438,6 +438,30 @@ fn main() -> int:
 """), d / "oout")
   mustAbort(d / "oout" / "oob", "out of bounds for seq of length 3")
 
+  # A program error ends the program, so Nim need not read its error flag after
+  # each access or operation, a recursive call's included (richards: 2.4x).
+  # Its own cache, not the suite's shared one: the C is read from there.
+  let flagsBuilt = sh(@["env", "-u", "TUCK_NIMCACHE", "./tuck", "build", d.write("flags.tuck", """
+fn total({xs: Seq[int], i: int}) -> int:
+  if i < 0:
+    return 0
+  let rest = {xs: xs, i: i - 1} total
+  return rest + xs[i]
+
+fn main() -> int:
+  let xs = [10, 20, 12]
+  return {xs: xs, i: 2} total
+"""), "--release", "-o:" & d / "fout", "--root:" & getCurrentDir()])
+  if flagsBuilt.rc != 0: raise newException(SmokeFail, flagsBuilt.output)
+  mustExit(d / "fout" / "flags", 42)
+  var code = ""
+  for f in walkDirRec(d / "fout" / ".nimcache"):
+    if f.endsWith("flags.nim.c"): code = readFile(f)
+  let at = code.rfind("total__u0__flags)(")
+  let body = if at < 0: "" else: code[at ..< code.find("\n}", at)]
+  if "tuckArith" notin body: raise newException(SmokeFail, "the C of `total` was not found")
+  if "nimErr_" in body: raise newException(SmokeFail, "`total` reads Nim's error flag")
+
   # a non-indexable receiver names the type and the fn to define
   let bad = d.write("bad.tuck", """
 fn main() -> int:

@@ -1615,3 +1615,30 @@ binarytrees         0.257     0.655 (2.5x)     0.823 (3.2x)     0.475 (1.8x)    
   `scheduler` on C 0.753 -> 0.196 s (hand-written C 0.29 s) by clang; gcc
   gains little (1.15 -> 1.00 s). D (LDC) gained nothing from the same order,
   and Nim lays its own objects out.
+
+## Odin's arena called directly, and Nim without the error flag (2026-12-25)
+
+CPU seconds, `--release`, before and after; the outputs are the same.
+
+**Odin.** `append`, `delete` and `make` reached the arena through two calls and a
+switch per block, and `make` zeroed what was about to be overwritten. The runtime
+now calls the arena itself: `jsonparse` 0.332 -> 0.240, `regexredux` 0.562 -> 0.386.
+
+**Nim.** With `--exceptions:goto` a caller reads an error flag after every call
+that may raise, and an index or a `+` counted, though a Tuck program error always
+ends the program. The stops now go through a C fn, which Nim takes never to raise,
+and are marked `noreturn` for the C compiler; every build has `--panics:on`,
+which says the same of Nim's own defects. The checks themselves all stay.
+
+```
+                    before     after
+scheduler            0.863     0.402
+richards             0.259     0.117
+permute              0.416     0.196
+spectralnorm         0.458     0.271
+matmul               0.115     0.045
+life                 0.078     0.027
+heapsort             0.305     0.188
+ackermann            1.485     1.031
+fib                  0.226     0.235
+```
