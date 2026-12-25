@@ -1610,3 +1610,8 @@ wordcount           0.008    0.099 (12.3x)    0.148 (18.5x)     0.067 (8.3x)    
 ```
 binarytrees         0.257     0.655 (2.5x)     0.823 (3.2x)     0.475 (1.8x)     0.705 (2.7x)
 ```
+- **C puts a sum's tag after its payload.** Built field by field and passed on 16
+  bytes at a time, a tag in front made the first load wait for two stores.
+  `scheduler` on C 0.753 -> 0.196 s (hand-written C 0.29 s) by clang; gcc
+  gains little (1.15 -> 1.00 s). D (LDC) gained nothing from the same order,
+  and Nim lays its own objects out.

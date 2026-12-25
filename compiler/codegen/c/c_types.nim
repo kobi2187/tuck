@@ -238,13 +238,19 @@ proc enumShape(ctx: var CCodegenCtx, s: Shape, variants: seq[VariantDef]) =
   ctx.writeTags(s, s.c, values)
 
 proc writeTagged(ctx: var CCodegenCtx, s: Shape) =
-  ## A tag and the live variant's payload, overlapped with the others'.
+  ## The live variant's payload, overlapped with the others', and a tag.
+  ##
+  ## The tag comes last. Building a value stores its tag and each field, and
+  ## passing it on loads 16 bytes at a time: with the tag first, the first load
+  ## spans two stores the CPU cannot forward together, and waits for both. The
+  ## scheduler benchmark spent three quarters of its time there.
   ctx.writeTags(s, s.c & "ˑKind")
   var members = ""
   for v in s.variants:
     if v.payload != nil: members.add " " & v.payload.c & " " & v.member & ";"
-  ctx.prog.types.add "typedef struct { " & s.c & "ˑKind kind;" &
-    (if members == "": "" else: " union {" & members & " } u;") & " } " & s.c & ";\n"
+  ctx.prog.types.add "typedef struct {" &
+    (if members == "": "" else: " union {" & members & " } u;") & " " & s.c &
+    "ˑKind kind; } " & s.c & ";\n"
 
 proc sumShape(ctx: var CCodegenCtx, s: Shape, variants: seq[VariantDef]) =
   s.kind = skSum
