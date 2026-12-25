@@ -3253,14 +3253,13 @@ Items deferred, not forgotten:
 7. **Resource registry details (§7.4)** — handle sharing across actors
    (likely ownership transfer, not refcount — deferred to actor design);
    sweep scheduling beyond acquire-time watermark + explicit `kind::sweep`.
-8. **Explicit numeric-conversion sigils** — ruled (not yet implemented):
-   `~T` marks a conversion that may lose precision, range, or meaning
-   (narrowing, signed↔unsigned at any width, float↔int); `^T` marks one that
-   provably cannot. A lossy conversion without `~` would be a compile error,
-   not a warning — today `compatible()` still lets any numeric type match any
-   other, which is the gap this closes. Declared types never auto-widen
-   either way (`u8 + u8` stays `u8`); this is additive to, not a
-   replacement for, the overflow-mode attributes in §4.1.
+8. **Explicit numeric-conversion sigils** — done (#16, #322): `~T` marks a
+   conversion that may lose precision, range, or meaning (narrowing,
+   signed↔unsigned at any width, float↔int); `^T` marks one that cannot. One
+   without its sigil is a compile error. `int` and `i64` are one type where the
+   word has 64 bits and two where it has 32. Declared types never auto-widen
+   (`u8 + u8` stays `u8`); see LANGUAGE-OVERVIEW.md, "Converting between
+   numeric types".
 
 ---
 

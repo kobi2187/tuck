@@ -85,48 +85,61 @@ proc takeNarrowSites*(): seq[NarrowSite] =
 
 type NumInfo* = tuple[isFloat: bool, bits: int, signed: bool]
 
-proc numInfo*(name: string): NumInfo =
-  ## The shape of a builtin numeric type. `int` is the native word and `float`
-  ## is f64 (ruled 2026-08-25); `usize` is 64 bits on every hosted target.
+var wordIs32* = false
+  ## Set by the driver for a board: its `int` and `usize` have 32 bits.
+
+proc numInfo(name: string, word32: bool): NumInfo =
+  ## The shape of a builtin numeric type. `int` and `usize` are the target's
+  ## word (ruled 2026-08-25): 32 bits or 64.
   case name
   of "i8": (false, 8, true)
   of "i16": (false, 16, true)
   of "i32": (false, 32, true)
-  of "i64", "int": (false, 64, true)
+  of "i64": (false, 64, true)
+  of "int": (false, if word32: 32 else: 64, true)
   of "u8": (false, 8, false)
   of "u16": (false, 16, false)
   of "u32": (false, 32, false)
-  of "u64", "usize": (false, 64, false)
+  of "u64": (false, 64, false)
+  of "usize": (false, if word32: 32 else: 64, false)
   of "f32": (true, 32, true)
   else: (true, 64, true)
 
 proc numericCanon*(name: string): string =
-  ## `int` is i64 on every backend (ruled 2026-08-25), so the pair never needs
-  ## a cast between them. (There is no type `float`: write f64 or f32.)
-  if name == "int": "i64" else: name
+  ## Where the word has 64 bits `int` is i64 on every backend (ruled
+  ## 2026-08-25), so the pair needs no cast. On a 32-bit target they are two
+  ## types, and the source says where one becomes the other (#322).
+  if name == "int" and not wordIs32: "i64" else: name
 
-proc losslessConversion*(src, dst: string): bool =
-  ## Can every value of `src` be held by `dst` unchanged? This decides whether
-  ## the sigil written is `^` (yes) or `~` (no). A sign crossing is never
-  ## lossless: `-5` into `u32` gains bits and still changes.
-  let s = numInfo(src)
-  let d = numInfo(dst)
+proc lossless(src, dst: string, word32: bool): bool =
+  let s = numInfo(src, word32)
+  let d = numInfo(dst, word32)
   if s.isFloat: return d.isFloat and d.bits >= s.bits
   if d.isFloat: return s.bits <= (if d.bits == 32: 16 else: 32)
   if s.signed == d.signed: d.bits >= s.bits
   elif d.signed: d.bits > s.bits
   else: false
 
-var wordIs32* = false
-  ## Set by the driver for a board: its `int` and `usize` have 32 bits.
+proc losslessConversion*(src, dst: string): bool =
+  ## Can `dst`, on this target, hold every value of `src` unchanged? If so
+  ## `^` may be written. A sign crossing is never lossless: `-5` into `u32`
+  ## gains bits and still changes.
+  lossless(src, dst, wordIs32)
+
+proc canLose*(src, dst: string): bool =
+  ## May `~` be written: does the conversion lose on a 64-bit target or on a
+  ## 32-bit one? So code that says `~int` for a board builds for a host as well,
+  ## where nothing is lost (#322).
+  not (lossless(src, dst, false) and lossless(src, dst, true))
+
+proc castSpelling*(src, dst: string): string =
+  ## How `src` becomes `dst`, right on every target where it can be.
+  (if canLose(src, dst): "~" else: "^") & dst
 
 proc fitsIn*(name: string, v: int): bool =
   ## Does the integer `v` fit the integer type `name`? A float target takes
   ## any integer the checker can fold.
-  let n = numInfo(if not wordIs32: name
-                  elif name == "int": "i32"
-                  elif name == "usize": "u32"
-                  else: name)
+  let n = numInfo(name, wordIs32)
   if n.isFloat: return true
   if n.signed:
     if n.bits >= 64: return true

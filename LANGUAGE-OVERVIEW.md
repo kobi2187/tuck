@@ -1120,6 +1120,25 @@ something different, but the emitted D does not carry it.
 
 > `[wrapping]` and `[trapping]` are run on every backend by `tests/suites/overflow.nim`.
 
+### Converting between numeric types
+
+No numeric type becomes another by itself; the source says where, and whether
+the value can suffer (`tests/suites/numeric_cast.nim`):
+
+```tuck
+let small = n ~u16      # ~ : may lose (narrower, a sign crossing, float to integer)
+let wide = small ^u32   # ^ : cannot lose
+```
+
+The compiler refuses the wrong sigil (`TK-TY40`), and a constant that does not
+fit (`TK-TY41`). `tuck ch --report-narrowing` lists every `~`.
+
+**`int` is the target's word**: 64 bits on a host, where `int` and `i64` are one
+type and need no conversion; 32 on a board, where they are two (ruled
+2026-12-25, #322). There `w ~int` and `n ^i64` are required, and a range's bound
+may not be an `i64`. A host build accepts both forms, so one source serves both:
+`~` may be written wherever either kind of target can lose.
+
 ### distinct and units
 
 ```tuck
@@ -2283,7 +2302,6 @@ Listed because their absence is easy to assume away:
 | Not a thing | Use instead |
 |---|---|
 | `?` propagation operator | `err r.err` |
-| `~T` lossy conversion | named as a future ruling only (`examples/40:12`) |
 | bare `/` | `/i` or `/f` |
 | `async` / `await` keywords | `[io]` IS the annotation |
 | `[no_alloc]`, `[may_block]` semantics | parse and propagate; no checker meaning |

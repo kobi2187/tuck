@@ -34,7 +34,7 @@ fn spi({tx: int}) -> int [irq_safe, no_alloc]:
   SPI1_DR.DR = tx ~u32
   for not SPI1_SR.RXNE:
     discard
-  return SPI1_DR.DR ^int
+  return SPI1_DR.DR ~int
 
 fn writeReg({reg: int, value: int}):
   GPIOA_BSRR.BSRR = 1048576         # CS low (reset bit 4)

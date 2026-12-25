@@ -33,7 +33,7 @@ fn spi({tx: int}) -> int:
   SPI1_DR.DR = tx ~u32
   for not SPI1_SR.RXNE:
     discard
-  return SPI1_DR.DR ^int
+  return SPI1_DR.DR ~int
 
 fn waitDreq() -> !int [io, error: CodecError]:
   var n = 0

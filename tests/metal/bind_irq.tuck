@@ -26,7 +26,7 @@ register COUNT at 0x20000000:
 
 fn onExti0() [irq, irq_safe, no_alloc]:
   COUNT.N = COUNT.N + 1
-  let n = COUNT.N ^int
+  let n = COUNT.N ~int
   LineEvents.raise Tick {n: n}
   LineEvents.raise Ping
 

@@ -215,6 +215,23 @@ fn main() -> int:
     const name = "A362: a number too big for a board's `int` is refused"
     if rc != 0 and "does not fit int" in text: t.ok name
     else: t.no name, "exit " & $rc & ": " & text
+  # #322: where the word has 32 bits, `int` and i64 are two types.
+  for (what, code, says) in [
+      ("an i64 returned as an int", "fn f({w: i64}) -> int:\n  return w\n", "convert it, `~int`"),
+      ("an int added to an i64", "fn f({w: i64, n: int}) -> i64:\n  return w + n\n", "convert it, `^i64`"),
+      ("an i64 as a range's bound", "fn f({w: i64}):\n  for i in 0 ..< w:\n    discard i\n", "a range counts in int"),
+      ("`^int` from a u32", "fn f({n: u32}) -> int:\n  return n ^int\n", "it is written `~int`"),
+      ("both directions, written", "fn f({w: i64}) -> int:\n  return w ~int\n\nfn g({n: int}) -> i64:\n  return n ^i64\n\n" &
+       "fn h({n: u32, u: u64}) -> int:\n  let s = u ~usize\n  return n ~int + s ~int\n", "")]:
+    t.src code & "\nfn main() -> int:\n  return 7\n"
+    for (flag, where) in [("--board:lm3s6965evb", "on a board"), ("", "on a host")]:
+      let r = t.needCmd(@["sh", "-c", "./tuck ch " & t.curDir / "t.tuck " & flag])
+      if t.phase == pCollect: continue
+      let (rc, text) = t.resultOf(r)
+      let refused = says != "" and flag != ""
+      let name = "A384: " & what & (if refused: " is refused " else: " checks ") & where
+      if (rc != 0) == refused and (not refused or says in text): t.ok name
+      else: t.no name, "exit " & $rc & ": " & text
   t.metal("a stale pool handle panics on metal, naming the pool check",
           "pool_stale", "pool-stale", 1,
           @["PANIC: TUCK POOL: read of slot 0, which nobody holds"],

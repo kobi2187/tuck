@@ -606,7 +606,9 @@ proc parseExplanation(d: DiagCode): string =
     "that can LOSE something (narrower, or a sign crossing: `-5` into `u32` " &
     "is wider in bits and still lossy); `^T` marks one that cannot (u8 to " &
     "u16, f32 to f64). Writing the wrong one hides the thing a reader " &
-    "greps for. Fix: use the other sigil. A cast of a constant is exempt, " &
+    "greps for. `int` has 64 bits on a host and 32 on a board, so a " &
+    "conversion that loses on either may be written `~`: `w ~int` from an " &
+    "i64 builds for both. Fix: use the other sigil. A cast of a constant is exempt, " &
     "because there the compiler checks the value itself (TK-TY41)."
   of dcTyCastOutOfRange:
     "A cast of a literal or `const` is CHECKED, not trusted: the compiler " &

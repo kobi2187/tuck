@@ -12,6 +12,13 @@ fn twice[T]({v: T}) -> Seq[T]:
 fn wide({w: i64}) -> i64:
   return w * 4
 
+# The conversions between the two are written there (#322).
+fn there({n: int}) -> i64:
+  return n ^i64 * 3000000000
+
+fn back({w: i64}) -> int:
+  return (w /i 3000000000) ~int
+
 fn main() -> int:
   var xs = [1, 2, 3]
   xs = {items: xs, value: 4} push
@@ -25,6 +32,9 @@ fn main() -> int:
     B: n = 0
   if q != 12000000000:
     return 1
+  let far = {n: -7} there
+  if ({w: far} back) != -7:
+    return 2
   for i, x in xs:
     n += i * x
   let u = 7 ~u8

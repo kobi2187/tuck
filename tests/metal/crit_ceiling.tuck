@@ -37,11 +37,11 @@ fn main() -> int:
   critical:
     SHARED.N = SHARED.N + 1
     NVIC_ISPR0.SETPEND = 3              # pend GPIOA and GPIOB
-    inside = NVIC_ISPR0.SETPEND ^int    # onFast ran already: only bit 1 left
+    inside = NVIC_ISPR0.SETPEND ~int    # onFast ran already: only bit 1 left
   var masked = 0
   critical:
     NVIC_ISPR0.SETPEND = 1              # pend GPIOA again
-    masked = NVIC_ISPR0.SETPEND ^int    # PRIMASK: it waits
+    masked = NVIC_ISPR0.SETPEND ~int    # PRIMASK: it waits
     {text: ""} say
   if inside != 2 or masked != 1 or SHARED.N != 11 or FAST.N != 2:
     {text: "CEILING_BAD\n"} say

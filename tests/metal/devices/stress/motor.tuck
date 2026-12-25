@@ -94,8 +94,8 @@ fn onBreak() [irq, irq_safe, no_alloc, fulfils: inverter]:
 
 fn onAdc() [irq, irq_safe, no_alloc, fulfils: current]:
   ADC1_SR.JEOC = false
-  let ia = ADC1_JDR1.JDATA ^int - 2048
-  let ib = ADC1_JDR2.JDATA ^int - 2048
+  let ia = ADC1_JDR1.JDATA ~int - 2048
+  let ib = ADC1_JDR2.JDATA ~int - 2048
   var want = 0
   lock target:                       # BASEPRI to the speed loop's priority: never blocks
     want = target

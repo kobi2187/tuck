@@ -2227,7 +2227,7 @@ proc failIfMismatched(tc: TypeChecker, lt, rt: Type, what: string, sp: Span) =
   ## Both sides of an arithmetic or comparison operator must agree.
   if not isFlexible(lt) and not isFlexible(rt) and not tc.compatible(lt, rt):
     fail("Type Error: " & what & " between " & typeName(lt) & " and " &
-         typeName(rt), sp)
+         typeName(rt) & tc.howTheyDiffer(rt, lt), sp)
 
 proc widerOperand(lt, rt: Type): Type =
   ## The type an arithmetic result carries.
@@ -2336,11 +2336,16 @@ proc synthComparison(tc: TypeChecker, lt, rt: Type, e: Expr): Type =
   Type(span: e.span, kind: tkNamed, name: "bool")
 
 proc synthRange(lt, rt: Type, e: Expr): Type =
-  ## Range bounds must be integers.
+  ## Range bounds must be integers, and none wider than the `int` a loop counts
+  ## in: on a board an i64 is, so its conversion is written (#322).
   for (t, side) in operands(lt, rt, e):
     if not isFlexible(t) and typeName(t) notin IntegerTypeNames:
       fail("Type Error: range bounds must be integers, got " & typeName(t),
            side.span)
+    if typeName(t) in ["i64", "u64"] and wordIs32:
+      fail("Type Error: a range counts in int, which has 32 bits on this " &
+           "board, and this bound is " & typeName(t) &
+           ". Fix: convert it, `~int`", side.span)
   Type(span: e.span, kind: tkNamed, name: "range")
 
 proc boolOpName(op: BinOp): string =
@@ -5815,13 +5820,13 @@ proc failIfCastNotNumeric(e: Expr, target, src: Type) =
          e.span)
 
 proc failIfCastDirectionWrong(e: Expr, target, src: Type) =
-  ## TK-TY40: `^` marks a conversion that cannot lose, `~` one that can.
+  ## TK-TY40: `^` marks a conversion that cannot lose, `~` one that can, here
+  ## or where `int` has another width.
   if not isNumeric(src): return
-  let lossless = losslessConversion(src.name, target.name)
-  if e.castWiden and not lossless:
+  if e.castWiden and not losslessConversion(src.name, target.name):
     fail(dcTyCastDirection, "converting " & src.name & " to " & target.name &
          " can lose a value, so it is written `~" & target.name & "`", e.span)
-  if not e.castWiden and lossless:
+  if not e.castWiden and not canLose(src.name, target.name):
     fail(dcTyCastDirection, "converting " & src.name & " to " & target.name &
          " cannot lose anything, so it is written `^" & target.name & "`",
          e.span)

@@ -191,7 +191,7 @@ fn setupAlarmLine() [fulfils: Ds3231]:
   EXTI_IMR.MR0 = true
 
 fn flowCount() -> int [fulfils: FlowMeter]:
-  return TIM2_CNT.CNT ^int
+  return TIM2_CNT.CNT ~int
 
 fn servoUs({us: int}) [fulfils: ServoValve]:
   TIM3_CCR1.CCR1 = us ~u32

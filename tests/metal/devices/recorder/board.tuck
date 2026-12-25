@@ -237,4 +237,4 @@ fn setupTicker() [fulfils: Ticker]:
   TIM2_CR1.CEN = true
 
 fn encoderClicks() -> int [fulfils: Encoder]:
-  return (TIM4_CNT.CNT ^int) /i 4
+  return (TIM4_CNT.CNT ~int) /i 4
