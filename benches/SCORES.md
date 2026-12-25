@@ -1602,4 +1602,11 @@ wordcount           0.008    0.099 (12.3x)    0.148 (18.5x)     0.067 (8.3x)    
   file (`ackermann.c` 1.27 s by clang, 0.27 s by gcc). `wordcount.c` counts in
   an array of 1000 numbers where the Tuck program hashes text.
 - What leads the rest on Odin is the number of small blocks (`binarytrees`,
-  `jsonparse`, `regexredux`: 28-41% in the block allocator): #205.
+  `jsonparse`, `regexredux`: 28-41% in the block allocator).
+- **A recursive edge is a pointer on C and Odin (#205)**, where it was a list of
+  one (24 and 40 bytes). `binarytrees` after it, 97 -> 33 MB on Odin and
+  65 -> 33 MB on C:
+
+```
+binarytrees         0.257     0.655 (2.5x)     0.823 (3.2x)     0.475 (1.8x)     0.705 (2.7x)
+```
