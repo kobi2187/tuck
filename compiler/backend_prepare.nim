@@ -189,6 +189,7 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution,
   for lm in prog:                                                   # 1. clone
     result.mods.add LoadedModule(name: lm.name, path: lm.path,
                                  m: cloneWithCalls(semLayer, lm.m))
+  dropLacking(result.mods)
   if usedOnly: dropUnreached(result.mods)      #    a build takes what it uses
   for lm in result.mods[0 ..< result.mods.high]:
     result.real[lm.id] = lm.m

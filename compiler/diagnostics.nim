@@ -258,6 +258,7 @@ type
     dcKnFloat = "TK-KN01"               ## floating point in a kernel module
     dcKnAddress = "TK-KN02"             ## a physical address (`buffer`, `register at`) in a kernel module
     dcKnBind = "TK-KN03"                ## `bind` in a kernel module
+    dcTgLacks = "TK-TG01"               ## a call for what the target does not have
     dcSyUndeclaredCall = "TK-SY01"      ## a call into another instance with no declared edge
     dcSyUnlistedOp = "TK-SY02"          ## a call the edge between two instances does not list
     dcSyNotServed = "TK-SY03"           ## a call to an operation the device does not serve
@@ -352,6 +353,7 @@ proc categoryName*(d: DiagCode): string =
   of "BD": "Bind"
   of "BF": "Buffer"
   of "KN": "Kernel"
+  of "TG": "Target"
   of "SY": "System"
   of "SC": "State"
   of "RE": "Register"
@@ -1504,6 +1506,13 @@ proc ruleExplanation(d: DiagCode): string =
     "has no table a module can write: the driver asks the kernel for its " &
     "interrupt (request_irq on Linux, IoConnectInterruptEx on Windows) and " &
     "the kernel calls the handler. Fix: request it behind an `extern [c]`."
+  of dcTgLacks:
+    "The program is built for a board or a kernel (`--board:NAME`, " &
+    "`--freestanding`, `--target:linux-kmod`), and this call needs what only " &
+    "a computer with an operating system has: a clock (`sleepMs`, `monoNs`, " &
+    "a ping, a timeout), files, a network, console input or processes. Fix: " &
+    "bring the board's own (`extern [impl: ...]` or `extern [c]`, such as a " &
+    "timer's tick), or keep the call out of this build with `when TARGET`."
   of dcSyUndeclaredCall:
     "A function belonging to one system instance calls an operation of another, and the `system` declares no edge between the two. The system declaration says who talks to whom; this call is a connection it does not show. Fix: declare it (`a -> b: op`) if it is intended, or route the call through an instance that is allowed to make it."
   of dcSyUnlistedOp:

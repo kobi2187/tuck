@@ -446,6 +446,10 @@ ways from its twins:
   `tuck_gate.c`, which the other three link as well (`tuck_lib.nim`,
   `tuck_lib.odin`, the end of `tuck_coro.d`).
 
+- **One record of where the program runs.** `run_target.target` says what the
+  target has (a clock, files, a network, threads, floating point, ...), and
+  `target_rules.checkTarget` refuses, in the checker, a call that needs what it
+  has not (TK-TG01, TK-KN01..03). An emitter never refuses for the target.
 - **A board links another runtime under the same calls.** `--board:` compiles
   `tuck_metal.c` in place of `tuck_task.c` and `tuck_sys.c`: frames from a fixed
   block, a ring per mailbox, and every queue an interrupt can touch changed with

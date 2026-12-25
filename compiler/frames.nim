@@ -476,7 +476,7 @@ proc dispatchMayWait(res: Resolution, m: Module, n: Expr): bool =
     if d == nil or hasIo(d.fnEffects): return true
   false
 
-proc isActorWait(n: Expr): bool =
+proc isActorWait*(n: Expr): bool =
   n.kind == exkField and n.receiver != nil and n.receiver.kind == exkActorRef and
     n.fieldName in ActorWaits
 

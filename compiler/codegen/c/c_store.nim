@@ -215,9 +215,6 @@ proc genCResourceTables*(ctx: var CCodegenCtx, d: Decl) =
   for k in d.resKinds:
     ctx.prog.usesStore = true
     let table = resourceTableName(k.name)
-    if bareBuild() and k.onFinish != rfNone:
-      cUnsupported("`on_finish: " & (if k.onFinish == rfFlush: "flush" else: "shutdown") &
-                   "`, a call of the operating system's, " & bareName())
     # Without an OS a cap is memory the image sets aside, not a first allocation.
     var room = ""
     if bareBuild() and k.cap > 0:

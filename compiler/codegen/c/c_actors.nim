@@ -238,7 +238,6 @@ proc asActorCall*(ctx: var CCodegenCtx, e: Expr): string =
     return ctx.handlerCall(f, args)
   let rt = actorMemberRt(e)
   if rt == "": return ""
-  if bareBuild() and rt notin ["tuckAsk", "tuckWaitOn"]: cUnsupported("a ping " & bareName(), e)
   let slot = "&" & ctx.actorNamed(e.args[0].refName).slot
   case rt
   of "tuckAsk": ctx.askText(e)

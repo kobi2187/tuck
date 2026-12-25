@@ -102,7 +102,7 @@ import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
 import compiler/android_target # `--target:android-arm64 | android-x86_64`
 import compiler/droid_doctor   # `tuck droid doctor`
 import compiler/droid_app      # `tuck droid new | app.tuck`: the Gradle envelope
-import compiler/kernel_rules   # what a kernel module may not contain
+import compiler/run_target, compiler/target_rules  # where the program runs, and what it lacks
 import compiler/system_check   # the system layer: device / system / fulfils
 import compiler/system_protocol, compiler/system_lease, compiler/taken, compiler/state_owner, compiler/system_pins, compiler/system_manifest, compiler/system_session, compiler/system_owner, compiler/system_share, compiler/system_super  # ...and its protocol order (TK-SY15)
 import compiler/event_audit # `tuck audit --events`: the event surface
@@ -1142,7 +1142,7 @@ var reportNarrowing = false
   ## `--report-narrowing`: list every `~` cast after a successful check.
 
 var isrCheckError = false
-var kernelBuildTarget = ktNone   ## `--target:` judged after checking (kernel_rules)
+var kernelBuildTarget = ktNone   ## `--target:` judged after checking (target_rules)
   ## `--isr-check:error`: turn the ISR shared-state inventory into a gate.
   ## `tuck audit FILE --isr` remains the report at every setting. The gate is
   ## opt-in while the corpus is cleaned up; the default is deliberately quiet.
@@ -1363,10 +1363,7 @@ proc checkProgram(path: string, needBodies = false,
     checkTaken(semLayer, result.mapIt((it.path, it.m)))
     checkStateOwners(semLayer, result.mapIt((it.path, it.m)))
     gateIsrShared(result)
-    if kernelBuildTarget != ktNone:
-      checkKernelRules(semLayer, result.mapIt((it.path, it.m)),
-                       @[getAppDir() / "std", getAppDir() / "stdlib-project"],
-                       $kernelBuildTarget)
+    checkTarget(semLayer, result.mapIt((it.path, it.m)))
   except SemanticError as err:
     dieSemanticError(path, err)
   # Non-fatal diagnostics, printed at the offending line exactly as an error
@@ -1608,9 +1605,7 @@ when isMainModule:
            " is stackless: --concurrency:stackful needs mmap'd stacks", 1)
     # Odin and D build for a board too (bare-metal roadmap Phase 8): their
     # emitters write the board entry and the driver copies the metal runtime.
-    metalBuild = board.name != ""
-    wordIs32 = metalBuild
-    kernelBuild = inKernel
+    target = if board.name != "": aBoard elif inKernel: aKernel else: bareMetal
     # A board build names Tuck lines in its PANICs (`--debug-lines`, which
     # the board profile turns on): Odin and D tag each generated statement.
     debugLineTags = board.name != ""
@@ -1737,6 +1732,9 @@ when isMainModule:
       die("tuck: no such actor mode: '" & name & "'\n" &
           "  available: " & actorModeNames())
     actorPolicy.mode = m
+    if m != amSingle and target.lacks(fcThreads):
+      die("tuck: --actors:" & $m & " runs actors on threads, and there are none " &
+          target.name)
     if "--lib" in opts and m != amSingle:
       die("tuck: a library runs its actors on one thread of its own, " &
           "so it takes no --actors:" & $m)

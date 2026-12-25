@@ -29,9 +29,26 @@ import parser_stringify   # an invariant message prints the predicate as written
 import call_args
 export call_args
 import name_prefix
+import run_target
+export run_target.metalBuild, run_target.kernelBuild, run_target.bareBuild
 export twin_shape
 
 const TagField* = "tuckTag"
+  ## The discriminator an actor's message envelope and a registry's event type
+  ## carry. NOT `kind`: those two are the only generated types that flatten
+  ## user payload fields in beside a field of codegen's own, so a handler
+  ## taking `{kind: NalKind}` — the ordinary name for tagged data — emitted
+  ## `kind` twice and every backend refused it while `tuck ch` said OK.
+  ##
+  ## Moving Tuck's own name is the fix rather than reserving the user's:
+  ## nothing in Tuck source ever reads this field, so it is internal, and the
+  ## author keeps the name they wrote. A sum type is unaffected and keeps
+  ## `kind` — its payloads are namespaced per variant, so they never sit
+  ## beside the tag.
+  ##
+  ## `tuckTag` is not collision-PROOF (an author may still write a field of
+  ## that name), so `failIfHostKeyword` refuses it at the declaration, the
+  ## same way it refuses a host keyword.
 
 const DefaultEventQueue* = 8
   ## The `[stream]` queue of an event no `bind` sizes (raised from normal
@@ -53,33 +70,6 @@ proc tagTuckLine*(code: string, line: int): string =
 proc tuckSourceTrailer*(path: string): string =
   ## The last line of a generated file under --debug-lines: its Tuck source.
   if not debugLineTags or path == "": "" else: "\n// @tuck-source " & path & "\n"
-
-var metalBuild* = false
-var kernelBuild* = false
-  ## A module for an operating system's kernel (`--target:linux-kmod`), on the
-  ## C backend: no system layer below it, as on a board, but the host's words,
-  ## and a program that is loaded and unloaded rather than run.
-proc bareBuild*(): bool = metalBuild or kernelBuild
-  ## Nothing below the program but the platform's own few calls.
-  ## A board build (`--board:NAME`, bare-metal roadmap Phase 8): the Odin and D
-  ## emitters write a `tuck_main` the board's startup calls instead of a hosted
-  ## `main`, and the driver copies the metal runtime beside the program. Nim
-  ## needs no flag: its emitted text says `when defined(freestanding)`.
-  ## The discriminator an actor's message envelope and a registry's event type
-  ## carry. NOT `kind`: those two are the only generated types that flatten
-  ## user payload fields in beside a field of codegen's own, so a handler
-  ## taking `{kind: NalKind}` — the ordinary name for tagged data — emitted
-  ## `kind` twice and every backend refused it while `tuck ch` said OK.
-  ##
-  ## Moving Tuck's own name is the fix rather than reserving the user's:
-  ## nothing in Tuck source ever reads this field, so it is internal, and the
-  ## author keeps the name they wrote. A sum type is unaffected and keeps
-  ## `kind` — its payloads are namespaced per variant, so they never sit
-  ## beside the tag.
-  ##
-  ## `tuckTag` is not collision-PROOF (an author may still write a field of
-  ## that name), so `failIfHostKeyword` refuses it at the declaration, the
-  ## same way it refuses a host keyword.
 
 proc assignInvariantOwner*(res: Resolution, e: Expr): string =
   ## The TYPE NAME whose invariants an assignment must re-check, or "" when
@@ -539,23 +529,6 @@ proc actorMemberRt*(e: Expr): string =
      e.callee.kind != exkVar or e.args.len < 2 or e.args[0] == nil or
      e.args[0].kind != exkActorRef: return ""
   ActorMembers.getOrDefault(e.callee.name)
-
-proc bareName*(): string = (if kernelBuild: "in a kernel module" else: "on a board")
-  ## Where a refusal says the program would run.
-
-proc onFinishProc*(f: ResourceOnFinish): string =
-  ## `rtOnFinishProc`, refused where there is no OS to ask (#319).
-  result = rtOnFinishProc(f)
-  if result != "" and bareBuild():
-    quit("tuck: `on_finish: " & (if f == rfFlush: "flush" else: "shutdown") &
-         "` calls the operating system, and there is none " & bareName() &
-         "; do it before `finish`", 1)
-
-proc failIfBarePing*(e: Expr, rt: string) =
-  ## A ping is timed, and a build without an OS has no clock of its own (#319).
-  if bareBuild() and rt in ["tuckPingUs", "tuckAlive"]:
-    quit("tuck: a ping (`.alive`, `.pingUs`) needs a clock, and there is none " &
-         bareName() & " (line " & $e.span.line & ")", 1)
 
 proc actorMemberReads*(e: Expr): string =
   ## The last arguments of a `waitUntil`: `, "Log"` for each other actor its

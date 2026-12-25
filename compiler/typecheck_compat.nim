@@ -25,7 +25,7 @@
 import ast, ast_ops, sets, tables, algorithm, sequtils, strutils
 import typecheck_state
 import ast_query
-import typecheck_util
+import typecheck_util, run_target
 from type_merge import TypesMatch
 from parser_stringify import toString
 from resolution import arenaOfRefType, arenaSlabName
@@ -175,7 +175,7 @@ proc typeDifference(tc: TypeChecker, a, b: string,
 
 proc howToConvert(got, want: string): string =
   ## What to write where a number of one type meets a place for another.
-  let word = if wordIs32 and "int" in [got, want]: " (int has 32 bits on this board)" else: ""
+  let word = if wordIs32 and "int" in [got, want]: " (int has 32 bits " & target.name & ")" else: ""
   word & ". Fix: convert it, `" & castSpelling(got, want) & "`"
 
 proc howRecordsDiffer(tc: TypeChecker, got, want: Type): string =

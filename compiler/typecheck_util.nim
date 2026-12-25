@@ -5,6 +5,8 @@
 # validation modules can all share them without threading state.
 import ast, ast_ops, semantics, tables, strutils, sets, sequtils
 import diagnostics
+import run_target
+export run_target.wordIs32
 export diagnostics   # every fail() caller needs the codes
 
 
@@ -84,9 +86,6 @@ proc takeNarrowSites*(): seq[NarrowSite] =
   narrowSites = @[]
 
 type NumInfo* = tuple[isFloat: bool, bits: int, signed: bool]
-
-var wordIs32* = false
-  ## Set by the driver for a board: its `int` and `usize` have 32 bits.
 
 proc numInfo(name: string, word32: bool): NumInfo =
   ## The shape of a builtin numeric type. `int` and `usize` are the target's

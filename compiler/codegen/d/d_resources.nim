@@ -27,7 +27,7 @@ proc genDResourceTables*(d: Decl): string =
   ## handle table, not one thread's.
   for k in d.resKinds:
     result.add("alias " & resourceHandleName(k.name) & " = rt.ResourceHandle;\n")
-    let onFin = onFinishProc(k.onFinish)
+    let onFin = rtOnFinishProc(k.onFinish)
     result.add("__gshared rt.ResourceTable " & resourceTableName(k.name) &
                " = {kind: " & escape(k.name) & ", cap: " & $k.cap &
                ", policy: " & dPolicyName(k.policy) & ", onFull: " &

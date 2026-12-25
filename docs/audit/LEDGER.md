@@ -220,6 +220,8 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | An imported object lost the fields `+ Record` brings (#359) | A402 | `injectImportedTypes`: composed where the object is written |
 | A task whose `[io]` calls never wait kept every sleeping task from waking (#360) | A403 | `turns.writeTurns`, `tuckSlOnStack`, `runNext`: one pause rule and a bounded turn, on every backend |
 | A loop whose body changes its bound ran a different number of times per backend, and read past its list on Nim (#363) | A406 | `range_ends`: an end the body could change, or that calls something, is bound ahead of the loop, for every backend |
+| On a board `exit`, `echo`, `print`, `sqrt` and `hash` ended in the host compiler's error on Nim, Odin or D (#361) | A404 | the freestanding runtimes have them; `library_reach.dropLacking` leaves out the externs a target has nothing for |
+| `tuck ch --board:X` accepted a program the board cannot run, and `--actors:thread` there (#362) | A405 | `run_target`: one record of what the target has; `target_rules.checkTarget` (TK-TG01) |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

@@ -541,51 +541,6 @@ proc tuckVolatileLoad*(p: ptr uint32): uint32 {.inline.} =
 proc tuckVolatileStore*(p: ptr uint32, v: uint32) {.inline.} =
   {.emit: "*(volatile NU32*)`p` = `v`;".}
 
-# std/math — elementary float functions, direct passthroughs to Nim's own.
-proc sqrt*(value: float64): float64 =
-  ## Square root.
-  stdmath.sqrt(value)
-proc pow*(base, exp: float64): float64 =
-  ## `base` raised to `exp`.
-  stdmath.pow(base, exp)
-proc sin*(value: float64): float64 =
-  ## Sine of an angle in radians.
-  stdmath.sin(value)
-proc cos*(value: float64): float64 =
-  ## Cosine of an angle in radians.
-  stdmath.cos(value)
-proc ln*(value: float64): float64 =
-  ## Natural logarithm; the caller has already ruled out zero and negatives.
-  stdmath.ln(value)
-
-# std/hash — FNV-1a, 64-bit. Same algorithm as errCode above (32-bit,
-# compile-time only); this is the runtime, arbitrary-length variant.
-proc hash*(data: string): uint64 =
-  ## 64-bit FNV-1a of the string's bytes.
-  result = 14695981039346656037'u64
-  for c in data:
-    result = (result xor uint64(ord(c))) * 1099511628211'u64
-
-proc tuckMix(x: uint64): uint64 =
-  ## splitmix64's finalizer: spreads an integer's bits so the low ones, which a
-  ## table indexes by, depend on all of them. The same on every backend.
-  var z = x + 0x9e3779b97f4a7c15'u64
-  z = (z xor (z shr 30)) * 0xbf58476d1ce4e5b9'u64
-  z = (z xor (z shr 27)) * 0x94d049bb133111eb'u64
-  z xor (z shr 31)
-
-proc hashKey*[T](key: T): uint64 =
-  ## The hash of any key a table can hold: a string by its bytes (FNV-1a, as
-  ## `hash`), an integer, bool or enum by value, anything else by its text.
-  when T is string: hash(key)
-  elif T is SomeUnsignedInt: tuckMix(uint64(key))
-  elif T is SomeSignedInt: tuckMix(cast[uint64](int64(key)))
-  elif T is bool or T is enum: tuckMix(uint64(ord(key)))
-  else:
-    var text = $key
-    result = hash(text)
-    tuckDrop(text)
-
 # The single runtime facade: tuck_rt re-exports the async runtime so every
 # emitted program imports ONLY tuck_rt and reaches rt AND async names
 # (readFile, waitUntil, openSource, ...) uniformly. arsenal is bundled as the

@@ -757,6 +757,20 @@ tuckMix :: proc(x: u64) -> u64 {
 	return z ~ (z >> 31)
 }
 
+// The hash of any key a table can hold: a string by its bytes (FNV-1a, as
+// `hash`), an integer, bool or enum by value, anything else by its text.
+hashKey :: proc(key: $T) -> u64 {
+	when T == string {
+		return hash(key)
+	} else when intrinsics.type_is_integer(T) || intrinsics.type_is_boolean(T) || intrinsics.type_is_enum(T) {
+		return tuckMix(u64(key))
+	} else {
+		text := toStr(key)
+		defer delete(text)
+		return hash(text)
+	}
+}
+
 // spec 7.2: a fixed byte buffer handed out by bumping a cursor. No
 // fragmentation, no per-object free — reset reclaims everything at once.
 BumpArena :: struct($Size: int) {

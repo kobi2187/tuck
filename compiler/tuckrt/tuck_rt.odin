@@ -479,20 +479,6 @@ ln :: proc(value: f64) -> f64 {
 	return math.ln(value)
 }
 
-// The hash of any key a table can hold: a string by its bytes (FNV-1a, as
-// `hash`), an integer, bool or enum by value, anything else by its text.
-hashKey :: proc(key: $T) -> u64 {
-	when T == string {
-		return hash(key)
-	} else when intrinsics.type_is_integer(T) || intrinsics.type_is_boolean(T) || intrinsics.type_is_enum(T) {
-		return tuckMix(u64(key))
-	} else {
-		text := fmt.aprint(key)
-		defer delete(text)
-		return hash(text)
-	}
-}
-
 // spec 7.4's `on_finish` vocabulary, as real syscalls on the reference. The
 // declaration PICKS one and the emitted table binds it, so there is one
 // mechanism — setResourceHooks overrides the same field, which is the escape

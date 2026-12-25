@@ -37,7 +37,7 @@ proc genResourceTables*(d: Decl): string =
   ## names in its return type.
   for k in d.resKinds:
     result.add("type " & resourceHandleName(k.name) & "* = ResourceHandle\n")
-    let onFin = onFinishProc(k.onFinish)
+    let onFin = rtOnFinishProc(k.onFinish)
     result.add("var " & resourceTableName(k.name) & "* = ResourceTable(kind: " &
                escape(k.name) & ", cap: " & $k.cap & ", policy: " &
                rtPolicyName(k.policy) & ", onFull: " & rtOnFullName(k.onFull) &

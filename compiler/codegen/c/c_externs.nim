@@ -82,10 +82,6 @@ const InNet = toHashSet(["listen", "accept", "connect", "recv", "send", "close",
                       "shutdown"])
 const InTask = toHashSet(["runTasksUntil", "stop"])
 
-const Hosted = InSys + InNet + toHashSet(["readLine", "argCount", "argAt", "getEnv", "nowMs",
-                                         "monoNs", "sleepMs", "osSeed", "osName"])
-  ## What a board has nothing to answer with.
-
 type ExternBody = object
   ## What a body is written from.
   ps: seq[string]
@@ -176,10 +172,6 @@ proc externText(ctx: var CCodegenCtx, name: string, b: ExternBody): string =
            of "hashKey": ctx.hashKeyText(b.shapes[0], b.ps[0])
            else: ""
 
-proc refuseOnBoard(f: FnEntry, name: string) =
-  if bareBuild() and name in Hosted:
-    cUnsupported("the extern '" & f.d.name.writtenSpelling & "' " & bareName())
-
 proc noteUse(ctx: var CCodegenCtx, name: string) =
   ## The runtime files `name` is in.
   if name in InSys: ctx.prog.usesSys = true
@@ -197,7 +189,6 @@ proc genCExtern*(ctx: var CCodegenCtx, f: FnEntry, cname: string) =
     ctx.prog.helpers.add "static " & ctx.signature(f, cname, false) & " {\n" &
       ctx.hostBody(host, ps) & "}\n"
     return
-  refuseOnBoard(f, name)
   ctx.noteUse(name)
   var b = ExternBody(ret: ctx.shapeOf(f.d.fnReturnType))
   for p in f.d.fnParams:

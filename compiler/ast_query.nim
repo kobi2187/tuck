@@ -488,6 +488,13 @@ proc isForeign*(callee: Decl): bool =
   callee != nil and callee.isExtern and
     (callee.externHeader != "" or callee.externEmit != "" or callee.externImpl.len > 0)
 
+proc runtimeName*(d: Decl): string =
+  ## The runtime fn an extern stands for; "" when the program brings the code.
+  if d == nil or d.kind != dkFn or not d.isExtern or d.externHeader != "" or
+     d.externLib != "" or d.externImpl.len > 0: ""
+  elif d.externEmit != "": d.externEmit
+  else: d.name
+
 proc typeBodyKind*(m: Module, name: string): TypeKind =
   ## The shape of a declared type's body, or tkNamed when there is no such
   ## declaration. Distinguishes a record from a sum without re-walking decls.

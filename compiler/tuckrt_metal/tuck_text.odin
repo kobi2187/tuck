@@ -9,6 +9,11 @@ foreign {
 	snprintf :: proc "c" (s: [^]u8, n: uint, fmt: cstring, #c_vararg args: ..any) -> i32 ---
 	strtod :: proc "c" (s: cstring, end: ^cstring) -> f64 ---
 	atoi :: proc "c" (s: cstring) -> i32 ---
+	@(link_name = "sqrt") c_sqrt :: proc "c" (x: f64) -> f64 ---
+	@(link_name = "pow") c_pow :: proc "c" (x, y: f64) -> f64 ---
+	@(link_name = "sin") c_sin :: proc "c" (x: f64) -> f64 ---
+	@(link_name = "cos") c_cos :: proc "c" (x: f64) -> f64 ---
+	@(link_name = "log") c_log :: proc "c" (x: f64) -> f64 ---
 }
 
 // The two block helpers tuck_values.odin calls (twins in tuck_arena.odin,
@@ -203,3 +208,10 @@ parseFloat :: proc(t: string) -> TuckResult(f64) {
 	if rawptr(end) != rawptr(uintptr(raw_data(z)) + uintptr(len(t))) do return tnone(f64)
 	return tok(v)
 }
+
+// std/math, by picolibc's libm.
+sqrt :: proc(value: f64) -> f64 { return c_sqrt(value) }
+pow :: proc(base, exp: f64) -> f64 { return c_pow(base, exp) }
+sin :: proc(value: f64) -> f64 { return c_sin(value) }
+cos :: proc(value: f64) -> f64 { return c_cos(value) }
+ln :: proc(value: f64) -> f64 { return c_log(value) }

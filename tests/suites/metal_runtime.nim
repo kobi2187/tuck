@@ -68,7 +68,47 @@ proc metal(t: var T, name, stage, slot: string, wantRc: int,
   for b in backends:
     t.metalOne(name, stage, slot, wantRc, wants, extra, board, input, b)
 
+proc refusedOn(t: var T, name, flags, says: string) =
+  ## `tuck ch` refuses the snippet built with `flags`, saying `says`.
+  let idx = t.needCmd(@["sh", "-c", "./tuck ch " & t.curDir / "t.tuck " & flags])
+  if t.phase == pCollect: return
+  let (rc, text) = t.resultOf(idx)
+  if rc != 0 and says in text: t.ok name
+  else: t.no name, "wanted " & says & ", got rc=" & $rc & ": " & text
+
+proc refusals(t: var T) =
+  ## A405 (#362): the checker knows the target, so what a board lacks is refused
+  ## at the line that asks, whatever the backend. The host compiler used to say
+  ## it (`undeclared identifier: 'sleepMs'`).
+  const Board = "--board:lm3s6965evb"
+  for (what, code, says) in [
+      ("a sleep", "import time\n\nfn main() -> int [io]:\n  {ms: 5} sleepMs\n  return 0\n",
+       "t.tuck:4:11: Target Error [TK-TG01]: 'sleepMs' needs a clock"),
+      ("a clock read with no payload", "import time\n\nfn main() -> int [io]:\n" &
+       "  let t = monoNs\n  if t.ns > 5:\n    return 1\n  return 0\n", "'monoNs' needs a clock"),
+      ("a file", "import fs\n\nfn main() -> int [io]:\n  if {path: \"x\"} fileExists:\n" &
+       "    return 1\n  return 0\n", "'fileExists' needs files"),
+      ("a timeout", "task t({a: int}) -> {r: int} [io]:\n  var c = a\n  on select:\n" &
+       "    | timeout {5} -> {}: c = 1\n  return {r: c}\n\nfn main() -> int [io]:\n" &
+       "  let r = {a: 1} t\n  return r.r\n", "`on select` on `timeout` needs a clock")]:
+    t.src code
+    t.okCheck "A405: " & what & " is fine on a computer"
+    t.refusedOn "A405: " & what & " is refused on a board", Board, says
+  t.src "import time\n\nfn main() -> int [io]:\n  {ms: 5} sleepMs\n  return 0\n"
+  t.refusedOn "A405: ...and in a kernel module", "--target:linux-kmod", "in a kernel module does not have"
+  t.refusedOn "A405: ...and under --freestanding", "--freestanding", "without an operating system"
+  t.src "actor A:\n  n: int = 0\n\n  on add({k: int}):\n    n += k\n\nfn main() -> int:\n  return 0\n"
+  t.refusedOn "A405: --actors:thread is refused on a board", Board & " --actors:thread", "runs actors on threads"
+  # A library fn is judged where the program calls it, by what it leads to; one
+  # that is only imported is not judged at all.
+  t.src "import lateness\n\nfn main() -> int [io]:\n  if late:\n    return 1\n  return 0\n"
+  t.addFile "std/lateness.tuck", "import time\n\nfn late() -> bool [io]:\n  let t = monoNs\n" &
+    "  return t.ns > 5\n\nfn calm() -> int:\n  return 1\n"
+  t.refusedOn "A405: a library fn that reads the clock is refused where it is called",
+              Board & " --root:" & t.curDir, "'late' calls 'monoNs', which needs a clock"
+
 proc run*(t: var T) =
+  t.refusals()
   # --- the lowering, as text: no toolchain ---------------------------------
   t.src """
 register FLAG at 0x20000100:
@@ -240,6 +280,8 @@ fn main() -> int:
           board = "lm3s6965evb")
   t.metal("A364: resource tables, with a cap and without, on a board", "resource_table",
           "resources", 7, @["qemu exit: 7"], board = "lm3s6965evb")
+  t.metal("A404: exit, echo, print, sqrt and hash need no operating system", "std_fns",
+          "std-fns", 7, @["HASH 12638187200555641996", "MATH", "true"], board = "lm3s6965evb")
   # What only an OS or its clock can do is refused by Tuck (#319).
   for (what, code, says) in [
       ("a ping", "actor A:\n  n: int = 0\n\n  on add({k: int}):\n    n += k\n\n" &

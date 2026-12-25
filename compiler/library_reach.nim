@@ -17,8 +17,8 @@
 # Only plain library fns go. Types, consts, actors, tasks, externs and `[irq]`
 # fns stay, and so does everything in the program's own modules.
 
-import std/[sets, strutils]
-import ast, ast_ops, modules
+import std/[sets, sequtils, strutils]
+import ast, ast_ops, ast_query, modules, run_target
 
 type Names = HashSet[string]
 
@@ -77,6 +77,16 @@ proc without(m: var Module, gone: HashSet[NodeId]) =
   for d in m.decls:
     if d == nil or d.id notin gone: kept.add d
   m.decls = kept
+
+proc dropLacking*(mods: var seq[LoadedModule]) =
+  ## Take out the externs that stand for a runtime fn the target has not got.
+  ## Nothing calls one (TK-TG01), and Odin and D wrap every extern of a module.
+  if target.kind == tgComputer: return
+  for lm in mods:
+    for d in lm.m.decls:
+      if d != nil and d.kind == dkExtern:
+        d.mixinMembers.keepItIf(it == nil or not it.runtimeName.isMissing)
+  declsChanged()
 
 proc dropUnreached*(mods: var seq[LoadedModule]) =
   ## Take out of the library modules in `mods` each fn that nothing kept

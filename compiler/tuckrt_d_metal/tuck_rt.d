@@ -18,6 +18,7 @@ extern (C) nothrow @nogc
 {
     void tuck_board_puts(const(char)* s);
     noreturn tuck_fatal(const(char)* msg);
+    noreturn tuck_board_exit(int rc);
     void tuck_bind_init();
     uint tuck_irq_save();
     void tuck_irq_restore(uint saved);
@@ -938,6 +939,63 @@ void tuckPuts(scope const(char)[] s) nothrow @nogc
         b[n] = 0;
         tuck_board_puts(b.ptr);
     }
+}
+
+void print(string s) { tuckPuts(s); }
+void printLine(string s) { tuckPuts(s); tuckPuts("\n"); }
+void printError(string s) { printLine(s); }     // a board has one log
+void tuckEcho(T)(T x)
+{
+    auto text = toStr(x);
+    printLine(text);
+    free(cast(void*) text.ptr);
+}
+noreturn exit(long code) { tuck_board_exit(cast(int)(code & 0xFF)); }
+
+// --- std/math, by picolibc's libm --------------------------------------------
+
+private extern (C) nothrow @nogc
+{
+    pragma(mangle, "sqrt") double c_sqrt(double x);
+    pragma(mangle, "pow") double c_pow(double x, double y);
+    pragma(mangle, "sin") double c_sin(double x);
+    pragma(mangle, "cos") double c_cos(double x);
+    pragma(mangle, "log") double c_log(double x);
+}
+double sqrt(double value) { return c_sqrt(value); }
+double pow(double base, double exp) { return c_pow(base, exp); }
+double sin(double value) { return c_sin(value); }
+double cos(double value) { return c_cos(value); }
+double ln(double value) { return c_log(value); }
+
+// std/hash — FNV-1a, 64-bit. Same algorithm as errCode above (32-bit);
+// this is the runtime, arbitrary-length variant.
+ulong hash(string data)
+{
+    ulong h = 14695981039346656037UL;
+    foreach (char c; data)
+        h = (h ^ cast(ulong) c) * 1099511628211UL;
+    return h;
+}
+
+// splitmix64's finalizer: spreads an integer's bits so the low ones, which a
+// table indexes by, depend on all of them. The same on every backend.
+ulong tuckMix(ulong x)
+{
+    ulong z = x + 0x9e3779b97f4a7c15UL;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9UL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebUL;
+    return z ^ (z >> 31);
+}
+
+// The hash of any key a table can hold: a string by its bytes (FNV-1a, as
+// `hash`), an integer, bool or enum by value, anything else by its text.
+ulong hashKey(T)(T key)
+{
+    static if (is(T == string)) return hash(key);
+    else static if (__traits(isIntegral, T) || is(T == bool) || is(T == enum))
+        return tuckMix(cast(ulong) key);
+    else return hash(toStr(key));
 }
 
 // --- the error policy and stubs (twins of tuckrt_d/tuck_rt.d's) ------------------

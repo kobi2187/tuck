@@ -194,7 +194,6 @@ proc genDActorMember(ctx: var DCodegenCtx, e: Expr): string =
   ## Twin of the Nim and Odin versions.
   let rt = actorMemberRt(e)
   if rt == "": return ""
-  failIfBarePing(e, rt)
   # No `&` here: a `:fnRef` already emits D's address-of, and adding one gave
   # `&&tuck_done`.
   "rt." & rt & "(" & ctx.dActorPkg(e.args[0].refName) &
@@ -300,7 +299,7 @@ proc genDCall*(ctx: var DCodegenCtx, e: Expr): string =
   if invRet != "":
     return ctx.validatorNameD(invRet) & "(" & calleeStr & "(" & args.join(", ") & "))"
   case callForm(ctx.res, ctx.module, e)
-  of cfEcho: return "writeln(" & args.join(", ") & ")"
+  of cfEcho: return (if metalBuild: "rt.tuckEcho(" else: "writeln(") & args.join(", ") & ")"
   of cfSizeOf: return args.join(", ") & ".sizeof"      # D's are properties
   of cfAlignOf: return args.join(", ") & ".alignof"
   of cfOffsetOf: return dUnsupported("offsetof (no D translation verified yet)")

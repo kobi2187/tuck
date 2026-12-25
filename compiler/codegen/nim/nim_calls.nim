@@ -237,7 +237,6 @@ proc genActorMember(ctx: var CodegenCtx, e: Expr): string =
   ## library the compiler had to learn by name.
   let rt = actorMemberRt(e)
   if rt == "": return ""
-  failIfBarePing(e, rt)
   rt & "(" & actorSlotName(e.args[0].refName) & ", " &
     e.args[1 .. ^1].mapIt(ctx.genExpr(it)).join(", ") & actorMemberReads(e) & ")"
 
