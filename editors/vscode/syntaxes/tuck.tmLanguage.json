@@ -1,0 +1,26 @@
+{
+  "name": "Tuck",
+  "scopeName": "source.tuck",
+  "patterns": [
+    { "name": "comment.line.number-sign.tuck", "match": "#.*$" },
+    { "include": "#string" },
+    { "name": "constant.numeric.tuck", "match": "\\b(0x[0-9A-Fa-f_]+|0b[01_]+|[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)?)\\b" },
+    { "match": "\\b(fn|task|decision|fnsig|mixin|object|actor|interface|group|registry|type)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": { "1": { "name": "storage.type.tuck" }, "2": { "name": "entity.name.function.tuck" } } },
+    { "name": "storage.type.tuck", "match": "\\b(fn|type|object|mixin|interface|group|actor|task|fnsig|registry|decision|pool|slab|arena|register|buffer|bind|device|system|const|let|var|distinct|extern)\\b" },
+    { "name": "keyword.control.tuck", "match": "\\b(if|elif|else|for|in|match|loop|while|break|continue|return|discard|on|select|when|import|public|pending|errors|resources|raise|satisfies|fulfils|bake|critical|defer|send|static_assert|lend|take|enter|lock|transitions|invariant)\\b" },
+    { "name": "keyword.operator.word.tuck", "match": "\\b(and|or|xor|not|is)\\b" },
+    { "name": "constant.language.tuck", "match": "\\b(true|false|none|self)\\b" },
+    { "name": "storage.modifier.tuck", "match": "\\b(saturating|wrapping|trapping|sealed|packed|volatile|big_endian|little_endian|io|unsafe|may_block|no_alloc|irq_safe|irq|error|stack|no_recursion|recursion|align|priority|urgent|pure)\\b(?=[^\\[\\]]*\\])" },
+    { "name": "support.type.tuck", "match": "\\b(int|usize|[iu](8|16|32|64)|f32|f64|bool|str|char|void|cstring|Seq|Array|Table)\\b" },
+    { "name": "entity.name.type.tuck", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" },
+    { "name": "punctuation.definition.pending.tuck", "match": "\\.\\.\\." },
+    { "name": "keyword.operator.tuck", "match": "->|::|\\.\\.|[-+*%<>=!&|^~?@]+|/[if]?" }
+  ],
+  "repository": {
+    "string": {
+      "name": "string.quoted.double.tuck", "begin": "\"", "end": "\"|$",
+      "patterns": [{ "name": "constant.character.escape.tuck", "match": "\\\\." }]
+    }
+  }
+}

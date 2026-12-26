@@ -580,8 +580,8 @@ example 15's `priority: high`, read by nothing, is gone.
 
 ## Editor track — a language server and a VS Code extension (owner, 2026-12-26)
 
-**Not built.** Every "source" below was run at `6c2afe3c`; the UI is the plan.
-Its place against the queue above is the owner's to set.
+**Built 2026-12-26**, E0 to E4, but for what "Left" lists. The server is
+`tools/lsp/`, the extension `editors/vscode/`; each has a README.
 
 **Ruled 2026-12-26: no editor code in the compiler.** The server and the extension
 are separate programs that use what `tuck` already offers. A gap in what `tuck`
@@ -590,7 +590,7 @@ reports is fixed as a CLI fix, useful without an editor, or worked around outsid
 **The aim (owner):** Tuck's own features get a UI made for them, not a text report in
 an output panel.
 
-### Shape (proposed)
+### Shape
 
 - `tools/lsp/`: `tuck-lsp`, a Nim program that imports the front end and changes none of it.
 - `editors/vscode/`: the TypeScript extension. It draws; it never parses Tuck.
@@ -612,25 +612,20 @@ Found by a trial (2026-12-26):
 - `checkProgram` and some of its steps (the `system` checks) are private to `tuck.nim`, so
   the import alone misses them: one more reason to leave diagnostics to `tuck ch`.
 
-### E0 — Reports a program can read
+### E0 — Reports a program can read — BUILT 2026-12-26
 
-1. **JSON output is only JSON.** `tuck audit`, `tuck timing` and `tuck iface --json` print
-   the SIZE and PENDING reports on stdout first, so the output does not parse. (`dump` and
-   `droid doctor --json` are clean.) Until fixed, the server skips to the first line that
-   is `{`.
-2. **Text-only reports:** `mock`, `test`, `effects`, `protocol`, `system`, `audit --events`,
-   `frames`, and the PENDING, SIZE and NARROWING lists of `tuck ch`. Each is regular
-   enough to parse; a `--format:json` through `report_format` would be sturdier.
-3. **Missing positions:** `effects` and `protocol` name fns and types with no line, and
-   PENDING gives a line with no file.
+`docs/json-reports.md`. `--format:json` on `ch`, `test`, `effects`, `protocol`, `mock`,
+`system`, `frames`, `audit` and `timing`: one document on stdout, a file and line for
+every entry, and the text reports beside it (PENDING, SIZE, ...) on stderr. A program
+that does not check gives its errors as JSON too.
 
-### E1 — The editor basics
+### E1 — The editor basics — BUILT 2026-12-26
 
 Highlighting, diagnostics, hover with the type, outline, go to definition. Later:
 references, rename and completion. The checker links no local variable to its binding,
 so the server resolves locals itself.
 
-### E2 — Settings you can see and change
+### E2 — Settings you can see and change — BUILT 2026-12-26
 
 One status bar group. What changes the result is kept in the project's `tuck.toml`
 (`docs/project-file.md`), so `tuck` reads it itself; a shadow directory links it too.
@@ -643,7 +638,7 @@ One status bar group. What changes the result is kept in the project's `tuck.tom
 | Target | `--target:NAME` | The same, for `when TARGET ==` blocks |
 | Backend and run mode | `--odin`, `--dlang`, `--c`, `--actors:`, `--concurrency:`, `--release`, `-O:` | Pickers that offer only valid combinations; Build and Run above `fn main` |
 
-### E3 — A view for each feature
+### E3 — A view for each feature — BUILT 2026-12-26, but for "Left"
 
 | Feature | Source today | UI |
 |---|---|---|
@@ -664,19 +659,30 @@ One status bar group. What changes the result is kept in the project's `tuck.tom
 | Registers | `tools/svd2tuck` | "Import an SVD file"; a register's bit layout on hover |
 | Emitted code | `tuck c` for each backend | The emitted Nim, Odin, D or C beside the source |
 
-Suggested order within E3: tests, mocks and pending work first (every program has
-them), then protocols and decision tables, then sim, crashes and the embedded reports,
-then the rest. A view is done when it works on a program in this repository and a test
-covers what it reads from `tuck`.
+### E4 — Android — BUILT 2026-12-26
+
+`tuck droid doctor` as a checklist with its fixes, a new project, build, run on the phone
+or emulator picked from `adb devices`, start an emulator, follow the app's log. Tested
+with a stand-in `adb` only: no phone and no SDK were at hand.
+
+### Left
+
+- `tuck sim`: `--time`, `--tick` and `--fault` have no picker, and a fault in its output
+  does not open its line by itself (Decode a Crash does).
+- Effects against a committed manifest; what `--frames:static` would refuse.
+- A register's bit layout on hover.
+- `--release` and `-O:` have no picker: neither is a `tuck.toml` key.
+- References, rename, completion.
 
 ### For the owner
 
-- Where it lives: `tools/lsp/` and `editors/vscode/` here (CI then catches a compiler
-  change that breaks the server), or a repository of its own.
+- Where it lives: built in `tools/lsp/` and `editors/vscode/` here, so CI catches a
+  compiler change that breaks the server. A repository of its own stays possible.
+- Publishing: the publisher name `tuck-lang` in `package.json` is a placeholder.
 - ~~Where settings live~~ RULED and built 2026-12-26: what changes the result is in
   `tuck.toml`, which `tuck` reads too (`docs/project-file.md`); personal preferences are
   the editor's. The pickers in E2 edit that file.
-- Whether E0 may change the CLI's output, or the server parses the text as it is.
+- ~~Whether E0 may change the CLI's output~~ RULED 2026-12-26: yes, and it did.
 
 ---
 
