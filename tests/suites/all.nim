@@ -59,6 +59,7 @@ import lib_build
 import lib_iface
 import lib_jvm
 import loop_var_type
+import lsp
 import mailbox_full
 import mangle
 import match_alternatives
@@ -175,6 +176,7 @@ let registry: seq[Entry] = @[
   ("lib_iface",           SuiteProc(lib_iface.run),           false),
   ("lib_jvm",             SuiteProc(lib_jvm.run),             false),
   ("loop_var_type",       SuiteProc(loop_var_type.run),       false),
+  ("lsp",                 SuiteProc(lsp.run),                 false),
   ("mailbox_full",        SuiteProc(mailbox_full.run),        false),
   ("mangle",              SuiteProc(mangle.run),              true),
   ("match_alternatives",  SuiteProc(match_alternatives.run),  false),
