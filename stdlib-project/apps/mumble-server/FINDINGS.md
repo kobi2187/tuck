@@ -1,7 +1,29 @@
 # mumble-server — findings
 
 Stage 1 (2026-12-22) is the server's core without a network, stage 2 (2026-12-25) puts it behind
-sockets and TLS, and stage 3 (2026-12-26) sends voice by UDP.
+sockets and TLS, stage 3 (2026-12-26) sends voice by UDP, and stage 4 (2026-12-26) has channels and
+permissions.
+
+## Stage 4: what permissions found
+
+Fixed, each pinned in `tests/suites/known_bugs.nim`:
+
+- **A417 (#377):** `p ..mute {true}` into a `bool?` field did not build.
+- **A418 (#378):** a fn could not be called beside a local of its name.
+- **A419 (#379):** a type whose module is not imported could be written, and the build failed.
+- **A420 (#381):** a one-line `if`, loop or `match` arm that is a call leaked what its arguments build.
+  The leak was in the test's own printing; ordinary programs are full of such lines.
+
+Open: **#380**, an `if` value with a `T?` in one branch and a `T` in the other builds only where the
+type is written.
+
+**What it was worth.** `Permit` puts all these checks in one place, and replaces the
+special permit to kick. Mistakes in a ruling itself the types do not see; the questions put to
+Mumble's own code do.
+
+**Friction.** A test of several optional fields has to go through a fn (`isGiven`), since `a.ok or
+b.ok` is refused wherever a value might be read. A state cannot stand in a payload, so an effect
+carries a `Permit` and the server matches it.
 
 ## Stage 3: what voice by UDP found
 

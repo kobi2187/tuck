@@ -232,6 +232,10 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | A field could not have the name of an import's fn or of any object's member (#370, ruling 2026-12-26: only the same type's member, or a plain fn of the same module, clashes) | A414 | `fieldNamesOwnFn`; A414 in `known_bugs`, the refusals in `duplicates` |
 | `p ..at {at}`: a step that sets a field was renamed as the local or fn of its name (#374) | A415 | the mangler renames a step's target only when the step calls; A415 in `known_bugs` |
 | A field or member of a value whose type is not imported was said not to exist (#372; ruling 2026-12-26: the import stays the author's to write) | A416 | TK-TY58 names the module, from `typeHomes`; A416 in `known_bugs` |
+| A chain's step into a `T?` field stored the plain value; it built on no backend (#377) | A417 | the step's target carries the field's type, so `lowerAssigns` wraps it as it does `p.x = v`; A417 in `known_bugs` |
+| `{...} sound` beside a local of that name: the check took the fn, the emitted code the local; with a slot parameter it was the other way about (#378) | A418 | a slot in scope is asked first (`isCallableBinding`), and the mangler reads a callee the checker resolved in the fn namespace (`mangleCallee`); A418 in `known_bugs` |
+| A type of a module that is not imported could be spelled; the build failed (#379, by the ruling on #372) | A419 | TK-TY58 for every written type (`failIfTypesNotImported`); A419 in `known_bugs` |
+| A one-line `if`, loop or arm that is a call leaked what its arguments build (#381) | A420 | `isOneStatement`: one answer to what a branch may be without a block, for all rules that need a statement position; A420 in `known_bugs` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

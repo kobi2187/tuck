@@ -1,0 +1,133 @@
+# aclcheck — `mumbleacl` against what Mumble's own ACL.cpp and Group.cpp say.
+#
+#   aclcheck [FILE]
+#
+# FILE (aclcheck.txt) holds random houses, made by a small C++ program around
+# those two files (commit 445b97d): channels, groups and rules, then some users
+# with what Mumble lets each one do in every channel.
+#
+#   house                                             a new one
+#   c ID PARENT INHERITS                              a channel
+#   g CHANNEL NAME INHERITS INHERITABLE ADD REMOVE    a group
+#   r CHANNEL HERE BELOW USER =GROUP ALLOW DENY       a rule
+#   u USER CHANNEL TOKEN RIGHTS...                    the answers, channel by channel
+#
+# Part of the port of Mumble's server. Copyright (C) The Mumble Developers; see
+# LICENSE.mumble.
+import console
+import cli
+import fs
+import seq
+import str
+import text
+import convert
+import mumbleacl
+
+fn whole({t: str}) -> int:
+  let n = {t: t} parseInt
+  if n.ok:
+    return n.value ~int
+  return GuestId
+
+fn rightsIn({t: str}) -> Perms:
+  let n = {t: t} whole
+  return {bits: n ~u64} Perms
+
+fn idsIn({t: str}) -> Seq[int]:
+  var ids: Seq[int] = []
+  if t == "-":
+    return ids
+  let parts = {t: t, at: "."} split
+  for part in parts:
+    let id = {t: part} whole
+    ids = {items: ids, value: id} push
+  return ids
+
+fn channelIn({w: Seq[str]}) -> Channel:
+  let id = {t: w[1]} whole
+  let above = {t: w[2]} whole
+  var parent: int? = none
+  if above >= 0:
+    parent = above
+  var c = {id: id, parent: parent, name: "c"} newChannel
+  c.inherits = w[3] == "1"
+  return c
+
+fn groupIn({w: Seq[str]}) -> Group:
+  let add = {t: w[5]} idsIn
+  let remove = {t: w[6]} idsIn
+  return {name: w[2], inherits: w[3] == "1", inheritable: w[4] == "1", add: add, remove: remove} Group
+
+fn whomIn({user: str, crowd: str}) -> Whom:
+  let id = {t: user} whole
+  if id >= 0:
+    return {id: id} Whom.User
+  let name = {t: crowd, prefix: 1} dropFirst
+  return {text: name} readWhom
+
+fn ruleIn({w: Seq[str]}) -> Rule:
+  let whom = {user: w[4], crowd: w[5]} whomIn
+  let allow = {t: w[6]} rightsIn
+  let deny = {t: w[7]} rightsIn
+  return {here: w[2] == "1", below: w[3] == "1", whom: whom, allow: allow, deny: deny} Rule
+
+fn visitorIn({w: Seq[str]}) -> Visitor:
+  let userId = {t: w[1]} whole
+  let channel = {t: w[2]} whole
+  var tokens: Seq[str] = []
+  if w[3] != "-":
+    tokens = [w[3]]
+  return {userId: userId, channel: channel, tokens: tokens} Visitor
+
+object Check:
+  channels: Seq[Channel]
+  houses: int
+  answers: int
+  wrong: int
+
+  fn line({self: Self, t: str}) -> void [io: console]:
+    let w = {t: t, at: " "} split
+    match w[0]:
+      "house":
+        self.channels = []
+        self.houses += 1
+      "c":
+        let c = {w: w} channelIn
+        self.channels = {items: self.channels, value: c} push
+      "g":
+        let at = {t: w[1]} whole
+        let g = {w: w} groupIn
+        self.channels[at].groups = {items: self.channels[at].groups, value: g} push
+      "r":
+        let at = {t: w[1]} whole
+        let r = {w: w} ruleIn
+        self.channels[at].rules = {items: self.channels[at].rules, value: r} push
+      "u": self.compare {w: w}
+      _: discard
+
+  fn compare({self: Self, w: Seq[str]}) -> void [io: console]:
+    let v = {w: w} visitorIn
+    for i in 0 ..< self.channels.len:
+      let want = {t: w[4 + i]} rightsIn
+      let got = {channels: self.channels, visitor: v, channel: i} rights
+      self.answers += 1
+      if got.bits != want.bits:
+        self.wrong += 1
+        {text: "house " + self.houses.toStr + ", user " + w[1] + " in " + w[2] + ", channel " + i.toStr + ": " + got.bits.toStr + ", but Mumble says " + want.bits.toStr} printLine
+
+fn main() -> int [io]:
+  let argv = commandLine
+  let file = if argv.len > 0: argv[0] else: "aclcheck.txt"
+  let got = {path: file} readFile
+  if not got.ok:
+    {text: "cannot read " + file} printError
+    return 2
+  let nowhere: Seq[Channel] = []
+  var check = {channels: nowhere, houses: 0, answers: 0, wrong: 0} Check
+  let lines = {s: got.value.content} splitLines
+  for t in lines:
+    check.line {t: t}
+  {text: check.houses.toStr + " houses, " + check.answers.toStr + " answers, " + check.wrong.toStr + " not as Mumble's"} printLine
+  if check.wrong > 0:
+    return 1
+  return 0

@@ -6,23 +6,22 @@
 #
 # `admit` decides which messages get in. The handlers of a logged-in client take
 # `c: Conn.Authenticated`, so none can run before the login, whatever `admit`
-# says. A session changes only itself: what the rest of the server has to do
-# comes back as a list of `Effect`s.
+# says. What takes a right goes through `ask`, and comes back judged. A session
+# changes only itself: what the rest of the server has to do comes back as a list
+# of `Effect`s.
 import str
 import seq
 import mumblemsg
 import mumblelogin
 import mumbleconn
 import mumblevoice
+import mumbleacl
+import mumblehouse
+import mumblepermit
+import iter
 import datagram
 import replay
 import mumblesecret
-
-const MaxText = 5000            # bytes in one text message
-
-type Mode:
-  | ReadWrite
-  | ReadOnly        # the database is read-only: nobody new, nothing stored
 
 type Entry:
   | Handle
@@ -65,52 +64,18 @@ decision admit({mode: Mode, c: Conn, m: Msg}) -> Entry:
   | _        _              ContextAction          -> Entry.Handle
   | _        _              UserList               -> Entry.Handle
 
-# --- a permit to remove someone ---------------------------------------------
-
-# Being logged in is not being allowed to kick. A `Granted` permit names one
-# target, and only `checkKick` makes one.
-type KickPermit:
-  identity: target
-  | Unchecked({target: int})
-  | Granted({target: int, by: int})
-  | Denied
-  transitions:
-    Unchecked -> Granted: checkKick
-    Unchecked -> Denied
-
-fn checkKick({p: KickPermit.Unchecked, c: Conn.Authenticated, targetId: int}) -> KickPermit.Granted | KickPermit.Denied:
-  if targetId == 0 or not c.admin:       # nobody removes the SuperUser
-    return KickPermit.Denied
-  return {target: p.target, by: c.session} KickPermit.Granted
-
 # --- what a session asks of the server --------------------------------------
 
 type Effect:
   | Send({dest: int, m: Msg})                # to one session
-  | SendChannel({channel: int, but: int, m: Msg})
-  | SendAll({m: Msg})
-  | Speak({channel: int, but: int, packet: Seq[u8]})   # to all in it who listen
+  | Speak({ears: Seq[int], packet: Seq[u8]}) # to those of them who listen
   | Echo({dest: int, packet: Seq[u8]})       # to one, the way voice goes to it
   | Hello({m: Msg})                          # to this link, logged in or not
   | Verify({session: int, name: str, password: str})
-  | Join({session: int, name: str, userId: int})
-  | Move({session: int, channel: int?, selfMute: bool?, selfDeaf: bool?})
-  | HangUp({session: int})
+  | Join({session: int, name: str, userId: int, tokens: Seq[str]})
+  | Retoken({session: int, tokens: Seq[str]})
+  | Do({session: int, p: Permit})            # carried out if approved, else answered
   | NotPorted({what: str})
-
-type Member:
-  session: int
-  name: str
-  userId: int
-  channel: int
-  selfMute: bool
-  selfDeaf: bool
-
-fn memberOf({members: Seq[Member], session: int}) -> Member?:
-  for i in 0 ..< members.len:
-    if members[i].session == session:
-      return members[i]
-  return none
 
 fn one({e: Effect}) -> Seq[Effect]:
   let none0: Seq[Effect] = []
@@ -120,9 +85,12 @@ fn reply({c: Conn.Authenticated, m: Msg}) -> Seq[Effect]:
   let e = {dest: c.session, m: m} Effect.Send
   return {e: e} one
 
-fn deny({c: Conn.Authenticated, reason: str}) -> Seq[Effect]:
-  let m = {session: c.session, reason: reason} Msg.PermissionDenied
-  return {c: c, m: m} reply
+# All that takes a right goes this way.
+fn ask({c: Conn.Authenticated, act: Act, house: House}) -> Seq[Effect]:
+  let asked = {act: act} Permit.Asked
+  let p = {p: asked, c: c, house: house} judge
+  let e = {session: c.session, p: p} Effect.Do
+  return {e: e} one
 
 fn later({what: str}) -> Seq[Effect]:
   let e = {what: what} Effect.NotPorted
@@ -130,80 +98,134 @@ fn later({what: str}) -> Seq[Effect]:
 
 # --- a logged-in client's messages ------------------------------------------
 
-# The sender is this client, whatever the message claims.
-fn sendText({c: Conn.Authenticated, sessions: Seq[int], channels: Seq[int], trees: Seq[int], message: str}) -> Seq[Effect]:
-  var out: Seq[Effect] = []
-  if message == "":
-    return out
-  if {t: message} byteCount > MaxText:
-    return {c: c, reason: "message too long"} deny
-  let m = {actorId: c.session, sessions: sessions, channels: channels, trees: trees, message: message} Msg.TextMessage
-  for session in sessions:
-    let e = {dest: session, m: m} Effect.Send
-    out = {items: out, value: e} push
-  for channel in channels:
-    let e = {channel: channel, but: c.session, m: m} Effect.SendChannel
-    out = {items: out, value: e} push
-  if trees.len > 0:
-    let e = {what: "TextMessage to a tree"} Effect.NotPorted
-    out = {items: out, value: e} push
-  return out
-
 fn sendBack({c: Conn.Authenticated, packet: Seq[u8]}) -> Seq[Effect]:
   let e = {dest: c.session, packet: packet} Effect.Echo
   return {e: e} one
 
+# A whisper that a client has set up, for it to use by number.
+type Whisper:
+  id: int
+  aims: Seq[Aim]
+
+fn aimsOf({whispers: Seq[Whisper], id: int}) -> Seq[Aim]:
+  for w in whispers:
+    if w.id == id:
+      return w.aims
+  return []
+
+# Each channel and each person there is, once: a client can send as many as it
+# likes, and every packet of its voice goes through them.
+fn realAims({aims: Seq[Aim], house: House}) -> Seq[Aim]:
+  var people: Seq[int] = []
+  var real: Seq[Aim] = []
+  for a in aims:
+    for session in a.sessions:
+      if house.hasMember {session: session} and not {ids: people, id: session} contains:
+        people = {items: people, value: session} push
+    let id = a.channel
+    if id.ok:
+      let place = {sessions: [], channel: id.value, crowd: a.crowd, links: a.links, children: a.children} Aim
+      if house.hasChannel {id: id.value} and not {aims: real, a: place} hasAim:
+        real = {items: real, value: place} push
+  if people.len > 0:
+    let near = {sessions: people, channel: none, crowd: "", links: false, children: false} Aim
+    real = {items: real, value: near} push
+  return real
+
+fn hasAim({aims: Seq[Aim], a: Aim}) -> bool:
+  for known in aims:
+    if known == a:
+      return true
+  return false
+
+fn carry({c: Conn.Authenticated, v: Voice.Asked, ears: Seq[int], manner: Manner}) -> Seq[Effect]:
+  if ears.len == 0:
+    return []
+  let heard = {v: v, c: c, manner: manner} spokenBy
+  let packet = {v: heard} writeVoice
+  let e = {ears: ears, packet: packet} Effect.Speak
+  return {e: e} one
+
+# To the rooms it names, and then to the others one by one.
+fn whisper({c: Conn.Authenticated, v: Voice.Asked, me: Member, aims: Seq[Aim], house: House}) -> Seq[Effect]:
+  let shouted = house.shoutedAt {me: me, aims: aims}
+  let picked = house.whisperedAt {me: me, aims: aims}
+  var near: Seq[int] = []
+  for session in picked:
+    if not {ids: shouted, id: session} contains:
+      near = {items: near, value: session} push
+  let first = {c: c, v: v, ears: shouted, manner: Manner.Shout} carry
+  let second = {c: c, v: v, ears: near, manner: Manner.Whisper} carry
+  return {items: first, other: second} append
+
 # Voice, whichever way it came. It goes where the packet asks, and says who spoke
 # whatever the packet says.
-fn speak({c: Conn.Authenticated, packet: Seq[u8], members: Seq[Member]}) -> Seq[Effect]:
-  let nothing: Seq[Effect] = []
-  let me = {members: members, session: c.session} memberOf
+fn speak({c: Conn.Authenticated, packet: Seq[u8], whispers: Seq[Whisper], house: House}) -> Seq[Effect]:
+  let me = house.member {session: c.session}
   if not me.ok:
-    return nothing
-  if me.value.selfMute:
-    return nothing
+    return []
+  if {who: me.value} isSilent:
+    return []
   let v = {packet: packet} readVoice
   match v:
     Asked:
-      let heard = {v: v, c: c} spokenBy
-      let bytes = {v: heard} writeVoice
       if v.target == ToMyself:
+        let heard = {v: v, c: c, manner: Manner.Talk} spokenBy
+        let bytes = {v: heard} writeVoice
         return {c: c, packet: bytes} sendBack
       if v.target != ToChannel:
-        return {what: "a whisper"} later
-      let e = {channel: me.value.channel, but: c.session, packet: bytes} Effect.Speak
-      return {e: e} one
-    _: return nothing
+        let aims = {whispers: whispers, id: v.target} aimsOf
+        return {c: c, v: v, me: me.value, aims: aims, house: house} whisper
+      let ears = house.hearers {me: me.value}
+      return {c: c, v: v, ears: ears, manner: Manner.Talk} carry
+    _: return []
 
-fn kick({p: KickPermit.Granted, reason: str}) -> Seq[Effect]:
-  let m = {session: p.target, actorId: p.by, reason: reason, ban: false} Msg.UserRemove
-  let tell = {m: m} Effect.SendAll
-  let hang = {session: p.target} Effect.HangUp
-  let first = {e: tell} one
-  return {items: first, value: hang} push
+# A new channel, or a change to one. One cannot be made without a name and a place.
+fn channelState({c: Conn.Authenticated, p: ChannelPatch, house: House}) -> Seq[Effect]:
+  let id = p.channel
+  if id.ok:
+    let edit = {channel: id.value, patch: p} Act.Edit
+    return {c: c, act: edit, house: house} ask
+  let parent = p.parent
+  if not parent.ok:
+    return []
+  let name = p.name
+  if not name.ok:
+    return []
+  let make = {parent: parent.value, name: name.value, patch: p} Act.Make
+  return {c: c, act: make, house: house} ask
 
-fn removeUser({c: Conn.Authenticated, session: int, reason: str, ban: bool, members: Seq[Member]}) -> Seq[Effect]:
-  let nothing: Seq[Effect] = []
-  let target = {members: members, session: session} memberOf
-  if not target.ok:
-    return nothing
-  let asked = {target: session} KickPermit.Unchecked
-  let p = {p: asked, c: c, targetId: target.value.userId} checkKick
-  match p:
-    Granted:
-      if ban:
-        return {what: "UserRemove with ban"} later
-      return {p: p, reason: reason} kick
-    _: return {c: c, reason: "kick"} deny
+# Of itself, unless it names another.
+fn userState({c: Conn.Authenticated, p: UserPatch, house: House}) -> Seq[Effect]:
+  var target = c.session
+  let named = p.session
+  if named.ok:
+    target = named.value
+  let act = {target: target, patch: p} Act.Change
+  return {c: c, act: act, house: house} ask
 
-# A client changes its own state here, named or not. Changing another's needs a
-# permit of its own, which stage 3 brings.
-fn changeState({c: Conn.Authenticated, session: int?, channel: int?, selfMute: bool?, selfDeaf: bool?}) -> Seq[Effect]:
-  if session.ok:
-    if session.value != c.session:
-      return {c: c, reason: "change another user"} deny
-  let e = {session: c.session, channel: channel, selfMute: selfMute, selfDeaf: selfDeaf} Effect.Move
-  return {e: e} one
+fn rulesOf({c: Conn.Authenticated, m: Msg, house: House}) -> Seq[Effect]:
+  match m:
+    ACL:
+      if m.query:
+        let read = {channel: m.channel} Act.ReadRules
+        return {c: c, act: read, house: house} ask
+      let act = {channel: m.channel, inherits: m.inherits, groups: m.groups, rules: m.rules} Act.SetRules
+      return {c: c, act: act, house: house} ask
+    _: return []
+
+# The SuperUser is told nothing, as in Mumble: a client knows it may do it all.
+fn tellRights({c: Conn.Authenticated, channel: int?, house: House}) -> Seq[Effect]:
+  let me = house.member {session: c.session}
+  if not me.ok:
+    return []
+  if not channel.ok:
+    return []
+  if me.value.userId == SuperUserId or not house.hasChannel {id: channel.value}:
+    return []
+  let r = house.rightsOf {who: me.value, channel: channel.value}
+  let m = {channel: channel.value, permissions: r.bits, flush: false} Msg.PermissionQuery
+  return {c: c, m: m} reply
 
 fn queryUsers({c: Conn.Authenticated, ids: Seq[int], accounts: Seq[Account]}) -> Seq[Effect]:
   var found: Seq[int] = []
@@ -216,13 +238,12 @@ fn queryUsers({c: Conn.Authenticated, ids: Seq[int], accounts: Seq[Account]}) ->
   let m = {ids: found, names: names} Msg.QueryUsers
   return {c: c, m: m} reply
 
-fn stats({c: Conn.Authenticated, session: int?, members: Seq[Member]}) -> Seq[Effect]:
-  let nothing: Seq[Effect] = []
+fn stats({c: Conn.Authenticated, session: int?, house: House}) -> Seq[Effect]:
   if not session.ok:
-    return nothing
-  let who = {members: members, session: session.value} memberOf
+    return []
+  let who = house.member {session: session.value}
   if not who.ok:
-    return nothing
+    return []
   let m = {session: session.value} Msg.UserStats
   return {c: c, m: m} reply
 
@@ -234,14 +255,9 @@ fn relay({c: Conn.Authenticated, receivers: Seq[int], data: Seq[u8], dataId: str
     out = {items: out, value: e} push
   return out
 
-type Room:
-  mode: Mode
-  members: Seq[Member]
-  accounts: Seq[Account]
-
 # Every message a logged-in client can send, by name: a new one does not compile
 # until it is decided here too.
-fn whenAuthenticated({c: Conn.Authenticated, m: Msg, room: Room}) -> Seq[Effect]:
+fn whenAuthenticated({c: Conn.Authenticated, m: Msg, house: House}) -> Seq[Effect]:
   let nothing: Seq[Effect] = []
   match m:
     Version: return nothing
@@ -253,24 +269,30 @@ fn whenAuthenticated({c: Conn.Authenticated, m: Msg, room: Room}) -> Seq[Effect]
     CodecVersion: return nothing
     ServerConfig: return nothing
     SuggestConfig: return nothing
-    Ping: return nothing            # the session answers these two itself
+    Ping: return nothing            # the session sees to these four itself
     CryptSetup: return nothing
-    TextMessage: return {c: c, sessions: m.sessions, channels: m.channels, trees: m.trees, message: m.message} sendText
-    UserRemove: return {c: c, session: m.session, reason: m.reason, ban: m.ban, members: room.members} removeUser
-    UserState: return {c: c, session: m.session, channel: m.channel, selfMute: m.selfMute, selfDeaf: m.selfDeaf} changeState
-    QueryUsers: return {c: c, ids: m.ids, accounts: room.accounts} queryUsers
-    UserStats: return {c: c, session: m.session, members: room.members} stats
+    UDPTunnel: return nothing
+    VoiceTarget: return nothing
+    TextMessage:
+      let act = {sessions: m.sessions, channels: m.channels, trees: m.trees, message: m.message} Act.Tell
+      return {c: c, act: act, house: house} ask
+    UserRemove:
+      let act = {target: m.session, reason: m.reason, ban: m.ban} Act.Remove
+      return {c: c, act: act, house: house} ask
+    UserState: return {c: c, p: m.patch, house: house} userState
+    ChannelState: return {c: c, p: m.patch, house: house} channelState
+    ChannelRemove:
+      let act = {channel: m.channel} Act.Drop
+      return {c: c, act: act, house: house} ask
+    ACL: return {c: c, m: m, house: house} rulesOf
+    PermissionQuery: return {c: c, channel: m.channel, house: house} tellRights
+    QueryUsers: return {c: c, ids: m.ids, accounts: house.accounts} queryUsers
+    UserStats: return {c: c, session: m.session, house: house} stats
     PluginDataTransmission: return {c: c, receivers: m.receivers, data: m.data, dataId: m.dataId} relay
-    UDPTunnel: return {c: c, packet: m.packet, members: room.members} speak
-    PermissionQuery: return {what: "PermissionQuery"} later
-    ChannelRemove: return {what: "ChannelRemove"} later
-    ChannelState: return {what: "ChannelState"} later
     BanList: return {what: "BanList"} later
-    ACL: return {what: "ACL"} later
     ContextAction: return {what: "ContextAction"} later
     UserList: return {what: "UserList"} later
     RequestBlob: return {what: "RequestBlob"} later
-    VoiceTarget: return {what: "VoiceTarget"} later
 
 # --- the session ------------------------------------------------------------
 
@@ -279,14 +301,15 @@ object Session:
   release: str
   secret: Secret
   path: Path                                 # where its voice goes
+  whispers: Seq[Whisper]
 
-  fn handle({self: Self, m: Msg, room: Room}) -> Seq[Effect]:
+  fn handle({self: Self, m: Msg, house: House}) -> Seq[Effect]:
     let nothing: Seq[Effect] = []
     match self.c:
       Connected:
         match m:
           Authenticate:
-            self.c = {c: self.c, name: m.username} beginAuth
+            self.c = {c: self.c, name: m.username, tokens: m.tokens} beginAuth
             match self.c:
               Authenticating:
                 let e = {session: self.c.session, name: m.username, password: m.password} Effect.Verify
@@ -296,8 +319,8 @@ object Session:
       Authenticated:
         match m:
           Authenticate:
-            self.c = {c: self.c, tokens: m.tokens} setTokens
-            return nothing
+            let e = {session: self.c.session, tokens: m.tokens} Effect.Retoken
+            return {e: e} one
           Ping:
             let w = self.secret.window       # how its packets by UDP arrive
             let pong = {timestamp: m.timestamp, good: w.good, late: w.late, lost: w.lost} Msg.Ping
@@ -310,10 +333,27 @@ object Session:
             return {c: self.c, m: again} reply
           UDPTunnel:
             self.path = Path.Tunnel          # it speaks through TLS: UDP does not reach it
-            return {c: self.c, packet: m.packet, members: room.members} speak
-          _: return {c: self.c, m: m, room: room} whenAuthenticated
+            return {c: self.c, packet: m.packet, whispers: self.whispers, house: house} speak
+          VoiceTarget:
+            self.aim {id: m.id, wanted: m.aims, house: house}
+            return nothing
+          _: return {c: self.c, m: m, house: house} whenAuthenticated
       Authenticating: return nothing
       Rejected: return nothing
+
+  # What `target` in a packet of voice stands for from now on.
+  fn aim({self: Self, id: int, wanted: Seq[Aim], house: House}) -> void:
+    if id <= ToChannel or id >= ToMyself:
+      return
+    let aims = {aims: wanted, house: house} realAims
+    var kept: Seq[Whisper] = []
+    for w in self.whispers:
+      if w.id != id:
+        kept = {items: kept, value: w} push
+    if aims.len > 0:
+      let w = {id: id, aims: aims} Whisper
+      kept = {items: kept, value: w} push
+    self.whispers = kept
 
   fn turnAway({self: Self, kind: RejectType, reason: str}) -> Seq[Effect]:
     self.c = Conn.Rejected
@@ -322,15 +362,15 @@ object Session:
     return {e: e} one
 
   # A message from the client.
-  fn receive({self: Self, m: Msg, room: Room}) -> Seq[Effect]:
+  fn receive({self: Self, m: Msg, house: House}) -> Seq[Effect]:
     let nothing: Seq[Effect] = []
-    let entry = {mode: room.mode, c: self.c, m: m} admit
+    let entry = {mode: house.mode, c: self.c, m: m} admit
     match entry:
       Handle:
         match m:
           Version: self.release = m.release
           _: discard
-        return self.handle {m: m, room: room}
+        return self.handle {m: m, house: house}
       TurnAway: return self.turnAway {kind: RejectType.NoNewConnections, reason: "The server is read-only"}
       Discard: return nothing
       Unwritable: return nothing
@@ -340,7 +380,7 @@ object Session:
     return {key: self.secret.key, clientNonce: self.secret.theirs, serverNonce: self.secret.ours} Msg.CryptSetup
 
   # A packet by UDP. `none`: it is not this client's.
-  fn receivePacket({self: Self, d: Datagram.Sealed, sender: Address, members: Seq[Member]}) -> Seq[Effect]?:
+  fn receivePacket({self: Self, d: Datagram.Sealed, sender: Address, house: House}) -> Seq[Effect]?:
     match self.c:
       Authenticated:
         let got = self.secret.unseal {d: d}
@@ -349,19 +389,22 @@ object Session:
             self.path = {p: self.path, d: got, sender: sender} meetAt
             if got.packet.len > 0 and got.packet[0] == PingKind:
               return {c: self.c, packet: got.packet} sendBack
-            return {c: self.c, packet: got.packet, members: members} speak
+            return {c: self.c, packet: got.packet, whispers: self.whispers, house: house} speak
           _: return none
       _: return none
 
   # The server's own verdict on a login: never a message, so no client sends one.
   fn verdict({self: Self, l: Login.Accepted | Login.Refused}) -> Seq[Effect]:
     let nothing: Seq[Effect] = []
+    var tokens: Seq[str] = []
     match self.c:
-      Authenticating: self.c = {c: self.c, l: l} finishAuth
+      Authenticating:
+        tokens = self.c.tokens
+        self.c = {c: self.c, l: l} finishAuth
       _: return nothing
     match self.c:
       Authenticated:
-        let e = {session: self.c.session, name: self.c.name, userId: self.c.userId} Effect.Join
+        let e = {session: self.c.session, name: self.c.name, userId: self.c.userId, tokens: tokens} Effect.Join
         return {e: e} one
       _: discard
     match l:
@@ -382,4 +425,4 @@ object Session:
 fn openSession({link: int, random: Seq[u8]}) -> Session:
   let c = {link: link} Conn.Connected
   let secret = {random: random} secretFrom
-  return {c: c, release: "", secret: secret, path: Path.Tunnel} Session
+  return {c: c, release: "", secret: secret, path: Path.Tunnel, whispers: []} Session

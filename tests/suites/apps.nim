@@ -402,6 +402,9 @@ const Cases: seq[AppCase] = @[
   # ...and the whole server, over sockets and TLS, with clients of its own
   ("mumble-server", "doorcheck", "", "",
    staticRead("../../stdlib-project/apps/mumble-server/doorcheck.out"), 0),
+  # what each may do in 120 houses, against the answers of Mumble's own C++
+  ("mumble-server", "aclcheck", "", "",
+   staticRead("../../stdlib-project/apps/mumble-server/aclcheck.out"), 0),
   # its 27 messages against the bytes Google's Protocol Buffers wrote for them
   ("mumble-server", "cryptcheck", "", "",
    staticRead("../../stdlib-project/apps/mumble-server/cryptcheck.out"), 0),

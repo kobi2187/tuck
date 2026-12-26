@@ -1,0 +1,407 @@
+# mumbleacl — who may do what in which channel: Mumble's rights, groups and rules.
+#
+# After src/ACL.cpp and src/Group.cpp in Mumble's source (commit 445b97d).
+# Copyright (C) The Mumble Developers; see LICENSE.mumble. `aclcheck` compares
+# this file with those two.
+#
+# A channel has rules, in order. Each is about one user or about a crowd, and
+# allows or denies some rights: in the channel itself (`here`), in those under it
+# (`below`), or both. What somebody may do somewhere is found on the way from the
+# root to that channel, where a later rule wins. Whom a rule is about is read from
+# its text once (`readWhom`); after that no code looks at the text again.
+import str
+import seq
+import bits
+import text
+import convert
+import iter
+
+const SuperUserId = 0              # the account that may do anything but speak
+const GuestId = -1                 # somebody without an account
+
+# --- rights --------------------------------------------------------------------
+
+type Perm:
+  | Write             # all the others, but to speak and to whisper
+  | Traverse          # without it, nothing here or below
+  | Enter
+  | Speak
+  | MuteDeafen
+  | Move
+  | MakeChannel
+  | LinkChannel
+  | Whisper
+  | TextMessage
+  | MakeTempChannel
+  | Listen
+  | Kick              # from here on, the root's rules alone can give them
+  | Ban
+  | Register
+  | SelfRegister
+  | ResetUserContent
+
+fn bitOf({p: Perm}) -> u64:
+  match p:
+    Write: return 0x1
+    Traverse: return 0x2
+    Enter: return 0x4
+    Speak: return 0x8
+    MuteDeafen: return 0x10
+    Move: return 0x20
+    MakeChannel: return 0x40
+    LinkChannel: return 0x80
+    Whisper: return 0x100
+    TextMessage: return 0x200
+    MakeTempChannel: return 0x400
+    Listen: return 0x800
+    Kick: return 0x10000
+    Ban: return 0x20000
+    Register: return 0x40000
+    SelfRegister: return 0x80000
+    ResetUserContent: return 0x100000
+
+object Perms:
+  bits: u64
+
+  fn has({self: Self, p: Perm}) -> bool:
+    let bit = {p: p} bitOf
+    return {a: self.bits, b: bit} bitAnd != 0
+
+  # At least one of them.
+  fn anyOf({self: Self, other: Perms}) -> bool:
+    return {a: self.bits, b: other.bits} bitAnd != 0
+
+  fn plus({self: Self, other: Perms}) -> Perms:
+    let bits = {a: self.bits, b: other.bits} bitOr
+    return {bits: bits} Perms
+
+  fn minus({self: Self, other: Perms}) -> Perms:
+    let kept = {a: other.bits} bitNot
+    let bits = {a: self.bits, b: kept} bitAnd
+    return {bits: bits} Perms
+
+fn perms({list: Seq[Perm]}) -> Perms:
+  var bits: u64 = 0
+  for p in list:
+    let bit = {p: p} bitOf
+    bits = {a: bits, b: bit} bitOr
+  return {bits: bits} Perms
+
+const Known: u64 = 0x1F0FFF        # every right there is
+
+fn rootOnly() -> Perms:
+  return {list: [Perm.Kick, Perm.Ban, Perm.Register, Perm.SelfRegister, Perm.ResetUserContent]} perms
+
+# What everybody may do where no rule says otherwise.
+fn everyones() -> Perms:
+  return {list: [Perm.Traverse, Perm.Enter, Perm.Speak, Perm.Whisper, Perm.TextMessage, Perm.Listen]} perms
+
+fn superUsers() -> Perms:
+  let all = {bits: Known} Perms
+  let voice = {list: [Perm.Speak, Perm.Whisper]} perms
+  return all.minus {other: voice}
+
+fn writers() -> Perms:
+  return {list: [Perm.Traverse, Perm.Enter, Perm.MuteDeafen, Perm.Move, Perm.MakeChannel, Perm.LinkChannel, Perm.TextMessage, Perm.MakeTempChannel, Perm.Listen]} perms
+
+# --- whom a rule is about --------------------------------------------------------
+
+type Crowd:
+  | NoOne
+  | Anyone
+  | Registered
+  | Verified                                        # whose certificate someone vouches for
+  | Inside                                          # who is in the channel now
+  | Outside
+  | Below({skip: int, least: int, most: int})       # so many channels under it
+  | HasToken({token: str})
+  | HasCertificate({hash: str})
+  | InGroup({name: str})
+
+# `inverted`: everybody else. `atRule`: the channel that `in`, `sub` and a group
+# are looked up in is the rule's own, and not the one somebody wants to go to.
+type Whom:
+  | User({id: int})
+  | People({text: str, inverted: bool, atRule: bool, crowd: Crowd})
+
+const Largest: i64 = 2147483647
+
+# What is no number reads as 0, and so does one of more than 32 bits.
+fn numberIn({parts: Seq[str], index: int, other: int}) -> int:
+  if index >= parts.len:
+    return other
+  if parts[index] == "":
+    return other
+  let n = {t: parts[index]} parseInt
+  if not n.ok:
+    return 0
+  if n.value > Largest or n.value < 0 - Largest:
+    return 0
+  return n.value ~int
+
+# "sub,1,2,5": at least 2 and at most 5 channels under the one after the next.
+fn belowOf({name: str}) -> Crowd:
+  let parts = {t: name, at: ","} split
+  let skip = {parts: parts, index: 1, other: 0} numberIn
+  let least = {parts: parts, index: 2, other: 1} numberIn
+  let most = {parts: parts, index: 3, other: 1000} numberIn
+  return {skip: skip, least: least, most: most} Crowd.Below
+
+fn crowdOf({name: str}) -> Crowd:
+  if {t: name, prefix: "sub,"} startsWith:
+    return {name: name} belowOf
+  match name:
+    "": return Crowd.NoOne
+    "none": return Crowd.NoOne
+    "all": return Crowd.Anyone
+    "auth": return Crowd.Registered
+    "strong": return Crowd.Verified
+    "in": return Crowd.Inside
+    "out": return Crowd.Outside
+    "sub": return {name: name} belowOf
+    _: return {name: name} Crowd.InGroup
+
+# "!~admin" and the like. `!` inverts, `~` looks at the rule's own channel, `#`
+# is a token and `$` a certificate; what is left is a name.
+fn readWhom({text: str}) -> Whom:
+  var inverted = false
+  var atRule = false
+  var token = false
+  var certificate = false
+  var start = 0
+  let size = {t: text} byteCount
+  for start < size:
+    match {s: text, index: start} charAt:
+      "!": inverted = true
+      "~": atRule = true
+      "#": token = true
+      "$": certificate = true
+      _: break
+    start += 1
+  let name = {t: text, prefix: start} dropFirst
+  if name == "":                                    # nobody at all, inverted or not
+    return {text: text, inverted: false, atRule: atRule, crowd: Crowd.NoOne} Whom.People
+  var crowd = {name: name} crowdOf
+  if token:
+    let folded = {t: name} toLowerAscii
+    crowd = {token: folded} Crowd.HasToken
+  elif certificate:
+    crowd = {hash: name} Crowd.HasCertificate
+  return {text: text, inverted: inverted, atRule: atRule, crowd: crowd} Whom.People
+
+fn dropFirst({t: str, prefix: int}) -> str:
+  let size = {t: t} byteCount
+  let rest = {t: t, start: prefix, stop: size} slice
+  if rest.ok:
+    return rest.value
+  return ""
+
+# --- channels ----------------------------------------------------------------------
+
+type Rule:
+  here: bool
+  below: bool
+  whom: Whom
+  allow: Perms
+  deny: Perms
+
+type Group:
+  name: str
+  inherits: bool                   # adds to the group of that name above
+  inheritable: bool                # channels below see it
+  add: Seq[int]                    # account ids
+  remove: Seq[int]
+
+type Channel:
+  id: int
+  parent: int?                     # the root has none
+  name: str
+  description: str
+  position: int
+  maxUsers: int                    # 0: no limit of its own
+  temporary: bool                  # gone with the last one to leave
+  links: Seq[int]                  # who is in one of them hears the others
+  inherits: bool                   # whether the rules above count here too
+  groups: Seq[Group]
+  rules: Seq[Rule]
+
+fn newChannel({id: int, parent: int?, name: str}) -> Channel:
+  return {id: id, parent: parent, name: name, description: "", position: 0, maxUsers: 0, temporary: false, links: [], inherits: true, groups: [], rules: []} Channel
+
+# The root as Mumble makes it: admins may do anything, whoever has an account may
+# make a channel to talk in for a while, and everybody may get an account.
+fn newRoot({admins: Seq[int]}) -> Channel:
+  let admin = {name: "admin", inherits: true, inheritable: true, add: admins, remove: []} Group
+  var root = {id: 0, parent: none, name: "Root"} newChannel
+  root.groups = [admin]
+  let a = {crowd: "admin", allow: Perm.Write} everywhere
+  let b = {crowd: "auth", allow: Perm.MakeTempChannel} everywhere
+  let c = {crowd: "all", allow: Perm.SelfRegister} everywhere
+  root.rules = [a, b, c]
+  return root
+
+fn everywhere({crowd: str, allow: Perm}) -> Rule:
+  let whom = {text: crowd} readWhom
+  let given = {list: [allow]} perms
+  let nothing = {bits: 0} Perms
+  return {here: true, below: true, whom: whom, allow: given, deny: nothing} Rule
+
+# The channel's place in the list.
+fn placeOf({channels: Seq[Channel], id: int}) -> int?:
+  for i in 0 ..< channels.len:
+    if channels[i].id == id:
+      return i
+  return none
+
+# From the root to the channel, as places in the list.
+fn pathTo({channels: Seq[Channel], id: int}) -> Seq[int]:
+  var up: Seq[int] = []
+  var next: int? = id
+  for next.ok:
+    let at = {channels: channels, id: next.value} placeOf
+    if not at.ok:
+      break
+    up = {items: up, value: at.value} push
+    next = channels[at.value].parent
+  var path: Seq[int] = []
+  for i in 1 .. up.len:
+    path = {items: path, value: up[up.len - i]} push
+  return path
+
+fn groupAt({c: Channel, name: str}) -> Group?:
+  for i in 0 ..< c.groups.len:
+    if c.groups[i].name == name:
+      return c.groups[i]
+  return none
+
+fn contains({ids: Seq[int], id: int}) -> bool:
+  for known in ids:
+    if known == id:
+      return true
+  return false
+
+# The groups of this name that count at the end of the path, the lowest first.
+fn groupsUp({channels: Seq[Channel], path: Seq[int], name: str}) -> Seq[Group]:
+  var found: Seq[Group] = []
+  for i in 1 .. path.len:
+    let g = {c: channels[path[path.len - i]], name: name} groupAt
+    if g.ok:
+      if i > 1 and not g.value.inheritable:
+        break
+      found = {items: found, value: g.value} push
+      if not g.value.inherits:
+        break
+  return found
+
+fn isMember({groups: Seq[Group], userId: int}) -> bool:
+  var member = false
+  for i in 1 .. groups.len:
+    let at = groups.len - i                         # from the highest down
+    if {ids: groups[at].add, id: userId} contains:
+      member = true
+    if {ids: groups[at].remove, id: userId} contains:
+      member = false
+  return member
+
+# --- who may do what -----------------------------------------------------------------
+
+# What the rules ask about somebody.
+type Visitor:
+  userId: int
+  channel: int                     # where they are
+  tokens: Seq[str]
+
+fn holds({visitor: Visitor, token: str}) -> bool:
+  for t in visitor.tokens:
+    if {t: t} toLowerAscii == token:
+      return true
+  return false
+
+# Whether they are somewhere under a channel on the path, deep enough and not too
+# deep.
+fn isBelow({visitor: Visitor, channels: Seq[Channel], path: Seq[int], start: int, least: int, most: int}) -> bool:
+  if start >= path.len:
+    return false
+  let home = {channels: channels, id: visitor.channel} pathTo
+  let top = if start < 0: 0 else: start
+  if top >= home.len or not {ids: home, id: path[top]} contains:
+    return false
+  let deep = home.len - 1 - top
+  return deep >= least and deep <= most
+
+# `at` is where on the path the crowd is looked for.
+fn isIn({visitor: Visitor, crowd: Crowd, channels: Seq[Channel], path: Seq[int], at: int}) -> bool:
+  match crowd:
+    NoOne: return false
+    Anyone: return true
+    Registered: return visitor.userId >= 0
+    Verified: return false                          # no client shows a certificate yet
+    HasCertificate: return false
+    Inside: return channels[path[at]].id == visitor.channel
+    Outside: return channels[path[at]].id != visitor.channel
+    HasToken: return {visitor: visitor, token: crowd.token} holds
+    Below: return {visitor: visitor, channels: channels, path: path, start: at + crowd.skip, least: crowd.least, most: crowd.most} isBelow
+    InGroup:
+      let upTo = {items: path, n: at + 1} take
+      let groups = {channels: channels, path: upTo, name: crowd.name} groupsUp
+      return {groups: groups, userId: visitor.userId} isMember
+
+# Whether a rule that stands at `ruleAt` on the path is about this visitor.
+fn isAbout({whom: Whom, visitor: Visitor, channels: Seq[Channel], path: Seq[int], ruleAt: int}) -> bool:
+  match whom:
+    User: return whom.id == visitor.userId
+    People:
+      let at = if whom.atRule: ruleAt else: path.len - 1
+      let found = {visitor: visitor, crowd: whom.crowd, channels: channels, path: path, at: at} isIn
+      return found != whom.inverted
+
+# What the rules read so far come to.
+object Tally:
+  granted: Perms
+  passes: bool                     # a channel one cannot pass hides all below it...
+  writes: bool                     # ...unless one may write there
+
+  # The next rule about this visitor. `counts`: in the channel asked about.
+  fn add({self: Self, r: Rule, counts: bool, atRoot: bool}) -> void:
+    if counts or r.here:
+      self.passes = {was: self.passes, r: r, p: Perm.Traverse} after
+    if counts:
+      self.writes = {was: self.writes, r: r, p: Perm.Write} after
+      let given = if atRoot: r.allow else: r.allow.minus {other: rootOnly}
+      let more = self.granted.plus {other: given}
+      self.granted = more.minus {other: r.deny}
+
+# One right after one more rule: denied beats allowed.
+fn after({was: bool, r: Rule, p: Perm}) -> bool:
+  if r.deny.has {p: p}:
+    return false
+  return was or r.allow.has {p: p}
+
+# Who may write may do the rest.
+fn withWrite({granted: Perms, atRoot: bool}) -> Perms:
+  if not granted.has {p: Perm.Write}:
+    return granted
+  let all = granted.plus {other: writers}
+  if atRoot:
+    return all.plus {other: rootOnly}
+  return all
+
+# What this visitor may do in the channel.
+fn rights({channels: Seq[Channel], visitor: Visitor, channel: int}) -> Perms:
+  if visitor.userId == SuperUserId:
+    return superUsers
+  let path = {channels: channels, id: channel} pathTo
+  let last = path.len - 1
+  let start = everyones
+  var t = {granted: start, passes: true, writes: false} Tally
+  for i, place in path:
+    if not channels[place].inherits:
+      t.granted = start
+    for j in 0 ..< channels[place].rules.len:
+      let r = channels[place].rules[j]
+      if {whom: r.whom, visitor: visitor, channels: channels, path: path, ruleAt: i} isAbout:
+        let counts = if i == last: r.here else: r.below
+        t.add {r: r, counts: counts, atRoot: last == 0}
+    if not t.passes and not t.writes:
+      return {bits: 0} Perms
+  return {granted: t.granted, atRoot: last == 0} withWrite

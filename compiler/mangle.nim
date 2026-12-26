@@ -280,22 +280,49 @@ proc mangleMatch(res: Resolution, e: Expr, names: MangleNames,
           tag.name = mangleName(tag.name, nkConst)
     mangleExpr(res, arm.body, names, inner, fields)
 
+proc mangleCallee(res: Resolution, c: Expr, names: MangleNames,
+                  locals: var HashSet[string], fields: HashSet[string]) =
+  ## The callee of a call that reaches a declared FN, read in the fn
+  ## namespace: a local or a parameter of the same name must not capture it.
+  ## `let sound = {n: 2} sound` and then `{n: 1} sound` called the number
+  ## (A418).
+  var outer = locals
+  outer.excl c.callee.name
+  mangleExpr(res, c.callee, names, outer, fields - [c.callee.name].toHashSet)
+
+proc mangleCall(res: Resolution, c: Expr, names: MangleNames,
+                locals: var HashSet[string], fields: HashSet[string],
+                reachesFn: bool) =
+  ## A call and its arguments, which read this scope whatever the callee is.
+  for ch in c.children:
+    if reachesFn and ch == c.callee and ch.kind == exkVar:
+      mangleCallee(res, c, names, locals, fields)
+    else: mangleExpr(res, ch, names, locals, fields)
+
+proc namesFn(res: Resolution, c: Expr): bool =
+  ## Did the checker find a declared fn for the call `c`?
+  let reached = res.declFor(c)
+  reached != nil and reached.kind == dkFn
+
+proc mangleChain(res: Resolution, e: Expr, names: MangleNames,
+                 locals: var HashSet[string], fields: HashSet[string]) =
+  ## `..at {5}` that sets a field names that field, whatever fn or local is
+  ## called `at` too; only a step that calls names a declaration (#370).
+  mangleExpr(res, e.base, names, locals, fields)
+  for s in e.steps:
+    if res.stepCall(s) != nil: mangleExpr(res, s.target, names, locals, fields)
+    mangleExpr(res, s.arg, names, locals, fields)
+
 proc mangleStamped(res: Resolution, e: Expr, names: MangleNames,
                    locals: var HashSet[string], fields: HashSet[string]) =
-  ## The call the checker stamped for `xs.len` / `n toStr` names a FN, read in
-  ## the fn namespace: a local of the same name (`let len = 2`) must not
-  ## capture its callee. The one stamped call whose callee IS a local is
-  ## `slot.invoke`, whose callee is the receiver itself.
+  ## The call the checker stamped for `xs.len` / `n toStr` names a FN. The one
+  ## stamped call whose callee IS a local is `slot.invoke`, whose callee is
+  ## the receiver itself.
   let c = res.call(e)
   reachedCalls.incl cast[pointer](c)
-  if c != nil and c.kind == exkCall and c.callee != nil and
-     c.callee.kind == exkVar and c.callee.name in locals and
-     not (e.kind == exkField and c.callee == e.receiver):
-    var outer = locals
-    outer.excl(c.callee.name)
-    for ch in c.children:
-      if ch == c.callee: mangleExpr(res, ch, names, outer, fields)
-      else: mangleExpr(res, ch, names, locals, fields)
+  if c != nil and c.kind == exkCall and c.callee != nil:
+    mangleCall(res, c, names, locals, fields,
+               not (e.kind == exkField and c.callee == e.receiver))
   else:
     mangleExpr(res, c, names, locals, fields)
 
@@ -345,20 +372,15 @@ proc mangleExpr(res: Resolution, e: Expr, names: MangleNames, locals: var HashSe
   # locals set, in no particular order. Everything with a scoping rule of its
   # own — exkFor, exkAssign, exkMatch — is spelled out below instead, because
   # for those it matters WHICH children are visited and in what order.
-  of exkField, exkStruct, exkList, exkFill, exkBracket, exkBracketAssign, exkCall,
+  of exkField, exkStruct, exkList, exkFill, exkBracket, exkBracketAssign,
      exkCombinator, exkBinary, exkUnary, exkCast, exkBlock, exkIf, exkWhile,
      exkReturn, exkRaise, exkDiscard, exkCritical, exkDefer, exkFinish, exkAcquire,
      exkOrdinal, exkValidate, exkIfaceCall, exkIfaceIs, exkLatestIs, exkIs, exkIfacePayload,
      exkWrapOk, exkAbsent, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset,
      exkAppend, exkCopy, exkDrop, exkReset, exkEmpty:
     for c in e.children: mangleExpr(res, c, names, locals, fields)
-  of exkChain:
-    # `..at {5}` that sets a field names that field, whatever fn or local is
-    # called `at` too; only a step that calls names a declaration (#370).
-    mangleExpr(res, e.base, names, locals, fields)
-    for s in e.steps:
-      if res.stepCall(s) != nil: mangleExpr(res, s.target, names, locals, fields)
-      mangleExpr(res, s.arg, names, locals, fields)
+  of exkCall: mangleCall(res, e, names, locals, fields, res.namesFn(e))
+  of exkChain: mangleChain(res, e, names, locals, fields)
   of exkMatch: mangleMatch(res, e, names, locals, fields)
   of exkFor: mangleFor(res, e, names, locals, fields)
   of exkAssign: mangleAssign(res, e, names, locals, fields)

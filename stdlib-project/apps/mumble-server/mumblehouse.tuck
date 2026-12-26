@@ -1,0 +1,332 @@
+# mumblehouse — the channels, who is in them, and what each one may do there.
+#
+# After Server and Channel in Mumble's src/murmur/Server.cpp and src/Channel.cpp
+# (commit 445b97d). Copyright (C) The Mumble Developers; see LICENSE.mumble.
+#
+# Everybody who decides something is given the house to look at. Only the server
+# has one of its own to change.
+import seq
+import iter
+import mumblemsg
+import mumblelogin
+import mumbleacl
+
+type Mode:
+  | ReadWrite
+  | ReadOnly        # the database is read-only: nobody new, nothing stored
+
+type Member:
+  session: int
+  name: str
+  userId: int
+  channel: int
+  tokens: Seq[str]
+  mute: bool               # by somebody with the right to
+  deaf: bool
+  suppress: bool           # the channel's rules do not let them speak
+  selfMute: bool
+  selfDeaf: bool
+
+fn newMember({session: int, name: str, userId: int, tokens: Seq[str]}) -> Member:
+  return {session: session, name: name, userId: userId, channel: 0, tokens: tokens, mute: false, deaf: false, suppress: false, selfMute: false, selfDeaf: false} Member
+
+fn isSilent({who: Member}) -> bool:
+  return who.mute or who.suppress or who.selfMute
+
+fn isDeaf({who: Member}) -> bool:
+  return who.deaf or who.selfDeaf
+
+fn flagOr({f: bool?, other: bool}) -> bool:
+  if f.ok:
+    return f.value
+  return other
+
+# Who cannot hear does not speak, and who speaks can hear.
+fn settled({p: UserPatch}) -> UserPatch:
+  var q = p
+  if {f: q.selfDeaf, other: false} flagOr:
+    q.selfMute = true
+  if not {f: q.selfMute, other: true} flagOr:
+    q.selfDeaf = false
+  if {f: q.deaf, other: false} flagOr:
+    q.mute = true
+  if not {f: q.mute, other: true} flagOr:
+    q.deaf = false
+  return q
+
+# All that is new, but for the channel.
+fn patched({who: Member, p: UserPatch}) -> Member:
+  var m = who
+  m.mute = {f: p.mute, other: who.mute} flagOr
+  m.deaf = {f: p.deaf, other: who.deaf} flagOr
+  m.suppress = {f: p.suppress, other: who.suppress} flagOr
+  m.selfMute = {f: p.selfMute, other: who.selfMute} flagOr
+  m.selfDeaf = {f: p.selfDeaf, other: who.selfDeaf} flagOr
+  return m
+
+fn isParent({parent: int?, id: int}) -> bool:
+  if parent.ok:
+    return parent.value == id
+  return false
+
+object House:
+  mode: Mode
+  maxUsers: int
+  accounts: Seq[Account]
+  channels: Seq[Channel]
+  members: Seq[Member]             # the clients that are logged in
+  nextChannel: int                 # an id is never used twice
+
+  # --- who and where ---
+
+  fn member({self: Self, session: int}) -> Member?:
+    for i in 0 ..< self.members.len:
+      if self.members[i].session == session:
+        return self.members[i]
+    return none
+
+  fn hasMember({self: Self, session: int}) -> bool:
+    let found = self.member {session: session}
+    return found.ok
+
+  fn channel({self: Self, id: int}) -> Channel?:
+    for i in 0 ..< self.channels.len:
+      if self.channels[i].id == id:
+        return self.channels[i]
+    return none
+
+  fn hasChannel({self: Self, id: int}) -> bool:
+    let at = {channels: self.channels, id: id} placeOf
+    return at.ok
+
+  fn hasAccount({self: Self, id: int}) -> bool:
+    for i in 0 ..< self.accounts.len:
+      if self.accounts[i].id == id:
+        return true
+    return false
+
+  fn occupants({self: Self, channel: int}) -> Seq[int]:
+    var there: Seq[int] = []
+    for i in 0 ..< self.members.len:
+      if self.members[i].channel == channel:
+        there = {items: there, value: self.members[i].session} push
+    return there
+
+  # --- the tree ---
+
+  fn childrenOf({self: Self, id: int}) -> Seq[int]:
+    var ids: Seq[int] = []
+    for i in 0 ..< self.channels.len:
+      if {parent: self.channels[i].parent, id: id} isParent:
+        ids = {items: ids, value: self.channels[i].id} push
+    return ids
+
+  # The channel and all below it, a parent before its children.
+  fn tree({self: Self, id: int}) -> Seq[int]:
+    var ids: Seq[int] = [id]
+    var i = 0
+    for i < ids.len:
+      let children = self.childrenOf {id: ids[i]}
+      ids = {items: ids, other: children} append
+      i += 1
+    return ids
+
+  # How many channels it is under.
+  fn level({self: Self, id: int}) -> int:
+    let path = {channels: self.channels, id: id} pathTo
+    return path.len - 1
+
+  # How many channels deep the tree below it is.
+  fn depth({self: Self, id: int}) -> int:
+    let top = self.level {id: id}
+    var most = 0
+    for below in self.tree {id: id}:
+      let deep = self.level {id: below} - top
+      if deep > most:
+        most = deep
+    return most
+
+  # The first one up from here, itself included, that is not temporary.
+  fn lasting({self: Self, id: int}) -> int:
+    var found = 0
+    for place in {channels: self.channels, id: id} pathTo:
+      if not self.channels[place].temporary:
+        found = self.channels[place].id
+    return found
+
+  # The channel and all that a chain of links leads to.
+  fn linked({self: Self, id: int}) -> Seq[int]:
+    var ids: Seq[int] = [id]
+    var i = 0
+    for i < ids.len:
+      let c = self.channel {id: ids[i]}
+      if c.ok:
+        for next in c.value.links:
+          if not {ids: ids, id: next} contains:
+            ids = {items: ids, value: next} push
+      i += 1
+    return ids
+
+  # --- what they may do ---
+
+  fn rightsOf({self: Self, who: Member, channel: int}) -> Perms:
+    let v = {userId: who.userId, channel: who.channel, tokens: who.tokens} Visitor
+    return {channels: self.channels, visitor: v, channel: channel} rights
+
+  fn may({self: Self, who: Member, p: Perm, channel: int}) -> bool:
+    let all = self.rightsOf {who: who, channel: channel}
+    return all.has {p: p}
+
+  # Who may write in a channel always finds room there.
+  fn isFull({self: Self, who: Member, channel: int}) -> bool:
+    let c = self.channel {id: channel}
+    if not c.ok:
+      return true
+    if c.value.maxUsers == 0 or self.may {who: who, p: Perm.Write, channel: channel}:
+      return false
+    let there = self.occupants {channel: channel}
+    return there.len >= c.value.maxUsers
+
+  # --- who hears it ---
+
+  # A voice carries through links, where the speaker may speak.
+  fn hearers({self: Self, me: Member}) -> Seq[int]:
+    var ears: Seq[int] = []
+    for channel in self.linked {id: me.channel}:
+      if channel == me.channel or self.may {who: me, p: Perm.Speak, channel: channel}:
+        for session in self.occupants {channel: channel}:
+          if session != me.session:
+            ears = {items: ears, value: session} push
+    return ears
+
+  fn aimedAt({self: Self, a: Aim, channel: int}) -> Seq[int]:
+    var ids: Seq[int] = [channel]
+    if a.links:
+      ids = self.linked {id: channel}
+    if a.children:
+      for below in self.tree {id: channel}:
+        if not {ids: ids, id: below} contains:
+          ids = {items: ids, value: below} push
+    return ids
+
+  # Whether a shout to this crowd of the channel is for them.
+  fn isMeant({self: Self, who: Member, crowd: str, channel: int}) -> bool:
+    if crowd == "":
+      return true
+    let whom = {text: crowd} readWhom
+    let v = {userId: who.userId, channel: who.channel, tokens: who.tokens} Visitor
+    let path = {channels: self.channels, id: channel} pathTo
+    return {whom: whom, visitor: v, channels: self.channels, path: path, ruleAt: path.len - 1} isAbout
+
+  # Those in the channels that somebody shouts to.
+  fn shoutedAt({self: Self, me: Member, aims: Seq[Aim]}) -> Seq[int]:
+    var ears: Seq[int] = []
+    for a in aims:
+      if a.channel.ok:
+        for channel in self.aimedAt {a: a, channel: a.channel.value}:
+          if self.may {who: me, p: Perm.Whisper, channel: channel}:
+            for who in self.members:
+              if who.channel == channel and who.session != me.session and self.isMeant {who: who, crowd: a.crowd, channel: channel}:
+                if not {ids: ears, id: who.session} contains:
+                  ears = {items: ears, value: who.session} push
+    return ears
+
+  # ...and those whispered to, one by one.
+  fn whisperedAt({self: Self, me: Member, aims: Seq[Aim]}) -> Seq[int]:
+    var ears: Seq[int] = []
+    for a in aims:
+      for session in a.sessions:
+        let who = self.member {session: session}
+        if who.ok:
+          if session != me.session and self.may {who: me, p: Perm.Whisper, channel: who.value.channel}:
+            if not {ids: ears, id: session} contains:
+              ears = {items: ears, value: session} push
+    return ears
+
+  # Everybody a text is for, once. Of a tree, the channels one may write in; a
+  # tree that is named again is not walked again.
+  fn readers({self: Self, me: Member, sessions: Seq[int], channels: Seq[int], trees: Seq[int]}) -> Seq[int]:
+    var ids: Seq[int] = []
+    for tree in trees:
+      ids = self.textedBelow {me: me, id: tree, ids: ids}
+    ids = {items: ids, other: channels} append
+    var eyes: Seq[int] = []
+    for who in self.members:
+      if who.session != me.session:
+        if {ids: ids, id: who.channel} contains or {ids: sessions, id: who.session} contains:
+          eyes = {items: eyes, value: who.session} push
+    return eyes
+
+  fn textedBelow({self: Self, me: Member, id: int, ids: Seq[int]}) -> Seq[int]:
+    var all = ids
+    if {ids: ids, id: id} contains or not self.may {who: me, p: Perm.TextMessage, channel: id}:
+      return all
+    all = {items: all, value: id} push
+    for child in self.childrenOf {id: id}:
+      all = self.textedBelow {me: me, id: child, ids: all}
+    return all
+
+  # --- changing it ---
+
+  # In the place of the one with its number, or as a new one.
+  fn put({self: Self, c: Channel}) -> void:
+    let at = {channels: self.channels, id: c.id} placeOf
+    if at.ok:
+      self.channels[at.value] = c
+    else:
+      self.channels = {items: self.channels, value: c} push
+
+  fn seat({self: Self, who: Member}) -> void:
+    for i in 0 ..< self.members.len:
+      if self.members[i].session == who.session:
+        self.members[i] = who
+        return
+    self.members = {items: self.members, value: who} push
+
+  fn leave({self: Self, session: int}) -> void:
+    var stay: Seq[Member] = []
+    for who in self.members:
+      if who.session != session:
+        stay = {items: stay, value: who} push
+    self.members = stay
+
+  # A channel that is gone is linked to nobody.
+  fn takeAway({self: Self, id: int}) -> void:
+    var stay: Seq[Channel] = []
+    for c in self.channels:
+      if c.id != id:
+        var kept = c
+        kept.links = {ids: c.links, id: id} without
+        stay = {items: stay, value: kept} push
+    self.channels = stay
+
+  fn link({self: Self, a: int, b: int}) -> void:
+    self.linkOne {id: a, other: b}
+    self.linkOne {id: b, other: a}
+
+  fn linkOne({self: Self, id: int, other: int}) -> void:
+    let found = self.channel {id: id}
+    if not found.ok:
+      return
+    var c = found.value
+    if id != other and not {ids: c.links, id: other} contains:
+      c.links = {items: c.links, value: other} push
+      self.put {c: c}
+
+  fn unlink({self: Self, a: int, b: int}) -> void:
+    self.unlinkOne {id: a, other: b}
+    self.unlinkOne {id: b, other: a}
+
+  fn unlinkOne({self: Self, id: int, other: int}) -> void:
+    let found = self.channel {id: id}
+    if found.ok:
+      var c = found.value
+      c.links = {ids: c.links, id: other} without
+      self.put {c: c}
+
+fn without({ids: Seq[int], id: int}) -> Seq[int]:
+  var kept: Seq[int] = []
+  for known in ids:
+    if known != id:
+      kept = {items: kept, value: known} push
+  return kept

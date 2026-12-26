@@ -13,6 +13,7 @@ import time
 import seq
 import mumblemsg
 import mumblelogin
+import mumbleacl
 import mumblesession
 import mumbleserver
 import mumbleframe

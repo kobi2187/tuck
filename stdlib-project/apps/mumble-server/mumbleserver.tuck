@@ -1,9 +1,10 @@
-# mumbleserver — the clients together: rooms, names, and what each one is sent.
+# mumbleserver — the clients together: what is done, and who is told.
 #
 # After Server in Mumble's src/murmur/Server.cpp (commit d6a6f5e). Copyright (C)
 # The Mumble Developers; see LICENSE.mumble.
 #
-# No network here: `connect` stands for an accepted socket, `deliver` for a
+# The house is its own, and it changes only by a `Permit.Approved` or by somebody
+# coming and going. No network here: `connect` stands for an accepted socket, `deliver` for a
 # decoded message, `receivePacket` for one by UDP, `gone` for a socket that closed.
 # What has to be written is in `mail`, the packets to send are in `packets`, and
 # the links to hang up on are in `dropped`: `mumbledoor` takes them to the sockets,
@@ -12,14 +13,13 @@ import str
 import seq
 import mumblemsg
 import mumblelogin
+import mumbleacl
+import mumblehouse
+import mumblerulebook
+import mumblepermit
 import mumblesession
 import datagram
 import mumblesecret
-
-type Channel:
-  id: int
-  parent: int?          # the root has none
-  name: str
 
 type Letter:
   link: int
@@ -32,40 +32,112 @@ type Flight:              # a packet on its way, sealed for whoever it is for
 const MaxBandwidth = 128000     # bits a second, one client's voice
 const Speaks: u64 = 281496451547136      # 1.5.0, as in `Msg.Version`
 
-fn stateOf({who: Member}) -> Msg:
-  return {session: who.session, name: who.name, channel: who.channel, selfMute: who.selfMute, selfDeaf: who.selfDeaf} Msg.UserState
+# --- how things are introduced -----------------------------------------------------
+
+fn onlyTrue({f: bool}) -> bool?:
+  if f:
+    return true
+  return none
+
+fn account({who: Member}) -> int?:
+  if who.userId >= 0:
+    return who.userId
+  return none
+
+# Somebody, to one who has not met them.
+fn introduce({who: Member}) -> Msg:
+  var p = {session: who.session} userPatch
+  p.name = who.name
+  p.userId = {who: who} account
+  p.channel = who.channel
+  p.mute = {f: who.mute} onlyTrue
+  p.deaf = {f: who.deaf} onlyTrue
+  p.suppress = {f: who.suppress} onlyTrue
+  p.selfMute = {f: who.selfMute} onlyTrue
+  p.selfDeaf = {f: who.selfDeaf} onlyTrue
+  return {patch: p} Msg.UserState
+
+# A channel, to somebody who may enter it or not. Its links come later, when all
+# channels are known.
+fn present({c: Channel, canEnter: bool}) -> Msg:
+  var p = {channel: c.id} channelPatch
+  p.parent = c.parent
+  p.name = c.name
+  if c.description != "":
+    p.description = c.description
+  if c.temporary:
+    p.temporary = true
+  p.position = c.position
+  p.maxUsers = c.maxUsers
+  p.restricted = {c: c} isRestricted
+  p.canEnter = canEnter
+  return {patch: p} Msg.ChannelState
+
+fn silenced({session: int, suppress: bool}) -> Msg:
+  var p = {session: session} userPatch
+  p.suppress = suppress
+  return {patch: p} Msg.UserState
+
+fn textOr({t: str?, other: str}) -> str:
+  if t.ok:
+    return t.value
+  return other
+
+fn numberOr({n: int?, other: int}) -> int:
+  if n.ok:
+    return n.value
+  return other
+
+# All that is new about a channel, but for its links.
+fn edited({c: Channel, p: ChannelPatch}) -> Channel:
+  var e = c
+  if p.parent.ok:
+    e.parent = p.parent
+  e.name = {t: p.name, other: c.name} textOr
+  e.description = {t: p.description, other: c.description} textOr
+  e.position = {n: p.position, other: c.position} numberOr
+  e.maxUsers = {n: p.maxUsers, other: c.maxUsers} numberOr
+  return e
+
+# What others hear of a change: not what only the server can say.
+fn announced({p: ChannelPatch}) -> ChannelPatch:
+  var news = p
+  news.links = []
+  news.temporary = none
+  news.restricted = none
+  news.canEnter = none
+  return news
 
 object Server:
-  mode: Mode
-  maxUsers: int
+  house: House
   welcome: str
-  accounts: Seq[Account]
-  channels: Seq[Channel]
   sessions: Seq[Session]       # by link
-  members: Seq[Member]         # the clients that are logged in
   mail: Seq[Letter]
   packets: Seq[Flight]
   dropped: Seq[int]            # links to hang up on, once their mail is sent
   notPorted: Seq[str]
+
+  # --- the mail ---
 
   fn post({self: Self, link: int, m: Msg}) -> void:
     let l = {link: link, m: m} Letter
     self.mail = {items: self.mail, value: l} push
 
   fn postTo({self: Self, session: int, m: Msg}) -> void:
-    let there = {members: self.members, session: session} memberOf
+    let there = self.house.member {session: session}
     if there.ok:
       self.post {link: session - 1, m: m}
 
   fn postAll({self: Self, m: Msg}) -> void:
-    for i in 0 ..< self.members.len:
-      self.post {link: self.members[i].session - 1, m: m}
+    for who in self.house.members:
+      self.post {link: who.session - 1, m: m}
 
-  fn postChannel({self: Self, channel: int, but: int, m: Msg}) -> void:
-    for i in 0 ..< self.members.len:
-      let who = self.members[i]
-      if who.channel == channel and who.session != but:
-        self.post {link: who.session - 1, m: m}
+  # What somebody may do in a channel. `flush`: and forget what you knew of others.
+  fn postRights({self: Self, who: Member, channel: int, flush: bool}) -> void:
+    if who.userId != SuperUserId:
+      let r = self.house.rightsOf {who: who, channel: channel}
+      let m = {channel: channel, permissions: r.bits, flush: flush} Msg.PermissionQuery
+      self.postTo {session: who.session, m: m}
 
   # By UDP where that is known to work, else through TLS.
   fn postPacket({self: Self, session: int, packet: Seq[u8]}) -> void:
@@ -80,125 +152,357 @@ object Server:
         let m = {packet: packet} Msg.UDPTunnel
         self.post {link: session - 1, m: m}
 
-  fn postVoice({self: Self, channel: int, but: int, packet: Seq[u8]}) -> void:
-    for i in 0 ..< self.members.len:
-      let who = self.members[i]
-      if who.channel == channel and who.session != but and not who.selfDeaf:
-        self.postPacket {session: who.session, packet: packet}
+  fn postVoice({self: Self, ears: Seq[int], packet: Seq[u8]}) -> void:
+    for session in ears:
+      let who = self.house.member {session: session}
+      if who.ok:
+        if not {who: who.value} isDeaf:
+          self.postPacket {session: session, packet: packet}
 
-  fn leave({self: Self, session: int}) -> void:
-    var stay: Seq[Member] = []
-    for i in 0 ..< self.members.len:
-      if self.members[i].session != session:
-        stay = {items: stay, value: self.members[i]} push
-    self.members = stay
+  # --- coming and going ---
 
   fn hangUp({self: Self, session: int}) -> void:
     var s = self.sessions[session - 1]
     s.hangUp
     self.sessions[session - 1] = s
-    self.leave {session: session}
     self.dropped = {items: self.dropped, value: session - 1} push
+    self.house.leave {session: session}
 
   # ...and those who stay hear of it.
-  fn depart({self: Self, session: int}) -> void:
-    let was = {members: self.members, session: session} memberOf
+  fn departed({self: Self, session: int, bye: Msg}) -> void:
+    let was = self.house.member {session: session}
     self.hangUp {session: session}
     if was.ok:
-      let bye = {session: session, actorId: none, reason: "", ban: false} Msg.UserRemove
       self.postAll {m: bye}
+      self.sweep {channel: was.value.channel}
+
+  fn depart({self: Self, session: int}) -> void:
+    let bye = {session: session, actorId: none, reason: "", ban: false} Msg.UserRemove
+    self.departed {session: session, bye: bye}
 
   # The same account from a second device: the first one is a ghost.
   fn dropGhost({self: Self, userId: int, but: int}) -> void:
     if userId < 0:
       return
     var ghost = 0
-    for i in 0 ..< self.members.len:
-      if self.members[i].userId == userId and self.members[i].session != but:
-        ghost = self.members[i].session
+    for who in self.house.members:
+      if who.userId == userId and who.session != but:
+        ghost = who.session
     if ghost > 0:
       let m = {session: ghost, actorId: 0, reason: "You connected to the server from another device", ban: false} Msg.UserRemove
       self.post {link: ghost - 1, m: m}
       self.depart {session: ghost}
 
+  # The channels, those above first, and then what is linked to what.
+  fn showChannels({self: Self, who: Member}) -> void:
+    for id in self.house.tree {id: 0}:
+      let c = self.house.channel {id: id}
+      if c.ok:
+        let canEnter = self.house.may {who: who, p: Perm.Enter, channel: id}
+        let m = {c: c.value, canEnter: canEnter} present
+        self.postTo {session: who.session, m: m}
+    for c in self.house.channels:
+      if c.links.len > 0:
+        var p = {channel: c.id} channelPatch
+        p.links = c.links
+        let m = {patch: p} Msg.ChannelState
+        self.postTo {session: who.session, m: m}
+
   # What a client is told on arrival, in Mumble's order.
-  fn join({self: Self, session: int, name: str, userId: int}) -> void:
+  fn join({self: Self, session: int, name: str, userId: int, tokens: Seq[str]}) -> void:
     self.dropGhost {userId: userId, but: session}
     let link = session - 1
     let secret = self.sessions[link].setup
     self.post {link: link, m: secret}
     let codec = {opus: true} Msg.CodecVersion
     self.post {link: link, m: codec}
-    for i in 0 ..< self.channels.len:
-      let c = self.channels[i]
-      let room = {channel: c.id, parent: c.parent, name: c.name} Msg.ChannelState
-      self.post {link: link, m: room}
-    let me = {session: session, name: name, userId: userId, channel: 0, selfMute: false, selfDeaf: false} Member
-    self.members = {items: self.members, value: me} push
-    let hello = {who: me} stateOf
+    var me = {session: session, name: name, userId: userId, tokens: tokens} newMember
+    me.suppress = not self.house.may {who: me, p: Perm.Speak, channel: 0}
+    self.house.seat {who: me}
+    self.showChannels {who: me}
+    self.postRights {who: me, channel: 0, flush: false}
+    let hello = {who: me} introduce
     self.postAll {m: hello}
-    for i in 0 ..< self.members.len:
-      let who = self.members[i]
+    for who in self.house.members:
       if who.session != session:
-        let state = {who: who} stateOf
+        let state = {who: who} introduce
         self.post {link: link, m: state}
-    let sync = {session: session, maxBandwidth: MaxBandwidth, welcome: self.welcome} Msg.ServerSync
+    let r = self.house.rightsOf {who: me, channel: 0}
+    let sync = {session: session, maxBandwidth: MaxBandwidth, welcome: self.welcome, permissions: r.bits} Msg.ServerSync
     self.post {link: link, m: sync}
-    let limits = {maxUsers: self.maxUsers, messageLength: MaxText} Msg.ServerConfig
+    let limits = {maxUsers: self.house.maxUsers, messageLength: MaxText} Msg.ServerConfig
     self.post {link: link, m: limits}
 
-  fn hasChannel({self: Self, id: int}) -> bool:
-    for i in 0 ..< self.channels.len:
-      if self.channels[i].id == id:
-        return true
-    return false
-
-  # What was left out stays as it is.
-  fn move({self: Self, session: int, channel: int?, selfMute: bool?, selfDeaf: bool?}) -> void:
-    for i in 0 ..< self.members.len:
-      if self.members[i].session == session:
-        var who = self.members[i]
-        if channel.ok:
-          if self.hasChannel {id: channel.value}:
-            who.channel = channel.value
-        if selfDeaf.ok:
-          who.selfDeaf = selfDeaf.value
-          who.selfMute = who.selfMute or selfDeaf.value    # who cannot hear does not speak
-        if selfMute.ok:
-          who.selfMute = selfMute.value
-          who.selfDeaf = who.selfDeaf and selfMute.value   # ...and who speaks can hear
-        self.members[i] = who
-        let state = {who: who} stateOf
-        self.postAll {m: state}
-
   fn nameTaken({self: Self, name: str}) -> bool:
-    for i in 0 ..< self.members.len:
-      if self.members[i].name == name:
+    for who in self.house.members:
+      if who.name == name:
         return true
     return false
 
   fn verify({self: Self, session: int, name: str, password: str}) -> void:
     let asked = {session: session, name: name, password: password} Login.Asked
     let taken = self.nameTaken {name: name}
-    let full = self.members.len >= self.maxUsers
-    let l = {l: asked, accounts: self.accounts, full: full, taken: taken} check
+    let full = self.house.members.len >= self.house.maxUsers
+    let l = {l: asked, accounts: self.house.accounts, full: full, taken: taken} check
     var s = self.sessions[session - 1]
     let then = s.verdict {l: l}
     self.sessions[session - 1] = s
     self.apply {link: session - 1, effects: then}
 
+  # Other tokens may open other doors.
+  fn retoken({self: Self, session: int, tokens: Seq[str]}) -> void:
+    let found = self.house.member {session: session}
+    if not found.ok:
+      return
+    var who = found.value
+    if tokens.len + who.tokens.len == 0:
+      return
+    who.tokens = tokens
+    self.house.seat {who: who}
+    self.review {who: who}
+    for c in self.house.channels:
+      self.showDoor {who: who, c: c}
+
+  # --- what they may do has changed ---
+
+  fn showDoor({self: Self, who: Member, c: Channel}) -> void:
+    var p = {channel: c.id} channelPatch
+    p.restricted = {c: c} isRestricted
+    p.canEnter = self.house.may {who: who, p: Perm.Enter, channel: c.id}
+    let m = {patch: p} Msg.ChannelState
+    self.postTo {session: who.session, m: m}
+
+  # Tells them, and lets them speak or not, as the rules now say.
+  fn review({self: Self, who: Member}) -> void:
+    self.postRights {who: who, channel: who.channel, flush: true}
+    let suppress = not self.house.may {who: who, p: Perm.Speak, channel: who.channel}
+    if suppress != who.suppress:
+      var changed = who
+      changed.suppress = suppress
+      self.house.seat {who: changed}
+      let m = {session: who.session, suppress: suppress} silenced
+      self.postAll {m: m}
+
+  fn reviewAll({self: Self}) -> void:
+    for who in self.house.members:
+      self.review {who: who}
+
+  # --- people ---
+
+  # The one place where somebody changes channels. Whether they may speak there,
+  # everybody is told with it.
+  fn moveIn({self: Self, session: int, channel: int, p: UserPatch}) -> void:
+    let found = self.house.member {session: session}
+    if not found.ok:
+      return
+    var who = found.value
+    let was = who.channel
+    who.channel = channel
+    let suppress = not self.house.may {who: who, p: Perm.Speak, channel: channel}
+    var news = p
+    news.channel = channel
+    if suppress != who.suppress:
+      news.suppress = suppress
+      who.suppress = suppress
+    self.house.seat {who: who}
+    self.postRights {who: who, channel: channel, flush: false}
+    let c = self.house.channel {id: channel}
+    if c.ok:
+      let above = c.value.parent
+      if above.ok:
+        self.postRights {who: who, channel: above.value, flush: false}
+    let m = {patch: news} Msg.UserState
+    self.postAll {m: m}
+    self.sweep {channel: was}
+
+  fn change({self: Self, target: int, by: int, p: UserPatch}) -> void:
+    let found = self.house.member {session: target}
+    if not found.ok:
+      return
+    var news = {p: p} settled
+    let nothing = {session: target} userPatch
+    news.session = target
+    news.actorId = none
+    if news == nothing:
+      return
+    news.actorId = by
+    let who = {who: found.value, p: news} patched
+    self.house.seat {who: who}
+    let goal = p.channel
+    if goal.ok:
+      self.moveIn {session: target, channel: goal.value, p: news}
+    else:
+      let m = {patch: news} Msg.UserState
+      self.postAll {m: m}
+
+  fn remove({self: Self, target: int, by: int, reason: str, ban: bool}) -> void:
+    if ban:
+      self.notPorted = {items: self.notPorted, value: "UserRemove with ban"} push
+      return
+    let m = {session: target, actorId: by, reason: reason, ban: false} Msg.UserRemove
+    self.postTo {session: target, m: m}
+    self.departed {session: target, bye: m}
+
+  fn tell({self: Self, by: int, sessions: Seq[int], channels: Seq[int], trees: Seq[int], message: str}) -> void:
+    let me = self.house.member {session: by}
+    if not me.ok:
+      return
+    let m = {actorId: by, sessions: sessions, channels: channels, trees: trees, message: message} Msg.TextMessage
+    for session in self.house.readers {me: me.value, sessions: sessions, channels: channels, trees: trees}:
+      self.postTo {session: session, m: m}
+
+  # --- channels ---
+
+  # Whoever makes a channel can do anything in it, and is its admin.
+  fn make({self: Self, by: int, parent: int, name: str, p: ChannelPatch}) -> void:
+    let me = self.house.member {session: by}
+    if not me.ok:
+      return
+    let id = self.house.nextChannel
+    self.house.nextChannel = id + 1
+    let bare = {id: id, parent: parent, name: name} newChannel
+    var c = {c: bare, p: p} edited
+    c.temporary = {f: p.temporary, other: false} flagOr
+    let userId = me.value.userId
+    let admin = {name: "admin", inherits: true, inheritable: true, add: [userId], remove: []} Group
+    c.groups = [admin]
+    self.house.put {c: c}
+    if not self.house.may {who: me.value, p: Perm.Write, channel: id}:
+      let r = {userId: userId} ownersRule
+      c.rules = [r]
+      self.house.put {c: c}
+    var news = {p: p} announced
+    news.channel = id
+    news.linksAdd = []
+    news.linksRemove = []
+    news.temporary = p.temporary
+    let m = {patch: news} Msg.ChannelState
+    self.postAll {m: m}
+    if c.temporary:
+      let moved = {session: by} userPatch
+      self.moveIn {session: by, channel: id, p: moved}
+
+  fn edit({self: Self, id: int, p: ChannelPatch}) -> void:
+    let found = self.house.channel {id: id}
+    if not found.ok:
+      return
+    let c = {c: found.value, p: p} edited
+    self.house.put {c: c}
+    for other in p.linksAdd:
+      self.house.link {a: id, b: other}
+    for other in p.linksRemove:
+      self.house.unlink {a: id, b: other}
+    let news = {p: p} announced
+    let m = {patch: news} Msg.ChannelState
+    self.postAll {m: m}
+    if p.parent.ok:                                 # other rules come from above now
+      self.reviewAll
+
+  # Whoever was in it goes up to the first channel that takes them.
+  fn drop({self: Self, id: int, dest: int}) -> void:
+    for child in self.house.childrenOf {id: id}:
+      self.drop {id: child, dest: dest}
+    for session in self.house.occupants {channel: id}:
+      let goal = self.refuge {session: session, start: dest}
+      let moved = {session: session} userPatch
+      self.moveIn {session: session, channel: goal, p: moved}
+    if self.house.hasChannel {id: id}:              # a temporary one is gone with the last of them
+      self.close {id: id}
+
+  fn close({self: Self, id: int}) -> void:
+    self.house.takeAway {id: id}
+    let m = {channel: id} Msg.ChannelRemove
+    self.postAll {m: m}
+
+  fn refuge({self: Self, session: int, start: int}) -> int:
+    let who = self.house.member {session: session}
+    if not who.ok:
+      return 0
+    let path = {channels: self.house.channels, id: start} pathTo
+    for i in 1 .. path.len:
+      let id = self.house.channels[path[path.len - i]].id
+      let welcome = self.house.may {who: who.value, p: Perm.Enter, channel: id}
+      if welcome and not self.house.isFull {who: who.value, channel: id}:
+        return id
+    return 0
+
+  # The last one out of a temporary channel takes it along.
+  fn sweep({self: Self, channel: int}) -> void:
+    let c = self.house.channel {id: channel}
+    if c.ok:
+      let left = self.house.occupants {channel: channel}
+      if c.value.temporary and left.len == 0:
+        let above = {n: c.value.parent, other: 0} numberOr
+        self.drop {id: channel, dest: above}
+
+  # --- rules ---
+
+  fn showRules({self: Self, session: int, id: int}) -> void:
+    let c = self.house.channel {id: id}
+    if c.ok:
+      let m = {house: self.house, c: c.value} describe
+      self.postTo {session: session, m: m}
+      match m:
+        ACL:
+          let names = {groups: m.groups, rules: m.rules, accounts: self.house.accounts} accountsIn
+          self.postTo {session: session, m: names}
+        _: discard
+
+  # Nobody locks themselves out.
+  fn setRules({self: Self, by: int, id: int, inherits: bool, groups: Seq[GroupLine], rules: Seq[RuleLine]}) -> void:
+    let me = self.house.member {session: by}
+    let found = self.house.channel {id: id}
+    if not me.ok:
+      return
+    if not found.ok:
+      return
+    var c = {house: self.house, c: found.value, inherits: inherits, groups: groups, rules: rules} withRules
+    self.house.put {c: c}
+    if me.value.userId != GuestId and not self.house.may {who: me.value, p: Perm.Write, channel: id}:
+      let r = {userId: me.value.userId} ownersRule
+      c.rules = {items: c.rules, value: r} push
+      self.house.put {c: c}
+    self.reviewAll
+    for who in self.house.members:
+      self.showDoor {who: who, c: c}
+
+  # --- what a session asked for ---
+
+  fn fulfil({self: Self, p: Permit.Approved}) -> void:
+    let act = p.act
+    match act:
+      Remove: self.remove {target: act.target, by: p.by, reason: act.reason, ban: act.ban}
+      Change: self.change {target: act.target, by: p.by, p: act.patch}
+      Tell: self.tell {by: p.by, sessions: act.sessions, channels: act.channels, trees: act.trees, message: act.message}
+      Make: self.make {by: p.by, parent: act.parent, name: act.name, p: act.patch}
+      Edit: self.edit {id: act.channel, p: act.patch}
+      Drop:
+        let c = self.house.channel {id: act.channel}
+        if c.ok:
+          let above = {n: c.value.parent, other: 0} numberOr
+          self.drop {id: act.channel, dest: above}
+      ReadRules: self.showRules {session: p.by, id: act.channel}
+      SetRules: self.setRules {by: p.by, id: act.channel, inherits: act.inherits, groups: act.groups, rules: act.rules}
+
+  fn answer({self: Self, session: int, p: Permit}) -> void:
+    match p:
+      Approved: self.fulfil {p: p}
+      Denied:
+        let m = {why: p.why} Msg.PermissionDenied
+        self.postTo {session: session, m: m}
+      Moot: discard
+      Asked: discard                       # nobody has judged it
+
   fn applyOne({self: Self, link: int, e: Effect}) -> void:
     match e:
       Send: self.postTo {session: e.dest, m: e.m}
-      SendChannel: self.postChannel {channel: e.channel, but: e.but, m: e.m}
-      SendAll: self.postAll {m: e.m}
-      Speak: self.postVoice {channel: e.channel, but: e.but, packet: e.packet}
+      Speak: self.postVoice {ears: e.ears, packet: e.packet}
       Echo: self.postPacket {session: e.dest, packet: e.packet}
       Hello: self.post {link: link, m: e.m}
       Verify: self.verify {session: e.session, name: e.name, password: e.password}
-      Join: self.join {session: e.session, name: e.name, userId: e.userId}
-      Move: self.move {session: e.session, channel: e.channel, selfMute: e.selfMute, selfDeaf: e.selfDeaf}
-      HangUp: self.hangUp {session: e.session}
+      Join: self.join {session: e.session, name: e.name, userId: e.userId, tokens: e.tokens}
+      Retoken: self.retoken {session: e.session, tokens: e.tokens}
+      Do: self.answer {session: e.session, p: e.p}
       NotPorted: self.notPorted = {items: self.notPorted, value: e.what} push
 
   fn apply({self: Self, link: int, effects: Seq[Effect]}) -> void:
@@ -216,9 +520,8 @@ object Server:
 
   # A message arrived on a link.
   fn deliver({self: Self, link: int, m: Msg}) -> void:
-    let room = {mode: self.mode, members: self.members, accounts: self.accounts} Room
     var s = self.sessions[link]
-    let effects = s.receive {m: m, room: room}
+    let effects = s.receive {m: m, house: self.house}
     self.sessions[link] = s
     self.apply {link: link, effects: effects}
     # A session that ended itself, as a refused login does, leaves too.
@@ -227,7 +530,7 @@ object Server:
 
   # Whose packets come from this address, or 0.
   fn sessionAt({self: Self, a: Address}) -> int:
-    for who in self.members:
+    for who in self.house.members:
       let s = self.sessions[who.session - 1]
       match s.path:
         Direct:
@@ -238,7 +541,7 @@ object Server:
 
   fn offer({self: Self, session: int, d: Datagram.Sealed, sender: Address}) -> bool:
     var s = self.sessions[session - 1]
-    let then = s.receivePacket {d: d, sender: sender, members: self.members}
+    let then = s.receivePacket {d: d, sender: sender, house: self.house}
     self.sessions[session - 1] = s
     if not then.ok:
       return false
@@ -252,7 +555,7 @@ object Server:
     let usual = self.sessionAt {a: sender}
     if usual > 0 and self.offer {session: usual, d: d, sender: sender}:
       return
-    for who in self.members:
+    for who in self.house.members:
       if who.session != usual and self.offer {session: who.session, d: d, sender: sender}:
         return
 
@@ -275,11 +578,13 @@ object Server:
     self.dropped = []
     return out
 
+fn openHouse({accounts: Seq[Account], channels: Seq[Channel], maxUsers: int}) -> House:
+  var next = 0
+  for c in channels:
+    if c.id >= next:
+      next = c.id + 1
+  return {mode: Mode.ReadWrite, maxUsers: maxUsers, accounts: accounts, channels: channels, members: [], nextChannel: next} House
+
 fn openServer({accounts: Seq[Account], channels: Seq[Channel], maxUsers: int}) -> Server:
-  let sessions: Seq[Session] = []
-  let members: Seq[Member] = []
-  let mail: Seq[Letter] = []
-  let packets: Seq[Flight] = []
-  let dropped: Seq[int] = []
-  let notPorted: Seq[str] = []
-  return {mode: Mode.ReadWrite, maxUsers: maxUsers, welcome: "Welcome to Tuck", accounts: accounts, channels: channels, sessions: sessions, members: members, mail: mail, packets: packets, dropped: dropped, notPorted: notPorted} Server
+  let house = {accounts: accounts, channels: channels, maxUsers: maxUsers} openHouse
+  return {house: house, welcome: "Welcome to Tuck", sessions: [], mail: [], packets: [], dropped: [], notPorted: []} Server

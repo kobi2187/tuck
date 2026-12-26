@@ -1864,6 +1864,39 @@ proc notImportedMessage(tc: TypeChecker, e: Expr, recvT: Type): Diag =
    ", a type of module `" & home & "`, which is not imported here. Fix: " &
    "`import " & home & "`")
 
+proc typeParamsOf(d: Decl): seq[string] =
+  ## The names `d` binds to types of its caller's, whatever a module calls its own.
+  case d.kind
+  of dkFn, dkTask: d.fnGenerics
+  of dkType: d.generics
+  of dkGroup: d.groupGenerics
+  of dkActor: d.actorGenerics
+  of dkFnSig: d.sigGenerics
+  else: @[]
+
+proc failIfSpellsForeign(tc: TypeChecker, written: Type, params: seq[string]) =
+  ## `Seq[Room]` where another module of the program declares `Room` and this
+  ## one does not import it.
+  if written == nil: return
+  if written.kind == tkNamed and written.name notin params and
+     not tc.knowsType(written.name):
+    let home = typeHomes.getOrDefault(written.name)
+    if home != "":
+      fail(dcTyNotImported, "`" & written.name & "` is a type of module `" &
+           home & "`, which is not imported here. Fix: `import " & home & "`",
+           written.span)
+  for inner in written.children: tc.failIfSpellsForeign(inner, params)
+
+proc failIfTypesNotImported(tc: TypeChecker, top: Decl, outer: seq[string] = @[]) =
+  ## The types a declaration spells, in its signature and its bodies (A419).
+  if top == nil: return
+  let params = outer & typeParamsOf(top)
+  for t in top.ownTypes: tc.failIfSpellsForeign(t, params)
+  for body in top.ownExprs:
+    for n in body.nodes:
+      for t in n.writtenTypes: tc.failIfSpellsForeign(t, params)
+  for d in top.childDecls: tc.failIfTypesNotImported(d, params)
+
 proc missingFieldMessage(e: Expr, recvT: Type, fields: seq[FieldDef]): Diag =
   ## A resolved receiver has a closed field surface. Variant payload fields
   ## are checked before this helper; everything else missing is a real error.
@@ -3182,6 +3215,7 @@ proc checkFieldSet(tc: var TypeChecker, step: ChainStep, f: FieldDef,
   # hold, not against the marker saying it holds nothing yet. The same type
   # rides down to the value, so `..timeout {60}` is a u32 and not an int.
   let want = unwrapUninit(f.typ)
+  semLayer.setType(step.target, want)   # the place lowering stores into (A417)
   var vt: Type
   tc.withExpected(want): vt = tc.synthesize(valExpr)
   if not tc.compatible(vt, want):
@@ -5216,14 +5250,24 @@ proc noteRaiseContract(tc: TypeChecker, e: Expr) =
       if tc.seesHandler(h): each.add h.fnEffects
     semLayer.markSlotCall(e, jointContract(each))
 
+proc isCallableBinding(tc: TypeChecker, name: string): bool =
+  ## Is `name` a fnsig-typed BINDING here: `{} make` where `make: Thunk` is a
+  ## parameter? It shadows a declared fn of that name, as it does in the
+  ## emitted code: asked after the fn, the call was checked against one and
+  ## reached the other (A418).
+  if name == "": return false
+  let (found, b) = tc.lookup(name)
+  found and namesAFnSig(tc, tc.resolve(b.typ))
+
 proc synthCall(tc: var TypeChecker, e: Expr): Type =
-  ## What `{payload} name` means, in priority order: a group requirement on a
-  ## bounded type param, then a name (distinct / construction / declared fn),
+  ## What `{payload} name` means, in priority order: a slot in scope, a group
+  ## requirement on a bounded type param, then a name (distinct / construction / declared fn),
   ## then a callee that is not a bare name at all. Nothing claims it is an
   ## error. The record combinators are NOT here — they are exkCombinator
   ## nodes the parser already decided on.
   tc.noteRaiseContract(e)
   let calleeName = tc.calleeNameOf(e)
+  if tc.isCallableBinding(calleeName): return tc.asIndirectCall(e)
   tc.checkActorCall(e, calleeName)
   # Group dispatch BEFORE the ambiguity check: a requirement on a bounded type
   # param is meant to reach whichever provider matches the receiver, so two
@@ -5239,18 +5283,6 @@ proc synthCall(tc: var TypeChecker, e: Expr): Type =
   if result != nil: return
   if e.callee != nil and e.callee.kind != exkVar:
     return tc.asIndirectCall(e)
-  # A bare name that is a fnsig-typed BINDING, not a declared fn: `{} make`
-  # where `make: Thunk` is a parameter. asIndirectCall already validates a
-  # call through a fnsig slot and yields its return type — it was simply
-  # unreachable for a bare name, so calling a fn-typed parameter typed as
-  # Unknown. Nim and Odin infer a local from its initialiser and never
-  # noticed; D declares one and refused, "a declaration whose type the
-  # checker did not settle". The case that matters is an actor handler
-  # invoking a fn it was SENT.
-  if calleeName != "":
-    let (found, b) = tc.lookup(calleeName)
-    if found and namesAFnSig(tc, tc.resolve(b.typ)):
-      return tc.asIndirectCall(e)
   for a in e.args: discard tc.synthesize(a)
   let shown = if calleeName != "": calleeName else: "<expression>"
   fail(dcTyUndeclared, "'" & shown & "' is not a declared callable" &
@@ -8305,6 +8337,7 @@ proc typecheckModule*(m: Module,
   checkRecursiveTypes(tc.typeDeclsByName, m)
   for top in m.decls:
     if isImportedCopy(top): continue     # judged at home, where its types are known (#373)
+    tc.failIfTypesNotImported(top)
     for d in top.allUnder: tc.checkStatedSignature(d)
   checkConformance(m)      # `satisfies I` means every I member is implemented
   tc.bindConsts(m)

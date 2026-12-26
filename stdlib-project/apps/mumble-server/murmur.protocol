@@ -1,5 +1,4 @@
 # tuck protocol manifest: states, edges, tables, and who takes which state
-edge    mumbleconn.Conn  Authenticated -> Authenticated: setTokens
 edge    mumbleconn.Conn  Authenticated -> Rejected
 edge    mumbleconn.Conn  Authenticating -> Authenticated: finishAuth
 edge    mumbleconn.Conn  Authenticating -> Rejected
@@ -7,84 +6,117 @@ edge    mumbleconn.Conn  Connected -> Authenticating
 edge    mumbleconn.Conn  Connected -> Rejected
 edge    mumblelogin.Login  Asked -> Accepted: check
 edge    mumblelogin.Login  Asked -> Refused
+edge    mumblepermit.Permit  Asked -> Approved: judge
+edge    mumblepermit.Permit  Asked -> Denied
+edge    mumblepermit.Permit  Asked -> Moot
 edge    mumblesecret.Datagram  Sealed -> Foreign
 edge    mumblesecret.Datagram  Sealed -> Opened: openWith
 edge    mumblesecret.Path  Direct -> Direct: meetAt
 edge    mumblesecret.Path  Direct -> Tunnel
 edge    mumblesecret.Path  Tunnel -> Direct: meetAt
-edge    mumblesession.KickPermit  Unchecked -> Denied
-edge    mumblesession.KickPermit  Unchecked -> Granted: checkKick
 edge    mumblevoice.Voice  Asked -> Heard: spokenBy
 fn      mumbleconn.beginAuth  ({c: Conn.Connected}) -> Conn.Authenticating
 fn      mumbleconn.finishAuth  ({c: Conn.Authenticating, l: Login.Accepted | Login.Refused}) -> Conn.Authenticated | Conn.Rejected
-fn      mumbleconn.setTokens  ({c: Conn.Authenticated}) -> Conn.Authenticated
 fn      mumblelogin.check  ({l: Login.Asked}) -> Login.Accepted | Login.Refused
 fn      mumblelogin.refuse  ({l: Login.Asked}) -> Login.Refused
+fn      mumblepermit.judge  ({p: Permit.Asked, c: Conn.Authenticated}) -> Permit.Approved | Permit.Denied | Permit.Moot
 fn      mumblesecret.Secret.unseal  ({d: Datagram.Sealed}) -> Datagram.Opened | Datagram.Foreign
 fn      mumblesecret.meetAt  ({p: Path, d: Datagram.Opened}) -> Path.Direct
 fn      mumblesecret.openWith  ({d: Datagram.Sealed}) -> Datagram.Opened | Datagram.Foreign
-fn      mumbleserver.Server.apply  ({self: Server})
-fn      mumbleserver.Server.applyOne  ({self: Server})
+fn      mumbleserver.Server.answer  ({self: Server, p: Permit})
+fn      mumbleserver.Server.apply  ({self: Server, effects: Seq[Effect]})
+fn      mumbleserver.Server.applyOne  ({self: Server, e: Effect})
+fn      mumbleserver.Server.change  ({self: Server})
+fn      mumbleserver.Server.close  ({self: Server})
 fn      mumbleserver.Server.connect  ({self: Server})
 fn      mumbleserver.Server.deliver  ({self: Server})
 fn      mumbleserver.Server.depart  ({self: Server})
+fn      mumbleserver.Server.departed  ({self: Server})
+fn      mumbleserver.Server.drop  ({self: Server})
 fn      mumbleserver.Server.dropGhost  ({self: Server})
+fn      mumbleserver.Server.edit  ({self: Server})
+fn      mumbleserver.Server.fulfil  ({self: Server, p: Permit.Approved})
 fn      mumbleserver.Server.gone  ({self: Server})
 fn      mumbleserver.Server.hangUp  ({self: Server})
-fn      mumbleserver.Server.hasChannel  ({self: Server})
 fn      mumbleserver.Server.join  ({self: Server})
-fn      mumbleserver.Server.leave  ({self: Server})
-fn      mumbleserver.Server.move  ({self: Server})
+fn      mumbleserver.Server.make  ({self: Server})
+fn      mumbleserver.Server.moveIn  ({self: Server})
 fn      mumbleserver.Server.nameTaken  ({self: Server})
 fn      mumbleserver.Server.offer  ({self: Server, d: Datagram.Sealed})
 fn      mumbleserver.Server.post  ({self: Server})
 fn      mumbleserver.Server.postAll  ({self: Server})
-fn      mumbleserver.Server.postChannel  ({self: Server})
 fn      mumbleserver.Server.postPacket  ({self: Server})
+fn      mumbleserver.Server.postRights  ({self: Server})
 fn      mumbleserver.Server.postTo  ({self: Server})
 fn      mumbleserver.Server.postVoice  ({self: Server})
 fn      mumbleserver.Server.receivePacket  ({self: Server})
+fn      mumbleserver.Server.refuge  ({self: Server})
+fn      mumbleserver.Server.remove  ({self: Server})
+fn      mumbleserver.Server.retoken  ({self: Server})
+fn      mumbleserver.Server.review  ({self: Server})
+fn      mumbleserver.Server.reviewAll  ({self: Server})
 fn      mumbleserver.Server.sessionAt  ({self: Server})
+fn      mumbleserver.Server.setRules  ({self: Server})
+fn      mumbleserver.Server.showChannels  ({self: Server})
+fn      mumbleserver.Server.showDoor  ({self: Server})
+fn      mumbleserver.Server.showRules  ({self: Server})
+fn      mumbleserver.Server.sweep  ({self: Server})
 fn      mumbleserver.Server.takeDropped  ({self: Server})
 fn      mumbleserver.Server.takeMail  ({self: Server})
 fn      mumbleserver.Server.takePackets  ({self: Server})
+fn      mumbleserver.Server.tell  ({self: Server})
 fn      mumbleserver.Server.verify  ({self: Server})
 fn      mumbleserver.openServer  ({}) -> Server
-fn      mumblesession.Session.handle  ({self: Session})
+fn      mumblesession.Session.aim  ({self: Session})
+fn      mumblesession.Session.handle  ({self: Session}) -> Seq[Effect]
 fn      mumblesession.Session.hangUp  ({self: Session})
 fn      mumblesession.Session.isOver  ({self: Session})
-fn      mumblesession.Session.receive  ({self: Session})
-fn      mumblesession.Session.receivePacket  ({self: Session, d: Datagram.Sealed})
+fn      mumblesession.Session.receive  ({self: Session}) -> Seq[Effect]
+fn      mumblesession.Session.receivePacket  ({self: Session, d: Datagram.Sealed}) -> ?Seq[Effect]
 fn      mumblesession.Session.setup  ({self: Session})
-fn      mumblesession.Session.turnAway  ({self: Session})
-fn      mumblesession.Session.verdict  ({self: Session, l: Login.Accepted | Login.Refused})
+fn      mumblesession.Session.turnAway  ({self: Session}) -> Seq[Effect]
+fn      mumblesession.Session.verdict  ({self: Session, l: Login.Accepted | Login.Refused}) -> Seq[Effect]
 fn      mumblesession.admit  ({c: Conn})
-fn      mumblesession.changeState  ({c: Conn.Authenticated})
-fn      mumblesession.checkKick  ({p: KickPermit.Unchecked, c: Conn.Authenticated}) -> KickPermit.Granted | KickPermit.Denied
-fn      mumblesession.deny  ({c: Conn.Authenticated})
-fn      mumblesession.kick  ({p: KickPermit.Granted})
+fn      mumblesession.ask  ({c: Conn.Authenticated}) -> Seq[Effect]
+fn      mumblesession.carry  ({c: Conn.Authenticated, v: Voice.Asked}) -> Seq[Effect]
+fn      mumblesession.channelState  ({c: Conn.Authenticated}) -> Seq[Effect]
+fn      mumblesession.later  ({}) -> Seq[Effect]
+fn      mumblesession.one  ({e: Effect}) -> Seq[Effect]
 fn      mumblesession.openSession  ({}) -> Session
-fn      mumblesession.queryUsers  ({c: Conn.Authenticated})
-fn      mumblesession.relay  ({c: Conn.Authenticated})
-fn      mumblesession.removeUser  ({c: Conn.Authenticated})
-fn      mumblesession.reply  ({c: Conn.Authenticated})
-fn      mumblesession.sendBack  ({c: Conn.Authenticated})
-fn      mumblesession.sendText  ({c: Conn.Authenticated})
-fn      mumblesession.speak  ({c: Conn.Authenticated})
-fn      mumblesession.stats  ({c: Conn.Authenticated})
-fn      mumblesession.whenAuthenticated  ({c: Conn.Authenticated})
+fn      mumblesession.queryUsers  ({c: Conn.Authenticated}) -> Seq[Effect]
+fn      mumblesession.relay  ({c: Conn.Authenticated}) -> Seq[Effect]
+fn      mumblesession.reply  ({c: Conn.Authenticated}) -> Seq[Effect]
+fn      mumblesession.rulesOf  ({c: Conn.Authenticated}) -> Seq[Effect]
+fn      mumblesession.sendBack  ({c: Conn.Authenticated}) -> Seq[Effect]
+fn      mumblesession.speak  ({c: Conn.Authenticated}) -> Seq[Effect]
+fn      mumblesession.stats  ({c: Conn.Authenticated}) -> Seq[Effect]
+fn      mumblesession.tellRights  ({c: Conn.Authenticated}) -> Seq[Effect]
+fn      mumblesession.userState  ({c: Conn.Authenticated}) -> Seq[Effect]
+fn      mumblesession.whenAuthenticated  ({c: Conn.Authenticated}) -> Seq[Effect]
+fn      mumblesession.whisper  ({c: Conn.Authenticated, v: Voice.Asked}) -> Seq[Effect]
 fn      mumblevoice.readFields  ({}) -> Voice.Asked | Voice.Noise
 fn      mumblevoice.readVoice  ({}) -> Voice.Asked | Voice.Noise
 fn      mumblevoice.spokenBy  ({v: Voice.Asked, c: Conn.Authenticated}) -> Voice.Heard
 fn      mumblevoice.writeVoice  ({v: Voice.Heard})
+fn      murmur.Show.alter  ({self: Show})
 fn      murmur.Show.arrive  ({self: Show})
+fn      murmur.Show.attack  ({self: Show})
+fn      murmur.Show.build  ({self: Show})
+fn      murmur.Show.buildChannels  ({self: Show})
+fn      murmur.Show.comeIn  ({self: Show})
 fn      murmur.Show.everything  ({self: Show})
 fn      murmur.Show.flush  ({self: Show})
 fn      murmur.Show.fly  ({self: Show})
+fn      murmur.Show.go  ({self: Show})
 fn      murmur.Show.kick  ({self: Show})
 fn      murmur.Show.land  ({self: Show})
 fn      murmur.Show.login  ({self: Show})
+fn      murmur.Show.logins  ({self: Show})
+fn      murmur.Show.obeyRules  ({self: Show})
+fn      murmur.Show.part  ({self: Show})
 fn      murmur.Show.say  ({self: Show})
+fn      murmur.Show.speakByUdp  ({self: Show})
+fn      murmur.Show.talk  ({self: Show})
 fn      murmur.Show.title  ({self: Show})
 fn      murmur.Show.whisper  ({self: Show})
 holds   mumbleserver.Server.sessions  Seq[Session]
@@ -307,21 +339,22 @@ row     mumblesession.admit  ReadWrite Rejected UserState -> Entry.Discard
 row     mumblesession.admit  ReadWrite Rejected UserStats -> Entry.Discard
 row     mumblesession.admit  ReadWrite Rejected Version -> Entry.Discard
 row     mumblesession.admit  ReadWrite Rejected VoiceTarget -> Entry.Discard
-state   mumbleconn.Conn.Authenticated  {link: int, session: int, name: str, userId: int, admin: bool, tokens: Seq[str]}
-state   mumbleconn.Conn.Authenticating  {link: int, session: int, name: str}
+state   mumbleconn.Conn.Authenticated  {link: int, session: int, name: str, userId: int}
+state   mumbleconn.Conn.Authenticating  {link: int, session: int, name: str, tokens: Seq[str]}
 state   mumbleconn.Conn.Connected  {link: int}
 state   mumbleconn.Conn.Rejected  {}
-state   mumblelogin.Login.Accepted  {session: int, name: str, userId: int, admin: bool}
+state   mumblelogin.Login.Accepted  {session: int, name: str, userId: int}
 state   mumblelogin.Login.Asked  {session: int, name: str, password: str}
 state   mumblelogin.Login.Refused  {session: int, kind: RejectType, reason: str}
+state   mumblepermit.Permit.Approved  {act: Act, by: int}
+state   mumblepermit.Permit.Asked  {act: Act}
+state   mumblepermit.Permit.Denied  {why: Denial}
+state   mumblepermit.Permit.Moot  {}
 state   mumblesecret.Datagram.Foreign  {}
 state   mumblesecret.Datagram.Opened  {packet: Seq[u8]}
 state   mumblesecret.Datagram.Sealed  {bytes: Seq[u8]}
 state   mumblesecret.Path.Direct  {address: Address}
 state   mumblesecret.Path.Tunnel  {}
-state   mumblesession.KickPermit.Denied  {}
-state   mumblesession.KickPermit.Granted  {target: int, by: int}
-state   mumblesession.KickPermit.Unchecked  {target: int}
 state   mumblevoice.Voice.Asked  {target: int, frame: u64, sound: Seq[u8], last: bool}
-state   mumblevoice.Voice.Heard  {sender: int, frame: u64, sound: Seq[u8], last: bool}
+state   mumblevoice.Voice.Heard  {sender: int, manner: Manner, frame: u64, sound: Seq[u8], last: bool}
 state   mumblevoice.Voice.Noise  {}

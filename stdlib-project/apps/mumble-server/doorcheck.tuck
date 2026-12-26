@@ -16,6 +16,7 @@ import tlspipe
 import protobuf
 import mumblemsg
 import mumblelogin
+import mumbleacl
 import mumblesession
 import mumbleserver
 import mumbleframe
@@ -153,7 +154,10 @@ object Client:
       {text: "  " + self.name + " hears by UDP the voice of " + who.toStr} printLine
 
   fn become({self: Self, mute: bool, deaf: bool}) -> void [io: net]:
-    let m = {session: none, name: none, channel: none, selfMute: mute, selfDeaf: deaf} Msg.UserState
+    var p = {session: none} userPatch
+    p.selfMute = mute
+    p.selfDeaf = deaf
+    let m = {patch: p} Msg.UserState
     self.tell {m: m}
 
   # Prints what came, and whether it was the answer to our last ping.
@@ -244,9 +248,9 @@ fn openDoor() -> int? [io]:
   let entrance = freePort
   if not entrance.ok:
     return none
-  let alice = {id: 1, name: "alice", password: "wonder", admin: true} Account
-  let root = {id: 0, parent: none, name: "Root"} Channel
-  let den = {id: 1, parent: 0, name: "Den"} Channel
+  let alice = {id: 1, name: "alice", password: "wonder"} Account
+  let root = {admins: [1]} newRoot
+  let den = {id: 1, parent: 0, name: "Den"} newChannel
   let server = {accounts: [alice], channels: [root, den], maxUsers: 3} openServer
   Door send opens {s: server, tls: tls, voice: entrance.value.udp}
   {s: entrance.value.udp} listens
@@ -330,6 +334,18 @@ task visit({a: Client, b: Client, port: int, tls: int}) -> int [io]:
   mallory.login {user: "alice", password: "guess"}
   mallory.listenIn
   mallory.hangUp
+
+  {text: "bob may not mute alice, but he may go to the Den"} title
+  var mute = {session: 1} userPatch
+  mute.mute = true
+  let m1 = {patch: mute} Msg.UserState
+  bob.tell {m: m1}
+  var go = {session: none} userPatch
+  go.channel = 1
+  let m2 = {patch: go} Msg.UserState
+  bob.tell {m: m2}
+  bob.listenIn
+  alice.listenIn
 
   {text: "alice kicks bob"} title
   let kick = {session: 2, actorId: none, reason: "out", ban: false} Msg.UserRemove

@@ -16693,4 +16693,135 @@ fn main() -> int:
 """
   t.hostRuns "A406: a loop's range is read once", 135, r"\A\s*half\s*\z"
 
+  # A417 (#377): a chain's step into a `T?` field stored the plain value, which
+  # no backend built; `p.mute = true` wrapped it.
+  t.src """
+type P:
+  mute: bool?
+  name: str?
+  id: int
+
+fn main() -> int:
+  var p = {mute: none, name: none, id: 1} P
+  p ..mute {true} ..name {"bob"} ..id {5}
+  var rc = p.id
+  if p.mute.ok:
+    if p.mute.value:
+      rc += 10
+  if p.name.ok:
+    rc += p.name.value.len
+  return rc
+"""
+  t.quietly:
+    t.hostRuns "A417: a chain sets an optional field", 18
+  t.bugFixed "A417: a chain sets an optional field"
+
+  # A418 (#378): the checker and the emitted code each chose for themselves what
+  # `{...} sound` calls beside a local of that name. A slot in scope is called; a
+  # value that cannot be called hides nothing.
+  t.src """
+fnsig Op = {n: int} -> int
+
+fn sound({n: int}) -> int:
+  return n * 2
+
+fn twice({sound: int}) -> int:
+  return {n: sound} sound
+
+fn thrice({n: int}) -> int:
+  return n * 3
+
+fn through({sound: Op, n: int}) -> int:
+  return {n: n} sound
+
+fn main() -> int:
+  let sound = {n: 2} sound
+  var t = 0
+  for i in 0 ..< 2:
+    t += {n: sound} sound
+  let u = {sound: t} twice
+  let w = {sound: :thrice, n: u} through
+  return w
+"""
+  t.quietly:
+    t.hostRuns "A418: a fn is called beside a value of its name", 96
+  t.bugFixed "A418: a fn is called beside a value of its name"
+  t.src """
+fnsig Named = {name: str} -> int
+
+fn sound({n: int}) -> int:
+  return n
+
+fn through({sound: Named}) -> int:
+  return {n: 1} sound
+
+fn main() -> int:
+  return 0
+"""
+  t.badCheck "A418: ...and a slot is checked as the slot", "name"
+
+  # A419 (#379, by the ruling on #372): a type of a module that is not imported
+  # could be spelled. The check passed and no backend knew the type.
+  t.src """
+import hall
+
+fn main() -> int:
+  let r: Seq[Room] = []
+  return r.len
+"""
+  t.addFile "rooms.tuck", """
+type Room:
+  id: int
+fn size({r: Seq[Room]}) -> int:
+  return r.len
+"""
+  t.addFile "hall.tuck", """
+import rooms
+fn hall({n: int}) -> int:
+  let r: Seq[Room] = []
+  return {r: r} size + n
+"""
+  t.badCheck "A419: a type spelled without its import", "TK-TY58.*`Room`.*`import rooms`"
+
+  # A420 (#381): a one-line body that is a call never freed what its arguments
+  # build. It exits 90 on C and Odin when a block is left.
+  t.src """
+import str
+
+type Got:
+  | Opened({text: str})
+  | Shut
+
+object Box:
+  t: str
+  fn put({self: Self, x: str}) -> void:
+    self.t = x
+
+fn note({text: str}) -> void:
+  if text.len == 0:
+    return
+
+fn look({g: Got, name: str}) -> int:
+  var b = {t: "q"} Box
+  match g:
+    Opened: {text: "a " + g.text.len.toStr + name} note
+    _: discard
+  match g:
+    Opened: b.put {x: "a " + g.text.len.toStr + name}
+    _: discard
+  match g:
+    Shut: discard
+    _: {text: "b " + name + name.len.toStr} note
+  if name.len > 0: {text: "c " + name + name.len.toStr} note
+  for i in 0 ..< 2: {text: "d " + name + i.toStr} note
+  return b.t.len
+
+fn main() -> int:
+  let g = {text: "abc"} Got.Opened
+  return {g: g, name: " bob"} look
+"""
+  t.quietly:
+    t.odinTracked "A420: a one-line call frees what it was given", 7
+  t.bugFixed "A420: a one-line call frees what it was given"
+
   t.finish()

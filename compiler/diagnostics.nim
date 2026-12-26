@@ -164,7 +164,7 @@ type
     dcTyRecordArm = "TK-TY55"           ## `{a: 1}:` as an arm of a match
     dcTyDistinctRule = "TK-TY56"        ## a distinct integer with no overflow rule
     dcTyConversionCall = "TK-TY57"      ## `{value: n} u8` for a value not known here
-    dcTyNotImported = "TK-TY58"         ## a field or member of a type whose module is not imported
+    dcTyNotImported = "TK-TY58"         ## a type, or its field or member, whose module is not imported
 
     # --- CO / DE / ST / TR / CN / EF / PE / PO / SE / SM -------------------
     dcCoNotImplemented = "TK-CO01"      ## a `satisfies` member is missing
@@ -716,7 +716,7 @@ proc parseExplanation(d: DiagCode): string =
     "wrote. A value can still arrive whose type comes from a module further " &
     "on: `outer` hands out a `Shape`, and the `Point` in it is declared in " &
     "`inner`. Such a value can be kept and passed on, but its fields and " &
-    "members need the import. Fix: `import inner`, as the message says, or " &
+    "members need the import, and so does writing the type's name. Fix: `import inner`, as the message says, or " &
     "a fn in `outer` that answers what you were going to look up."
   of dcTyRecordArm:
     "An arm of a `match` names a variant, a constant or a literal. A record " &

@@ -20,31 +20,117 @@ type RejectType:
   | AuthenticatorFail
   | NoNewConnections
 
+type DenyType:
+  | Words                  # see the reason
+  | Permission
+  | SuperUser
+  | ChannelName
+  | TextTooLong
+  | H9K
+  | TemporaryChannel
+  | MissingCertificate
+  | UserName
+  | ChannelFull
+  | NestingLimit
+  | ChannelCountLimit
+  | ChannelListenerLimit
+  | UserListenerLimit
+
+# Why not: for `Permission`, who lacks which right in which channel.
+type Denial:
+  kind: DenyType
+  permission: u64
+  channel: int?
+  session: int?
+  reason: str
+  name: str
+
+# What is new about a user. What is `none` stays as it was.
+type UserPatch:
+  session: int?
+  actorId: int?            # who changed it
+  name: str?
+  userId: int?
+  channel: int?
+  mute: bool?              # by someone with the right to
+  deaf: bool?
+  suppress: bool?          # the channel's rules do not let them speak
+  selfMute: bool?
+  selfDeaf: bool?
+
+# ...and about a channel.
+type ChannelPatch:
+  channel: int?
+  parent: int?
+  name: str?
+  description: str?
+  links: Seq[int]          # all of them; the next two are changes
+  linksAdd: Seq[int]
+  linksRemove: Seq[int]
+  temporary: bool?
+  position: int?
+  maxUsers: int?
+  restricted: bool?        # some rule keeps some people out
+  canEnter: bool?          # ...but whoever is told this may come in
+
+type RuleLine:
+  here: bool
+  below: bool
+  inherited: bool
+  userId: int?             # who it is about: a user...
+  crowd: str?              # ...or a group
+  allow: u64
+  deny: u64
+
+type GroupLine:
+  name: str
+  inherited: bool          # there is one of that name above
+  inherits: bool           # its members are taken over
+  inheritable: bool
+  add: Seq[int]
+  remove: Seq[int]
+  members: Seq[int]        # those taken over
+
+# Whom a client's whisper is for.
+type Aim:
+  sessions: Seq[int]
+  channel: int?
+  crowd: str               # only these of the channel, unless empty
+  links: bool
+  children: bool
+
 type Msg:
   | Version({number: u64, release: str})           # 1.5.0 is 0x0001_0005_0000_0000
   | UDPTunnel({packet: Seq[u8]})
   | Authenticate({username: str, password: str, tokens: Seq[str]})
   | Ping({timestamp: u64, good: int, late: int, lost: int})   # of the packets by UDP
   | Reject({kind: RejectType, reason: str})
-  | ServerSync({session: int, maxBandwidth: int, welcome: str})
+  | ServerSync({session: int, maxBandwidth: int, welcome: str, permissions: u64})
   | ChannelRemove({channel: int})
-  | ChannelState({channel: int?, parent: int?, name: str?})
+  | ChannelState({patch: ChannelPatch})
   | UserRemove({session: int, actorId: int?, reason: str, ban: bool})
-  | UserState({session: int?, name: str?, channel: int?, selfMute: bool?, selfDeaf: bool?})
+  | UserState({patch: UserPatch})
   | BanList({query: bool})
   | TextMessage({actorId: int?, sessions: Seq[int], channels: Seq[int], trees: Seq[int], message: str})
-  | PermissionDenied({session: int?, reason: str})
-  | ACL({channel: int, query: bool})
+  | PermissionDenied({why: Denial})
+  | ACL({channel: int, query: bool, inherits: bool, groups: Seq[GroupLine], rules: Seq[RuleLine]})
   | QueryUsers({ids: Seq[int], names: Seq[str]})
   | CryptSetup({key: Seq[u8]?, clientNonce: Seq[u8]?, serverNonce: Seq[u8]?})
   | ContextActionModify({action: str})
   | ContextAction({action: str})
   | UserList({users: Seq[Seq[u8]]})                # none: the client asks for them
-  | VoiceTarget({id: int})
-  | PermissionQuery({channel: int?, permissions: int})
+  | VoiceTarget({id: int, aims: Seq[Aim]})
+  | PermissionQuery({channel: int?, permissions: u64, flush: bool})
   | CodecVersion({opus: bool})
   | UserStats({session: int?})
   | RequestBlob({textures: Seq[int], comments: Seq[int], descriptions: Seq[int]})
   | ServerConfig({maxUsers: int, messageLength: int})
   | SuggestConfig({pushToTalk: bool?})
   | PluginDataTransmission({sender: int?, receivers: Seq[int], data: Seq[u8], dataId: str})
+
+fn userPatch({session: int?}) -> UserPatch:
+  return {session: session, actorId: none, name: none, userId: none, channel: none, mute: none, deaf: none, suppress: none, selfMute: none, selfDeaf: none} UserPatch
+
+fn channelPatch({channel: int?}) -> ChannelPatch:
+  let nowhere: Seq[int] = []
+  return {channel: channel, parent: none, name: none, description: none, links: nowhere, linksAdd: nowhere, linksRemove: nowhere, temporary: none, position: none, maxUsers: none, restricted: none, canEnter: none} ChannelPatch

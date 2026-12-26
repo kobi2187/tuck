@@ -56,6 +56,31 @@ object Incoming:
   fn flagIf({self: Self, num: int}) -> bool?:
     return self.r.flagAt {num: num}
 
+  # For a field whose default is not `false`.
+  fn flagOr({self: Self, num: int, other: bool}) -> bool:
+    let f = self.r.flagAt {num: num}
+    if f.ok:
+      return f.value
+    return other
+
+  # Below zero it is ten bytes long, and the whole number.
+  fn signedIf({self: Self, num: int}) -> int?:
+    let n = self.r.numberAt {num: num}
+    if n.ok:
+      return n.value ~int
+    return none
+
+  # The messages inside this one. One that is broken is left out.
+  fn partsAt({self: Self, num: int}) -> Seq[Incoming]:
+    var parts: Seq[Incoming] = []
+    let blobs = self.r.blobsAt {num: num}
+    for b in blobs:
+      let r = {data: b} readProto
+      if r.ok:
+        let part = {r: r.value} Incoming
+        parts = {items: parts, value: part} push
+    return parts
+
   fn textAt({self: Self, num: int}) -> str:
     let t = self.r.textAt {num: num}
     if t.ok:
@@ -128,7 +153,8 @@ fn readServerSync({f: Incoming}) -> Msg:
   let session = f.idAt {num: 1}
   let maxBandwidth = f.idAt {num: 2}
   let welcome = f.textAt {num: 3}
-  return {session: session, maxBandwidth: maxBandwidth, welcome: welcome} Msg.ServerSync
+  let permissions = f.numberOr0 {num: 4}
+  return {session: session, maxBandwidth: maxBandwidth, welcome: welcome, permissions: permissions} Msg.ServerSync
 
 fn readChannelRemove({f: Incoming}) -> Msg?:
   if not f.has {num: 1}:
@@ -138,9 +164,19 @@ fn readChannelRemove({f: Incoming}) -> Msg?:
 
 fn readChannelState({f: Incoming}) -> Msg:
   let channel = f.idIf {num: 1}
-  let parent = f.idIf {num: 2}
-  let name = f.textIf {num: 3}
-  return {channel: channel, parent: parent, name: name} Msg.ChannelState
+  var p = {channel: channel} channelPatch
+  p.parent = f.idIf {num: 2}
+  p.name = f.textIf {num: 3}
+  p.links = f.idsAt {num: 4}
+  p.description = f.textIf {num: 5}
+  p.linksAdd = f.idsAt {num: 6}
+  p.linksRemove = f.idsAt {num: 7}
+  p.temporary = f.flagIf {num: 8}
+  p.position = f.signedIf {num: 9}
+  p.maxUsers = f.idIf {num: 11}
+  p.restricted = f.flagIf {num: 12}
+  p.canEnter = f.flagIf {num: 13}
+  return {patch: p} Msg.ChannelState
 
 fn readUserRemove({f: Incoming}) -> Msg?:
   if not f.has {num: 1}:
@@ -152,12 +188,18 @@ fn readUserRemove({f: Incoming}) -> Msg?:
   return {session: session, actorId: actorId, reason: reason, ban: ban} Msg.UserRemove
 
 fn readUserState({f: Incoming}) -> Msg:
-  let session = f.idIf {num: 1}
-  let name = f.textIf {num: 3}
-  let channel = f.idIf {num: 5}
-  let selfMute = f.flagIf {num: 9}
-  let selfDeaf = f.flagIf {num: 10}
-  return {session: session, name: name, channel: channel, selfMute: selfMute, selfDeaf: selfDeaf} Msg.UserState
+  var p = {session: 0} userPatch
+  p.session = f.idIf {num: 1}
+  p.actorId = f.idIf {num: 2}
+  p.name = f.textIf {num: 3}
+  p.userId = f.idIf {num: 4}
+  p.channel = f.idIf {num: 5}
+  p.mute = f.flagIf {num: 6}
+  p.deaf = f.flagIf {num: 7}
+  p.suppress = f.flagIf {num: 8}
+  p.selfMute = f.flagIf {num: 9}
+  p.selfDeaf = f.flagIf {num: 10}
+  return {patch: p} Msg.UserState
 
 fn readBanList({f: Incoming}) -> Msg:
   let query = f.flagAt {num: 2}
@@ -173,17 +215,69 @@ fn readTextMessage({f: Incoming}) -> Msg?:
   let trees = f.idsAt {num: 4}
   return {actorId: actorId, sessions: sessions, channels: channels, trees: trees, message: message.value} Msg.TextMessage
 
+fn denialOf({number: int}) -> DenyType:
+  match number:
+    1: return DenyType.Permission
+    2: return DenyType.SuperUser
+    3: return DenyType.ChannelName
+    4: return DenyType.TextTooLong
+    5: return DenyType.H9K
+    6: return DenyType.TemporaryChannel
+    7: return DenyType.MissingCertificate
+    8: return DenyType.UserName
+    9: return DenyType.ChannelFull
+    10: return DenyType.NestingLimit
+    11: return DenyType.ChannelCountLimit
+    12: return DenyType.ChannelListenerLimit
+    13: return DenyType.UserListenerLimit
+    _: return DenyType.Words
+
 fn readPermissionDenied({f: Incoming}) -> Msg:
+  let permission = f.numberOr0 {num: 1}
+  let channel = f.idIf {num: 2}
   let session = f.idIf {num: 3}
   let reason = f.textAt {num: 4}
-  return {session: session, reason: reason} Msg.PermissionDenied
+  let number = f.idAt {num: 5}
+  let kind = {number: number} denialOf
+  let name = f.textAt {num: 6}
+  let why = {kind: kind, permission: permission, channel: channel, session: session, reason: reason, name: name} Denial
+  return {why: why} Msg.PermissionDenied
+
+fn readGroup({f: Incoming}) -> GroupLine:
+  let name = f.textAt {num: 1}
+  let inherited = f.flagOr {num: 2, other: true}
+  let inherits = f.flagOr {num: 3, other: true}
+  let inheritable = f.flagOr {num: 4, other: true}
+  let add = f.idsAt {num: 5}
+  let remove = f.idsAt {num: 6}
+  let members = f.idsAt {num: 7}
+  return {name: name, inherited: inherited, inherits: inherits, inheritable: inheritable, add: add, remove: remove, members: members} GroupLine
+
+fn readRule({f: Incoming}) -> RuleLine:
+  let here = f.flagOr {num: 1, other: true}
+  let below = f.flagOr {num: 2, other: true}
+  let inherited = f.flagOr {num: 3, other: true}
+  let userId = f.idIf {num: 4}
+  let crowd = f.textIf {num: 5}
+  let allow = f.numberOr0 {num: 6}
+  let deny = f.numberOr0 {num: 7}
+  return {here: here, below: below, inherited: inherited, userId: userId, crowd: crowd, allow: allow, deny: deny} RuleLine
 
 fn readAcl({f: Incoming}) -> Msg?:
   if not f.has {num: 1}:
     return none
   let channel = f.idAt {num: 1}
+  let inherits = f.flagOr {num: 2, other: true}
+  var groups: Seq[GroupLine] = []
+  for part in f.partsAt {num: 3}:
+    let g = {f: part} readGroup
+    groups = {items: groups, value: g} push
+  var rules: Seq[RuleLine] = []
+  for part in f.partsAt {num: 4}:
+    let r = {f: part} readRule
+    rules = {items: rules, value: r} push
   let query = f.flagAt {num: 5}
-  return {channel: channel, query: query} Msg.ACL
+  return {channel: channel, query: query, inherits: inherits, groups: groups, rules: rules} Msg.ACL
 
 fn readQueryUsers({f: Incoming}) -> Msg:
   let ids = f.idsAt {num: 1}
@@ -212,14 +306,27 @@ fn readUserList({f: Incoming}) -> Msg:
   let users = f.blobsAt {num: 1}
   return {users: users} Msg.UserList
 
+fn readAim({f: Incoming}) -> Aim:
+  let sessions = f.idsAt {num: 1}
+  let channel = f.idIf {num: 2}
+  let crowd = f.textAt {num: 3}
+  let links = f.flagAt {num: 4}
+  let children = f.flagAt {num: 5}
+  return {sessions: sessions, channel: channel, crowd: crowd, links: links, children: children} Aim
+
 fn readVoiceTarget({f: Incoming}) -> Msg:
   let id = f.idAt {num: 1}
-  return {id: id} Msg.VoiceTarget
+  var aims: Seq[Aim] = []
+  for part in f.partsAt {num: 2}:
+    let a = {f: part} readAim
+    aims = {items: aims, value: a} push
+  return {id: id, aims: aims} Msg.VoiceTarget
 
 fn readPermissionQuery({f: Incoming}) -> Msg:
   let channel = f.idIf {num: 1}
-  let permissions = f.idAt {num: 2}
-  return {channel: channel, permissions: permissions} Msg.PermissionQuery
+  let permissions = f.numberOr0 {num: 2}
+  let flush = f.flagAt {num: 3}
+  return {channel: channel, permissions: permissions, flush: flush} Msg.PermissionQuery
 
 fn readCodecVersion({f: Incoming}) -> Msg:
   let opus = f.flagAt {num: 4}
@@ -337,6 +444,99 @@ fn rejectNumber({kind: RejectType}) -> int:
     AuthenticatorFail: return 8
     NoNewConnections: return 9
 
+fn denialNumber({kind: DenyType}) -> int:
+  match kind:
+    Words: return 0
+    Permission: return 1
+    SuperUser: return 2
+    ChannelName: return 3
+    TextTooLong: return 4
+    H9K: return 5
+    TemporaryChannel: return 6
+    MissingCertificate: return 7
+    UserName: return 8
+    ChannelFull: return 9
+    NestingLimit: return 10
+    ChannelCountLimit: return 11
+    ChannelListenerLimit: return 12
+    UserListenerLimit: return 13
+
+fn writeUserPatch({p: UserPatch}) -> Outgoing:
+  var f = {w: newProto} Outgoing
+  f.id {num: 1, value: p.session}
+  f.id {num: 2, value: p.actorId}
+  f.text {num: 3, value: p.name}
+  f.id {num: 4, value: p.userId}
+  f.id {num: 5, value: p.channel}
+  f.flag {num: 6, value: p.mute}
+  f.flag {num: 7, value: p.deaf}
+  f.flag {num: 8, value: p.suppress}
+  f.flag {num: 9, value: p.selfMute}
+  f.flag {num: 10, value: p.selfDeaf}
+  return f
+
+fn writeChannelPatch({p: ChannelPatch}) -> Outgoing:
+  var f = {w: newProto} Outgoing
+  f.id {num: 1, value: p.channel}
+  f.id {num: 2, value: p.parent}
+  f.text {num: 3, value: p.name}
+  f.ids {num: 4, value: p.links}
+  f.text {num: 5, value: p.description}
+  f.ids {num: 6, value: p.linksAdd}
+  f.ids {num: 7, value: p.linksRemove}
+  f.flag {num: 8, value: p.temporary}
+  f.id {num: 9, value: p.position}
+  f.id {num: 11, value: p.maxUsers}
+  f.flag {num: 12, value: p.restricted}
+  f.flag {num: 13, value: p.canEnter}
+  return f
+
+fn writeDenial({d: Denial}) -> Outgoing:
+  var f = {w: newProto} Outgoing
+  if d.permission != 0:
+    f.w.number {num: 1, value: d.permission}
+  f.id {num: 2, value: d.channel}
+  f.id {num: 3, value: d.session}
+  if d.reason != "":
+    f.text {num: 4, value: d.reason}
+  let kind = {kind: d.kind} denialNumber
+  f.id {num: 5, value: kind}
+  if d.name != "":
+    f.text {num: 6, value: d.name}
+  return f
+
+fn writeGroup({g: GroupLine}) -> Outgoing:
+  var f = {w: newProto} Outgoing
+  f.text {num: 1, value: g.name}
+  f.flag {num: 2, value: g.inherited}
+  f.flag {num: 3, value: g.inherits}
+  f.flag {num: 4, value: g.inheritable}
+  f.ids {num: 5, value: g.add}
+  f.ids {num: 6, value: g.remove}
+  f.ids {num: 7, value: g.members}
+  return f
+
+fn writeRule({r: RuleLine}) -> Outgoing:
+  var f = {w: newProto} Outgoing
+  f.flag {num: 1, value: r.here}
+  f.flag {num: 2, value: r.below}
+  f.flag {num: 3, value: r.inherited}
+  f.id {num: 4, value: r.userId}
+  f.text {num: 5, value: r.crowd}
+  f.w.number {num: 6, value: r.allow}
+  f.w.number {num: 7, value: r.deny}
+  return f
+
+fn writeAim({a: Aim}) -> Outgoing:
+  var f = {w: newProto} Outgoing
+  f.ids {num: 1, value: a.sessions}
+  f.id {num: 2, value: a.channel}
+  if a.crowd != "":
+    f.text {num: 3, value: a.crowd}
+  f.flag {num: 4, value: a.links}
+  f.flag {num: 5, value: a.children}
+  return f
+
 fn encode({m: Msg}) -> Frame:
   var f = {w: newProto} Outgoing
   var kind = 0
@@ -369,14 +569,13 @@ fn encode({m: Msg}) -> Frame:
       f.id {num: 1, value: m.session}
       f.id {num: 2, value: m.maxBandwidth}
       f.text {num: 3, value: m.welcome}
+      f.w.number {num: 4, value: m.permissions}
     ChannelRemove:
       kind = 6
       f.id {num: 1, value: m.channel}
     ChannelState:
       kind = 7
-      f.id {num: 1, value: m.channel}
-      f.id {num: 2, value: m.parent}
-      f.text {num: 3, value: m.name}
+      f = {p: m.patch} writeChannelPatch
     UserRemove:
       kind = 8
       f.id {num: 1, value: m.session}
@@ -385,11 +584,7 @@ fn encode({m: Msg}) -> Frame:
       f.flag {num: 4, value: m.ban}
     UserState:
       kind = 9
-      f.id {num: 1, value: m.session}
-      f.text {num: 3, value: m.name}
-      f.id {num: 5, value: m.channel}
-      f.flag {num: 9, value: m.selfMute}
-      f.flag {num: 10, value: m.selfDeaf}
+      f = {p: m.patch} writeUserPatch
     BanList:
       kind = 10
       f.flag {num: 2, value: m.query}
@@ -402,12 +597,17 @@ fn encode({m: Msg}) -> Frame:
       f.text {num: 5, value: m.message}
     PermissionDenied:
       kind = 12
-      f.id {num: 3, value: m.session}
-      f.text {num: 4, value: m.reason}
-      f.id {num: 5, value: 0}                 # a refusal in words
+      f = {d: m.why} writeDenial
     ACL:
       kind = 13
       f.id {num: 1, value: m.channel}
+      f.flag {num: 2, value: m.inherits}
+      for g in m.groups:
+        let part = {g: g} writeGroup
+        f.w.blob {num: 3, value: part.w.bytes}
+      for r in m.rules:
+        let part = {r: r} writeRule
+        f.w.blob {num: 4, value: part.w.bytes}
       f.flag {num: 5, value: m.query}
     QueryUsers:
       kind = 14
@@ -432,10 +632,14 @@ fn encode({m: Msg}) -> Frame:
     VoiceTarget:
       kind = 19
       f.id {num: 1, value: m.id}
+      for a in m.aims:
+        let part = {a: a} writeAim
+        f.w.blob {num: 2, value: part.w.bytes}
     PermissionQuery:
       kind = 20
       f.id {num: 1, value: m.channel}
-      f.id {num: 2, value: m.permissions}
+      f.w.number {num: 2, value: m.permissions}
+      f.flag {num: 3, value: m.flush}
     CodecVersion:
       kind = 21
       f.w.number {num: 1, value: NoCelt}

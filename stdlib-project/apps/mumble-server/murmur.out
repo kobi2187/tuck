@@ -2,20 +2,26 @@ alice logs in
   to alice: Version of Tuck
   to alice: CryptSetup: key client server
   to alice: CodecVersion
-  to alice: ChannelState 0 Root
-  to alice: ChannelState 1 Den
-  to alice: UserState 1 alice in 0 mute no
+  to alice: ChannelState 0 Root enter yes
+  to alice: ChannelState 1 Den under 0 enter yes
+  to alice: ChannelState 2 Vault under 0 enter yes
+  to alice: ChannelState 3 Stage under 0 enter yes
+  to alice: PermissionQuery 0: everything
+  to alice: UserState 1 alice account 1 in 0
   to alice: ServerSync 1: Welcome to Tuck
   to alice: ServerConfig: 3 users
 bob logs in
   to bob: Version of Tuck
   to bob: CryptSetup: key client server
   to bob: CodecVersion
-  to bob: ChannelState 0 Root
-  to bob: ChannelState 1 Den
-  to alice: UserState 2 bob in 0 mute no
-  to bob: UserState 2 bob in 0 mute no
-  to bob: UserState 1 alice in 0 mute no
+  to bob: ChannelState 0 Root enter yes
+  to bob: ChannelState 1 Den under 0 enter yes
+  to bob: ChannelState 2 Vault under 0 enter no
+  to bob: ChannelState 3 Stage under 0 enter yes
+  to bob: PermissionQuery 0: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen SelfRegister
+  to alice: UserState 2 bob account 2 in 0
+  to bob: UserState 2 bob account 2 in 0
+  to bob: UserState 1 alice account 1 in 0
   to bob: ServerSync 2: Welcome to Tuck
   to bob: ServerConfig: 3 users
 alice speaks by UDP; bob has sent none, and hears her through TLS
@@ -40,60 +46,194 @@ mallory comes back as a guest
   to guest: Version of Tuck
   to guest: CryptSetup: key client server
   to guest: CodecVersion
-  to guest: ChannelState 0 Root
-  to guest: ChannelState 1 Den
-  to alice: UserState 4 mallory in 0 mute no
-  to bob: UserState 4 mallory in 0 mute no
-  to guest: UserState 4 mallory in 0 mute no
-  to guest: UserState 1 alice in 0 mute no
-  to guest: UserState 2 bob in 0 mute no
+  to guest: ChannelState 0 Root enter yes
+  to guest: ChannelState 1 Den under 0 enter yes
+  to guest: ChannelState 2 Vault under 0 enter no
+  to guest: ChannelState 3 Stage under 0 enter yes
+  to guest: PermissionQuery 0: Traverse Enter Speak Whisper TextMessage Listen SelfRegister
+  to alice: UserState 4 mallory in 0
+  to bob: UserState 4 mallory in 0
+  to guest: UserState 4 mallory in 0
+  to guest: UserState 1 alice account 1 in 0
+  to guest: UserState 2 bob account 2 in 0
   to guest: ServerSync 4: Welcome to Tuck
   to guest: ServerConfig: 3 users
 a guest's text says who sent it, whatever it claims
   to alice: TextMessage from 4: hi, alice here
   to bob: TextMessage from 4: hi, alice here
 a guest may not kick
-  to guest: PermissionDenied: kick
+  to guest: PermissionDenied: 4 lacks Kick Ban in 0
 nor change bob's state
-  to guest: PermissionDenied: change another user
+  to guest: PermissionDenied: 4 lacks MuteDeafen in 0
+  to guest: PermissionDenied: 4 lacks Move in 0
 a second login on a live connection only sets tokens
-  to guest: PermissionDenied: kick
+  to guest: PermissionDenied: 4 lacks Kick Ban in 0
 bob goes to the Den; the Root's talk stays there
-  to alice: UserState 2 bob in 1 mute no
-  to bob: UserState 2 bob in 1 mute no
-  to guest: UserState 2 bob in 1 mute no
+  to bob: PermissionQuery 1: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen
+  to bob: PermissionQuery 0: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen SelfRegister
+  to alice: UserState 2 in 1 by 2
+  to bob: UserState 2 in 1 by 2
+  to guest: UserState 2 in 1 by 2
   to guest: TextMessage from 1: who is left?
 bob mutes himself, and that is all that changes
-  to alice: UserState 2 bob in 1 mute yes
-  to bob: UserState 2 bob in 1 mute yes
-  to guest: UserState 2 bob in 1 mute yes
+  to alice: UserState 2 self-mute yes by 2
+  to bob: UserState 2 self-mute yes by 2
+  to guest: UserState 2 self-mute yes by 2
+...and he is heard again; the Root is linked to the Den, and voices carry
+  to alice: UserState 2 self-mute no self-deaf no by 2
+  to bob: UserState 2 self-mute no self-deaf no by 2
+  to guest: UserState 2 self-mute no self-deaf no by 2
+  to alice: ChannelState 0 link 1
+  to bob: ChannelState 0 link 1
+  to guest: ChannelState 0 link 1
+  to guest: voice, 10 bytes
+  to bob: voice, 10 bytes
+a guest cannot link, and nobody can by a channel that is not there
+  to guest: PermissionDenied: 4 lacks LinkChannel in 0
+the link is cut; alice whispers to bob alone, and then shouts into the Den
+  to alice: ChannelState 0 unlink 1
+  to bob: ChannelState 0 unlink 1
+  to guest: ChannelState 0 unlink 1
+  to bob: voice, 12 bytes
+  to bob: voice, 12 bytes
+the Vault is shut
+  to bob: PermissionDenied: 2 lacks Enter in 2
+...until bob says the word
+  to bob: PermissionQuery 1: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen; forget the others
+  to bob: ChannelState 0 enter yes
+  to bob: ChannelState 1 enter yes
+  to bob: ChannelState 2 enter yes
+  to bob: ChannelState 3 enter yes
+  to bob: PermissionQuery 2: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen
+  to bob: PermissionQuery 0: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen SelfRegister
+  to alice: UserState 2 in 2 by 2
+  to bob: UserState 2 in 2 by 2
+  to guest: UserState 2 in 2 by 2
+on the Stage he is not heard, until alice lets him speak
+  to alice: PermissionQuery 3: Write Traverse Enter MuteDeafen Move MakeChannel LinkChannel Whisper TextMessage MakeTempChannel Listen
+  to alice: PermissionQuery 0: everything
+  to alice: UserState 1 in 3 suppress yes by 1
+  to bob: UserState 1 in 3 suppress yes by 1
+  to guest: UserState 1 in 3 suppress yes by 1
+  to bob: PermissionQuery 3: Traverse Enter Whisper TextMessage MakeTempChannel Listen
+  to bob: PermissionQuery 0: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen SelfRegister
+  to alice: UserState 2 in 3 suppress yes by 2
+  to bob: UserState 2 in 3 suppress yes by 2
+  to guest: UserState 2 in 3 suppress yes by 2
+  to alice: UserState 2 suppress no by 1
+  to bob: UserState 2 suppress no by 1
+  to guest: UserState 2 suppress no by 1
+  by UDP to 10.0.0.1, and alice opens it: 10 bytes
+alice deafens bob, and so mutes him; he cannot undo that
+  to alice: UserState 2 mute yes deaf yes by 1
+  to bob: UserState 2 mute yes deaf yes by 1
+  to guest: UserState 2 mute yes deaf yes by 1
+  to bob: PermissionDenied: 2 lacks MuteDeafen in 3
+  to alice: UserState 2 mute no deaf no by 1
+  to bob: UserState 2 mute no deaf no by 1
+  to guest: UserState 2 mute no deaf no by 1
+bob makes a channel for a while; a guest may not, nor may bob make one to stay
+  to bob: PermissionDenied: 2 lacks MakeChannel in 0
+  to guest: PermissionDenied: 4 lacks MakeTempChannel in 0
+  to alice: ChannelState 4 Nook under 0 temporary yes
+  to bob: ChannelState 4 Nook under 0 temporary yes
+  to guest: ChannelState 4 Nook under 0 temporary yes
+  to bob: PermissionQuery 4: Write Traverse Enter Speak MuteDeafen Move MakeChannel LinkChannel Whisper TextMessage MakeTempChannel Listen
+  to bob: PermissionQuery 0: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen SelfRegister
+  to alice: UserState 2 in 4
+  to bob: UserState 2 in 4
+  to guest: UserState 2 in 4
+...where he may do as he likes, but not silence people; it goes when he does
+  to alice: PermissionQuery 4: Write Traverse Enter Speak MuteDeafen Move MakeChannel LinkChannel Whisper TextMessage MakeTempChannel Listen
+  to alice: PermissionQuery 0: everything
+  to alice: UserState 1 in 4 suppress no by 1
+  to bob: UserState 1 in 4 suppress no by 1
+  to guest: UserState 1 in 4 suppress no by 1
+  to bob: PermissionDenied: not in a temporary channel
+  to bob: PermissionDenied: not in a temporary channel
+  to alice: PermissionQuery 0: everything
+  to alice: UserState 1 in 0 by 1
+  to bob: UserState 1 in 0 by 1
+  to guest: UserState 1 in 0 by 1
+  to bob: PermissionQuery 1: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen
+  to bob: PermissionQuery 0: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen SelfRegister
+  to alice: UserState 2 in 1 by 2
+  to bob: UserState 2 in 1 by 2
+  to guest: UserState 2 in 1 by 2
+  to alice: ChannelRemove 4
+  to bob: ChannelRemove 4
+  to guest: ChannelRemove 4
+alice makes an Attic in the Den, and only one of that name
+  to alice: ChannelState 5 Attic under 1
+  to bob: ChannelState 5 Attic under 1
+  to guest: ChannelState 5 Attic under 1
+  to alice: PermissionDenied: no name for a channel here
+  to alice: PermissionDenied: no name for a channel here
+there is room for one
+  to bob: PermissionQuery 5: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen
+  to bob: PermissionQuery 1: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen
+  to alice: UserState 2 in 5 by 2
+  to bob: UserState 2 in 5 by 2
+  to guest: UserState 2 in 5 by 2
+  to guest: PermissionDenied: the channel is full
+the Den cannot go under its own Attic, nor can bob move the Attic
+  to bob: PermissionDenied: 2 lacks Write in 5
+the rules of the Den are not bob's to read; alice writes that only she may enter
+  to bob: PermissionDenied: 2 lacks Write in 1
+  to guest: PermissionDenied: 4 lacks Write in 1
+  to alice: PermissionQuery 0: everything; forget the others
+  to bob: PermissionQuery 5: Traverse Speak Whisper TextMessage MakeTempChannel Listen; forget the others
+  to guest: PermissionQuery 0: Traverse Enter Speak Whisper TextMessage Listen SelfRegister; forget the others
+  to alice: ChannelState 1 enter yes
+  to bob: ChannelState 1 enter no
+  to guest: ChannelState 1 enter no
+  to alice: ACL of 1; group admin and from above 1; here and below admin: + Write (inherited); here and below auth: + MakeTempChannel (inherited); here and below all: + SelfRegister (inherited); here and below all: - Enter
+  to alice: QueryUsers: 1 found
+alice takes the Den away, and all in it go up
+  to guest: PermissionDenied: 4 lacks Write in 1
+  to bob: PermissionQuery 0: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen SelfRegister
+  to alice: UserState 2 in 0
+  to bob: UserState 2 in 0
+  to guest: UserState 2 in 0
+  to alice: ChannelRemove 5
+  to bob: ChannelRemove 5
+  to guest: ChannelRemove 5
+  to alice: ChannelRemove 1
+  to bob: ChannelRemove 1
+  to guest: ChannelRemove 1
+alice writes to the whole tree
+  to bob: TextMessage from 1: good night
+  to guest: TextMessage from 1: good night
 the server is full
   to carol: Version of Tuck
   to carol: Reject: Server is full
 alice kicks mallory, who says one more thing
+  to guest: UserRemove 4 by 1: out
   to alice: UserRemove 4 by 1: out
   to bob: UserRemove 4 by 1: out
-  to guest: UserRemove 4 by 1: out
 alice again, from another device
   to alice's phone: Version of Tuck
   to alice: UserRemove 1 by 0: You connected to the server from another device
   to bob: UserRemove 1 by -: 
   to alice's phone: CryptSetup: key client server
   to alice's phone: CodecVersion
-  to alice's phone: ChannelState 0 Root
-  to alice's phone: ChannelState 1 Den
-  to bob: UserState 6 alice in 0 mute no
-  to alice's phone: UserState 6 alice in 0 mute no
-  to alice's phone: UserState 2 bob in 1 mute yes
+  to alice's phone: ChannelState 0 Root enter yes
+  to alice's phone: ChannelState 2 Vault under 0 enter yes
+  to alice's phone: ChannelState 3 Stage under 0 enter yes
+  to alice's phone: PermissionQuery 0: everything
+  to bob: UserState 6 alice account 1 in 0
+  to alice's phone: UserState 6 alice account 1 in 0
+  to alice's phone: UserState 2 bob account 2 in 0
   to alice's phone: ServerSync 6: Welcome to Tuck
   to alice's phone: ServerConfig: 3 users
 read-only: talk goes on, a new login does not
   to bob: TextMessage from 6: just you
   to dave: Version of Tuck
   to dave: Reject: The server is read-only
-bob sends every message; what stage 1 does not do is counted
+bob sends every message; what is not ported yet is counted
   to bob: Ping 666
-  to bob: PermissionDenied: change another user
   to alice's phone: TextMessage from 2: let me in
+  to bob: PermissionDenied: 2 lacks Write in 0
   to bob: QueryUsers: 0 found
-not ported yet: 9
+  to bob: PermissionQuery 0: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen SelfRegister
+not ported yet: 4
