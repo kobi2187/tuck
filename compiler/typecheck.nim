@@ -8104,12 +8104,16 @@ proc collectStubs(decls: seq[Decl], acc: var seq[Decl]) =
       if not isImportedCopy(d): collectStubs(d.handlers, acc)
     else: discard
 
-proc pendingReport*(m: Module): seq[string] =
+proc pendingStubs*(m: Module): seq[tuple[signature: string, line: int]] =
   ## The compile-time TODO list: every debug build prints what is still unimplemented.
-  ## One line per stub in `m`, members of objects, blocks and actors included.
+  ## One entry per stub in `m`, members of objects, blocks and actors included.
   var stubs: seq[Decl]
   collectStubs(m.decls, stubs)
-  for d in stubs: result.add(sigStr(d) & "   line " & $d.span.line)
+  for d in stubs: result.add (sigStr(d), d.span.line)
+
+proc pendingReport*(m: Module): seq[string] =
+  ## `pendingStubs` as the lines a build prints.
+  for (signature, line) in pendingStubs(m): result.add(signature & "   line " & $line)
 
 proc unwrittenFns(m: Module): seq[Decl] =
   ## `m`'s stubs, less those `--mock` made of its externs.

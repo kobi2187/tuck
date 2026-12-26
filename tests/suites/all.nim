@@ -52,6 +52,7 @@ import interface_wrap
 import interfaces
 import invariants
 import isr_discipline
+import json_reports
 import kernel_targets
 import known_bugs
 import lib_build
@@ -167,6 +168,7 @@ let registry: seq[Entry] = @[
   ("interfaces",          SuiteProc(interfaces.run),          true),
   ("invariants",          SuiteProc(invariants.run),          false),
   ("isr_discipline",      SuiteProc(isr_discipline.run),      true),
+  ("json_reports",        SuiteProc(json_reports.run),        true),
   ("kernel_targets",      SuiteProc(kernel_targets.run),      false),
   ("known_bugs",          SuiteProc(known_bugs.run),          false),
   ("lib_build",           SuiteProc(lib_build.run),           false),

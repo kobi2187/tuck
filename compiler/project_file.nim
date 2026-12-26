@@ -135,28 +135,45 @@ proc flagOf(e: Entry, dir: string): string =
     value = absolutePath(value, dir).normalizedPath
   "--" & e.setting.key & ":" & value
 
-proc settled(cli: seq[string], key: string): bool =
-  ## Did the command line decide `key`, itself or by what it asks for? A knob
+proc settledBy(cli: seq[string], key: string): string =
+  ## The flag that decided `key` on the command line, itself or by what it asks
+  ## for; "" when the file is the one to say. A knob
   ## of a mode goes with the mode, and a bare-metal or kernel build picks how
   ## tasks and actors run. TUCK_CONCURRENCY is not asked: the file wins over it
   ## (ruled 2026-12-26: environment, then tuck.toml, then flags, the last wins).
-  proc says(name: string): bool = cli.anyIt(it.startsWith("--" & name & ":"))
-  let bare = says("board") or "--freestanding" in cli or kernelTargetOf(cli) != ktNone
-  case key
-  of "backend": cli.anyIt(it in ["--nim", "--odin", "--dlang", "--c"])
-  of "actors": says(key) or bare
-  of "batch-count", "batch-timeout": says(key) or says("actors") or bare
-  of "concurrency": says(key) or bare
-  of "frames": says(key) or says("concurrency")
-  else: says(key)
+  let deciders = case key
+    of "actors": @[key, "board"]
+    of "batch-count", "batch-timeout": @[key, "actors", "board"]
+    of "concurrency": @[key, "board"]
+    of "frames": @[key, "concurrency"]
+    else: @[key]
+  let bareIsOne = "board" in deciders
+  for flag in cli:
+    if deciders.anyIt(flag.startsWith("--" & it & ":")) or
+       (key == "backend" and flag in ["--nim", "--odin", "--dlang", "--c"]) or
+       (bareIsOne and (flag == "--freestanding" or kernelTargetOf(@[flag]) != ktNone)):
+      return flag
 
-proc projectFlags*(source: string, cli: seq[string]):
-    tuple[file: string, flags: seq[string]] =
-  ## The project file that applies to `source` ("" when none does, or under
-  ## `--no-project`) and the flags it adds to `cli`. Raises ProjectError.
-  if "--no-project" in cli: return
-  result.file = findProjectFile(source)
-  if result.file == "": return
-  for e in readEntries(result.file):
-    if not cli.settled(e.setting.key):
-      result.flags.add flagOf(e, result.file.parentDir)
+type ProjectFlags* = object
+  file*: string         ## the project file in use, or ""
+  flags*: seq[string]   ## what it adds to the command line
+  note*: string         ## one line: what of it the command line turned off, and why
+
+proc projectFlags*(source: string, cli: seq[string]): ProjectFlags =
+  ## The project file that applies to `source`, less what `cli` decides.
+  ## Raises ProjectError.
+  let file = findProjectFile(source)
+  if file == "": return
+  if "--no-project" in cli:
+    result.note = file & " is ignored: --no-project"
+    return
+  result.file = file
+  var overridden: seq[string]
+  for e in readEntries(file):
+    let ours = flagOf(e, file.parentDir)
+    let theirs = cli.settledBy(e.setting.key)
+    if theirs == "": result.flags.add ours
+    elif theirs != ours:
+      overridden.add e.setting.key & " = " & e.value & " (by " & theirs & ")"
+  if overridden.len > 0:
+    result.note = file & ", overridden by the command line: " & overridden.join(", ")

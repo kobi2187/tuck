@@ -59,6 +59,7 @@ type
     actor: Decl             ## the actor a handler, arm or member belongs to
     body: Expr
     module: string          ## the declaring module, as `import` names it
+    path: string
     m: Module
     label: string
     role: FrameRole
@@ -68,6 +69,7 @@ type
   Frame* = object
     label*: string
     module*: string
+    path*: string            ## the file it is written in
     line*: int
     role*: FrameRole
     pauses*: seq[PauseSite]
@@ -114,12 +116,12 @@ proc addBody(a: var Analysis, b: BodyRef) =
 
 proc collectArms(a: var Analysis, lm: LoadedModule, actor, sel: Decl) =
   for arm in sel.selectArms:
-    a.addBody BodyRef(body: arm.body, actor: actor, module: lm.name, m: lm.m, role: frArm,
+    a.addBody BodyRef(body: arm.body, actor: actor, module: lm.name, path: lm.path, m: lm.m, role: frArm,
                       label: actor.name & ".select | " & arm.source, line: arm.span.line)
 
 proc collectMember(a: var Analysis, lm: LoadedModule, actor, h: Decl) =
   let role = if h.isOnHandler: frHandler else: frFn
-  a.addBody BodyRef(decl: h, actor: actor, body: h.fnBody, module: lm.name, m: lm.m,
+  a.addBody BodyRef(decl: h, actor: actor, body: h.fnBody, module: lm.name, path: lm.path, m: lm.m,
                     label: actor.name & "." & h.name, role: role, line: h.span.line)
 
 proc collectActor(a: var Analysis, lm: LoadedModule, d: Decl) =
@@ -131,10 +133,10 @@ proc collectActor(a: var Analysis, lm: LoadedModule, d: Decl) =
 
 proc collectFn(a: var Analysis, lm: LoadedModule, d: Decl, ofObject = false) =
   if d.kind == dkTask:
-    a.addBody BodyRef(decl: d, body: d.fnBody, module: lm.name, m: lm.m,
+    a.addBody BodyRef(decl: d, body: d.fnBody, module: lm.name, path: lm.path, m: lm.m,
                       label: d.name, role: frTask, line: d.span.line)
   elif not d.isExtern and not d.isPending and d.fnBody != nil:
-    a.addBody BodyRef(decl: d, body: d.fnBody, module: lm.name, m: lm.m,
+    a.addBody BodyRef(decl: d, body: d.fnBody, module: lm.name, path: lm.path, m: lm.m,
                       label: d.name, role: frFn, line: d.span.line, ofObject: ofObject)
 
 proc isOwnActor(d: Decl): bool =
@@ -373,7 +375,7 @@ proc place(a: Analysis, plan: var FramePlan, i: int) =
     plan.helpers.add b.label
   elif b.role == frTask or a.pauses.getOrDefault(i):
     if b.decl != nil: plan.frameIds.incl b.decl.id
-    plan.frames.add Frame(label: b.label, module: b.module, line: b.line,
+    plan.frames.add Frame(label: b.label, module: b.module, path: b.path, line: b.line,
                           role: b.role, pauses: a.sitesOf(i))
   elif b.role in {frHandler, frArm}: plan.nativeRoots.add b.label
   elif a.isNativeIo(i): plan.nativeIo.add b.label
@@ -423,7 +425,7 @@ proc planFrames*(res: Resolution, prog: seq[LoadedModule]): FramePlan =
 
 # --- rendering ---------------------------------------------------------------
 
-proc describe(p: PauseSite): string =
+proc describe*(p: PauseSite): string =
   case p.kind
   of pkExtern: "call " & p.what & " (extern, may park)"
   of pkFrameCall: "call " & p.what & " (frame)"

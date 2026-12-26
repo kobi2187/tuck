@@ -603,7 +603,7 @@ fn main() -> int:
     proc (rc: int, text: string): bool =
       # A PENDING or SIZE report ahead of the object is what breaks a reader.
       rc == 0 and text.strip.startsWith("{"))
-  t.featureMissing name
+  t.featureDone name
 
 proc run*(t: var T) =
   ## Registers every ROADMAP claim as an assertion of the built behaviour,

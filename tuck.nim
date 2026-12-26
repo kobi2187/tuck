@@ -109,6 +109,7 @@ import compiler/system_protocol, compiler/system_lease, compiler/taken, compiler
 import compiler/event_audit # `tuck audit --events`: the event surface
 import compiler/timing_report  # `tuck timing`: stack + critical-section reports
 import compiler/report_format  # JSON + SARIF emitters for reports
+import compiler/check_report, compiler/report_json  # ...and what a check found, and the other reports, as JSON
 import compiler/concurrency   # --concurrency:stackful|stackless
 import compiler/actor_mode
 import compiler/pipeline
@@ -431,13 +432,15 @@ what/why/fix note. The old two-positional form still works.
   --format:text|json|sarif   text is default; SARIF uses TK-CR01
   --nm:EXE --addr2line:EXE   tool override (tests use host binutils)""",
   "explain": """tuck explain CODE
+tuck explain all [--format:json]
 
 Print what a diagnostic code means and how to fix it, e.g.:
 
   tuck explain TK-TY05
 
 Codes look like TK-XXNN and appear in every type/effect/parse error
-tuck prints. This is the one command that takes a CODE, not a file."""
+tuck prints. This is the one command that takes a CODE, not a file.
+`all` prints every code; with --format:json, as data."""
 }.toTable
 
 const CommandAliases = {"l": "lex", "p": "parse", "ch": "check",
@@ -493,6 +496,9 @@ options:
                 (--nim, --odin, --dlang and --c are mutually exclusive; Nim is
                 the default target when none is given)
   -o:DIR        (compile/build) output directory (default: next to source)
+  --format:json (check, test, effects, protocol, mock, system, frames, audit,
+                timing) the report as one JSON document on stdout, with the
+                file and line of every entry. See docs/json-reports.md
   --no-project  ignore tuck.toml. The nearest one at or above the file's
                 folder gives this project's defaults for these flags, one
                 `key = value` per line: stdlib, root, target, backend
@@ -603,11 +609,34 @@ proc isFreestandingBuild(opts: seq[string]): bool =
     if o.startsWith("--nim:") and o.contains("-d:freestanding"): return true
   false
 
+var machineOutput = false   ## stdout is one JSON (or SARIF) document: other text goes to stderr
+var jsonOutput = false      ## ...and it is JSON: a check that fails prints what it found
+var found: CheckReport      ## what this run's check has found so far
+
+proc complain(severity, text: string) =
+  ## One diagnostic, `path:line:col: message`: printed, and kept for the JSON.
+  stderr.writeLine text
+  found.add diagnosticOf(severity, text)
+
+proc foundJson(): string =
+  found.maxComplexity = sizeBudget.maxComplexity
+  found.maxFnLines = sizeBudget.maxLines
+  found.toJson
+
+proc quitFailed() {.noreturn.} =
+  ## Stop on an error already printed.
+  if jsonOutput: stdout.write foundJson()
+  quit(1)
+
 proc die(msg: string) =
   ## Prints `msg` to stderr and exits 1. The driver's one way to stop on a
   ## user-facing error.
-  stderr.writeLine msg
-  quit(1)
+  complain("error", msg)
+  quitFailed()
+
+proc say(line: string) =
+  ## A line of a report that comes with the output asked for, never inside it.
+  if machineOutput: stderr.writeLine line else: echo line
 
 proc ensureMinicoro(): string =
   ## compiler/tuckrt/minicoro.a, the coroutine engine the Odin and D runtimes
@@ -663,7 +692,13 @@ proc dieSyntax(err: ref SyntaxError) {.noreturn.} =
     stderr.writeLine ""
     stderr.writeLine "  " & explainCode(err.code)
   stderr.writeLine ""
-  quit(1)
+  var d = Diagnostic(severity: "error", code: err.code, message: err.msg,
+                     line: err.line, col: err.col)
+  let named = diagnosticOf("error", err.msg)   # `path.tuck: what is wrong`
+  d.path = named.path
+  d.message = named.message
+  found.add d
+  quitFailed()
 
 proc droidNewVerb() =
   if paramCount() < 3: die("tuck droid new: name the project's folder, tuck droid new DIR")
@@ -1078,13 +1113,17 @@ proc sizeReport(path: string, loaded: seq[LoadedModule]) =
   ## fn is its author's build to fix — listing fns you cannot edit is not a
   ## work plan, it is noise you learn to scroll past.
   let offenders = measureModule(loaded[^1].m, sizeBudget)
+  for o in offenders:
+    found.size.add SizedFn(name: o.name, path: path, line: o.span.line, col: o.span.col,
+                           complexity: o.complexity, lines: o.lines,
+                           overComplexity: o.overComplexity, overLines: o.overLines)
   if offenders.len == 0: return
   let verb = if sizeIsError: "OVER BUDGET" else: "SIZE"
-  echo verb, " (", offenders.len, " ",
-       (if offenders.len == 1: "function" else: "functions"), "):"
+  say verb & " (" & $offenders.len & " " &
+      (if offenders.len == 1: "function" else: "functions") & "):"
   for o in offenders:
-    echo "  ", path, ":", o.span.line, ":", o.span.col, ": ",
-         describe(o, sizeBudget)
+    say "  " & path & ":" & $o.span.line & ":" & $o.span.col & ": " &
+        describe(o, sizeBudget)
   # A normal build has now SAID it; a release build stops. Same measurement,
   # different moment — see complexity.sizeIsError.
   if sizeIsError:
@@ -1096,12 +1135,15 @@ proc sayWarnings(path: string) =
   ## Every waiting warning, each at its own file and line.
   for w in takeWarnings():
     let file = if w.path == "": path else: w.path
-    stderr.writeLine(file & ":" & $w.line & ":" & $w.col & ": " & w.msg)
+    complain("warning", file & ":" & $w.line & ":" & $w.col & ": " & w.msg)
 
 proc addLoadedPending(result: var seq[string], loaded: seq[LoadedModule]) =
   ## Adds each `pending` entry of the modules loaded from source; entries from
   ## imports are prefixed with their module name, the entry file's are not.
   for lm in loaded:
+    for (signature, line) in pendingStubs(lm.m):
+      found.pending.add PendingFn(signature: signature, module: lm.name,
+                                  path: lm.path, line: line)
     for entry in pendingReport(lm.m):
       if lm.path != loaded[^1].path: result.add(lm.name & "::" & entry)
       else: result.add(entry)
@@ -1124,8 +1166,8 @@ proc pendingEntries(loaded: seq[LoadedModule],
 proc report(title, noun: string, entries: seq[string]) =
   ## One `TITLE (n noun):` block with its indented entries, or nothing at all.
   if entries.len == 0: return
-  echo title, " (", entries.len, " ", noun, "):"
-  for entry in entries: echo "  ", entry
+  say title & " (" & $entries.len & " " & noun & "):"
+  for entry in entries: say "  " & entry
 
 proc dumpTree(mods: seq[Module], fmt: string, withSem = false) =
   ## `tuck dump`'s output for a stage past parsing: the tree, and — once
@@ -1207,7 +1249,7 @@ proc gateIsrShared(prog: seq[LoadedModule]) =
       err.col = isrSite.span.col
       raise err
 
-proc narrowingEntries(): seq[string] =
+proc narrowingEntries(loaded: seq[LoadedModule]): seq[string] =
   ## One line per narrowing cast the author wrote: where, the two types, and
   ## whether the compiler confirmed the value fits or the author accepted the
   ## risk. Sorted by position so a codebase audit reads top to bottom.
@@ -1217,6 +1259,11 @@ proc narrowingEntries(): seq[string] =
     if result == 0: result = cmp(a.line, b.line)
     if result == 0: result = cmp(a.col, b.col))
   for s in sites:
+    var path = ""
+    for lm in loaded:
+      if lm.name == s.module: path = lm.path
+    found.narrowing.add NarrowCast(path: path, line: s.line, col: s.col,
+      frm: s.src, to: s.dst, value: s.value, proven: s.checked)
     result.add(s.module & ":" & $s.line & ":" &
                $s.col & ": " & s.src & " -> " & s.dst &
                (if s.checked: "  [checked: " & s.value & " fits]"
@@ -1295,7 +1342,8 @@ proc checkSystemLayer(path: string, prog: seq[LoadedModule]) =
     # match, is a fault on the board, not a drift in a picture.
     let hw = f.code in AlwaysErrors
     let severity = if md.sys.strict or hw: "Error" else: "Warning"
-    stderr.writeLine(f.file & ":" & $f.line & ":1: " & withSeverity(f.code, severity, f.msg))
+    complain(severity.toLowerAscii,
+             f.file & ":" & $f.line & ":1: " & withSeverity(f.code, severity, f.msg))
     if hw: inc hardware
     elif md.sys.strict: inc errors
   if hardware > 0:
@@ -1308,7 +1356,7 @@ proc checkLeaseRules(prog: seq[LoadedModule]) =
   ## Leases (TK-SY16) are the language's, not the system declaration's: a
   ## buffer lent to hardware is checked in every program, as errors.
   let leases = checkLeases(semLayer, prog.mapIt((it.path, it.m)))
-  for f in leases: stderr.writeLine(renderLease(f))
+  for f in leases: complain("error", renderLease(f))
   if leases.len > 0: die("tuck: " & $leases.len & " lease error(s)")
 
 proc checkProgram(path: string, needBodies = false,
@@ -1384,16 +1432,48 @@ proc checkProgram(path: string, needBodies = false,
   # unless externs were stubbed, which is not the program the index describes
   if mocked == 0 and typesMerged == 0:
     updateIndex(parentDir(absolutePath(path)), result, moduleSigs)
+  found.shortcuts = shortcuts
+  found.policy = semLayer.policyNotes
   report("PENDING", "unimplemented", pendingEntries(result, sigOnly))
   report("SHORTCUTS", "routed to the global error handler", shortcuts)
   # A partial library's own continue/exit block, inert because another
   # module is the program (ruling 2026-11-22): said, never hidden.
   report("POLICY", "inert library policy", semLayer.policyNotes)
-  if reportNarrowing:
-    report("NARROWING", "casts", narrowingEntries())
-  else:
-    discard takeNarrowSites()
+  let casts = narrowingEntries(result)
+  if reportNarrowing: report("NARROWING", "casts", casts)
   sizeReport(path, result)
+
+const
+  JsonVerbs = ["check", "ch", "test", "effects", "ef", "protocol", "mock", "system",
+               "frames", "audit", "timing", "sim"]
+  SarifVerbs = ["audit", "timing", "sim"]
+
+proc setOutputFormat(cmd: string, opts: seq[string]) =
+  ## `--format:json | sarif | text`: refused where the verb has no such form,
+  ## so a script never takes the text for the format it asked for.
+  if "--json" in opts: machineOutput = true   # `iface`, `gen`
+  for o in opts:
+    if not o.startsWith("--format:"): continue
+    let ok = case o
+      of "--format:json": cmd in JsonVerbs or cmd in ["dump", "d"]
+      of "--format:sarif": cmd in SarifVerbs and "--events" notin opts
+      else: o == "--format:text"
+    if not ok: die("tuck " & cmd & ": no " & o)
+    if cmd in ["dump", "d"]: return   # JSON already, with its own errors
+    jsonOutput = o == "--format:json"
+    machineOutput = o != "--format:text"
+
+proc explainAll(asJson: bool) =
+  ## `tuck explain all`: every code with its explanation.
+  var codes = newJArray()
+  for dc in DiagCode:
+    if dc == dcNone: continue
+    if asJson:
+      codes.add %*{"code": $dc, "category": categoryName(dc),
+                   "severity": severityOf(dc), "explanation": explanationOf(dc)}
+    else: echo $dc, "  ", categoryName(dc), " ", severityOf(dc), "\n  ", explanationOf(dc)
+  if asJson: echo pretty(codes)
+  quit(0)
 
 proc propertyFailureLine(display, detail: string): string =
   display & "    # " & detail
@@ -1432,9 +1512,30 @@ proc runCasesOf(bin: string, cs: seq[Case]): seq[string] =
     let line = propertyFailureLine(c.display, failureDetail(run.output))
     if line notin result: result.add line
 
+type TargetRun = object
+  name, returns, path: string
+  line, cases: int
+  buildError: string       ## the harness did not build; "" otherwise
+  failures: seq[string]    ## each failing call, `call    # what broke`
+
+proc printRun(r: TargetRun, outFile: string) =
+  if r.buildError != "":
+    echo r.name, ": could not build the harness\n", r.buildError
+  elif r.failures.len == 0:
+    echo r.name, ": ", r.cases, " cases, ", r.returns, " invariant held"
+  else:
+    echo r.name, ": FAILED ", r.failures.len, " of ", r.cases, " cases"
+    for f in r.failures[0 ..< min(3, r.failures.len)]: echo "  ", f
+    if r.failures.len > 3:
+      echo "  ... and ", r.failures.len - 3, " more (see ", outFile, ")"
+
+proc failed(r: TargetRun): bool = r.buildError != "" or r.failures.len > 0
+
 proc testOneTarget(m: Module, t: Target, base, dir: string,
-                   o: PropertyOpts, report: var seq[string]): bool =
-  ## Build and run one target's harness. True when the target failed.
+                   o: PropertyOpts): TargetRun =
+  ## Build and run one target's harness.
+  result = TargetRun(name: t.name, returns: t.returns, line: t.line, cases: o.cases)
+  if o.cases == 0: return   # `--cases:0` lists the targets: nothing to build
   let cs = casesFor(m, t, o.cases, o.seed)
   let harnessName = base & "_props_" & t.name
   let harness = dir / (harnessName & ".tuck")
@@ -1444,19 +1545,8 @@ proc testOneTarget(m: Module, t: Target, base, dir: string,
     removeFile(dir / harnessName)
   let build = execCmdEx(quoteShell(getAppFilename()) & " b " & quoteShell(harness) &
                          " --nim")   # `runCasesOf` runs the Nim build's binary
-  if build.exitCode != 0:
-    echo t.name, ": could not build the harness\n", build.output
-    return true
-  let failures = runCasesOf(quoteShell(dir / harnessName), cs)
-  if failures.len == 0:
-    echo t.name, ": ", o.cases, " cases, ", t.returns, " invariant held"
-    return false
-  echo t.name, ": FAILED ", failures.len, " of ", o.cases, " cases"
-  for f in failures[0 ..< min(3, failures.len)]: echo "  ", f
-  if failures.len > 3:
-    echo "  ... and ", failures.len - 3, " more (see ", o.outFile, ")"
-  report.add failures
-  true
+  if build.exitCode != 0: result.buildError = build.output
+  else: result.failures = runCasesOf(quoteShell(dir / harnessName), cs)
 
 proc testOneFile(path: string, opts: seq[string], verifyStages: bool) =
   ## `tuck test file.tuck --properties` for ONE file (issue #68): generated
@@ -1468,22 +1558,31 @@ proc testOneFile(path: string, opts: seq[string], verifyStages: bool) =
   let loaded = checkProgram(path, verifyStages = verifyStages)
   let m = loaded[^1].m
   let targets = targetsOf(m, o.skip)
-  if targets.len == 0:
+  if targets.len == 0 and not jsonOutput:
     echo path, ": no property targets (no effect-free fn with generatable " &
          "parameters returns a type with an `invariant:`)"
     return
   let dir = parentDir(absolutePath(path))
   let base = splitFile(path).name
   var report: seq[string]
-  var failedTargets = 0
+  var runs: seq[TargetRun]
   for t in targets:
-    if testOneTarget(m, t, base, dir, o, report): inc failedTargets
+    runs.add testOneTarget(m, t, base, dir, o)
+    runs[^1].path = path
+    report.add runs[^1].failures
+    if not jsonOutput: printRun(runs[^1], o.outFile)
+  if jsonOutput: echo pretty(%*{"seed": o.seed, "targets": runs})
   if report.len > 0:
     var f = open(o.outFile, if o.append: fmAppend else: fmWrite)
     f.writeLine "# " & path
     for l in report: f.writeLine l
     f.close()
-  if failedTargets > 0: quit(1)
+  if runs.anyIt(it.failed): quit(1)
+
+proc fileReport(file, output: string): JsonNode =
+  ## One file's own JSON; what it printed instead, if it stopped without any.
+  try: %*{"path": file, "report": parseJson(output)}
+  except JsonParsingError: %*{"path": file, "error": output}
 
 proc runPropertyTests(path: string, opts: seq[string], verifyStages: bool) =
   ## One file, or every `.tuck` file under a folder. A folder is scanned file
@@ -1501,13 +1600,17 @@ proc runPropertyTests(path: string, opts: seq[string], verifyStages: bool) =
     if o.startsWith("--out:"): outFile = o["--out:".len .. ^1]
   writeFile(outFile, "")
   var bad = 0
+  var perFile = newJArray()
   for f in files:
     let r = execCmdEx(quoteShell(getAppFilename()) & " test " & quoteShell(f) &
                       " --properties --append --out:" & quoteShell(outFile) &
-                      " " & opts.filterIt(not it.startsWith("--out:")).join(" "))
-    stdout.write r.output
+                      " " & opts.filterIt(not it.startsWith("--out:")).join(" ") &
+                      (if jsonOutput: " 2>/dev/null" else: ""))   # its errors are in the JSON
+    if jsonOutput: perFile.add fileReport(f, r.output)
+    else: stdout.write r.output
     if r.exitCode != 0: inc bad
-  echo files.len, " files scanned, ", bad, " with failures"
+  if jsonOutput: echo pretty(%*{"files": perFile, "failed": bad})
+  else: echo files.len, " files scanned, ", bad, " with failures"
   if bad > 0: quit(1)
 
 when isMainModule:
@@ -1529,6 +1632,8 @@ when isMainModule:
     usage()
   let cmd = paramStr(1)
   # `explain` takes a CODE, not a file — answered before the file check below.
+  if cmd == "explain" and paramStr(2) == "all":
+    explainAll(asJson = paramCount() > 2 and paramStr(3) == "--format:json")
   if cmd == "explain":
     let dc = parseCode(paramStr(2))
     if dc == dcNone:
@@ -1599,6 +1704,7 @@ when isMainModule:
   let source = if dirExists(path): "" else: readFile(path)
   var opts: seq[string]
   for i in 3 .. paramCount(): opts.add(paramStr(i))
+  setOutputFormat(cmd, opts)
   # `tuck.toml`: the project's flags join the command line's, which win. First,
   # so everything below reads one list. A folder's files each find their own
   # (`tuck test DIR` runs one process per file); a C header has no project.
@@ -1607,6 +1713,7 @@ when isMainModule:
     try:
       let project = projectFlags(path, opts)
       projectPath = project.file
+      if project.note != "": stderr.writeLine "tuck: " & project.note
       opts.add project.flags
     except ProjectError as e: die(e.msg)
   # `--board:NAME` / `--freestanding`: the bare-metal profile in one flag
@@ -1834,8 +1941,10 @@ when isMainModule:
       echo pretty(toJson(m))
     echo "OK — ", m.decls.len, " top-level declarations (", elapsedMs(t0), ")"
   of "check", "ch":
-    discard checkProgram(path, verifyStages = verifyStages)
-    echo "OK (", elapsedMs(t0), ")"
+    # As JSON the pending fns carry their files, so every module is read whole.
+    discard checkProgram(path, needBodies = jsonOutput, verifyStages = verifyStages)
+    if jsonOutput: stdout.write foundJson()
+    else: echo "OK (", elapsedMs(t0), ")"
   of "describe":
     discard checkProgram(path, verifyStages = verifyStages)
     let dm = parseOrDie(source)
@@ -1849,15 +1958,18 @@ when isMainModule:
     # warm cache would drop it from the file.
     let wantsManifest = opts.anyIt(it == "--manifest" or
       it.startsWith("--write:") or it.startsWith("--check:"))
-    let prog = checkProgram(path, needBodies = wantsManifest,
+    let prog = checkProgram(path, needBodies = wantsManifest or jsonOutput,
                             verifyStages = verifyStages)
-    if not (wantsManifest and manifestVerb("effect", manifestOf(prog), opts)):
-      stdout.write effectReportText
+    if wantsManifest and manifestVerb("effect", manifestOf(prog), opts): discard
+    elif jsonOutput: stdout.write effectsJson(effectRows(prog), effectReport, path)
+    else: stdout.write formatFacts(effectReport)
   of "protocol":
     # Every module whole, for the reason `effects` gives.
     let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
     let manifest = protocolManifestOf(prog)
-    if not manifestVerb("protocol", manifest, opts): stdout.write manifest
+    if manifestVerb("protocol", manifest, opts): discard
+    elif jsonOutput: stdout.write protocolJson(protocolRows(prog))
+    else: stdout.write manifest
   of "iface":
     let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
     var report: JsonNode
@@ -1901,7 +2013,8 @@ when isMainModule:
     for o in opts:
       if o.startsWith("--from:"): root = o["--from:".len .. ^1]
     try:
-      stdout.write formatSurface(mockSurface(prog, path, root), root)
+      let surface = mockSurface(prog, path, root)
+      stdout.write (if jsonOutput: mockJson(surface, root) else: formatSurface(surface, root))
     except ValueError as err:
       die("tuck: " & err.msg)
   of "ssa":
@@ -1925,7 +2038,8 @@ when isMainModule:
     if "--suggest" in opts:
       stdout.write suggestEdges(md)
       quit(0)
-    if "--mermaid" in opts: stdout.write mermaid(md)
+    if jsonOutput: stdout.write systemJson(md)
+    elif "--mermaid" in opts: stdout.write mermaid(md)
     else: stdout.write render(md)
     let failing = md.found.anyIt(it.code in AlwaysErrors or
                                  (md.sys.strict and it.side != "budget"))
@@ -1937,7 +2051,8 @@ when isMainModule:
     if opts.anyIt(it == "--events"):
       var mods: seq[tuple[name, path: string, m: Module]]
       for lm in prog: mods.add (lm.name, lm.path, lm.m)
-      stdout.write renderEvents(eventSurface(mods))
+      let events = eventSurface(mods)
+      stdout.write (if jsonOutput: eventsJson(events) else: renderEvents(events))
       quit(0)
     let entry = prog[prog.high].m
     let srcPath = prog[prog.high].path
@@ -2061,7 +2176,8 @@ when isMainModule:
     # Stackless transform, phase 1 (#216): which fns would become frames and
     # where each can pause, for the whole import closure.
     let prog = checkProgram(path, needBodies = true, verifyStages = verifyStages)
-    stdout.write render(planFrames(semLayer, prog))
+    let plan = planFrames(semLayer, prog)
+    stdout.write (if jsonOutput: framesJson(plan) else: render(plan))
   of "validate", "v":
     # The SPEC grammar's opinion of this file, cross-checked against the
     # parser's. Both run; a disagreement is the output, because a

@@ -42,6 +42,9 @@ A flag also takes what belongs to it: with `--actors:` the file's batch settings
 left out, and a bare-metal build (`--board:`, `--freestanding`) or a kernel module
 picks its own `actors` and `concurrency`.
 
+`tuck` prints one line, on stderr, whenever the command line turns part of the file
+off: which settings, and by which flag. `--no-project` prints that the file is ignored.
+
 ## What does not go in it
 
 What one run asks for: `--release`, `--mock`, `-o:`, `--board:`. Nor personal

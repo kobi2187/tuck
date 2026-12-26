@@ -44,9 +44,14 @@ proc limits(t: var T) =
   t.says "a limit in tuck.toml applies, from a folder below it",
     @["./tuck", "ch", app], true, ["TK-CX01", "(limit 1)"]
   t.says "the command line wins over tuck.toml",
-    @["./tuck", "ch", app, "--max-complexity:9"], true, ["OK"], ["TK-CX01"]
-  t.says "--no-project ignores tuck.toml",
-    @["./tuck", "ch", app, "--no-project"], true, ["OK"], ["TK-CX01"]
+    @["./tuck", "ch", app, "--max-complexity:9"], true,
+    ["OK", "tuck.toml, overridden by the command line: max-complexity = 1 (by --max-complexity:9)"],
+    ["TK-CX01"]
+  t.says "...and a flag that says the same is no override",
+    @["./tuck", "ch", app, "--max-complexity:1"], true, ["TK-CX01"], ["overridden"]
+  t.says "--no-project ignores tuck.toml, and says so",
+    @["./tuck", "ch", app, "--no-project"], true,
+    ["OK", "tuck.toml is ignored: --no-project"], ["TK-CX01"]
   t.says "-v names the project file in use",
     @["./tuck", "ch", app, "-v"], true, ["project settings from ", "tuck.toml"]
   # Its own project: every file is on disk before any command runs.
@@ -104,7 +109,8 @@ proc backends(t: var T) =
   t.says "another backend's flag is not a conflict with it",
     @["./tuck", "c", app, "--dlang", "-o:" & outDir], true, ["app.d"], [".odin"], vEmit
   t.says "--actors: takes the file's batch knobs with it",
-    @["./tuck", "ch", app, "--actors:thread"], true, ["OK"]
+    @["./tuck", "ch", app, "--actors:thread"], true,
+    ["OK", "batch-count = 8 (by --actors:thread)"]
   t.says "a bare-metal build picks its own concurrency and actors",
     @["./tuck", "ch", app, "--freestanding"], true, ["OK"]
 
