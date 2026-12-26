@@ -828,6 +828,7 @@ proc collectLocal(c: var Checker, m: Module) =
 type
   Facts* = object
     name*: string
+    line*: int
     declared*: seq[EffectMarker]
     needs*: seq[EffectMarker]    # capabilities the body requires
     pure*, noAlloc*, irqSafe*, bounded*: bool
@@ -924,7 +925,7 @@ proc handlerFacts(c: var Checker, state: HashSet[string]): seq[Facts] =
       if h.kind != dkFn or not h.isOnHandler or h.fnBody == nil: continue
       let needs = c.synthesizeExpr(h.fnBody).effects.filterIt(
         familyOf(it) == mfCapability)
-      var f = Facts(name: a.name & "." & h.name, declared: h.fnEffects,
+      var f = Facts(name: a.name & "." & h.name, line: h.span.line, declared: h.fnEffects,
                     needs: needs, handler: true)
       f.isolated = h.fnEffects.len == 0 and needs.len == 0 and
                    not touchesState(h, state - toHashSet([a.name]))
@@ -942,7 +943,7 @@ proc deriveFacts*(c: var Checker): seq[Facts] =
   var facts: Table[string, Facts]
   for d in order:
     let needs = c.synthesizeExpr(d.fnBody).effects
-    facts[d.name] = Facts(name: d.name, declared: d.fnEffects,
+    facts[d.name] = Facts(name: d.name, line: d.span.line, declared: d.fnEffects,
       needs: needs.filterIt(familyOf(it) == mfCapability))
   c.settle(order, stateNames(c.module), facts)
   for d in order:
@@ -978,7 +979,7 @@ proc formatFacts*(facts: seq[Facts]): string =
 
 var effectReportOn*: bool
   ## Set by `tuck effects`; verifyModuleEffects then leaves its report here.
-var effectReportText*: string
+var effectReport*: seq[Facts]
 
 proc verifyModuleEffects*(m: Module,
                           imported: Table[string, seq[EffectMarker]] =
@@ -1016,4 +1017,4 @@ proc verifyModuleEffects*(m: Module,
   c.collectLocal(m)
   for d in m.decls:
     c.verifyDecl(d)
-  if effectReportOn: effectReportText = formatFacts(c.deriveFacts())
+  if effectReportOn: effectReport = c.deriveFacts()

@@ -1,0 +1,8 @@
+src/**
+test/**
+node_modules/**
+tsconfig.json
+.gitignore
+.vscode-test/**
+dist/unit.js
+dist/editor.js

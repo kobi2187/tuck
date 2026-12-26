@@ -1,0 +1,142 @@
+{
+  "name": "tuck",
+  "displayName": "Tuck",
+  "description": "Tuck: errors as you type, and a view for each of the language's own features",
+  "version": "0.1.0",
+  "publisher": "tuck-lang",
+  "private": true,
+  "repository": { "type": "git", "url": "https://github.com/kobi2187/tuck" },
+  "engines": { "vscode": "^1.91.0" },
+  "categories": ["Programming Languages", "Testing", "Visualization"],
+  "main": "./dist/extension.js",
+  "activationEvents": ["workspaceContains:**/tuck.toml", "workspaceContains:**/*.tuck"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "tuck",
+        "aliases": ["Tuck"],
+        "extensions": [".tuck"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "tuck", "scopeName": "source.tuck", "path": "./syntaxes/tuck.tmLanguage.json" }
+    ],
+    "configuration": {
+      "title": "Tuck",
+      "properties": {
+        "tuck.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "The `tuck` compiler. Empty: the one in the open folder, else the one on `PATH`."
+        },
+        "tuck.serverPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "The language server, `tuck-lsp`. Empty: the one beside `tuck`."
+        },
+        "tuck.androidSdk": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "The Android SDK. Empty: `ANDROID_HOME`, or where Android Studio puts it."
+        },
+        "tuck.marks.pending": { "type": "boolean", "default": true, "description": "Mark each pending fn." },
+        "tuck.marks.size": { "type": "boolean", "default": true, "description": "Above a fn over the size limits, show its numbers." },
+        "tuck.marks.effects": { "type": "boolean", "default": false, "description": "Above a fn, offer the effect markers it could carry." },
+        "tuck.marks.casts": { "type": "boolean", "default": true, "description": "Mark each narrowing cast the compiler could not prove." },
+        "tuck.marks.pauses": { "type": "boolean", "default": false, "description": "Mark each place a task can pause." }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [{ "id": "tuck", "title": "Tuck", "icon": "media/tuck.svg" }]
+    },
+    "views": {
+      "tuck": [
+        { "id": "tuck.pending", "name": "Pending Work" },
+        { "id": "tuck.mocks", "name": "Mocks" },
+        { "id": "tuck.events", "name": "Events", "visibility": "collapsed" },
+        { "id": "tuck.interrupts", "name": "Interrupts and Stack", "visibility": "collapsed" },
+        { "id": "tuck.interface", "name": "C Interface", "visibility": "collapsed" },
+        { "id": "tuck.android", "name": "Android", "visibility": "collapsed" }
+      ]
+    },
+    "viewsWelcome": [
+      { "view": "tuck.pending", "contents": "No pending fns in the open file." },
+      { "view": "tuck.mocks", "contents": "No externs reached from here." },
+      { "view": "tuck.events", "contents": "The open file's program declares no registry." },
+      { "view": "tuck.interrupts", "contents": "Open a Tuck file to see what its interrupts share and how much stack each fn takes." },
+      { "view": "tuck.interface", "contents": "Open a Tuck library to see its C interface." },
+      { "view": "tuck.android", "contents": "[Check This Computer](command:tuck.android.doctor)\n[New Android Project](command:tuck.android.new)" }
+    ],
+    "commands": [
+      { "command": "tuck.settings", "category": "Tuck", "title": "Project Settings" },
+      { "command": "tuck.errorCodes", "category": "Tuck", "title": "Error Codes" },
+      { "command": "tuck.run", "category": "Tuck", "title": "Run", "icon": "$(play)" },
+      { "command": "tuck.build", "category": "Tuck", "title": "Build" },
+      { "command": "tuck.runMocked", "category": "Tuck", "title": "Run with Mocks" },
+      { "command": "tuck.mocksHere", "category": "Tuck", "title": "Mocks Reached from the Fn at the Cursor" },
+      { "command": "tuck.mocksAll", "category": "Tuck", "title": "Mocks of the Whole Program", "icon": "$(list-flat)" },
+      { "command": "tuck.protocol", "category": "Tuck", "title": "Show Protocols and Decision Tables" },
+      { "command": "tuck.protocolSave", "category": "Tuck", "title": "Save the Protocol Manifest" },
+      { "command": "tuck.system", "category": "Tuck", "title": "Show the System" },
+      { "command": "tuck.sim", "category": "Tuck", "title": "Simulate on a Board" },
+      { "command": "tuck.simHost", "category": "Tuck", "title": "Compare the Backends on This Computer" },
+      { "command": "tuck.decodeCrash", "category": "Tuck", "title": "Decode a Crash" },
+      { "command": "tuck.emitted", "category": "Tuck", "title": "Show the Emitted Code" },
+      { "command": "tuck.generate", "category": "Tuck", "title": "Generate Bindings" },
+      { "command": "tuck.importHeader", "category": "Tuck", "title": "Import a C Header" },
+      { "command": "tuck.importSvd", "category": "Tuck", "title": "Import an SVD File" },
+      { "command": "tuck.refresh", "category": "Tuck", "title": "Refresh", "icon": "$(refresh)" },
+      { "command": "tuck.android.doctor", "category": "Tuck Android", "title": "Check This Computer", "icon": "$(checklist)" },
+      { "command": "tuck.android.new", "category": "Tuck Android", "title": "New Project", "icon": "$(new-folder)" },
+      { "command": "tuck.android.build", "category": "Tuck Android", "title": "Build the App" },
+      { "command": "tuck.android.run", "category": "Tuck Android", "title": "Run on a Device", "icon": "$(device-mobile)" },
+      { "command": "tuck.android.logcat", "category": "Tuck Android", "title": "Follow the App's Log" },
+      { "command": "tuck.android.emulator", "category": "Tuck Android", "title": "Start an Emulator" },
+      { "command": "tuck.android.fix", "category": "Tuck Android", "title": "Use This Fix", "icon": "$(tools)" }
+    ],
+    "menus": {
+      "commandPalette": [{ "command": "tuck.android.fix", "when": "false" }],
+      "editor/title/run": [
+        { "command": "tuck.run", "when": "resourceLangId == tuck", "group": "navigation@1" },
+        { "command": "tuck.runMocked", "when": "resourceLangId == tuck", "group": "navigation@2" },
+        { "command": "tuck.sim", "when": "resourceLangId == tuck", "group": "navigation@3" },
+        { "command": "tuck.android.run", "when": "resourceLangId == tuck && tuck.isAndroid", "group": "navigation@4" }
+      ],
+      "editor/context": [
+        { "command": "tuck.mocksHere", "when": "resourceLangId == tuck", "group": "tuck@1" },
+        { "command": "tuck.protocol", "when": "resourceLangId == tuck", "group": "tuck@2" },
+        { "command": "tuck.emitted", "when": "resourceLangId == tuck", "group": "tuck@3" }
+      ],
+      "view/title": [
+        { "command": "tuck.mocksAll", "when": "view == tuck.mocks", "group": "navigation" },
+        { "command": "tuck.refresh", "when": "view =~ /^tuck\\.(pending|events|interrupts|interface)$/", "group": "navigation" },
+        { "command": "tuck.android.doctor", "when": "view == tuck.android", "group": "navigation@1" },
+        { "command": "tuck.android.new", "when": "view == tuck.android", "group": "navigation@2" },
+        { "command": "tuck.android.run", "when": "view == tuck.android", "group": "navigation@3" }
+      ],
+      "view/item/context": [
+        { "command": "tuck.android.fix", "when": "view == tuck.android && viewItem == fixable", "group": "inline" }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "tsc --noEmit && esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --target=node20",
+    "test": "esbuild test/unit.ts --bundle --outfile=dist/unit.js --format=cjs --platform=node && node --test dist/unit.js",
+    "test:editor": "npm run build && esbuild test/editor.ts --bundle --outfile=dist/editor.js --external:vscode --format=cjs --platform=node && node test/run-editor.mjs",
+    "package": "npm run build && vsce package --no-dependencies"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "1.91.0",
+    "@vscode/test-electron": "^2.4.0",
+    "@vscode/vsce": "^3.0.0",
+    "esbuild": "^0.28.0",
+    "typescript": "^5.6.0",
+    "vscode-languageclient": "^9.0.1"
+  }
+}

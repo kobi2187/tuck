@@ -40,6 +40,11 @@ backends; each step's exit test is a `featureDone` marker in
 `tests/suites/roadmap.nim` (`androidItems`). Left: `tuck droid --run` on a
 device, and what DESIGN.md lists under each step's "Not done".
 
+**Editor support (owner, 2026-12-26):** a language server and a VS Code extension,
+outside the compiler, with a UI for Tuck's own features (mocks, tests, sim and boards,
+protocols, limits, the stdlib choice, error codes). Not built; the plan is "Editor
+track" below.
+
 Ordering rule, set by the user:
 
 > priority to finish features, and higher priority for the SSA fixing mem
@@ -570,6 +575,114 @@ costs: a second mailbox per actor that has an urgent handler (with its own
 sender's messages are handled in order WITHIN a level" — that is the point of
 it. Until then an actor takes `queue` and `on_full` only (TK-AC07), and
 example 15's `priority: high`, read by nothing, is gone.
+
+---
+
+## Editor track — a language server and a VS Code extension (owner, 2026-12-26)
+
+**Built 2026-12-26**, E0 to E4, but for what "Left" lists. The server is
+`tools/lsp/`, the extension `editors/vscode/`; each has a README.
+
+**Ruled 2026-12-26: no editor code in the compiler.** The server and the extension
+are separate programs that use what `tuck` already offers. A gap in what `tuck`
+reports is fixed as a CLI fix, useful without an editor, or worked around outside.
+
+**The aim (owner):** Tuck's own features get a UI made for them, not a text report in
+an output panel.
+
+### Shape
+
+- `tools/lsp/`: `tuck-lsp`, a Nim program that imports the front end and changes none of it.
+- `editors/vscode/`: the TypeScript extension. It draws; it never parses Tuck.
+- **Diagnostics come from `tuck ch`** (2–8 ms on today's programs), so the editor and
+  the command line cannot disagree. Unsaved files: a shadow directory, with symlinks
+  for saved files and copies for edited ones.
+- **Hover and definitions come from the imported front end.** `parseSource` takes a
+  string, and `calleeDecl` finds a call's target across modules. No CLI command prints
+  that target.
+- Reports come from the CLI verbs in E2 and E3, on the saved file.
+
+Found by a trial (2026-12-26):
+- A second analysis in one process reports every actor as declared twice, unless
+  `semLayer = newResolution()` runs first. With it, 52 programs answered the same on
+  every repeat.
+- The checker stops at the first error. Turning the failing fn into a `pending:` stub in
+  the buffer and checking again finds the next one (3 errors in 1 ms). Syntax errors
+  still come one at a time.
+- `checkProgram` and some of its steps (the `system` checks) are private to `tuck.nim`, so
+  the import alone misses them: one more reason to leave diagnostics to `tuck ch`.
+
+### E0 — Reports a program can read — BUILT 2026-12-26
+
+`docs/json-reports.md`. `--format:json` on `ch`, `test`, `effects`, `protocol`, `mock`,
+`system`, `frames`, `audit` and `timing`: one document on stdout, a file and line for
+every entry, and the text reports beside it (PENDING, SIZE, ...) on stderr. A program
+that does not check gives its errors as JSON too.
+
+### E1 — The editor basics — BUILT 2026-12-26
+
+Highlighting, diagnostics, hover with the type, outline, go to definition. Later:
+references, rename and completion. The checker links no local variable to its binding,
+so the server resolves locals itself.
+
+### E2 — Settings you can see and change — BUILT 2026-12-26
+
+One status bar group. What changes the result is kept in the project's `tuck.toml`
+(`docs/project-file.md`), so `tuck` reads it itself; a shadow directory links it too.
+
+| Feature | Source today | UI |
+|---|---|---|
+| Error codes | `tuck explain CODE` | The explanation on hover, and a searchable page of all codes. An uncoded error (queue item 20) has nothing to show |
+| Complexity and size | `--max-complexity:N`, `--max-fn-lines:N` (TK-CX01/02) | Both limits as settings; above each fn, its numbers against the limit. A limit of 1 lists nearly every fn's numbers |
+| Stdlib choice | `--stdlib:NAME` | A picker. Imports, hover and definitions follow it, and `when STDLIB ==` blocks it leaves out are dimmed |
+| Target | `--target:NAME` | The same, for `when TARGET ==` blocks |
+| Backend and run mode | `--odin`, `--dlang`, `--c`, `--actors:`, `--concurrency:`, `--release`, `-O:` | Pickers that offer only valid combinations; Build and Run above `fn main` |
+
+### E3 — A view for each feature — BUILT 2026-12-26, but for "Left"
+
+| Feature | Source today | UI |
+|---|---|---|
+| Tests | `tuck test --properties`, `--cases`, `--seed` | The Test Explorer, one entry per tested fn. A failing call shows at the fn, ready to run again with its seed. `--cases:0` lists the targets without running a case |
+| Mocks | `tuck mock [--from:FN]`, `tuck build --mock` | From the fn at the cursor, a tree of the externs it reaches: which are stubbed, which stay real (the stdlib's). "Run with mocks" above `fn main` |
+| Pending work | PENDING in `tuck ch` | A list of the stubs left, with a mark at each one |
+| Protocols | `tuck protocol` | A state diagram per type: an edge opens the fns that make the move. A change against the committed list shows as added and removed edges |
+| Decision tables | `row` and `default` lines of `tuck protocol` | The full table as a grid, with the inputs only the catch-all answers marked |
+| Sim and boards | `tuck sim`, `--host`, `--time`, `--tick`, `--fault`; `boards/*/board.conf` | A board picker, Run and Stop, and live output. With `--host`, the three backends' output side by side, differences marked |
+| Crashes | `tuck sim`, `tuck decode-crash` (JSON, SARIF) | A fault opens its Tuck line with what, why and fix; a box to paste a fault record from a real board |
+| Interrupts, timing, stack | `tuck audit --isr`, `tuck timing` (JSON, SARIF) | A table of state shared with an ISR, each access a link; worst-case stack per fn, with its call path |
+| System | `tuck system`, `--mermaid`, `--suggest` | The diagram beside the code, disagreements on the part they concern, a bar per chain for its time budget, suggested edges to accept |
+| Events | `tuck audit --events` | From an event to every raise and every handler, and back |
+| Effects | `tuck effects`, `--manifest`, `--check` | What a fn could promise, shown at its signature, with a fix that adds the markers; effect changes against the committed manifest |
+| Pauses | `tuck frames` | A mark on each line where a task can pause, and what `--frames:static` would refuse |
+| Numeric casts | `--report-narrowing` | Each `~T` marked as proved or the author's risk |
+| C and Android | `tuck iface --json`, `gen`, `h2tuck`, `droid` | The exported interface, with why a name is left out; "Import a C header"; `droid doctor` as a checklist with its fixes; Run on device |
+| Registers | `tools/svd2tuck` | "Import an SVD file"; a register's bit layout on hover |
+| Emitted code | `tuck c` for each backend | The emitted Nim, Odin, D or C beside the source |
+
+### E4 — Android — BUILT 2026-12-26
+
+`tuck droid doctor` as a checklist with its fixes, a new project, build, run on the phone
+or emulator picked from `adb devices`, start an emulator, follow the app's log. Tested
+with a stand-in `adb` only: no phone and no SDK were at hand.
+
+### Left
+
+- `tuck sim`: `--time`, `--tick` and `--fault` have no picker, and a fault in its output
+  does not open its line by itself (Decode a Crash does).
+- Effects against a committed manifest; what `--frames:static` would refuse.
+- A register's bit layout on hover.
+- `--release` and `-O:` have no picker: neither is a `tuck.toml` key.
+- References, rename, completion.
+
+### For the owner
+
+- Where it lives: built in `tools/lsp/` and `editors/vscode/` here, so CI catches a
+  compiler change that breaks the server. A repository of its own stays possible.
+- Publishing: the publisher name `tuck-lang` in `package.json` is a placeholder.
+- ~~Where settings live~~ RULED and built 2026-12-26: what changes the result is in
+  `tuck.toml`, which `tuck` reads too (`docs/project-file.md`); personal preferences are
+  the editor's. The pickers in E2 edit that file.
+- ~~Whether E0 may change the CLI's output~~ RULED 2026-12-26: yes, and it did.
 
 ---
 

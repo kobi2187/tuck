@@ -163,6 +163,14 @@ jobs:
         run: xvfb-run -a ./tests/run
 #         run: ./tests/run
 
+      # After the suites: they build the current tuck and tuck-lsp.
+      - name: VS Code extension
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npm test
+          xvfb-run -a npm run test:editor
+
       # Stackless is the default (#216); the stackful runtime stays a flag, and
       # every suite runs under it too, so neither mode can rot unseen. An
       # assertion on emitted text reads the mode (harness.stacklessRun), a

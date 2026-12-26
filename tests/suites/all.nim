@@ -52,12 +52,14 @@ import interface_wrap
 import interfaces
 import invariants
 import isr_discipline
+import json_reports
 import kernel_targets
 import known_bugs
 import lib_build
 import lib_iface
 import lib_jvm
 import loop_var_type
+import lsp
 import mailbox_full
 import mangle
 import match_alternatives
@@ -76,6 +78,7 @@ import owner_fields
 import ownership_rules
 import pointer_containment
 import pools
+import project_file
 import property_tests
 import protocol_manifest
 import recursive_types
@@ -166,12 +169,14 @@ let registry: seq[Entry] = @[
   ("interfaces",          SuiteProc(interfaces.run),          true),
   ("invariants",          SuiteProc(invariants.run),          false),
   ("isr_discipline",      SuiteProc(isr_discipline.run),      true),
+  ("json_reports",        SuiteProc(json_reports.run),        true),
   ("kernel_targets",      SuiteProc(kernel_targets.run),      false),
   ("known_bugs",          SuiteProc(known_bugs.run),          false),
   ("lib_build",           SuiteProc(lib_build.run),           false),
   ("lib_iface",           SuiteProc(lib_iface.run),           false),
   ("lib_jvm",             SuiteProc(lib_jvm.run),             false),
   ("loop_var_type",       SuiteProc(loop_var_type.run),       false),
+  ("lsp",                 SuiteProc(lsp.run),                 false),
   ("mailbox_full",        SuiteProc(mailbox_full.run),        false),
   ("mangle",              SuiteProc(mangle.run),              true),
   ("match_alternatives",  SuiteProc(match_alternatives.run),  false),
@@ -190,6 +195,7 @@ let registry: seq[Entry] = @[
   ("ownership_rules",     SuiteProc(ownership_rules.run),     false),
   ("pointer_containment", SuiteProc(pointer_containment.run), true),
   ("pools",               SuiteProc(pools.run),               false),
+  ("project_file",        SuiteProc(project_file.run),        true),
   ("property_tests",      SuiteProc(property_tests.run),      false),
   ("protocol_manifest",   SuiteProc(protocol_manifest.run),   true),
   ("recursive_types",     SuiteProc(recursive_types.run),     false),

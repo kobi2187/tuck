@@ -82,7 +82,8 @@ reason the modes exist.
 ./tuck ch file.tuck        # check   — types + effects, no output
 ./tuck c  file.tuck        # compile — emit one target: Nim, --odin, --dlang or --c
 ./tuck b  file.tuck        # build   — emit and link a binary
-./tuck explain TK-TY15     # what a diagnostic means, and how to fix it
+./tuck ch file.tuck --format:json   # any report as JSON (docs/json-reports.md)
+./tuck explain TK-TY15     # what a diagnostic means, and how to fix it (`explain all`: every one)
 ./tuck protocol file.tuck  # what the state machines allow (--write:F / --check:F for CI)
 ./tuck frames file.tuck    # stackless colouring (#216): frame fns, pause sites
 ./tuck iface file.tuck     # a library's C interface (--json: the bindings' input), docs/android/
@@ -95,6 +96,7 @@ reason the modes exist.
 ./tuck droid new myapp              # an Android project: Gradle envelope + starter .tuck
 ./tuck droid myapp.tuck --run       # ...its libs, Kotlin, APK; install, start, logcat
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules instead of std/
+./tuck ch f.tuck --no-project   # ignore the project's tuck.toml (docs/project-file.md)
 ./tuck b f.tuck --board:lm3s6965evb        # bare metal: a Cortex-M ELF for boards/NAME/
 ./tuck b f.tuck --board:lm3s6965evb --odin # ...on Odin's freestanding target (or --dlang: LDC, or --c)
 ./tuck sim tests/metal/task_await.tuck     # bare metal: build freestanding, boot under QEMU
@@ -269,6 +271,8 @@ std/               the standard library, in Tuck
 tests/suites/      one .nim per suite; harness.nim holds the assertions
 tools/             cyc.nim (complexity), emit_examples.sh, svd2tuck/ (SVD -> registers)
 platforms/android/envelope/  what `tuck droid new` renders (Gradle, Activity)
+tools/lsp/         tuck-lsp, the language server: imports the front end, changes none of it
+editors/vscode/    the VS Code extension (TypeScript): draws what tuck and tuck-lsp say
 tools/metal/       qemu-run.sh / host-run.sh / gdb-run.sh: what `tuck sim` drives
 boards/            Cortex-M startup, linker scripts, picolibc build (bare metal)
 tests/contract/    one program per part of std/, and the text every backend prints
