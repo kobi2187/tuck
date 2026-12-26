@@ -46,6 +46,7 @@ import lexer
 import compiler/deep_stack   # first of the work: raises the stack limit
 import compiler/crash_decode
 import compiler/c_lines   # --debug-lines: the Tuck line of every C statement
+import compiler/project_file   # tuck.toml: a project's own default flags
 import compiler/board_build   # --board: board objects, picolibc, linking (all backends)
 import compiler/ast
 import compiler/parser
@@ -482,14 +483,22 @@ commands:
 
 options:
   --ast         (parse) dump the AST as JSON to stdout
+  --nim         (compile/build) target Nim: the default, unless the project's
+                tuck.toml names another
   --odin        (compile/build) target Odin instead of Nim
   --dlang       (compile/build) target D instead of Nim
   --c           (compile/build) target C99 instead of Nim: the fastest
                 build (TinyCC, else clang or gcc; --release: clang -O3).
                 Actors run on main's thread
-                (--odin, --dlang and --c are mutually exclusive; Nim is
+                (--nim, --odin, --dlang and --c are mutually exclusive; Nim is
                 the default target when none is given)
   -o:DIR        (compile/build) output directory (default: next to source)
+  --no-project  ignore tuck.toml. The nearest one at or above the file's
+                folder gives this project's defaults for these flags, one
+                `key = value` per line: stdlib, root, target, backend
+                (nim, odin, d, c), actors, batch-count, batch-timeout,
+                concurrency, frames, max-complexity, max-fn-lines,
+                isr-check. The command line wins. See docs/project-file.md
   --root:DIR    import search base for std/ and sibling modules (any command);
                 lets imports resolve regardless of cwd or binary location
   --stdlib:NAME choose the standard library (any command): a directory, or
@@ -1433,7 +1442,8 @@ proc testOneTarget(m: Module, t: Target, base, dir: string,
   defer:
     removeFile(harness)
     removeFile(dir / harnessName)
-  let build = execCmdEx(quoteShell(getAppFilename()) & " b " & quoteShell(harness))
+  let build = execCmdEx(quoteShell(getAppFilename()) & " b " & quoteShell(harness) &
+                         " --nim")   # `runCasesOf` runs the Nim build's binary
   if build.exitCode != 0:
     echo t.name, ": could not build the harness\n", build.output
     return true
@@ -1589,6 +1599,16 @@ when isMainModule:
   let source = if dirExists(path): "" else: readFile(path)
   var opts: seq[string]
   for i in 3 .. paramCount(): opts.add(paramStr(i))
+  # `tuck.toml`: the project's flags join the command line's, which win. First,
+  # so everything below reads one list. A folder's files each find their own
+  # (`tuck test DIR` runs one process per file); a C header has no project.
+  var projectPath = ""
+  if cmd != "h2tuck" and fileExists(path):
+    try:
+      let project = projectFlags(path, opts)
+      projectPath = project.file
+      opts.add project.flags
+    except ProjectError as e: die(e.msg)
   # `--board:NAME` / `--freestanding`: the bare-metal profile in one flag
   # (docs/bare-metal/ROADMAP.md 0.1). Stackless (a stackful task needs an
   # mmap'd stack), actors on one thread (there are no threads), and Tuck line
@@ -1638,12 +1658,13 @@ when isMainModule:
   var backendFlagCount = 0
   for o in opts:
     case o
+    of "--nim": backend = bkNim; inc backendFlagCount
     of "--odin": backend = bkOdin; inc backendFlagCount
     of "--dlang": backend = bkDlang; inc backendFlagCount
     of "--c": backend = bkC; inc backendFlagCount
     else: discard
   if backendFlagCount > 1:
-    die("tuck: --odin, --dlang and --c are mutually exclusive — one target per build")
+    die("tuck: --nim, --odin, --dlang and --c are mutually exclusive — one target per build")
   # Assertions that a tree carries what the next pipeline stage needs
   # (compiler/pipeline.nim). ON BY DEFAULT, for the reason the optimization
   # passes below are: an invariant checked only when asked is an invariant
@@ -1798,6 +1819,8 @@ when isMainModule:
     if o == "--verbose": verboseLevel = max(verboseLevel, 1)
     elif o.len >= 2 and o[0] == '-' and o[1 .. ^1].strip(chars = {'v'}) == "":
       verboseLevel = max(verboseLevel, o.len - 1)
+  if verboseLevel > 0 and projectPath != "":
+    stderr.writeLine "tuck: project settings from " & projectPath
   let t0 = epochTime()
 
   case cmd

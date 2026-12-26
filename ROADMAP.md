@@ -632,7 +632,8 @@ so the server resolves locals itself.
 
 ### E2 — Settings you can see and change
 
-One status bar group, kept per workspace and passed to every `tuck` the editor runs.
+One status bar group. What changes the result is kept in the project's `tuck.toml`
+(`docs/project-file.md`), so `tuck` reads it itself; a shadow directory links it too.
 
 | Feature | Source today | UI |
 |---|---|---|
@@ -672,9 +673,9 @@ covers what it reads from `tuck`.
 
 - Where it lives: `tools/lsp/` and `editors/vscode/` here (CI then catches a compiler
   change that breaks the server), or a repository of its own.
-- Where settings live: the editor's own, or a project file `tuck` reads too, so the
-  command line and the editor use the same stdlib, target and limits. There is no
-  project file today.
+- ~~Where settings live~~ RULED and built 2026-12-26: what changes the result is in
+  `tuck.toml`, which `tuck` reads too (`docs/project-file.md`); personal preferences are
+  the editor's. The pickers in E2 edit that file.
 - Whether E0 may change the CLI's output, or the server parses the text as it is.
 
 ---

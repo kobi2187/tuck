@@ -87,6 +87,7 @@ Running the compiler:
 ./tuck b   f.tuck [--odin|--dlang|--c]   # emit and build a binary next to the file
 ./tuck p   f.tuck --ast      # the parse tree – first stop when a construct acts odd
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules
+                             # (a project's usual flags go in tuck.toml: docs/project-file.md)
 ```
 
 `tuck b` writes generated files **next to the source**. Build in a scratch

@@ -76,6 +76,7 @@ import owner_fields
 import ownership_rules
 import pointer_containment
 import pools
+import project_file
 import property_tests
 import protocol_manifest
 import recursive_types
@@ -190,6 +191,7 @@ let registry: seq[Entry] = @[
   ("ownership_rules",     SuiteProc(ownership_rules.run),     false),
   ("pointer_containment", SuiteProc(pointer_containment.run), true),
   ("pools",               SuiteProc(pools.run),               false),
+  ("project_file",        SuiteProc(project_file.run),        true),
   ("property_tests",      SuiteProc(property_tests.run),      false),
   ("protocol_manifest",   SuiteProc(protocol_manifest.run),   true),
   ("recursive_types",     SuiteProc(recursive_types.run),     false),
