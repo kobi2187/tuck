@@ -352,7 +352,7 @@ declares is listed and marked; one the program declares itself is what
 reachable externs replaced by a pending stub: it logs the call and returns
 the zero value, so an app whose C side does not exist yet still runs.""",
   "test": """tuck test file-or-folder [--properties] [--cases:N] [--seed:N]
-                    [--except:a,b] [--out:FILE]
+                    [--except:a,b] [--out:FILE] [-o:DIR]
 
 Property tests generated from the program itself (issue #68). Every
 top-level fn that declares no capability effect, takes generatable
@@ -361,7 +361,8 @@ Seq and ? of those) and returns a type with an `invariant:` block is
 called with generated arguments (default 200 cases, seeded and
 repeatable); the invariant is the property. Every failing call is
 printed and written to FILE (default property-failures.txt) as a Tuck
-call with its literals. A folder is scanned file by file.""",
+call with its literals. A folder is scanned file by file. The generated
+tests are built beside the file, or in DIR.""",
   "audit": """tuck audit file.tuck --isr | --events
 
 Inventory what an interrupt handler can touch (embedded debugging vision,
@@ -1483,6 +1484,7 @@ type PropertyOpts = object
   seed: int64
   skip: HashSet[string]
   outFile: string
+  buildDir: string       ## where the harness is built; "" for beside the source
   append: bool
 
 proc parsePropertyOpts(opts: seq[string]): PropertyOpts =
@@ -1493,6 +1495,7 @@ proc parsePropertyOpts(opts: seq[string]): PropertyOpts =
     if o.startsWith("--cases:"): result.cases = parseInt(o["--cases:".len .. ^1])
     elif o.startsWith("--seed:"): result.seed = parseInt(o["--seed:".len .. ^1])
     elif o.startsWith("--out:"): result.outFile = o["--out:".len .. ^1]
+    elif o.startsWith("-o:"): result.buildDir = absolutePath(o["-o:".len .. ^1])
     elif o.startsWith("--except:"):
       for n in o["--except:".len .. ^1].split(','):
         if n.len > 0: result.skip.incl n
@@ -1539,14 +1542,17 @@ proc testOneTarget(m: Module, t: Target, base, dir: string,
   let cs = casesFor(m, t, o.cases, o.seed)
   let harnessName = base & "_props_" & t.name
   let harness = dir / (harnessName & ".tuck")
+  # The harness imports the file under test, so its source is always beside it.
   writeFile(harness, harnessFor(base, cs))
+  let built = (if o.buildDir == "": dir else: o.buildDir) / harnessName
   defer:
     removeFile(harness)
-    removeFile(dir / harnessName)
+    removeFile(built)
   let build = execCmdEx(quoteShell(getAppFilename()) & " b " & quoteShell(harness) &
+                         " -o:" & quoteShell(built.parentDir) &
                          " --nim")   # `runCasesOf` runs the Nim build's binary
   if build.exitCode != 0: result.buildError = build.output
-  else: result.failures = runCasesOf(quoteShell(dir / harnessName), cs)
+  else: result.failures = runCasesOf(quoteShell(built), cs)
 
 proc testOneFile(path: string, opts: seq[string], verifyStages: bool) =
   ## `tuck test file.tuck --properties` for ONE file (issue #68): generated

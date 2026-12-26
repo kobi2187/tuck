@@ -1,6 +1,7 @@
 // Running `tuck`: where it is, what it is run on, and its JSON.
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 
@@ -92,6 +93,13 @@ export async function failed(what: string, r: Ran): Promise<void> {
   log.appendLine(`${what}\n${text}\n`);
   const chosen = await vscode.window.showErrorMessage(`${what} ${text.split('\n')[0] ?? ''}`, 'Show Details');
   if (chosen) log.show();
+}
+
+/** A folder of its own per source file: `tuck` builds beside the source otherwise. */
+export function buildDir(file: string): string {
+  const dir = path.join(os.tmpdir(), 'tuck-vscode', file.replace(/[^A-Za-z0-9]+/g, '_'));
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
 }
 
 /** Run a program in a terminal of its own, with no shell to quote for. */

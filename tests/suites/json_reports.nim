@@ -166,6 +166,10 @@ fn at({a: u8}) -> Span:
     proc (j: JsonNode): bool = j["targets"].entry("name", "at")["line"].getInt == 7
   t.reads "test: the calls that failed", argv & "--cases:20", 1,
     proc (j: JsonNode): bool = "at" in j["targets"][0]["failures"][0].getStr, vBuild
+  let away = t.curDir / "built"
+  t.reads "test -o:DIR builds the generated tests there", argv & "--cases:20" & ("-o:" & away), 1,
+    proc (j: JsonNode): bool =
+      j["targets"][0]["buildError"].getStr == "" and fileExists(away / "t_props_at.nim"), vBuild
 
 proc codes(t: var T) =
   t.reads "explain all: every code with its explanation",

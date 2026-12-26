@@ -1,10 +1,9 @@
 // `tuck test --properties` in the Test Explorer: one entry per fn whose result
 // carries an invariant, found with --cases:0, run with a seed that is kept.
-import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { TestReport } from './reports';
-import { tuck } from './tuck';
+import { buildDir, tuck } from './tuck';
 
 export function tests(context: vscode.ExtensionContext): void {
   const ctl = vscode.tests.createTestController('tuck', 'Tuck Properties');
@@ -12,9 +11,9 @@ export function tests(context: vscode.ExtensionContext): void {
   const seeds = new Map<string, number>();
 
   async function ask(file: string, cases: number, seed: number, skip: string[] = []): Promise<TestReport | undefined> {
-    const out = path.join(os.tmpdir(), `tuck-failures-${process.pid}.txt`);
+    const out = path.join(buildDir(file), 'failures.txt');
     const r = await tuck(['test', file, '--properties', '--format:json', `--cases:${cases}`, `--seed:${seed}`,
-      `--out:${out}`, ...(skip.length ? [`--except:${skip.join(',')}`] : [])], path.dirname(file));
+      `--out:${out}`, `-o:${buildDir(file)}`, ...(skip.length ? [`--except:${skip.join(',')}`] : [])], path.dirname(file));
     try { const j = JSON.parse(r.stdout); return j.targets ? j : undefined; } catch { return undefined; }
   }
 

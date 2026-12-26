@@ -5,18 +5,11 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { comparePage, hostRuns } from './pages';
 import { setting } from './settings';
-import { currentFile, failed, onPath, open, run, terminal, tuck, tuckExe, tuckHome } from './tuck';
+import { buildDir, currentFile, failed, onPath, open, run, terminal, tuck, tuckExe, tuckHome } from './tuck';
 import { showPage } from './ui';
 
 const busy = <T>(title: string, f: () => Promise<T>) =>
   vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title }, f);
-
-/** A folder of its own per source file: `tuck b` writes beside the source otherwise. */
-function buildDir(file: string): string {
-  const dir = path.join(os.tmpdir(), 'tuck-vscode', file.replace(/[^A-Za-z0-9]+/g, '_'));
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
-}
 
 async function build(file: string, ...flags: string[]): Promise<string | undefined> {
   const r = await busy('Tuck: building', () => tuck(['b', file, `-o:${buildDir(file)}`, ...flags], path.dirname(file)));
