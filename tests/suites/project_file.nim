@@ -108,6 +108,17 @@ proc backends(t: var T) =
   t.says "a bare-metal build picks its own concurrency and actors",
     @["./tuck", "ch", app, "--freestanding"], true, ["OK"]
 
+proc environment(t: var T) =
+  ## The environment, then tuck.toml, then flags: the last one wins. Static
+  ## frames are refused in a stackful build, which shows the mode in force.
+  let app = t.project("concurrency = \"stackless\"\n")
+  let run = "TUCK_CONCURRENCY=stackful ./tuck ch " & quoteShell(app) & " --frames:static"
+  t.says "tuck.toml wins over TUCK_CONCURRENCY", @["sh", "-c", run], true, ["OK"]
+  t.says "...and a flag wins over both",
+    @["sh", "-c", run & " --concurrency:stackful"], false, ["--concurrency:stackful"]
+  t.says "TUCK_CONCURRENCY applies where neither says",
+    @["sh", "-c", run & " --no-project"], false, ["--concurrency:stackful"]
+
 proc mistakes(t: var T) =
   t.refused "an unknown key is refused, with the ones there are",
     "\nmax-complexty = 3\n", 2, "max-complexity"
@@ -142,6 +153,7 @@ proc run*(t: var T) =
   t.library()
   t.targets()
   t.backends()
+  t.environment()
   t.mistakes()
   t.propertyRun()
   t.finish()

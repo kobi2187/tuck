@@ -1715,8 +1715,8 @@ when isMainModule:
     optPasses = optPasses + ps
   # `--concurrency:MODE` — how tasks pause (compiler/concurrency.nim).
   # TUCK_CONCURRENCY sets the default, so a whole test suite can be re-run
-  # under the other mode without touching any build line (#216); a flag on
-  # the command line still wins.
+  # under the other mode without touching any build line (#216); tuck.toml
+  # wins over it, and a flag on the command line over both.
   if getEnv("TUCK_CONCURRENCY") != "":
     let (m, ok) = parseConcurrencyMode(getEnv("TUCK_CONCURRENCY"))
     if not ok: die("tuck: TUCK_CONCURRENCY: no such concurrency mode: '" &

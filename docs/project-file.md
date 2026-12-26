@@ -30,10 +30,12 @@ A folder is relative to `tuck.toml`, not to where you run `tuck`.
 
 ## What wins
 
+Each of these overrides the ones below it:
+
 1. A flag on the command line. `--nim` is there to pick Nim when the file names
    another backend; `--no-project` ignores the file altogether.
-2. `TUCK_CONCURRENCY`, for `concurrency`.
-3. `tuck.toml`.
+2. `tuck.toml`.
+3. `TUCK_CONCURRENCY`, for `concurrency`.
 4. The default.
 
 A flag also takes what belongs to it: with `--actors:` the file's batch settings are

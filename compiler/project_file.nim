@@ -138,17 +138,16 @@ proc flagOf(e: Entry, dir: string): string =
 proc settled(cli: seq[string], key: string): bool =
   ## Did the command line decide `key`, itself or by what it asks for? A knob
   ## of a mode goes with the mode, and a bare-metal or kernel build picks how
-  ## tasks and actors run. TUCK_CONCURRENCY re-runs a build in the other mode
-  ## without editing anything, so it wins over the file too.
+  ## tasks and actors run. TUCK_CONCURRENCY is not asked: the file wins over it
+  ## (ruled 2026-12-26: environment, then tuck.toml, then flags, the last wins).
   proc says(name: string): bool = cli.anyIt(it.startsWith("--" & name & ":"))
   let bare = says("board") or "--freestanding" in cli or kernelTargetOf(cli) != ktNone
-  let paused = says("concurrency") or getEnv("TUCK_CONCURRENCY") != ""
   case key
   of "backend": cli.anyIt(it in ["--nim", "--odin", "--dlang", "--c"])
   of "actors": says(key) or bare
   of "batch-count", "batch-timeout": says(key) or says("actors") or bare
-  of "concurrency": paused or bare
-  of "frames": says(key) or paused
+  of "concurrency": says(key) or bare
+  of "frames": says(key) or says("concurrency")
   else: says(key)
 
 proc projectFlags*(source: string, cli: seq[string]):
