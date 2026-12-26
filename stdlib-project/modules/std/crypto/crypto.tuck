@@ -436,7 +436,7 @@ fn checkOpen() -> int [io: sys]:
     return 52
   # a changed byte, the wrong associated data and the wrong key must all fail
   var bent = boxed
-  bent[0] = 0
+  bent[0] = if boxed[0] == 0: 1 else: 0       # the key is random: it may be 0 already
   let b1 = {key: key, nonce: nonce, aad: aad, boxed: bent} unseal
   if b1.ok:
     return 53
