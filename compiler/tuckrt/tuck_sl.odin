@@ -31,9 +31,6 @@ TuckSlot :: struct($T: typeid) {
 	waiter: ^TuckFrameHdr,
 }
 
-@(private, thread_local)
-slHead, slTail: ^TuckFrameHdr // per thread, as tuck_sl.nim says
-
 // How many drivers are running stages on this thread: a blocking wait made
 // inside a stage (tuckLendUntil) checks it, see tuckSlCannotPark.
 @(thread_local) tuckSlDriving: int
@@ -45,11 +42,27 @@ tuckSlCannotPark :: proc() -> ! {
 
 tuckSlReady :: proc(f: ^TuckFrameHdr) {
 	f.next = nil
-	if slTail == nil {slHead = f} else {slTail.next = f}
-	slTail = f
+	s := side()
+	if s.slTail == nil {s.slHead = f} else {s.slTail.next = f}
+	s.slTail = f
 }
 
-tuckSlHasReady :: proc() -> bool {return slHead != nil}
+// --- whose turn it is ---------------------------------------------------------
+// A statement that may wait runs at once. Every one is counted, and the one after
+// TUCK_TURN of them in a row goes to the back of the queue first: a task whose
+// calls never have to wait would otherwise keep the thread (tuck_sl.nim).
+TUCK_TURN :: #config(TUCK_TURN, 16)
+
+tuckTurnOver :: proc() -> bool {
+	s := side()
+	s.calls += 1
+	return s.calls > TUCK_TURN
+}
+
+// Ahead of a call into the user's own foreign code, which may take any time.
+tuckTurnEnds :: proc() {side().calls = TUCK_TURN}
+
+tuckSlHasReady :: proc() -> bool {return side().slHead != nil}
 
 tuckSlDrive :: proc(h: TuckHop) {
 	h := h
@@ -60,10 +73,13 @@ tuckSlDrive :: proc(h: TuckHop) {
 
 // Run the first ready frame until it pauses or finishes; false when none.
 tuckSlRunOne :: proc() -> bool {
-	f := slHead
+	s := side()
+	f := s.slHead
 	if f == nil do return false
-	slHead = f.next
-	if slHead == nil do slTail = nil
+	s.slHead = f.next
+	if s.slHead == nil do s.slTail = nil
+	when TUCK_LIB { if inLibrary() do tuck_gate_touch() }
+	s.calls = 0
 	tuckSlDrive(TuckHop{f.stage, f})
 	return true
 }
@@ -102,13 +118,6 @@ tuckSlFinish :: proc(slot: ^TuckSlot($T), dest: ^T, v: T) {
 	}
 }
 
-// The [io] yield before a call in a task body: requeue, let others run.
-tuckSlYield :: proc(f: ^TuckFrameHdr, next: TuckStageFn) -> TuckHop {
-	f.stage = next
-	tuckSlReady(f)
-	return TuckHop{}
-}
-
 // Continue at `next` once the task behind `s` is done: at once if it is.
 tuckSlAwait :: proc(f: ^TuckFrameHdr, s: ^TuckSlot($T), next: TuckStageFn) -> TuckHop {
 	f.stage = next
@@ -121,6 +130,12 @@ tuckSlAwait :: proc(f: ^TuckFrameHdr, s: ^TuckSlot($T), next: TuckStageFn) -> Tu
 // to the scheduler — frames, coroutines (the helper stacks of statements that
 // wait) and the reactor — until the slot is done, as awaitResult does.
 tuckSlAwaitMain :: proc(s: ^TuckSlot($T)) -> T {
+	when TUCK_LIB {
+		if inLibrary() {
+			for !s.done do tuckGiveWay()
+			return s.value
+		}
+	}
 	initLoop()
 	for !s.done {
 		if runNext() do continue

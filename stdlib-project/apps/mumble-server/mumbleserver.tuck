@@ -4,8 +4,9 @@
 # The Mumble Developers; see LICENSE.mumble.
 #
 # No network here: `connect` stands for an accepted socket, `deliver` for a
-# decoded message, and what would be written to a socket is in `mail`. Stage 2
-# puts the wire on both ends.
+# decoded message, `gone` for a socket that closed. What has to be written is
+# in `mail`, and the links to hang up on are in `dropped`: `mumbledoor` takes
+# both to the sockets, and `murmur` prints them.
 import str
 import seq
 import mumblemsg
@@ -14,12 +15,18 @@ import mumblesession
 
 type Channel:
   id: int
-  parent: int
+  parent: int?          # the root has none
   name: str
 
 type Letter:
   link: int
   m: Msg
+
+const MaxBandwidth = 128000     # bits a second, one client's voice
+const Speaks: u64 = 281496451547136      # 1.5.0, as in `Msg.Version`
+
+fn stateOf({who: Member}) -> Msg:
+  return {session: who.session, name: who.name, channel: who.channel, selfMute: who.selfMute, selfDeaf: who.selfDeaf} Msg.UserState
 
 object Server:
   mode: Mode
@@ -30,6 +37,7 @@ object Server:
   sessions: Seq[Session]       # by link
   members: Seq[Member]         # the clients that are logged in
   mail: Seq[Letter]
+  dropped: Seq[int]            # links to hang up on, once their mail is sent
   notPorted: Seq[str]
 
   fn post({self: Self, link: int, m: Msg}) -> void:
@@ -51,6 +59,12 @@ object Server:
       if who.channel == channel and who.session != but:
         self.post {link: who.session - 1, m: m}
 
+  fn postVoice({self: Self, channel: int, but: int, m: Msg}) -> void:
+    for i in 0 ..< self.members.len:
+      let who = self.members[i]
+      if who.channel == channel and who.session != but and not who.selfDeaf:
+        self.post {link: who.session - 1, m: m}
+
   fn leave({self: Self, session: int}) -> void:
     var stay: Seq[Member] = []
     for i in 0 ..< self.members.len:
@@ -63,6 +77,15 @@ object Server:
     s.hangUp
     self.sessions[session - 1] = s
     self.leave {session: session}
+    self.dropped = {items: self.dropped, value: session - 1} push
+
+  # ...and those who stay hear of it.
+  fn depart({self: Self, session: int}) -> void:
+    let was = {members: self.members, session: session} memberOf
+    self.hangUp {session: session}
+    if was.ok:
+      let bye = {session: session, actorId: none, reason: "", ban: false} Msg.UserRemove
+      self.postAll {m: bye}
 
   # The same account from a second device: the first one is a ghost.
   fn dropGhost({self: Self, userId: int, but: int}) -> void:
@@ -75,7 +98,7 @@ object Server:
     if ghost > 0:
       let m = {session: ghost, actorId: 0, reason: "You connected to the server from another device", ban: false} Msg.UserRemove
       self.post {link: ghost - 1, m: m}
-      self.hangUp {session: ghost}
+      self.depart {session: ghost}
 
   # What a client is told on arrival, in Mumble's order.
   fn join({self: Self, session: int, name: str, userId: int}) -> void:
@@ -89,15 +112,17 @@ object Server:
       self.post {link: link, m: room}
     let me = {session: session, name: name, userId: userId, channel: 0, selfMute: false, selfDeaf: false} Member
     self.members = {items: self.members, value: me} push
-    let hello = {session: session, name: name, channel: 0, selfMute: false, selfDeaf: false} Msg.UserState
+    let hello = {who: me} stateOf
     self.postAll {m: hello}
     for i in 0 ..< self.members.len:
       let who = self.members[i]
       if who.session != session:
-        let state = {session: who.session, name: who.name, channel: who.channel, selfMute: who.selfMute, selfDeaf: who.selfDeaf} Msg.UserState
+        let state = {who: who} stateOf
         self.post {link: link, m: state}
-    let sync = {session: session, welcome: self.welcome} Msg.ServerSync
+    let sync = {session: session, maxBandwidth: MaxBandwidth, welcome: self.welcome} Msg.ServerSync
     self.post {link: link, m: sync}
+    let limits = {maxUsers: self.maxUsers, messageLength: MaxText} Msg.ServerConfig
+    self.post {link: link, m: limits}
 
   fn hasChannel({self: Self, id: int}) -> bool:
     for i in 0 ..< self.channels.len:
@@ -105,17 +130,22 @@ object Server:
         return true
     return false
 
-  fn move({self: Self, session: int, channel: int, selfMute: bool, selfDeaf: bool}) -> void:
-    let real = self.hasChannel {id: channel}
+  # What was left out stays as it is.
+  fn move({self: Self, session: int, channel: int?, selfMute: bool?, selfDeaf: bool?}) -> void:
     for i in 0 ..< self.members.len:
       if self.members[i].session == session:
         var who = self.members[i]
-        if real:
-          who.channel = channel
-        who.selfMute = selfMute or selfDeaf      # who cannot hear does not speak
-        who.selfDeaf = selfDeaf
+        if channel.ok:
+          if self.hasChannel {id: channel.value}:
+            who.channel = channel.value
+        if selfDeaf.ok:
+          who.selfDeaf = selfDeaf.value
+          who.selfMute = who.selfMute or selfDeaf.value    # who cannot hear does not speak
+        if selfMute.ok:
+          who.selfMute = selfMute.value
+          who.selfDeaf = who.selfDeaf and selfMute.value   # ...and who speaks can hear
         self.members[i] = who
-        let state = {session: session, name: who.name, channel: who.channel, selfMute: who.selfMute, selfDeaf: who.selfDeaf} Msg.UserState
+        let state = {who: who} stateOf
         self.postAll {m: state}
 
   fn nameTaken({self: Self, name: str}) -> bool:
@@ -139,6 +169,7 @@ object Server:
       Send: self.postTo {session: e.dest, m: e.m}
       SendChannel: self.postChannel {channel: e.channel, but: e.but, m: e.m}
       SendAll: self.postAll {m: e.m}
+      Speak: self.postVoice {channel: e.channel, but: e.but, m: e.m}
       Hello: self.post {link: link, m: e.m}
       Verify: self.verify {session: e.session, name: e.name, password: e.password}
       Join: self.join {session: e.session, name: e.name, userId: e.userId}
@@ -155,6 +186,8 @@ object Server:
     let link = self.sessions.len
     let s = {link: link} openSession
     self.sessions = {items: self.sessions, value: s} push
+    let hello = {number: Speaks, release: "Tuck"} Msg.Version
+    self.post {link: link, m: hello}
     return link
 
   # A message arrived on a link.
@@ -164,18 +197,28 @@ object Server:
     let effects = s.receive {m: m, room: room}
     self.sessions[link] = s
     self.apply {link: link, effects: effects}
-    # A session that hung up by itself leaves the roster too.
-    let live = self.sessions[link].liveSession
-    if not live.ok:
-      self.leave {session: link + 1}
+    # A session that ended itself, as a refused login does, leaves too.
+    if self.sessions[link].isOver:
+      self.hangUp {session: link + 1}
 
   # The socket closed.
   fn gone({self: Self, link: int}) -> void:
-    self.hangUp {session: link + 1}
+    self.depart {session: link + 1}
+
+  fn takeMail({self: Self}) -> Seq[Letter]:
+    let out = self.mail
+    self.mail = []
+    return out
+
+  fn takeDropped({self: Self}) -> Seq[int]:
+    let out = self.dropped
+    self.dropped = []
+    return out
 
 fn openServer({accounts: Seq[Account], channels: Seq[Channel], maxUsers: int}) -> Server:
   let sessions: Seq[Session] = []
   let members: Seq[Member] = []
   let mail: Seq[Letter] = []
+  let dropped: Seq[int] = []
   let notPorted: Seq[str] = []
-  return {mode: Mode.ReadWrite, maxUsers: maxUsers, welcome: "Welcome to Tuck", accounts: accounts, channels: channels, sessions: sessions, members: members, mail: mail, notPorted: notPorted} Server
+  return {mode: Mode.ReadWrite, maxUsers: maxUsers, welcome: "Welcome to Tuck", accounts: accounts, channels: channels, sessions: sessions, members: members, mail: mail, dropped: dropped, notPorted: notPorted} Server

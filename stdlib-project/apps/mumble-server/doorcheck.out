@@ -1,0 +1,37 @@
+alice logs in
+  alice hears Version of Tuck
+  alice hears CodecVersion
+  alice hears ChannelState 0 Root
+  alice hears ChannelState 1 Den
+  alice hears UserState 1 alice in 0 mute no
+  alice hears ServerSync 1: Welcome to Tuck
+  alice hears ServerConfig: 3 users
+bob talks too early, then logs in as a guest
+  bob hears Version of Tuck
+  bob hears CodecVersion
+  bob hears ChannelState 0 Root
+  bob hears ChannelState 1 Den
+  bob hears UserState 2 bob in 0 mute no
+  bob hears UserState 1 alice in 0 mute no
+  bob hears ServerSync 2: Welcome to Tuck
+  bob hears ServerConfig: 3 users
+  alice hears UserState 2 bob in 0 mute no
+bob talks
+  alice hears TextMessage from 2: hello, alice
+bob speaks, as session 9 he says; then only to himself
+  bob hears the voice of 2
+  alice hears the voice of 2
+bob speaks, and alice is deaf
+  alice hears UserState 1 alice in 0 mute yes
+  bob hears UserState 1 alice in 0 mute yes
+alice speaks, but she is mute
+a stranger speaks HTTP
+  the stranger is shown the door
+mallory guesses alice's password
+  mallory hears Version of Tuck
+  mallory hears Reject: Wrong certificate or password for existing user
+  mallory is shown the door
+alice kicks bob
+  alice hears UserRemove 2 by 1: out
+  bob hears UserRemove 2 by 1: out
+  bob is shown the door

@@ -1,6 +1,43 @@
-# mumble-server — findings (2026-12-22)
+# mumble-server — findings
 
-Stage 1 is six modules and about 870 lines. It is the first program whose records hold another
+Stage 1 (2026-12-22) is the server's core without a network, stage 2 (2026-12-25) puts it behind
+sockets and TLS.
+
+## Stage 2: what the network found
+
+All fixed, each pinned in `tests/suites/known_bugs.nim`. None needed a server to show; a server is
+what made them matter.
+
+- **A385 (#336):** a plain value for a member's `T?` parameter passed the check and built nowhere.
+- **A386 (#339):** a task that an actor's handler started never ran.
+- **A387 (#341):** writing to a client that has left ended the whole program, on Nim and Odin.
+- **A388 (#342):** in a task, two loops whose variable has the same name shared one slot. Nim
+  answered 90 where 66 was right, and said nothing.
+- **A389 (#343):** a member of an object, or a generic fn, that waits stopped the program.
+- **A390, A393 (#344, #347):** `let r = fetch` and a bare `rest`, with nothing to give them, were not
+  seen as calls that wait.
+- **A391 (#345):** D did not build a loop in a task that fills one list from another.
+- **A392 (#346):** each read leaked its buffer on Odin and D. 20,000 rounds left 377 MB on D, now 4.
+
+The server was then left under load on each backend: 40 users, 39,000 texts and 300 visits. None was
+lost or out of order, and after 36,000 texts memory stands still.
+
+## Stage 2: friction
+
+- **A member that changes its object cannot be called on an element** (#340), again: every handler of
+  `Door` takes the link out, changes it and puts it back.
+- **`x.m {..}` inside a payload** (#337) and a literal before one (#338) are refused with a message
+  that does not say why.
+- **There is no `+` for lists.** `append` in `std.iter` does it, and nothing points there.
+
+## Stage 2: what it was worth
+
+The order of closing is where servers go wrong. Here it is one `match` over five states, and the
+actor around it has no lock and no wait.
+
+## Stage 1
+
+It is six modules and about 870 lines. It is the first program whose records hold another
 module's sums, and whose objects call each other's members across modules. That is where the
 compiler broke.
 

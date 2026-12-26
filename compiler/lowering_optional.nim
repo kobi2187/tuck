@@ -113,8 +113,13 @@ proc lowerElementWrites(res: Resolution, body: Expr) =
 
 proc lowerMarkedValues(res: Resolution, body: Expr) =
   ## Every payload field, construction field, list item and positional argument the
-  ## checker accepted as a plain `T` into a `?T` place (optWraps).
+  ## checker accepted as a plain `T` into a `?T` place (optWraps). A method
+  ## call's arguments are those of the call the checker stamped on it, which
+  ## is what is printed (A385).
   for n in nodes(body):
+    if res.hasCall(n) and res.call(n).kind == exkCall:
+      for a in res.call(n).args.mitems:
+        a = res.wrapIfPlain(res.optWrapOf(a), a)
     if n.kind == exkStruct:
       for f in n.fields.mitems:
         f.value = res.wrapIfPlain(res.optWrapOf(f.value), f.value)

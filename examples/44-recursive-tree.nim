@@ -35,6 +35,8 @@ proc tuckDrop*(x: var tuckˑtypeˑExpr) =
   of Num: tuckDrop(x.tuckˑvariantˑnum)
   of Neg: tuckDrop(x.tuckˑvariantˑneg)
   of Add: tuckDrop(x.tuckˑvariantˑadd)
+template tuckEdges*(T: typedesc[tuckˑtypeˑExpr_Neg]): string = " operand "
+template tuckEdges*(T: typedesc[tuckˑtypeˑExpr_Add]): string = " left right "
 
 proc tuckˑfnˑeval*(e: tuckˑtypeˑExpr): int =
   (case e.kind

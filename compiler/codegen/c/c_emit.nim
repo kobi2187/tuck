@@ -3,7 +3,7 @@
 # The whole program as one C file: index what every module declares, ask for
 # the entry module's fns, then write bodies until nothing asks for another.
 import std/[json, os, sets, strutils, tables]
-import ../../[ast, ast_query, codegen_common, concurrency, modules, resolution]
+import ../../[ast, ast_query, codegen_common, actor_mode, concurrency, modules, resolution]
 import ./c_bodies, ./c_lib, ./c_expr, ./c_fns, ./c_frames
 from ../../mangle import mangleName, nkFn
 
@@ -23,19 +23,9 @@ proc addMembers(p: CProgram, res: Resolution, home: ModuleId, d: Decl) =
     if mem != nil and mem.kind == dkFn:
       p.addFn(home, mem, memberProcName(d.name, mem.name), writesSelf(res, mem))
 
-proc addType(p: CProgram, home: ModuleId, d: Decl) =
-  ## A type two modules hold is one: the declaration wins over an import's copy.
-  if d.name in p.typeDecls and d.origin != NoModule: return
-  p.typeDecls[d.name] = d
-  p.typeHomes[d.name] = if d.origin != NoModule: d.origin else: home
-
 proc addExterns(p: CProgram, home: ModuleId, d: Decl) =
   for mem in d.mixinMembers:
-    if mem == nil: continue
-    if mem.kind == dkFn: p.addFn(home, mem, mem.name)
-    elif mem.kind in {dkType, dkFnSig}:
-      p.addType(home, mem)
-      p.externTypes.incl mem.name
+    if mem != nil and mem.kind == dkFn: p.addFn(home, mem, mem.name)
 
 proc addPlain(p: CProgram, home: ModuleId, members: seq[Decl], skipSelf = false) =
   ## Fns declared inside something else, called by their own names.
@@ -47,20 +37,15 @@ proc indexDecl(p: CProgram, res: Resolution, home: ModuleId, d: Decl) =
   case d.kind
   of dkFn, dkTask: p.addFn(home, d, d.name)
   of dkObject:
-    p.addType(home, d)
     if d.origin == NoModule: p.addMembers(res, home, d)
   of dkType:
-    p.addType(home, d)
     if d.origin == NoModule: p.addPlain(home, d.typeMembers)
-  of dkInterface, dkFnSig: p.addType(home, d)
   of dkExtern: p.addExterns(home, d)
   of dkMixin, dkPending:
     p.addPlain(home, d.mixinMembers, skipSelf = d.kind == dkMixin)
-  of dkActor, dkPool, dkSlab, dkArena, dkRegistry, dkRegister, dkBuffer,
+  of dkInterface, dkFnSig, dkResources, dkActor, dkPool, dkSlab, dkArena, dkRegistry, dkRegister, dkBuffer,
      dkBind, dkDevice, dkSystem, dkFulfils, dkExpr, dkConst, dkStaticAssert,
      dkErrors, dkImport, dkSelect, dkSatisfies, dkGroup, dkWhen, dkPublic: discard
-  of dkResources:
-    for k in d.resKinds: p.refTypes.incl resourceHandleName(k.name)
 
 proc addContractMembers(p: CProgram, res: Resolution, home: ModuleId, m: Module) =
   ## Its members of an interface another module declares, under the names that
@@ -142,7 +127,7 @@ proc kernelExit(ctx: var CCodegenCtx, m: Module): string =
   "void NimMain(void) {}\nvoid tuck_kmod_exit(void) {" &
     (if f == nil: "" else: " " & ctx.requestFn(ctx.lookupIn(ctx.prog.entry, f.name),
                                              initTable[string, Type]()) & "(); ") &
-    grownTablesAtUnload(m) & "}\n"
+    ctx.grownTablesAtUnload() & "}\n"
 
 proc genBoardMain(ctx: var CCodegenCtx, m: Module, mainFn: Decl, mains, boot: string,
                   handler: bool): string =
@@ -205,8 +190,8 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   ctx.startLib()
   template m: untyped = p.mods[^1]
   let handler = ctx.errorPolicy(m)
-  for d in m.decls(dkResources):
-    ctx.genCResourceTables(d)
+  for one in p.mods:
+    for d in one.decls(dkResources): ctx.genCResourceTables(d)
   ctx.addActorMembers()
   let mains = ctx.genMains(m)
   ctx.enter(p.entry)

@@ -1,0 +1,239 @@
+# mumbleframe — whole messages out of a stream of bytes, and back.
+#
+# After Connection in Mumble's src/Connection.cpp (commit d6a6f5e) and `pack` in
+# mumble-port-nim. Copyright (C) The Mumble Developers; see LICENSE.mumble.
+#
+# A frame is six bytes, its kind and its payload's size (both big-endian), and
+# then the payload. TCP cuts the stream wherever it likes. `Reading` says what
+# the next byte belongs to, and holds only what that takes: nobody can ask for
+# the kind of a frame whose header is not all there.
+import seq
+import mumblemsg
+
+const HeaderSize = 6
+const MaxPayload = 65535          # one longer is passed over: a picture too big
+const MaxSkipped = 8388608        # one longer than this ends the connection
+
+type Frame:
+  kind: int
+  payload: Seq[u8]
+
+type Reading:
+  | Header({held: Seq[u8]})
+  | Payload({kind: int, size: int, held: Seq[u8]})
+  | Skipping({left: int})
+  | Broken
+  transitions:
+    Header -> Payload: afterHeader
+    Header -> Skipping: afterHeader
+    Header -> Broken: afterHeader
+    Payload -> Payload: withMore
+    Payload -> Header
+    Skipping -> Skipping: passOver
+    Skipping -> Header
+
+fn emptyHeader() -> Reading.Header:
+  let nothing: Seq[u8] = []
+  return {held: nothing} Reading.Header
+
+fn number({data: Seq[u8], start: int, stop: int}) -> int:
+  var n = 0
+  for i in start ..< stop:
+    n = n * 256 + data[i] ^int
+  return n
+
+# The size is looked at before a byte of the payload is waited for, so a header
+# cannot make the server hold what it announces.
+fn afterHeader({r: Reading.Header}) -> Reading.Payload | Reading.Skipping | Reading.Broken:
+  let kind = {data: r.held, start: 0, stop: 2} number
+  let size = {data: r.held, start: 2, stop: HeaderSize} number
+  if size > MaxSkipped:
+    return Reading.Broken
+  if size > MaxPayload:
+    return {left: size} Reading.Skipping
+  let nothing: Seq[u8] = []
+  return {kind: kind, size: size, held: nothing} Reading.Payload
+
+fn withMore({r: Reading.Payload, held: Seq[u8]}) -> Reading.Payload:
+  return {kind: r.kind, size: r.size, held: held} Reading.Payload
+
+fn passOver({r: Reading.Skipping, count: int}) -> Reading.Skipping:
+  return {left: r.left - count} Reading.Skipping
+
+fn lesser({a: int, b: int}) -> int:
+  if a < b:
+    return a
+  return b
+
+# As much of `data` as `held` still lacks.
+fn fill({held: Seq[u8], size: int, data: Seq[u8], start: int}) -> Seq[u8]:
+  var out = held
+  for i in start ..< data.len:
+    if out.len == size:
+      return out
+    out = {items: out, value: data[i]} push
+  return out
+
+object Inbox:
+  reading: Reading
+  frames: Seq[Frame]          # whole ones, in order, until `takeFrames`
+
+  # A header that is all there says what follows it.
+  fn advance({self: Self}) -> void:
+    match self.reading:
+      Header:
+        if self.reading.held.len == HeaderSize:
+          self.reading = {r: self.reading} afterHeader
+      _: discard
+
+  # A payload that is all there becomes a frame; an empty one at once.
+  fn finish({self: Self}) -> void:
+    match self.reading:
+      Payload:
+        if self.reading.held.len == self.reading.size:
+          let whole = {kind: self.reading.kind, payload: self.reading.held} Frame
+          self.frames = {items: self.frames, value: whole} push
+          self.reading = emptyHeader
+      Skipping:
+        if self.reading.left == 0:
+          self.reading = emptyHeader
+      _: discard
+
+  # Use some of `data` from `start` on; how far that went.
+  fn step({self: Self, data: Seq[u8], start: int}) -> int:
+    match self.reading:
+      Header:
+        let held = {held: self.reading.held, size: HeaderSize, data: data, start: start} fill
+        let used = held.len - self.reading.held.len
+        self.reading = {held: held} Reading.Header
+        return start + used
+      Payload:
+        let had = self.reading.held.len
+        let held = {held: self.reading.held, size: self.reading.size, data: data, start: start} fill
+        let used = held.len - had
+        self.reading = {r: self.reading, held: held} withMore
+        return start + used
+      Skipping:
+        let used = {a: self.reading.left, b: data.len - start} lesser
+        self.reading = {r: self.reading, count: used} passOver
+        return start + used
+      Broken: return data.len
+
+  # Bytes arrived.
+  fn feed({self: Self, data: Seq[u8]}) -> void:
+    var at0 = 0
+    for at0 < data.len:
+      at0 = self.step {data: data, start: at0}
+      self.advance
+      self.finish
+
+  fn takeFrames({self: Self}) -> Seq[Frame]:
+    let ready = self.frames
+    self.frames = []
+    return ready
+
+  # Whether the peer still speaks the protocol; once not, never again.
+  fn sound({self: Self}) -> bool:
+    match self.reading:
+      Broken: return false
+      _: return true
+
+fn openInbox() -> Inbox:
+  let r = emptyHeader
+  let nothing: Seq[Frame] = []
+  return {reading: r, frames: nothing} Inbox
+
+fn putBig({to: Seq[u8], value: int, size: int}) -> Seq[u8]:
+  var out = to
+  var unit = 1
+  for i in 1 ..< size:
+    unit = unit * 256
+  for i in 0 ..< size:
+    out = {items: out, value: (value /i unit % 256) ~u8} push
+    unit = unit /i 256
+  return out
+
+fn frameBytes({f: Frame}) -> Seq[u8]:
+  var out: Seq[u8] = []
+  out = {to: out, value: f.kind, size: 2} putBig
+  out = {to: out, value: f.payload.len, size: 4} putBig
+  for b in f.payload:
+    out = {items: out, value: b} push
+  return out
+
+# --- self-check ------------------------------------------------------------------
+
+fn frameOf({kind: int, size: int}) -> Frame:
+  var payload: Seq[u8] = []
+  for i in 0 ..< size:
+    payload = {items: payload, value: (i * 7 % 256) ~u8} push
+  return {kind: kind, payload: payload} Frame
+
+fn stream({frames: Seq[Frame]}) -> Seq[u8]:
+  var out: Seq[u8] = []
+  for f in frames:
+    for b in {f: f} frameBytes:
+      out = {items: out, value: b} push
+  return out
+
+fn part({data: Seq[u8], start: int, size: int}) -> Seq[u8]:
+  var out: Seq[u8] = []
+  for i in start ..< data.len:
+    if i < start + size:
+      out = {items: out, value: data[i]} push
+  return out
+
+# The same frames, however the stream is cut.
+fn checkCuts() -> int:
+  let small = {kind: 3, size: 11} frameOf
+  let empty = {kind: 0, size: 0} frameOf
+  let large = {kind: 26, size: 300} frameOf
+  let sent: Seq[Frame] = [small, empty, large]
+  let bytes = {frames: sent} stream
+  for size in 1 .. 20:
+    var inbox = openInbox
+    var got: Seq[Frame] = []
+    var at0 = 0
+    for at0 < bytes.len:
+      let piece = {data: bytes, start: at0, size: size} part
+      inbox.feed {data: piece}
+      for f in inbox.takeFrames:
+        got = {items: got, value: f} push
+      at0 += size
+    if got != sent:
+      return size
+  return 0
+
+fn announce({size: int}) -> Seq[u8]:
+  var out: Seq[u8] = []
+  out = {to: out, value: 11, size: 2} putBig
+  return {to: out, value: size, size: 4} putBig
+
+# A payload too big is passed over and the next frame still read; one past any
+# reason ends it, before a byte of it came.
+fn checkSizes() -> int:
+  var inbox = openInbox
+  let tooBig = {size: 70000} announce
+  let big = {kind: 0, size: 70000} frameOf
+  let next = {kind: 3, size: 2} frameOf
+  let nextBytes = {f: next} frameBytes
+  inbox.feed {data: tooBig}
+  inbox.feed {data: big.payload}
+  inbox.feed {data: nextBytes}
+  let got = inbox.takeFrames
+  if got != [next]:
+    return 30
+  let absurd = {size: 4294967295} announce
+  inbox.feed {data: absurd}
+  if inbox.sound:
+    return 31
+  inbox.feed {data: nextBytes}
+  if inbox.takeFrames.len != 0:
+    return 32
+  return 0
+
+fn main() -> int:
+  let rc = checkCuts
+  if rc != 0:
+    return rc
+  return checkSizes

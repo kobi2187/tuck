@@ -35,6 +35,11 @@ shared static this() {
     tuckArenaInit();
 }
 
+/// Nor does it at the end of the program, where D would have it look once more.
+/// It stops every thread for that, and goes on to take the heap away while a
+/// worker is still waking up from the stop: the program crashed (#350).
+extern (C) __gshared string[] rt_options = ["gcopt=cleanup:none"];
+
 /// `-version=tuckTrack`: the bytes the program allocated and never freed,
 /// reported at exit (the allocation tracker's counterpart on Odin). Zero
 /// when the ownership rules' drops free everything. Without the version
@@ -361,13 +366,15 @@ string tuckFloatText(double x, bool single) {
 
 string toStr(T)(T value) {
     import std.traits : isIntegral, isSigned;
+    import tuck_text : tuckValueText;
     static if (is(T == double)) return tuckFloatText(value, false);
     else static if (is(T == float)) return tuckFloatText(value, true);
     else static if (isIntegral!T && !is(T == enum)) {
         static if (isSigned!T) return tuckIntText(value < 0, value < 0 ? -cast(ulong) value : cast(ulong) value);
         else return tuckIntText(false, cast(ulong) value);
     }
-    else return text(value);
+    else static if (is(T == enum) || is(T == bool) || is(T == char) || is(T : const(char)[])) return text(value);
+    else return tuckValueText(value);
 }
 
 /// An integer as decimal text without std.conv's formatting machinery, into
@@ -461,14 +468,6 @@ TuckResult!T tfwd(T)(TuckStatus status, uint err)
     r.status = status;
     r.err = err;
     return r;
-}
-
-/// `[saturating]` (spec 4.1): clamp at the type's bounds instead of
-/// wrapping. The caller widens first, so the guard tests the real value
-/// rather than one that has already wrapped.
-T tuckSat(T)(ulong v) if (__traits(isUnsigned, T))
-{
-    return v > cast(ulong) T.max ? T.max : cast(T) v;
 }
 
 /// Checked arithmetic (issue #16, step 3; #246): `+ - *` with the
@@ -566,11 +565,45 @@ T tuckArith(T, OvOp op, OvPolicy pol)(T a, T b, string tn)
 pragma(inline, true)
 T tuckFlt(T)(T v) { return v; }
 
-T tuckSatI(T)(long v) if (!__traits(isUnsigned, T) || T.sizeof < 8)
+/// A number on its way into a type that may not hold it
+/// (compiler/lowering_conversions). Has `T` this one, a float's fraction dropped?
+pragma(inline, true)
+private bool holds(T, S)(S v)
 {
-    if (v > cast(long) T.max) return T.max;
-    if (v < cast(long) T.min) return T.min;
+    static if (__traits(isFloating, S))
+    {
+        const double f = v, lo = cast(double) T.min, hi = cast(double) T.max;
+        return (f > lo - 1 || f == lo) && f < hi + 1;
+    }
+    else static if (__traits(isUnsigned, S)) return cast(ulong) v <= cast(ulong) T.max;
+    else static if (__traits(isUnsigned, T)) return v >= 0 && cast(ulong) v <= T.max;
+    else return cast(long) v >= T.min && cast(long) v <= T.max;
+}
+
+/// One it does not hold stops the program,
+pragma(inline, true)
+T tuckFit(T, S)(S v, string tn)
+{
+    if (!holds!T(v)) tuckOverflowTrap(tn, "conversion");
     return cast(T) v;
+}
+
+/// ...or becomes the nearest one: `[saturating]`.
+pragma(inline, true)
+T tuckClamp(T, S)(S v, string tn)
+{
+    if (holds!T(v)) return cast(T) v;
+    static if (__traits(isFloating, S))
+        if (v != v) tuckOverflowTrap(tn, "conversion");     // no number is near NaN
+    return v < 0 ? T.min : T.max;
+}
+
+/// A type parameter's value: an integer's low bits, a float that must fit.
+pragma(inline, true)
+T tuckLow(T, S)(S v, string tn)
+{
+    static if (__traits(isFloating, S)) return tuckFit!T(v, tn);
+    else return cast(T) v;
 }
 
 /// An invariant violation (spec 4.7) — stop, naming the condition.
@@ -894,10 +927,35 @@ bool containsChar(string s, string ch)
     return s.canFind(ch);
 }
 
+/// A line ends at `\n`, `\r\n` or `\r`, and the last one needs no ending. Each
+/// is its own copy, the caller's to free.
 string[] splitLines(string s)
 {
-    import std.string : stdSplitLines = splitLines;
-    return stdSplitLines(s);
+    string[] r;
+    size_t from = 0;
+    for (size_t i = 0; i <= s.length; i++)
+    {
+        immutable end = i == s.length;
+        if (end ? from == s.length : s[i] != '\n' && s[i] != '\r') continue;
+        tuckPush(r, s[from .. i].idup);
+        if (!end && s[i] == '\r' && i + 1 < s.length && s[i + 1] == '\n') i++;
+        from = i + 1;
+    }
+    return r;
+}
+
+/// `v echo`: a float in Tuck's one text for it, as `toStr`; the rest as D
+/// prints it.
+void tuckEcho(T)(T x)
+{
+    import std.traits : isIntegral;
+    static if (is(T == enum) || is(T == bool) || isIntegral!T || is(T : const(char)[])) stdout.writeln(x);
+    else
+    {
+        auto text = toStr(x);
+        stdout.writeln(text);
+        tuckDrop(text);
+    }
 }
 
 int ord(string ch)
@@ -2232,10 +2290,10 @@ R fdRead(R)(long fd, long max)
     import core.stdc.errno : errno, EAGAIN, EWOULDBLOCK;
     R r;
     if (max <= 0) { r.data = ""; return r; }
-    auto buf = new char[cast(size_t) max];
     for (;;)
     {
-        tuckAwaitRead(fd);
+        if (!tuckReadyNow(fd)) tuckAwaitRead(fd);   // a read here may block
+        auto buf = roomToRead(cast(size_t) max);
         auto n = read(cast(int) fd, buf.ptr, buf.length);
         if (n > 0) { r.data = buf[0 .. n].idup; return r; }
         if (n == 0) { r.data = ""; return r; }
@@ -2250,10 +2308,10 @@ R fdReadWithin(R)(long fd, long max, long timeoutMs)
     import core.stdc.errno : errno, EAGAIN, EWOULDBLOCK;
     alias P = typeof(R.value);
     if (max <= 0) return tok(tuckRec!(P, "data")(""));
-    auto buf = new char[cast(size_t) max];
     for (;;)
     {
         if (!tuckAwaitReadOrTimeout(fd, timeoutMs)) return tnone!P();
+        auto buf = roomToRead(cast(size_t) max);
         auto n = read(cast(int) fd, buf.ptr, buf.length);
         if (n > 0) return tok(tuckRec!(P, "data")(buf[0 .. n].idup));
         if (n == 0) return tok(tuckRec!(P, "data")(""));
@@ -2573,7 +2631,6 @@ R accept(R)(long fd)
     alias P = typeof(R.value);
     for (;;)
     {
-        tuckAwaitRead(fd);
         int c = sock.accept(cast(int) fd, null, null);
         if (c >= 0)
         {
@@ -2583,6 +2640,7 @@ R accept(R)(long fd)
         auto e = errno_.errno;
         if (e != errno_.EAGAIN && e != errno_.EWOULDBLOCK)
             return terr!P(netErrnoCode(e));
+        tuckAwaitRead(fd);
     }
 }
 
@@ -2591,12 +2649,14 @@ R accept(R)(long fd)
 /// write-readiness. Only dotted-quad hosts: a hostname needs DNS, which blocks.
 R connect(R)(string host, long port)
 {
-    import std.string : toStringz;
     alias P = typeof(R.value);
+    char[16] quad = 0;           // "255.255.255.255" and its end
+    if (host.length >= quad.length) return terr!P(netErrCode(NetErrKind.Unreachable));
+    quad[0 .. host.length] = host[];
     inet.sockaddr_in sa;
     sa.sin_family = cast(ushort) sock.AF_INET;
     sa.sin_port = arpa.htons(cast(ushort) port);
-    sa.sin_addr.s_addr = arpa.inet_addr(toStringz(host));
+    sa.sin_addr.s_addr = arpa.inet_addr(quad.ptr);
     if (sa.sin_addr.s_addr == uint.max && host != "255.255.255.255")
         return terr!P(netErrCode(NetErrKind.Unreachable));
     int fd = sock.socket(sock.AF_INET, sock.SOCK_STREAM, 0);
@@ -2624,22 +2684,43 @@ R connect(R)(string host, long port)
     return tok(tuckRec!(P, "fd")(cast(long) fd));
 }
 
+/// Where this thread reads what arrives, before it is copied out at the size it
+/// turned out to have. One per thread, as nothing waits between the two: a
+/// `recv` that waits holds no buffer.
+private char[] roomToRead(size_t size)
+{
+    import core.stdc.stdlib : realloc;
+    import core.exception : onOutOfMemoryError;
+    static char[] buffer;       // thread-local, as every static in D
+    if (buffer.length < size)
+    {
+        auto at = cast(char*) realloc(buffer.ptr, size);
+        if (at is null) onOutOfMemoryError();
+        buffer = at[0 .. size];
+    }
+    return buffer[0 .. size];
+}
+
+/// MSG_DONTWAIT, which druntime does not declare.
+version (linux) private enum DontWait = 0x40;
+else private enum DontWait = 0x80;
+
 /// An EMPTY result means the peer closed cleanly - not an error, so callers
 /// test `.data.length == 0` rather than matching a variant.
 R recv(R)(long fd, long max)
 {
     alias P = typeof(R.value);
     if (max <= 0) return tok(tuckRec!(P, "data")(""));
-    auto buf = new char[cast(size_t) max];
     for (;;)
     {
-        tuckAwaitRead(fd);
-        auto n = sock.recv(cast(int) fd, buf.ptr, buf.length, 0);
+        auto buf = roomToRead(cast(size_t) max);
+        auto n = sock.recv(cast(int) fd, buf.ptr, buf.length, DontWait);
         if (n > 0) return tok(tuckRec!(P, "data")(buf[0 .. n].idup));
         if (n == 0) return tok(tuckRec!(P, "data")(""));
         auto e = errno_.errno;
         if (e != errno_.EAGAIN && e != errno_.EWOULDBLOCK)
             return terr!P(netErrnoCode(e));
+        tuckAwaitRead(fd);
     }
 }
 
@@ -2664,6 +2745,13 @@ R send(R)(long fd, string data)
     return tok(tuckRec!(P, "sent")(cast(long) sent));
 }
 
+/// Ends the conversation both ways: whoever waits to read gets no data.
+void shutdown(long fd)
+{
+    import core.sys.posix.sys.socket : SHUT_RDWR, posixShutdown = shutdown;
+    cast(void) posixShutdown(cast(int) fd, SHUT_RDWR);
+}
+
 /// Closes an fd. Errors are ignored: there is nothing a caller can do.
 void close(long fd)
 {
@@ -2672,8 +2760,10 @@ void close(long fd)
 
 R monoNs(R)()
 {
-    import core.time : MonoTime;
-    return tuckRec!(R, "ns")(cast(ulong) MonoTime.currTime.ticks * 1_000_000_000UL / MonoTime.ticksPerSecond);
+    import core.time : MonoTime, convClockFreq;
+    // Not `ticks * 1e9 / rate`: that overflows after 18.4 s of ns ticks (#368).
+    return tuckRec!(R, "ns")(cast(ulong) convClockFreq(MonoTime.currTime.ticks,
+            MonoTime.ticksPerSecond, 1_000_000_000));
 }
 
 R nowMs(R)()

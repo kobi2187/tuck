@@ -1,0 +1,22 @@
+# What needs no operating system is on a board too (#361): the console, `echo`,
+# float functions, hashes, and ending the program from inside a fn.
+import console
+import hash
+import math
+import sys
+
+fn near({a: f64, b: f64}) -> bool:
+  return a - b < 0.001 and b - a < 0.001
+
+fn mathRight() -> bool:
+  let root = {value: 9.0} sqrt
+  let cube = {base: 2.0, exp: 3.0} pow
+  let wave = {value: 0.0} cos
+  return {a: root, b: 3.0} near and {a: cube, b: 8.0} near and {a: wave, b: 1.0} near
+
+fn main() -> int [io]:
+  {text: "HASH "} print
+  {data: "a"} hash echo
+  {text: "MATH"} printLine
+  mathRight echo
+  {code: 7} exit

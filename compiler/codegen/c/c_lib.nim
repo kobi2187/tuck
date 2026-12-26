@@ -20,8 +20,7 @@ const LibHelpers = """
 #ifndef TK_ENTER                   /* no tasks and no actors: nothing to guard */
 #define TK_ENTER() ((void)0)
 #define TK_LEAVE() ((void)0)
-#define TK_TO_APP() ((void)0)
-#define TK_FROM_APP() ((void)0)
+#define tk_to_app(run, env) run(env)
 #endif
 #if defined(__GNUC__) || defined(__clang__)
 #define TK_EXPORT __attribute__((visibility("default")))
@@ -101,22 +100,37 @@ proc hostImport*(ctx: CCodegenCtx, name: string): JsonNode =
 proc hostBody*(ctx: CCodegenCtx, i: JsonNode, ps: seq[string]): string =
   ## A host fn's body: its slot, called with what Tuck lends it.
   let name = i["name"].getStr
-  let slot = "tk_host." & name
   var args: seq[string]
   for k, p in i["params"].getElems: args.add lentToC(p["type"], ps[k])
-  let call = slot & "(" & args.join(", ") & ")"
-  result = "  if (!" & slot & ") tk_lib_empty(\"" & name & "\", \"" &
+  result = "  if (!tk_host." & name & ") tk_lib_empty(\"" & name & "\", \"" &
            ctx.prog.lib["lifecycle"]["install"].getStr & "\");\n"
+  result.add "  tk_to_" & name & " tk_e = {" & (if args.len == 0: "0" else: args.join(", ")) & "};\n" &
+    "  tk_to_app(tk_call_" & name & ", &tk_e);\n"
   let res = i["result"]
   case res.side
-  of "void": result.add "  TK_TO_APP();\n  " & call & ";\n  TK_FROM_APP();\n"
+  of "void": discard
   of "str", "bytes":
     # The block is the app's malloc, freed here once copied.
     let own = if res.side == "str": "tk_str" else: "tk_seq"
-    result.add "  TK_TO_APP();\n  " & sideType(res) & " tk_got = " & call & ";\n  TK_FROM_APP();\n  " & own & " tk_r = " &
-               fromC(res, "tk_got") & ";\n  free((void *)tk_got.data);\n  return tk_r;\n"
-  else:
-    result.add "  TK_TO_APP();\n  " & sideType(res) & " tk_r = " & call & ";\n  TK_FROM_APP();\n  return tk_r;\n"
+    result.add "  " & own & " tk_r = " & fromC(res, "tk_e.r") &
+      ";\n  free((void *)tk_e.r.data);\n  return tk_r;\n"
+  else: result.add "  return tk_e.r;\n"
+
+proc hostCall(i: JsonNode): string =
+  ## The call of a host fn, as one that another thread can make: the arguments
+  ## and the result in a record.
+  let name = i["name"].getStr
+  let void = i["result"].side == "void"
+  var fields, args: seq[string]
+  for k, p in i["params"].getElems:
+    fields.add sideType(p["type"]) & " p" & $k & ";"
+    args.add "e->p" & $k
+  if fields.len == 0: fields.add "int nothing;"
+  if not void: fields.add sideType(i["result"]) & " r;"
+  "typedef struct { " & fields.join(" ") & " } tk_to_" & name & ";\n" &
+    "static void tk_call_" & name & "(void *at) {\n  tk_to_" & name & " *e = at;\n  " &
+    (if args.len == 0: "(void)e;\n  " else: "") & (if void: "" else: "e->r = ") &
+    "tk_host." & name & "(" & args.join(", ") & ");\n}\n"
 
 proc hostTable(report: JsonNode): string =
   ## `tuck_<m>_Host` as the header has it, and `tuck_<m>_install`.
@@ -130,6 +144,8 @@ proc hostTable(report: JsonNode): string =
     result.add "  " & sideType(i["result"]) & " (*" & i["name"].getStr & ")" & paramList(ps) & ";\n"
   result.add "} tk_host_table;\nstatic tk_host_table tk_host;\n" &
     "TK_EXPORT void " & install & "(const tk_host_table *host) { tk_host = *host; }\n"
+  for i in report["imports"]:
+    if i["provider"].getStr == "host": result.add hostCall(i)
 
 # --- what the library gives -----------------------------------------------------------
 

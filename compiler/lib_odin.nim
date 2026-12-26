@@ -19,7 +19,7 @@
 #
 # The package is built with `-build-mode:shared`; the emitted `main` stays,
 # an ordinary proc nobody calls.
-import std/[json, strutils]
+import std/[json, sequtils, strutils]
 
 proc odinType(spelled: string): string =
   ## The Odin type the Odin backend emits for a boundary type Tuck spells so.
@@ -60,7 +60,8 @@ proc valueOut(expr: string, t: JsonNode): string =
   of "bool": expr
   else: cSide(t) & "(" & expr & ")"
 
-proc exportWrapper(e: JsonNode, mangled: string): string =
+proc exportWrapper(e: JsonNode, mangled: string, gated: bool): string =
+  ## One export's C function; `gated` as in compiler/lib_target.nim.
   let sym = e["symbol"].getStr
   let res = e["result"]
   let fails = e["fails"].getBool
@@ -75,7 +76,8 @@ proc exportWrapper(e: JsonNode, mangled: string): string =
   let ret = if fails: " -> i32" elif void: "" else: " -> " & cSide(res)
   let call = mangled & "(" & args.join(", ") & ")"
   result = "@(export, link_name=\"" & sym & "\")\n" & sym & " :: proc \"c\" (" &
-    params.join(", ") & ")" & ret & " {\n\tcontext = tuckLibContext()\n" & pre
+    params.join(", ") & ")" & ret & " {\n\tcontext = tuckLibContext()\n" &
+    (if gated: "\trt.tuckLibEnter()\n\tdefer rt.tuckLibLeave()\n" else: "") & pre
   if fails:
     result.add "\ttuckR := " & call & "\n" & post &
       "\tif tuckR.status != .Ok {\n\t\treturn -1 if tuckR.err == 0 else i32(tuckR.err)\n\t}\n"
@@ -174,17 +176,41 @@ proc hostArg(name: string, t: JsonNode): string =
   of "bool": name
   else: cSide(t) & "(" & name & ")"
 
-proc hostResult(call: string, res: JsonNode): string =
-  case res["kind"].getStr
-  of "void": "\t" & call & "\n"
-  of "bool": "\treturn " & call & "\n"
-  of "str", "bytes":
-    let conv = if res["kind"].getStr == "str": "tuckLibStrIn" else: "tuckLibBytesIn"
-    "\ttuckR := " & call & "\n\tdefer libc.free(tuckR.data)\n\treturn " &
-      conv & "(tuckR)\n"
-  else: "\treturn " & odinType(res["spelled"].getStr) & "(" & call & ")\n"
+proc hostResult(call: string, res: JsonNode, gated: bool): string =
+  ## The call, outside the library's gate, and its result as Tuck's.
+  let leave = if gated: "\trt.tuckLibLeave()\n" else: ""
+  let back = if gated: "\trt.tuckLibEnter()\n" else: ""
+  if res["kind"].getStr == "void": return leave & "\t" & call & "\n" & back
+  leave & "\ttuckR := " & call & "\n" & back &
+    (case res["kind"].getStr
+     of "bool": "\treturn tuckR\n"
+     of "str": "\tdefer libc.free(tuckR.data)\n\treturn tuckLibStrIn(tuckR)\n"
+     of "bytes": "\tdefer libc.free(tuckR.data)\n\treturn tuckLibBytesIn(tuckR)\n"
+     else: "\treturn " & odinType(res["spelled"].getStr) & "(tuckR)\n")
 
-proc hostProc(i: JsonNode, install: string): string =
+proc hostHop(called: string, i: JsonNode): string =
+  ## The body of a host import in a gated library, as in lib_target.nim: the
+  ## library's thread makes the call for an actor with a thread of its own.
+  let res = i["result"]
+  let void = res["kind"].getStr == "void"
+  var names, fields, sent: seq[string]
+  for p in i["params"]:
+    let n = p["name"].getStr
+    names.add n
+    fields.add "p_" & n & ": " & odinType(p["type"]["spelled"].getStr)
+    sent.add "e.p_" & n
+  let inits = names.mapIt("p_" & it & " = " & it).join(", ")
+  if not void: fields.add "back: " & odinType(res["spelled"].getStr)
+  "\tif rt.onActor {\n" &
+    "\t\tEnv :: struct {" & fields.join(", ") & "}\n" &
+    "\t\tenv := Env{" & inits & "}\n" &
+    "\t\trt.tuckCallApp(proc \"c\" (at: rawptr) {\n" &
+    "\t\t\tcontext = tuckLibContext()\n\t\t\te := (^Env)(at)\n" &
+    "\t\t\t" & (if void: "" else: "e.back = ") & called & "(" & sent.join(", ") & ")\n" &
+    "\t\t}, &env)\n\t\treturn" & (if void: "" else: " env.back") & "\n\t}\n" &
+    "\t" & (if void: "" else: "return ") & called & "(" & names.join(", ") & ")\n"
+
+proc hostProc(i: JsonNode, install: string, gated: bool): string =
   let n = i["name"].getStr
   let res = i["result"]
   var params, args: seq[string]
@@ -193,12 +219,15 @@ proc hostProc(i: JsonNode, install: string): string =
     params.add pn & ": " & odinType(p["type"]["spelled"].getStr)
     args.add hostArg(pn, p["type"])
   let ret = if res["kind"].getStr == "void": "" else: " -> " & odinType(res["spelled"].getStr)
-  n & " :: proc(" & params.join(", ") & ")" & ret & " {\n" &
+  let sig = " :: proc(" & params.join(", ") & ")" & ret & " {\n"
+  let called = "tuckHost_" & n
+  (if gated: "@(private=\"file\")\n" & called else: n) & sig &
     "\tif tuckLibHost." & n & " == nil {\n\t\ttuckLibPanic(\"" & n &
     "\", \"called before the app installed it (" & install & ")\")\n\t}\n" &
-    hostResult("tuckLibHost." & n & "(" & args.join(", ") & ")", res) & "}\n\n"
+    hostResult("tuckLibHost." & n & "(" & args.join(", ") & ")", res, gated) & "}\n\n" &
+    (if gated: n & sig & hostHop(called, i) & "}\n\n" else: "")
 
-proc hostSection(report: JsonNode): string =
+proc hostSection(report: JsonNode, gated: bool): string =
   let install = report["lifecycle"]{"install"}.getStr
   if install == "": return ""
   result = "tuckLibHostTable :: struct {\n"
@@ -212,18 +241,23 @@ proc hostSection(report: JsonNode): string =
     "@(export, link_name=\"" & install & "\")\n" & install &
     " :: proc \"c\" (h: ^tuckLibHostTable) {\n\ttuckLibHost = h^\n}\n\n"
   for i in report["imports"]:
-    if i["provider"].getStr == "host": result.add hostProc(i, install)
+    if i["provider"].getStr == "host": result.add hostProc(i, install, gated)
 
-proc libOdinFile*(report: JsonNode, mangledOf: proc (name: string): string): string =
-  ## `<m>_lib.odin`: the package's C interface.
+proc libOdinFile*(report: JsonNode, mangledOf: proc (name: string): string,
+                  gated: bool): string =
+  ## `<m>_lib.odin`: the package's C interface. `gated`: the library has tasks
+  ## or actors (tuckrt/tuck_lib.odin).
   let m = report["module"].getStr
   let initSym = report["lifecycle"]["init"].getStr
   let freeSym = "tuck_" & m & "_free"
-  result = Prelude &
+  result = Prelude & "@(private=\"file\")\ntuckLibStarted: bool\n\n" &
     "@(export, link_name=\"" & initSym & "\")\n" & initSym &
-    " :: proc \"c\" () {\n\tcontext = tuckLibContext()\n}\n\n" &
+    " :: proc \"c\" () {\n\tcontext = tuckLibContext()\n" &
+    "\tif tuckLibStarted { return }\n\ttuckLibStarted = true\n" &
+    (if gated: "\trt.tuckLibEnter()\n\tdefer rt.tuckLibLeave()\n" else: "") &
+    "\ttuckLibBegin()\n" & (if gated: "\trt.tuckLibStart()\n" else: "") & "}\n\n" &
     "@(export, link_name=\"" & freeSym & "\")\n" & freeSym &
     " :: proc \"c\" (p: rawptr) {\n\tlibc.free(p)\n}\n\n"
   for e in report["exports"]:
-    result.add exportWrapper(e, mangledOf(e["name"].getStr))
-  result.add hostSection(report)
+    result.add exportWrapper(e, mangledOf(e["name"].getStr), gated)
+  result.add hostSection(report, gated)

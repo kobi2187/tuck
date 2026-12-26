@@ -1,0 +1,65 @@
+# mumblevoice — one packet of sound, and whose it is.
+#
+# After Mumble's src/MumbleUDP.proto and src/MumbleProtocol.cpp (commit
+# d6a6f5e). Copyright (C) The Mumble Developers; see LICENSE.mumble.
+#
+# A client says where its sound should go, and the server says who made it. Those
+# are two states here, and only `spokenBy` leads from one to the other: nothing a
+# client claims can put another's name on its voice. The sound itself is Opus,
+# which the server passes on and never opens.
+import protobuf
+import mumbleconn
+
+const AudioKind: u8 = 0         # the first byte of a packet
+const MaxPacket = 1024          # bytes; no client makes a longer one
+const ToChannel = 0             # targets: everyone in the speaker's room...
+const ToMyself = 31             # ...or nobody else, to hear how one sounds
+
+type Voice:
+  | Noise                       # no packet of ours
+  | Asked({target: int, frame: u64, sound: Seq[u8], last: bool})
+  | Heard({sender: int, frame: u64, sound: Seq[u8], last: bool})
+  transitions:
+    Asked -> Heard: spokenBy
+
+fn spokenBy({v: Voice.Asked, c: Conn.Authenticated}) -> Voice.Heard:
+  return {sender: c.session, frame: v.frame, sound: v.sound, last: v.last} Voice.Heard
+
+fn readFields({r: ProtoReader}) -> Voice.Asked | Voice.Noise:
+  let sound = r.blobAt {num: 5}
+  if not sound.ok:
+    return Voice.Noise
+  var target = ToChannel
+  let to = r.numberAt {num: 1}
+  if to.ok:
+    target = to.value ~int
+  var frame: u64 = 0
+  let at = r.numberAt {num: 4}
+  if at.ok:
+    frame = at.value
+  var last = false
+  let ends = r.flagAt {num: 16}
+  if ends.ok:
+    last = ends.value
+  return {target: target, frame: frame, sound: sound.value, last: last} Voice.Asked
+
+# What a client sent, when it is whole and of the kind we know.
+fn readVoice({packet: Seq[u8]}) -> Voice.Asked | Voice.Noise:
+  if packet.len < 2 or packet.len > MaxPacket:
+    return Voice.Noise
+  if packet[0] != AudioKind:
+    return Voice.Noise
+  let body = {data: packet, start: 1, stop: packet.len} cut
+  let r = {data: body} readProto
+  if not r.ok:
+    return Voice.Noise
+  return {r: r.value} readFields
+
+fn writeVoice({v: Voice.Heard}) -> Seq[u8]:
+  var w = {bytes: [AudioKind]} ProtoWriter
+  w.number {num: 3, value: v.sender ~u64}
+  w.number {num: 4, value: v.frame}
+  w.blob {num: 5, value: v.sound}
+  if v.last:
+    w.flag {num: 16, value: true}
+  return w.bytes

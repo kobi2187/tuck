@@ -1,0 +1,411 @@
+# std.encoding (module `protobuf`): the Protocol Buffers wire format, without a
+# schema.
+#
+# A message on the wire is a list of numbered fields. `readProto` takes one
+# apart, and a `ProtoReader` answers for a field by its number; a `ProtoWriter`
+# writes them. Which numbers a message has, and what they mean, is the caller's.
+#
+#   var w = newProto
+#   w.text {num: 1, value: "alice"}
+#   w.number {num: 5, value: 1}
+#
+#   let r = {data: w.bytes} readProto       # none: these bytes are no message
+#   if r.ok:
+#     let name = r.value.textAt {num: 1}    # none: the field was left out
+#
+# Bytes from a stranger are safe to read: a message cut short, a length past the
+# end, a varint over 64 bits, a group and field 0 are all "no message", and
+# nothing is allocated on a length's word alone.
+import seq
+import str
+import bits
+
+errors [policy: strict]
+
+type WireField:
+  | Number({num: int, value: u64})        # a varint: ints, bools, enums
+  | Fixed32({num: int, value: u64})
+  | Fixed64({num: int, value: u64})
+  | Bytes({num: int, data: Seq[u8]})      # bytes, text, a message, a packed list
+
+const NumberTag = 0
+const Fixed64Tag = 1
+const BytesTag = 2
+const Fixed32Tag = 5
+const MaxFieldNumber: u64 = 536870911
+
+# --- reading -----------------------------------------------------------------
+
+# A value and where the next one starts.
+type Found:
+  value: u64
+  next: int
+
+# Seven bits a byte, the lowest first; the top bit says that more follow. The
+# tenth byte has room for one bit.
+fn readVarint({data: Seq[u8], start: int}) -> Found?:
+  var value: u64 = 0
+  for i in 0 ..< 10:
+    if start + i >= data.len:
+      return none
+    let byte = data[start + i] ^u64
+    if i == 9 and byte > 1:
+      return none
+    let part = {a: byte % 128, by: 7 * i} shiftLeft
+    value = {a: value, b: part} bitOr
+    if byte < 128:
+      return {value: value, next: start + i + 1} Found
+  return none
+
+fn readFixed({data: Seq[u8], start: int, size: int}) -> Found?:
+  if start + size > data.len:
+    return none
+  var value: u64 = 0
+  for i in 0 ..< size:
+    let part = {a: data[start + i] ^u64, by: 8 * i} shiftLeft
+    value = {a: value, b: part} bitOr
+  return {value: value, next: start + size} Found
+
+fn cut({data: Seq[u8], start: int, stop: int}) -> Seq[u8]:
+  var out: Seq[u8] = []
+  for i in start ..< stop:
+    out = {items: out, value: data[i]} push
+  return out
+
+type FoundField:
+  field: WireField
+  next: int
+
+fn readBytes({data: Seq[u8], start: int, num: int}) -> FoundField?:
+  let size = {data: data, start: start} readVarint
+  if not size.ok:
+    return none
+  let room = data.len - size.value.next
+  if size.value.value > room ~u64:
+    return none
+  let stop = size.value.next + size.value.value ~int
+  let inside = {data: data, start: size.value.next, stop: stop} cut
+  let field = {num: num, data: inside} WireField.Bytes
+  return {field: field, next: stop} FoundField
+
+fn readNumber({data: Seq[u8], start: int, num: int}) -> FoundField?:
+  let n = {data: data, start: start} readVarint
+  if not n.ok:
+    return none
+  let field = {num: num, value: n.value.value} WireField.Number
+  return {field: field, next: n.value.next} FoundField
+
+fn readFixed32({data: Seq[u8], start: int, num: int}) -> FoundField?:
+  let n = {data: data, start: start, size: 4} readFixed
+  if not n.ok:
+    return none
+  let field = {num: num, value: n.value.value} WireField.Fixed32
+  return {field: field, next: n.value.next} FoundField
+
+fn readFixed64({data: Seq[u8], start: int, num: int}) -> FoundField?:
+  let n = {data: data, start: start, size: 8} readFixed
+  if not n.ok:
+    return none
+  let field = {num: num, value: n.value.value} WireField.Fixed64
+  return {field: field, next: n.value.next} FoundField
+
+# A tag is the field's number and, in its low three bits, how it is written.
+fn readField({data: Seq[u8], start: int}) -> FoundField?:
+  let tag = {data: data, start: start} readVarint
+  if not tag.ok:
+    return none
+  let number = tag.value.value /i 8
+  if number == 0 or number > MaxFieldNumber:
+    return none
+  let num = number ~int
+  let next = tag.value.next
+  match (tag.value.value % 8) ~int:
+    NumberTag: return {data: data, start: next, num: num} readNumber
+    Fixed64Tag: return {data: data, start: next, num: num} readFixed64
+    BytesTag: return {data: data, start: next, num: num} readBytes
+    Fixed32Tag: return {data: data, start: next, num: num} readFixed32
+    _: return none
+
+# A packed list: varints one after another in one field.
+fn unpackAfter({items: Seq[u64], data: Seq[u8]}) -> Seq[u64]?:
+  var all = items
+  var at0 = 0
+  for at0 < data.len:
+    let one = {data: data, start: at0} readVarint
+    if not one.ok:
+      return none
+    all = {items: all, value: one.value.value} push
+    at0 = one.value.next
+  return all
+
+# The fields of one message, in the order written. A field written twice means
+# its last value. One written in another way than asked for is a field this
+# reader does not know, so it is passed over.
+object ProtoReader:
+  fields: Seq[WireField]
+
+  fn numberAt({self: Self, num: int}) -> u64?:
+    var found: u64? = none
+    for f in self.fields:
+      match f:
+        Number:
+          if f.num == num:
+            found = f.value
+        _: discard
+    return found
+
+  fn flagAt({self: Self, num: int}) -> bool?:
+    let n = self.numberAt {num: num}
+    if not n.ok:
+      return none
+    return n.value != 0
+
+  # Bytes, or a message to read in its turn.
+  fn blobAt({self: Self, num: int}) -> Seq[u8]?:
+    var found: Seq[u8]? = none
+    for f in self.fields:
+      match f:
+        Bytes:
+          if f.num == num:
+            found = f.data
+        _: discard
+    return found
+
+  fn textAt({self: Self, num: int}) -> str?:
+    let raw = self.blobAt {num: num}
+    if not raw.ok:
+      return none
+    return {bytes: raw.value} fromBytes
+
+  # The repeated fields.
+  fn blobsAt({self: Self, num: int}) -> Seq[Seq[u8]]:
+    var all: Seq[Seq[u8]] = []
+    for f in self.fields:
+      match f:
+        Bytes:
+          if f.num == num:
+            all = {items: all, value: f.data} push
+        _: discard
+    return all
+
+  fn textsAt({self: Self, num: int}) -> Seq[str]:
+    var all: Seq[str] = []
+    for raw in self.blobsAt {num: num}:
+      let text = {bytes: raw} fromBytes
+      all = {items: all, value: text} push
+    return all
+
+  # Numbers come one field each or packed in one, and a reader has to take both;
+  # `none` when a packed list is cut short.
+  fn numbersAt({self: Self, num: int}) -> Seq[u64]?:
+    var all: Seq[u64] = []
+    for f in self.fields:
+      match f:
+        Number:
+          if f.num == num:
+            all = {items: all, value: f.value} push
+        Bytes:
+          if f.num == num:
+            let more = {items: all, data: f.data} unpackAfter
+            if not more.ok:
+              return none
+            all = more.value
+        _: discard
+    return all
+
+fn readProto({data: Seq[u8]}) -> ProtoReader?:
+  var fields: Seq[WireField] = []
+  var at0 = 0
+  for at0 < data.len:
+    let one = {data: data, start: at0} readField
+    if not one.ok:
+      return none
+    fields = {items: fields, value: one.value.field} push
+    at0 = one.value.next
+  return {fields: fields} ProtoReader
+
+# --- writing -------------------------------------------------------------------
+
+object ProtoWriter:
+  bytes: Seq[u8]
+
+  fn varint({self: Self, value: u64}) -> void:
+    var rest = value
+    for rest >= 128:
+      let low = (rest % 128 + 128) ~u8
+      self.bytes = {items: self.bytes, value: low} push
+      rest = rest /i 128
+    self.bytes = {items: self.bytes, value: rest ~u8} push
+
+  fn tag({self: Self, num: int, kind: int}) -> void:
+    self.varint {value: (num * 8 + kind) ~u64}
+
+  fn lowBytes({self: Self, value: u64, size: int}) -> void:
+    var rest = value
+    for i in 0 ..< size:
+      self.bytes = {items: self.bytes, value: (rest % 256) ~u8} push
+      rest = rest /i 256
+
+  fn number({self: Self, num: int, value: u64}) -> void:
+    self.tag {num: num, kind: NumberTag}
+    self.varint {value: value}
+
+  fn flag({self: Self, num: int, value: bool}) -> void:
+    var bit: u64 = 0
+    if value:
+      bit = 1
+    self.number {num: num, value: bit}
+
+  # Bytes, or a message written by a writer of its own.
+  fn blob({self: Self, num: int, value: Seq[u8]}) -> void:
+    self.tag {num: num, kind: BytesTag}
+    self.varint {value: value.len ~u64}
+    for b in value:
+      self.bytes = {items: self.bytes, value: b} push
+
+  fn text({self: Self, num: int, value: str}) -> void:
+    let size = {t: value} byteCount
+    self.tag {num: num, kind: BytesTag}
+    self.varint {value: size ~u64}
+    for i in 0 ..< size:
+      let b = {t: value, index: i} byteAt
+      self.bytes = {items: self.bytes, value: b} push
+
+  fn fixed32({self: Self, num: int, value: u64}) -> void:
+    self.tag {num: num, kind: Fixed32Tag}
+    self.lowBytes {value: value, size: 4}
+
+  fn fixed64({self: Self, num: int, value: u64}) -> void:
+    self.tag {num: num, kind: Fixed64Tag}
+    self.lowBytes {value: value, size: 8}
+
+  # As it was read.
+  fn put({self: Self, f: WireField}) -> void:
+    match f:
+      Number: self.number {num: f.num, value: f.value}
+      Fixed32: self.fixed32 {num: f.num, value: f.value}
+      Fixed64: self.fixed64 {num: f.num, value: f.value}
+      Bytes: self.blob {num: f.num, value: f.data}
+
+fn newProto() -> ProtoWriter:
+  let nothing: Seq[u8] = []
+  return {bytes: nothing} ProtoWriter
+
+# --- self-check ------------------------------------------------------------------
+
+fn writeAll({r: ProtoReader}) -> Seq[u8]:
+  var w = newProto
+  for f in r.fields:
+    w.put {f: f}
+  return w.bytes
+
+fn sample() -> Seq[u8]:
+  let several: Seq[u8] = [3, 142, 2, 158, 167, 5]
+  var w = newProto
+  w.number {num: 1, value: 300}
+  w.text {num: 2, value: "testing"}
+  w.number {num: 3, value: 18446744073709551615}
+  w.fixed32 {num: 4, value: 4294967295}
+  w.fixed64 {num: 5, value: 9007199254740993}
+  w.blob {num: 6, value: several}
+  w.number {num: 6, value: 7}
+  w.flag {num: 7, value: true}
+  return w.bytes
+
+fn isText({got: str?, want: str}) -> bool:
+  if not got.ok:
+    return false
+  return got.value == want
+
+fn isNumber({got: u64?, want: u64}) -> bool:
+  if not got.ok:
+    return false
+  return got.value == want
+
+# The examples of the format's own documentation: 300 is AC 02, and the packed
+# list 3, 270, 86942.
+fn checkKnown() -> int:
+  let raw = sample
+  if raw[0] != 8 or raw[1] != 172 or raw[2] != 2 or raw[3] != 18 or raw[4] != 7:
+    return 1
+  let read = {data: raw} readProto
+  if not read.ok:
+    return 2
+  let r = read.value
+  let text = r.textAt {num: 2}
+  if not {got: text, want: "testing"} isText:
+    return 3
+  let big = r.numberAt {num: 3}
+  if not {got: big, want: 18446744073709551615} isNumber:
+    return 4
+  let list = r.numbersAt {num: 6}
+  if not list.ok:
+    return 5
+  let want: Seq[u64] = [3, 270, 86942, 7]
+  if list.value != want:
+    return 5
+  let on0 = r.numberAt {num: 7}
+  if not {got: on0, want: 1} isNumber:
+    return 6
+  let missing = r.numberAt {num: 8}
+  if missing.ok:
+    return 7
+  if {r: r} writeAll != raw:
+    return 8
+  return 0
+
+fn refuses({data: Seq[u8]}) -> bool:
+  let read = {data: data} readProto
+  return not read.ok
+
+fn checkBad() -> int:
+  let cases: Seq[Seq[u8]] = [
+    [8],                                                          # a tag and no value
+    [8, 128],                                                     # a varint cut short
+    [18, 5, 97],                                                  # a length past the end
+    [18, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1],         # ...far past it
+    [8, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2],          # 65 bits
+    [0, 1],                                                       # field 0
+    [11, 12],                                                     # a group
+    [37, 1, 2, 3]                                                 # three bytes of four
+  ]
+  for i, bad in cases:
+    if not {data: bad} refuses:
+      return 20 + i
+  return 0
+
+# Whatever these bytes are, reading them does not stop the program, and what is
+# read is written back as something that reads the same.
+fn survives({data: Seq[u8]}) -> bool:
+  let read = {data: data} readProto
+  if not read.ok:
+    return true
+  let once = {r: read.value} writeAll
+  let again = {data: once} readProto
+  if not again.ok:
+    return false
+  return {r: again.value} writeAll == once
+
+# The sample cut short anywhere, and with any one bit turned.
+fn checkHostile() -> int:
+  let raw = sample
+  for i in 0 ..< raw.len:
+    let part = {data: raw, start: 0, stop: i} cut
+    if not {data: part} survives:
+      return 40
+    for bit in 0 ..< 8:
+      var bad = raw
+      let mask = {a: 1, by: bit} shiftLeft
+      let turned = {a: bad[i] ^u64, b: mask} bitXor
+      bad[i] = turned ~u8
+      if not {data: bad} survives:
+        return 41
+  return 0
+
+fn main() -> int:
+  var rc = checkKnown
+  if rc == 0:
+    rc = checkBad
+  if rc == 0:
+    rc = checkHostile
+  return rc

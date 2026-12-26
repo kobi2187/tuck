@@ -1,0 +1,28 @@
+Version 281496497618947 s1é
+UDPTunnel 18 bytes
+Authenticate s5é s6é [ s7é s8é ]
+Ping 9223372036854775820
+Reject 8 s24é
+ServerSync 4026531865 4026531866 s27é
+ChannelRemove 4026531869
+ChannelState 4026531870 4026531871 s32é
+UserRemove 4026531886 4026531887 s48é ban yes
+UserState 4026531890 s52é 4026531894 mute yes deaf yes
+BanList yes
+TextMessage 4026531932 [ 4026531933 4026531934 ] [ 4026531935 4026531936 ] [ 4026531937 4026531938 ] s99é
+PermissionDenied 4026531942 s103é
+ACL 4026531946 yes
+QueryUsers [ 4026531987 4026531988 ] [ s149é s150é ]
+CryptSetup 16 bytes
+ContextActionModify s154é
+ContextAction s160é
+UserList 2 users
+VoiceTarget 4026532011
+PermissionQuery 4026532026 4026532027
+CodecVersion opus yes
+UserStats 4026532033
+RequestBlob [ 4026532065 4026532066 ] [ 4026532067 4026532068 ] [ 4026532069 4026532070 ]
+ServerConfig 4026532076 4026532074
+SuggestConfig yes
+PluginData 4026532080 [ 4026532081 4026532082 ] 16 bytes s244é
+wrong: 0

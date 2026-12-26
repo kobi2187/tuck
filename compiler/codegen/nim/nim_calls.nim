@@ -158,15 +158,6 @@ proc genCallArgs*(ctx: var CodegenCtx, e: Expr): seq[string] =
              else: e.args
   for a in args: result.add(ctx.genExpr(a))
 
-proc genSaturatingCtor(satBase, calleeStr, arg: string): string =
-  ## spec 4.1: constructing a [saturating] type clamps instead of wrapping.
-  ## The guard runs on a WIDER intermediate, so the value is checked against
-  ## the type's real bounds rather than after it has already wrapped.
-  let unsigned = satBase.startsWith("uint")
-  let widen = if unsigned: "uint64" else: "int64"
-  let satFn = if unsigned: "tuckSat" else: "tuckSatI"
-  calleeStr & "(" & satFn & "[" & satBase & "](" & widen & "(" & arg & ")))"
-
 proc stacklessHelper*(calleeStr, prefix: string): string =
   ## `mod.task` -> `mod.<prefix>task`: a frame's helpers sit beside it,
   ## exported from the module that declares it (#216).
@@ -206,33 +197,23 @@ proc genPlainCall(ctx: var CodegenCtx, calleeStr: string,
   let emitName = if callee != nil and callee.isExtern and callee.externEmit != "":
                    callee.externEmit
                  else: ctx.externEmitName(calleeStr)
-  # A PRIMITIVE conversion — `{value: n} u64` — names a Tuck type, and the
-  # backend's name for it is not the same word: `u64(n)` reached Nim as an
-  # undeclared identifier because Nim spells it `uint64`. The same table
-  # genType uses answers it; nimPrimitive returns its argument unchanged for
-  # anything that is not a primitive, so a fn named like a type is unaffected.
-  let prim = nimPrimitive(calleeStr)
   let callName = if emitName != "": emitName
+                 elif isForeign(callee): calleeStr
                  elif ctx.isRuntimeExtern(calleeStr): "tuck_rt." & calleeStr
                  elif nimRtCallee(calleeStr) != calleeStr: nimRtCallee(calleeStr)
-                 elif prim != calleeStr: prim
                  else: calleeStr
   let call = callName & "(" & args.join(", ") & ")"
   if callee != nil and callee.kind == dkTask:
     return ctx.genSpawnCall(calleeStr, callName, args, callee)
-  if ctx.index.externInvRet(calleeStr) != "":
-    # Extern boundary: the returned value validates on entry.
-    return ctx.genValidated(if callee != nil: callee.fnReturnType else: nil, call)
+  if foreignInvariant(ctx.module, callee) != "":
+    return ctx.genValidated(callee.fnReturnType, call)
   call
 
-proc genCallWithArgs(ctx: var CodegenCtx, calleeStr: string,
-                     args: seq[string], callee: Decl = nil): string =
+proc genCallWithArgs(ctx: var CodegenCtx, e: Expr, calleeStr: string,
+                     args: seq[string]): string =
   ## The emission forms, once the arguments are built.
-  let satBase = ctx.saturatingBase(calleeStr)
-  if satBase != "" and args.len == 1:
-    return genSaturatingCtor(satBase, calleeStr, args[0])
-  if calleeStr == "echo": return "tuckEcho(" & args.join(", ") & ")"
-  ctx.genPlainCall(calleeStr, args, callee)
+  if callForm(ctx.res, ctx.module, e) == cfEcho: return "tuckEcho(" & args.join(", ") & ")"
+  ctx.genPlainCall(calleeStr, args, calleeDecl(ctx.res, ctx.module, e))
 
 proc withTypeArgs(ctx: CodegenCtx, calleeStr: string, e: Expr): string =
   ## `tuck_firstOf` -> `tuck_firstOf[tuck_Row, int]` when the checker recorded
@@ -256,7 +237,6 @@ proc genActorMember(ctx: var CodegenCtx, e: Expr): string =
   ## library the compiler had to learn by name.
   let rt = actorMemberRt(e)
   if rt == "": return ""
-  failIfBarePing(e, rt)
   rt & "(" & actorSlotName(e.args[0].refName) & ", " &
     e.args[1 .. ^1].mapIt(ctx.genExpr(it)).join(", ") & actorMemberReads(e) & ")"
 
@@ -283,8 +263,7 @@ proc genConstruction(ctx: var CodegenCtx, e: Expr): string =
   let combinator = ctx.explodeRecordArg(e, calleeStr, genExpr)
   if combinator != "": return combinator
   let args = ctx.genCallArgs(e)
-  ctx.genCallWithArgs(ctx.withTypeArgs(calleeStr, e), args,
-                      calleeDecl(ctx.res, ctx.module, e))
+  ctx.genCallWithArgs(e, ctx.withTypeArgs(calleeStr, e), args)
 
 proc genIfaceCall*(ctx: var CodegenCtx, e: Expr, ind: string): string =
   ## A call through an interface value, lowered (lowering_iface): a `case` on
@@ -368,13 +347,7 @@ proc genFieldAccess*(ctx: var CodegenCtx, e: Expr, ind: string): string =
   ctx.genExpr(e.receiver) & "." & nimField(e)
 
 proc genCallExpr*(ctx: var CodegenCtx, e: Expr): string =
-  ## An [io] call is a suspend point (the effect marker IS the async
-  ## annotation). Cooperative-yield first cut: yield so other tasks progress,
-  ## then perform the call. (Real fd-await lands with the async externs.)
-  let base = ctx.genConstruction(e)
-  if ctx.res.isAsync(e) and ctx.inTask and
-     not (e.id.isSet and e.id in ctx.preYielded): "(tuckYield(); " & base & ")"
-  else: base
+  ctx.genConstruction(e)
 
 proc genCallResolved*(ctx: var CodegenCtx, e: Expr): string =
   ## Indexing resolved to an at() call; a type application never reaches

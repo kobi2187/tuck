@@ -23,7 +23,7 @@ proc owns*(ctx: var CCodegenCtx, s: Shape): bool =
     false
   of skVoid, skInt, skFloat, skBool, skEnum, skFn, skRaw: false
 
-proc begin(ctx: var CCodegenCtx, name, signature: string): bool =
+proc begin*(ctx: var CCodegenCtx, name, signature: string): bool =
   ## Is `name` still to be written? Then it is declared, so that a type which
   ## holds a Seq of itself can call the helper being written.
   if name in ctx.prog.done: return false
@@ -31,10 +31,10 @@ proc begin(ctx: var CCodegenCtx, name, signature: string): bool =
   ctx.prog.protos.add "static " & signature & ";\n"
   true
 
-proc finish(ctx: var CCodegenCtx, signature, body: string) =
+proc finish*(ctx: var CCodegenCtx, signature, body: string) =
   ctx.prog.helpers.add "static " & signature & " {\n" & body & "}\n"
 
-proc eachElement(count, stmt: string): string =
+proc eachElement*(count, stmt: string): string =
   "  for (int64_t i = 0; i < " & count & "; i++) " & stmt & "\n"
 
 proc dropStmt*(ctx: var CCodegenCtx, s: Shape, place: string): string
@@ -170,27 +170,3 @@ proc eqText*(ctx: var CCodegenCtx, s: Shape, a, b: string): string =
   let sig = "bool " & name & "(" & s.c & " a, " & s.c & " b)"
   if ctx.begin(name, sig): ctx.finish(sig, ctx.eqBody(s))
   name & "(" & a & ", " & b & ")"
-
-proc enumText(ctx: var CCodegenCtx, s: Shape, value: string): string =
-  ## An enum prints as the tag's name.
-  let name = "textˑ" & s.key
-  let sig = "tk_str " & name & "(" & s.c & " v)"
-  if ctx.begin(name, sig):
-    var body = "  switch (v) {\n"
-    for v in s.variants:
-      body.add "  case " & v.tag & ": return tk_str_copy(TK_LIT(\"" & v.name & "\"));\n"
-    ctx.finish(sig, body & "  }\n  return tk_int_text((int64_t)v);\n")
-  name & "(" & value & ")"
-
-proc valueText*(ctx: var CCodegenCtx, s: Shape, value: string): string =
-  ## `toStr`: any plain value in its display form, as a `str` of its own.
-  case s.kind
-  of skInt:
-    if s.signed: "tk_int_text((int64_t)(" & value & "))"
-    else: "tk_uint_text((uint64_t)(" & value & "))"
-  of skFloat: "tk_float_text(" & value & ", " & $(s.c == "float") & ")"
-  of skBool: "tk_bool_text(" & value & ")"
-  of skStr: "tk_str_copy(" & value & ")"
-  of skEnum: ctx.enumText(s, value)
-  of skVoid, skSeq, skEdge, skArray, skRecord, skSum, skCarrier, skIface, skFn, skRaw:
-    cUnsupported("the text of a " & s.key)

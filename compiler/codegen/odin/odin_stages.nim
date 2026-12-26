@@ -60,8 +60,7 @@ proc genFrameType(ctx: var OdinCodegenCtx, d: Decl, plan: StagePlan): string =
     let t = if f.isSlot: "rt.TuckSlot(" & (if f.typ == nil: "bool" else: ctx.odinType(f.typ)) & ")"
             else: ctx.odinType(f.typ)
     result.add "\t" & f.name & ": " & t & ",\n"
-  for lp in plan.loops:
-    if lp.kind == lkSeq: result.add "\t" & lp.varName & ": " & ctx.odinType(lp.elemType) & ",\n"
+  for (name, typ) in plan.elements: result.add "\t" & name & ": " & ctx.odinType(typ) & ",\n"
   for k in 0 ..< plan.defers.len: result.add "\ttuckDefer" & $k & ": bool,\n"
   if plan.subs.len > 0: result.add "\ttuckSub: TuckUˑ" & d.name & ",\n"
   result.add "}\n"
@@ -180,7 +179,6 @@ proc genTerm(ctx: var OdinCodegenCtx, d: Decl, plan: StagePlan, t: Term): string
   of tkGoto:
     for c in leaveCalls(d, plan, t.leaves): result.add "  " & c & "\n"
     result.add "  " & jump(d, t.next) & "\n"
-  of tkYield: result = "  return rt.tuckSlYield(&tuckF.tuckHdr, " & stageName(d.name, t.next) & ")\n"
   of tkBranch:
     result = "  if " & ctx.genOdinExpr(t.cond) & " do " & jump(d, t.thenS) & "\n" &
              "  " & jump(d, t.elseS) & "\n"

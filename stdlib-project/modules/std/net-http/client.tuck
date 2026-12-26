@@ -365,14 +365,14 @@ fn checkErrors() -> int [io, io: net]:
   let r2 = {url: "not a url"} get
   if r2.ok:
     return 51
-  let r3 = {url: "http://127.0.0.1:38419/"} get
+  let r3 = {url: "http://127.0.0.1:28419/"} get
   if r3.ok:
     return 52
   return 0
 
 fn httpListen() -> !Listener [io, io: net, io: clock, error: NetError]:
   let now = nowMs
-  let base = {value: now.epochMs} int
+  let base = now.epochMs ~int
   for attempt in 0 .. 6:
     let port = 30000 + (base + attempt * 977) % 20000
     let r = {port: port} serve

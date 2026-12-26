@@ -25,6 +25,10 @@ rt.TuckResult!(tuckˑmodˑshapes_42_net_echo.TRec_sent!(long)) send(long fd, str
     return rt.send!(rt.TuckResult!(tuckˑmodˑshapes_42_net_echo.TRec_sent!(long)))(fd, data);
 }
 
+void shutdown(long fd) {
+    rt.shutdown(fd);
+}
+
 void close(long fd) {
     rt.close(fd);
 }

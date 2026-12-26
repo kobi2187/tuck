@@ -9,6 +9,7 @@
 #include "tuck_rt.h"
 #include <dirent.h>
 #include <errno.h>
+#include <poll.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/signalfd.h>
@@ -315,7 +316,8 @@ bool tk_fd_read_within(int64_t fd, int64_t max, int64_t ms, tk_str *out) {
   char *buf = tk_alloc((size_t)max);
   ssize_t n;
   do {
-    if (!tk_wait(fd, false, ms)) { tk_free(buf); return false; }
+    struct pollfd now = {(int)fd, POLLIN, 0};           /* a read here may block */
+    if (poll(&now, 1, 0) <= 0 && !tk_wait(fd, false, ms)) { tk_free(buf); return false; }
     n = read((int)fd, buf, (size_t)max);
   } while (n < 0 && (errno == EAGAIN || errno == EINTR));
   if (n > 0) *out = owned(buf, (size_t)n);

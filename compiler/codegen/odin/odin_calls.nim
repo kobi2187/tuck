@@ -179,44 +179,6 @@ proc genCallArgs*(ctx: var OdinCodegenCtx, e: Expr): seq[string] =
              else: e.args
   for a in args: result.add(ctx.genOdinExpr(a))
 
-const RtByPointer = ["alloc", "reset", "enqueue",
-                     "dequeue", "hasRoom", "initMailbox", "tuckArraySetAt"]
-  ## Runtime intrinsics whose receiver they MUTATE, so it goes in by pointer.
-  ## `tuckArraySetAt` joins this list, not RtByValue below, because Odin's
-  ## fixed `[N]T` is a real value type — unlike `[dynamic]T`/`[]T`, whose
-  ## header aliases the backing store even passed by value. Mutating a
-  ## by-value `[N]T` parameter would mutate a copy and the caller would
-  ## never see it.
-
-const RtByValue = ["at", "setAt", "takeOut", "swap", "tuckAt", "tuckSetAt", "tuckPutAt", "tuckArrayAt",
-                   "toStr", "tuckConcat", "errCode", "push", "joinStr",
-                   "fromBytes", "bitAnd", "bitOr", "bitXor", "bitNot",
-                   "shiftLeft", "shiftRight",
-                   "tuckSat", "tuckSatI", "tuckReportUnhandled"]
-  ## Runtime intrinsics taking their arguments as-is. Odin has no
-  ## unqualified import of a package, so both lists qualify explicitly.
-
-proc asParenBuiltinOdin(ctx: var OdinCodegenCtx, e: Expr,
-                        calleeStr: string): string =
-  ## `sizeof`/`alignof`/`offsetof` parse as ordinary calls
-  ## (parser_expr.ParenBuiltins), the identical call syntax as C and as
-  ## Tuck's own source — which is also valid Nim, so that backend's
-  ## emission is right by coincidence. Odin's real spelling is
-  ## `size_of(T)`/`align_of(T)` (a genuine builtin name, still call
-  ## syntax — unlike D, which spells these as a postfix property), so this
-  ## is a name rewrite, not a shape change. `offsetof` has no example to
-  ## verify against and no verified Odin translation, so — mirroring
-  ## the D backend's stance on the same gap — it is left alone here rather
-  ## than guessed: "" falls through to a plain call, and the Odin compiler
-  ## itself reports "undeclared name: offsetof" if one is ever emitted.
-  ## "" when `calleeStr` names none of these, so the caller falls through
-  ## to a plain call.
-  if calleeStr == "sizeof" and e.args.len == 1:
-    return "size_of(" & ctx.genOdinExpr(e.args[0]) & ")"
-  if calleeStr == "alignof" and e.args.len == 1:
-    return "align_of(" & ctx.genOdinExpr(e.args[0]) & ")"
-  ""
-
 proc genOdinCombinator*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## A record combinator, rendered from the shape `record_shape` decides.
   ctx.renderShape(shapeOf(ctx.module, ctx.res, e))
@@ -225,60 +187,36 @@ proc asCombinatorCall(ctx: var OdinCodegenCtx, e: Expr,
                       calleeStr: string): string =
   ## The compile-time combinators, each of which rewrites the call rather than
   ## emitting one. Any that declines returns "" and the call proceeds.
-  let builtin = ctx.asParenBuiltinOdin(e, calleeStr)
-  if builtin != "": return builtin
   if isRecordConstruction(ctx.module, e): return ctx.genRecordCtor(e)
   return ctx.explodeRecordArg(e, calleeStr, genOdinExpr)
 
-proc genSaturatingCtor(ctx: var OdinCodegenCtx, satT: Type,
-                       calleeStr, arg: string): string =
-  ## spec 4.1: constructing a [saturating] type CLAMPS instead of wrapping.
-  ## Mirrors the Nim backend — the guard runs on a wider intermediate so the value
-  ## is checked against the real bounds, not after it has wrapped.
-  let satBase = ctx.odinType(satT)
-  let unsigned = satBase.startsWith("u")
-  let widen = if unsigned: "u64" else: "i64"
-  let satFn = if unsigned: "rt.tuckSat" else: "rt.tuckSatI"
-  calleeStr & "(" & satFn & "(" & satBase & ", " & widen & "(" & arg & ")))"
-
-proc genRtCall*(calleeStr: string, args: seq[string]): string =
-  ## A runtime intrinsic, by pointer or by value.
-  if calleeStr in RtByPointer and args.len > 0:
-    let rest = if args.len > 1: ", " & args[1..^1].join(", ") else: ""
-    return "rt." & calleeStr & "(&" & args[0] & rest & ")"
-  if calleeStr in RtByValue:
-    return "rt." & calleeStr & "(" & args.join(", ") & ")"
-  ""
+proc genRtCall*(name: string, args: seq[string]): string =
+  ## A fn of the runtime's, what it changes passed by pointer. Odin has no
+  ## unqualified import of a package.
+  "rt." & name & "(" & (if name in RtSelfByRef: "&" else: "") & args.join(", ") & ")"
 
 proc genCallWithArgs(ctx: var OdinCodegenCtx, e: Expr, calleeStr: string,
                      args: seq[string]): string =
   ## The emission forms, once the arguments are built.
-  # By the name as declared: calleeStr carries an imported type's package (M10).
-  let satName = declaredCalleeName(e, calleeStr)
-  let satT = ctx.index.saturatingType(satName)
-  if satT != nil and args.len == 1:
-    # An imported saturating type is named through its package (R11, A35).
-    return ctx.genSaturatingCtor(satT, ctx.importedTypeQualifier(satName), args[0])
-  let invRet = ctx.index.externInvRet(calleeStr)
+  let callee = calleeDecl(ctx.res, ctx.module, e)
+  let invRet = foreignInvariant(ctx.module, callee)
   if invRet != "":
-    # extern boundary: the returned value validates on entry
     return ctx.validatorName(invRet) & "(" & calleeStr & "(" &
            args.join(", ") & "))"
-  if calleeStr == "echo": return "fmt.println(" & args.join(", ") & ")"
-  let rt = genRtCall(calleeStr, args)
-  if rt != "": return rt
-  ""
+  case callForm(ctx.res, ctx.module, e)
+  of cfEcho: "rt.tuckEcho(" & args.join(", ") & ")"
+  of cfSizeOf: "size_of(" & args.join(", ") & ")"
+  of cfAlignOf: "align_of(" & args.join(", ") & ")"
+  of cfRuntime: genRtCall(calleeStr[calleeStr.rfind('.') + 1 .. ^1], args)
+  of cfFn, cfOffsetOf: ""   # Odin's own compiler refuses `offsetof`
 
 proc findCalleeDecl(ctx: var OdinCodegenCtx, e: Expr): Decl =
   ## Find the callee declaration, checking local first, then imported modules.
   var d = ctx.res.declFor(e)
   if d == nil and e.callee != nil:
     let want = (if e.callee.kind == exkVar: e.callee.name else: e.callee.qualName)
-    d = ctx.module.findFn(want)
-    if d == nil:
-      for _, im in ctx.realModules:
-        d = im.findFn(want)
-        if d != nil: break
+    let home = fnHome(ctx.module, ctx.realModules, want)
+    if home.isSome: d = home.get.findFn(want)
   return d
 
 proc odinTypeArgs(ctx: var OdinCodegenCtx, e: Expr): seq[string] =
@@ -313,7 +251,6 @@ proc genOdinActorMember(ctx: var OdinCodegenCtx, e: Expr): string =
   ## Twin of the Nim genActorMember.
   let rt = actorMemberRt(e)
   if rt == "": return ""
-  failIfBarePing(e, rt)
   "rt." & rt & "(" & ctx.odinActorPkg(e.args[0].refName) &
     actorSlotName(e.args[0].refName) & ", " & e.args[1 .. ^1].mapIt(ctx.genOdinExpr(it)).join(", ") &
     actorMemberReads(e) & ")"
@@ -662,10 +599,9 @@ proc genCallResolved*(ctx: var OdinCodegenCtx, e: Expr): string =
 
 proc isTaskArgsBind*(ctx: var OdinCodegenCtx, e: Expr): bool =
   ## `let r = {args} someTask` — binding a task's result awaits it (spec
-  ## §9.2), and the task takes real arguments (a nullary task call is the
-  ## OTHER case, already spawned via genOdinCall's task branch).
+  ## §9.2), with arguments or with none.
   e.kind == exkAssign and e.assignVal != nil and
-    e.assignVal.kind == exkCall and e.assignVal.args.len > 0 and
+    e.assignVal.kind == exkCall and
     taskCallee(ctx.res, ctx.module, e.assignVal) != nil
 
 proc stacklessCtor(calleeStr: string): string =

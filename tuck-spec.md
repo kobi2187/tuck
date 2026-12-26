@@ -457,7 +457,7 @@ for ready:                 # while-style — condition directly after for
 for i in 0 .. 10:            # inclusive range (Nim convention), 0..10
   ...
 
-for i in 0 ..< 10:           # exclusive range, 0..9
+for i in 0 ..< 10:           # exclusive range, 0..9; both ends are read once, before the loop
   ...
 
 for item in items:           # iterate values
@@ -751,12 +751,13 @@ saturates instead: `a + b - c` may clamp at `a + b`. Exact for the narrower ones
 ### 4.2 Distinct Types / Units
 
 Unit types are `distinct` wrappers — same bits at runtime, different types at
-compile time. Arithmetic between different unit types is a compile error:
+compile time. One over an integer names its overflow rule (4.1): `[trapping]`,
+`[wrapping]` or `[saturating]`. Arithmetic between different unit types is a compile error:
 
 ```tuck
-distinct Milliseconds = u32
-distinct Microseconds = u32
-distinct Hertz        = u32
+distinct Milliseconds = u32 [trapping]
+distinct Microseconds = u32 [trapping]
+distinct Hertz        = u32 [trapping]
 
 fn delay({ms: Milliseconds}) -> void: ...
 
@@ -2722,14 +2723,36 @@ attributes.
 
 Independent, object-like units of async work — as many as the program starts,
 unlike an actor's one. Async operations with a defined completion. `[io]`-annotated function calls are
-implicit yield points — no `await` keyword, no explicit `yield`. The effect system
-IS the yield annotation:
+where a task may pause — no `await` keyword, no explicit `yield`. The effect system
+IS the annotation:
 
 ```tuck
 task fetchFeed({url: str}) -> !{feed: Feed}:
-  let resp = http.get {url}    # [io] → compiler inserts yield here
-  resp.body parse              # pure → runs immediately, no yield
+  let resp = http.get {url}    # [io] → the task pauses here while it waits
+  resp.body parse              # pure → runs immediately, never pauses
 ```
+
+**A call pauses its task only when it cannot finish now** (ruled 2026-12-25).
+The call is tried first. What "cannot finish" means, per call:
+
+| Call | Pauses when |
+|---|---|
+| `accept`, `recv`, `send`, `connect`, `fdRead`, `fdWrite` | the kernel has nothing to give or no room (`EAGAIN`, `EINPROGRESS`, `poll`) |
+| `sleepMs` | the time asked for is more than 0 |
+| a send into an `on_full: wait` actor | the mailbox is full |
+| binding a task's result, `waitUntil` | it is not there yet |
+| a file read or write | always: another thread does it |
+| `printLine`, a clock read | never |
+
+**No task starves the others.** After 16 statements in a row that might have
+waited and did not, the task goes to the back of the queue once. A call into the
+program's own foreign code (`impl:`, `emit:`, a C header) may block unseen, so the
+task goes to the back of the queue before each one. The runtime also looks at the
+timers and sockets every 64 steps even while something is always ready. On a
+board, where a call has no stack of its own to pause on, a task goes to the back
+of the queue after every such statement.
+
+Pure code is not interrupted: a long loop with no `[io]` call keeps its thread.
 
 Calling a task **spawns** it onto its own coroutine (runtime note above) — the
 call returns immediately, and the caller does not suspend at the call site
@@ -2784,9 +2807,10 @@ plus `main`'s.
 **Within a thread, scheduling is cooperative.** Coroutines on that thread are
 items in its ready queue, each gets one `resume` per tick — a switch onto that
 coroutine's own stack (see the runtime note opening this Part) — and runs to
-its next `[io]` yield point, then re-enqueues or parks. Each thread has its own
+an `[io]` call that has to wait, or to the end of its turn (§9.2), then parks or
+re-enqueues. Each thread has its own
 epoll/kqueue reactor driving readiness for its own parked waits. No preemption
-INSIDE a thread, so a handler or a task body runs to a yield point without
+INSIDE a thread, so a handler or a task body runs to that point without
 interruption, and the state it owns needs no lock against itself.
 
 **Between threads, the OS schedules.** An actor's thread runs whether or not
@@ -3253,14 +3277,13 @@ Items deferred, not forgotten:
 7. **Resource registry details (§7.4)** — handle sharing across actors
    (likely ownership transfer, not refcount — deferred to actor design);
    sweep scheduling beyond acquire-time watermark + explicit `kind::sweep`.
-8. **Explicit numeric-conversion sigils** — ruled (not yet implemented):
-   `~T` marks a conversion that may lose precision, range, or meaning
-   (narrowing, signed↔unsigned at any width, float↔int); `^T` marks one that
-   provably cannot. A lossy conversion without `~` would be a compile error,
-   not a warning — today `compatible()` still lets any numeric type match any
-   other, which is the gap this closes. Declared types never auto-widen
-   either way (`u8 + u8` stays `u8`); this is additive to, not a
-   replacement for, the overflow-mode attributes in §4.1.
+8. **Explicit numeric-conversion sigils** — done (#16, #322): `~T` marks a
+   conversion that may lose precision, range, or meaning (narrowing,
+   signed↔unsigned at any width, float↔int); `^T` marks one that cannot. One
+   without its sigil is a compile error. `int` and `i64` are one type where the
+   word has 64 bits and two where it has 32. Declared types never auto-widen
+   (`u8 + u8` stays `u8`); see LANGUAGE-OVERVIEW.md, "Converting between
+   numeric types".
 
 ---
 

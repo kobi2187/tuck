@@ -102,11 +102,14 @@ proc tuckFloatText*(x: float64, single: bool): string =
   tuckFloatLayout(neg, digits, exp)
 
 proc toStr*[T](value: T): string =
-  ## Any value as its string form: a float by the one rule above, anything
-  ## else through Nim's `$`.
-  when T is float32: tuckFloatText(float64(value), true)
+  ## Any value as its string form: a float by the one rule above, a value made
+  ## of parts as Tuck writes it (`tuckValueText`), the rest through Nim's `$`.
+  mixin tuckValueText
+  when T is distinct: toStr(distinctBase(T)(value))
+  elif T is float32: tuckFloatText(float64(value), true)
   elif T is float64: tuckFloatText(value, false)
-  else: $value
+  elif T is SomeInteger or T is string or T is cstring or T is bool or T is enum or T is char: $value
+  else: tuckValueText(value)
 
 # `{.inline.}` is a hint, and the C compiler declined it: `tuckAt` stayed a call
 # at hundreds of thousands of sites in fannkuch, a third of its instructions.
@@ -160,7 +163,7 @@ proc tuckAt*[T](items: seq[T], index: int): lent T {.inline, hot.} =
   ##
   ## `xs[i]` bracket sugar lowers to tuckAt/tuckSetAt, NOT to std/seq's `at` —
   ## brackets are grammar, so they must work without `import seq`, and the
-  ## reserved `tuck` prefix (same convention as tuckConcat/tuckSat above) is
+  ## reserved `tuck` prefix (same convention as tuckConcat above) is
   ## what keeps them from colliding with a user's own `fn at`. std/seq.tuck's
   ## `at`/`setAt` stay as the explicit spelling and delegate here.
   tuckSeqBounds(index, items.len, "at")
@@ -184,10 +187,11 @@ proc containsChar*(s: string, ch: string): bool =
     if s[i] == ch[0] and equalMem(unsafeAddr s[i], unsafeAddr ch[0], ch.len): return true
 
 proc splitLines*(s: string): seq[string] =
-  ## `s` split at line breaks (`\n`, `\r\n`), without the breaks.
+  ## The lines of `s`, without what ends them: `\n`, `\r\n` or `\r`. The last
+  ## one needs no ending.
   var start, i = 0
   while i <= s.len:
-    if i == s.len or s[i] in {'\r', '\n'}:
+    if (if i == s.len: start < s.len else: s[i] in {'\r', '\n'}):
       tuckPush(result, s[start ..< i])
       if i < s.len and s[i] == '\r' and i + 1 < s.len and s[i + 1] == '\n': inc i
       start = i + 1
@@ -379,33 +383,6 @@ proc tuckConcat*(a, b: string): string {.inline.} =
   ## What `str + str` lowers to: a new string, both inputs untouched.
   a & b
 
-proc tuckSat*[T: SomeUnsignedInt](v: uint64): T {.inline.} =
-  ## Clamps a wide unsigned intermediate to `T`'s maximum.
-  ##
-  ## `[saturating]` (spec 4.1): clamp at the type's bounds instead of wrapping.
-  ## This is VALUE SEMANTICS, not an assertion — unlike validate() it is never
-  ## stripped in release, because removing it would change results.
-  ##
-  ## The guard runs where a value is STORED, on a wider intermediate, so a
-  ## chain like `a + b - c` clamps once against the final value rather than at
-  ## every operator (an intermediate that overshoots and comes back is not an
-  ## overflow). Compiles to a branchless cmov: ~3 instructions.
-  ##
-  ## ponytail: u64 has no wider intermediate, so a chain that overflows u64
-  ## itself wraps before this sees it. Exact for u8/u16/u32. See known_bugs.
-  if v > uint64(T.high): T.high else: T(v)
-
-proc tuckSatI*[T: SomeInteger](v: int64): T {.inline.} =
-  ## The signed twin of `tuckSat`: clamps a wide intermediate to `T`'s range
-  ## at both ends. Any `T` narrower than 64 bits, unsigned too: a stored
-  ## `[saturating]` chain (lowering_saturating) is computed signed, so that
-  ## `0 - 5` on a u16 clamps to 0 rather than wrapping to a huge value.
-  when T is SomeUnsignedInt:
-    static: doAssert sizeof(T) < 8, "u64 has no wider intermediate"
-  if v > int64(T.high): T.high
-  elif v < int64(T.low): T.low
-  else: T(v)
-
 type
   OvOp* = enum ovAdd, ovSub, ovMul
   OvPolicy* = enum ovTrap, ovWrap, ovSat
@@ -555,6 +532,41 @@ proc tuckArith*[T: SomeInteger](a, b: T, op: static OvOp,
     elif pol == ovSat:
       return if res.high: high(T) else: low(T)
   res.r
+
+func tuckHolds[T: SomeInteger, S](t: typedesc[T], v: S): bool {.inline.} =
+  ## Has `T` this number, a float's fraction dropped?
+  when S is SomeFloat:
+    const lo = float64(low(T))
+    const hi = float64(high(T))
+    let f = float64(v)
+    (f > lo - 1 or f == lo) and f < hi + 1
+  elif S is SomeSignedInt:
+    when T is SomeUnsignedInt: v >= 0 and uint64(v) <= uint64(high(T))
+    else: int64(v) >= int64(low(T)) and int64(v) <= int64(high(T))
+  elif S is SomeUnsignedInt: uint64(v) <= uint64(high(T))
+  else: true
+
+{.push checks: off.}
+func tuckAs[T: SomeInteger, S](t: typedesc[T], v: S): T {.inline.} =
+  when S is SomeInteger: cast[T](v) else: T(v)
+{.pop.}
+
+proc tuckFit*[T: SomeInteger, S](t: typedesc[T], v: S, tn: string): T {.inline.} =
+  ## A number on its way into a type that may not hold it: one it does not
+  ## hold stops the program (compiler/lowering_conversions).
+  if unlikely(not tuckHolds(T, v)): tuckOverflowTrap(tn, "conversion")
+  tuckAs(T, v)
+
+proc tuckClamp*[T: SomeInteger, S](t: typedesc[T], v: S, tn: string): T {.inline.} =
+  ## ...or takes the nearest number the type has, `[saturating]`.
+  if tuckHolds(T, v): return tuckAs(T, v)
+  when S is SomeFloat:
+    if v != v: tuckOverflowTrap(tn, "conversion")     # no number is near NaN
+  if v < S(0): low(T) else: high(T)
+
+proc tuckLow*[T: SomeInteger, S](t: typedesc[T], v: S, tn: string): T {.inline.} =
+  ## A type parameter's value: an integer's low bits, a float that must fit.
+  when S is SomeFloat: tuckFit(T, v, tn) else: tuckAs(T, v)
 
 proc errCode*(name: static string): uint32 =
   ## An error variant's stable 32-bit code, computed at compile time from its
@@ -1353,6 +1365,181 @@ const
   TuckMinBatches* = 4
     ## Floor on an actor's pool, so a small `[queue: N]` still lets a couple
     ## of senders hold a batch each while the actor drains another.
+
+# std/math — elementary float functions, direct passthroughs to Nim's own.
+proc sqrt*(value: float64): float64 =
+  ## Square root.
+  stdmath.sqrt(value)
+proc pow*(base, exp: float64): float64 =
+  ## `base` raised to `exp`.
+  stdmath.pow(base, exp)
+proc sin*(value: float64): float64 =
+  ## Sine of an angle in radians.
+  stdmath.sin(value)
+proc cos*(value: float64): float64 =
+  ## Cosine of an angle in radians.
+  stdmath.cos(value)
+proc ln*(value: float64): float64 =
+  ## Natural logarithm; the caller has already ruled out zero and negatives.
+  stdmath.ln(value)
+
+# std/hash — FNV-1a, 64-bit. Same algorithm as errCode above (32-bit,
+# compile-time only); this is the runtime, arbitrary-length variant.
+proc hash*(data: string): uint64 =
+  ## 64-bit FNV-1a of the string's bytes.
+  result = 14695981039346656037'u64
+  for c in data:
+    result = (result xor uint64(ord(c))) * 1099511628211'u64
+
+proc tuckMix(x: uint64): uint64 =
+  ## splitmix64's finalizer: spreads an integer's bits so the low ones, which a
+  ## table indexes by, depend on all of them. The same on every backend.
+  var z = x + 0x9e3779b97f4a7c15'u64
+  z = (z xor (z shr 30)) * 0xbf58476d1ce4e5b9'u64
+  z = (z xor (z shr 27)) * 0x94d049bb133111eb'u64
+  z xor (z shr 31)
+
+proc hashKey*[T](key: T): uint64 =
+  ## The hash of any key a table can hold: a string by its bytes (FNV-1a, as
+  ## `hash`), an integer, bool or enum by value, anything else by its text.
+  when T is string: hash(key)
+  elif T is SomeUnsignedInt: tuckMix(uint64(key))
+  elif T is SomeSignedInt: tuckMix(cast[uint64](int64(key)))
+  elif T is bool or T is enum: tuckMix(uint64(ord(key)))
+  else:
+    var text = toStr(key)
+    result = hash(text)
+    tuckDrop(text)
+
+# --- the text of a value made of parts ---------------------------------------
+# The way Tuck writes it (#365): a list is `[1, 2]`, a record
+# `{x: 1, name: "a"} P`, a variant `{r: 2} Shape.Circle`, an option its value or
+# `none`. What Tuck has no literal for is marked: `<err 7>`, `<ref 0.1>` (its
+# cell and that cell's tenancy), `<fn>`. The twins are tuck_values.odin,
+# tuckrt_d/tuck_text.d and c_text.nim; tests/contract/ holds the four to one answer.
+
+macro tuckIsCase(T: typedesc): bool =
+  ## Whether `T` is a case object: a payload sum or an interface's value.
+  let body = getTypeImpl(getTypeInst(T)[1])
+  newLit(body.kind == nnkObjectTy and body[2].kind == nnkRecList and
+         body[2].len > 0 and body[2][0].kind == nnkRecCase)
+
+func tuckTypeName(name: string): string {.compileTime.} =
+  ## A type's own name: `tuckˑtypeˑP` is `P`.
+  result = name
+  for i in 0 ..< name.len:
+    if name[i] == '[': return result[0 ..< result.len - (name.len - i)]
+    if i > 0 and name[i - 1] == '\xCB' and name[i] == '\x91': result = name[i + 1 .. ^1]
+
+func tuckNames(words, word: static string): bool {.compileTime.} =
+  for i in 0 .. words.len - word.len:
+    if words[i ..< i + word.len] == word: return true
+
+proc tuckPutQuoted(o: var string, s: string) =
+  ## Built aside in room enough for every character escaped, so that no `add`
+  ## grows it: under `--mm:none` nothing frees the block it would leave.
+  var q = newStringOfCap(2 * s.len + 2)
+  q.add '"'
+  for c in s:
+    case c
+    of '\\': q.add "\\\\"
+    of '"': q.add "\\\""
+    of '\n': q.add "\\n"
+    of '\t': q.add "\\t"
+    of '\r': q.add "\\r"
+    of '\0': q.add "\\0"
+    else: q.add c
+  q.add '"'
+  tuckStrAppend(o, q)
+  tuckDrop(q)
+
+proc tuckPutPlain[T](o: var string, v: T) =
+  var t = toStr(v)
+  tuckStrAppend(o, t)
+  tuckDrop(t)
+
+proc tuckPutValue*[T](o: var string, v: T)
+
+proc tuckPutFields[T](o: var string, v: T) =
+  ## `{a: 1, b: 2}`. A field `tuckEdges` names is the one child a recursive type
+  ## holds there, kept in a list of one.
+  mixin tuckEdges
+  tuckStrAppend(o, "{")
+  var first = true
+  for name, x in fieldPairs(v):
+    if not first: tuckStrAppend(o, ", ")
+    first = false
+    tuckStrAppend(o, name)
+    tuckStrAppend(o, ": ")
+    when compiles(tuckEdges(T)):
+      when tuckNames(tuckEdges(T), " " & name & " "): tuckPutValue(o, x[0])
+      else: tuckPutValue(o, x)
+    else: tuckPutValue(o, x)
+  tuckStrAppend(o, "}")
+
+proc tuckPutItems[T](o: var string, items: T) =
+  tuckStrAppend(o, "[")
+  var first = true
+  for x in items:
+    if not first: tuckStrAppend(o, ", ")
+    first = false
+    tuckPutValue(o, x)
+  tuckStrAppend(o, "]")
+
+proc tuckPutCarrier[T](o: var string, v: TuckResult[T]) =
+  case v.status
+  of tsAbsent: tuckStrAppend(o, "none")
+  of tsErr:
+    tuckStrAppend(o, "<err ")
+    tuckPutPlain(o, v.err)
+    tuckStrAppend(o, ">")
+  of tsOk:
+    when T is tuple[]: tuckStrAppend(o, "ok")
+    else: tuckPutValue(o, v.value)
+
+proc tuckPutRef[T](o: var string, v: T) =
+  tuckStrAppend(o, "<ref ")
+  tuckPutPlain(o, v.slot)
+  tuckStrAppend(o, ".")
+  tuckPutPlain(o, v.gen)
+  tuckStrAppend(o, ">")
+
+proc tuckPutLive[T](o: var string, v: T) =
+  ## A case object is its tag, then the live variant's own object: a sum prints
+  ## both, an interface's value is the object it holds.
+  const isSum = compiles(v.kind)
+  for name, x in fieldPairs(v):
+    when typeof(x) isnot enum:
+      when isSum:
+        tuckPutFields(o, x)
+        tuckStrAppend(o, " ")
+      else: tuckPutValue(o, x)
+  when isSum:
+    tuckStrAppend(o, static(tuckTypeName($T) & "."))
+    tuckPutPlain(o, v.kind)
+
+proc tuckPutValue*[T](o: var string, v: T) =
+  ## `v` as it is written inside another value: a text in quotes, a tag with its
+  ## type's name.
+  when T is distinct: tuckPutValue(o, distinctBase(T)(v))
+  elif T is string: tuckPutQuoted(o, v)
+  elif T is enum:
+    tuckStrAppend(o, static(tuckTypeName($T) & "."))
+    tuckPutPlain(o, v)
+  elif T is (SomeNumber | bool | char): tuckPutPlain(o, v)
+  elif T is (seq | array): tuckPutItems(o, v)
+  elif T is TuckResult: tuckPutCarrier(o, v)
+  elif T is (SlabRef | PoolHandle | ResourceHandle): tuckPutRef(o, v)
+  elif T is tuple: tuckPutFields(o, v)
+  elif T is (proc): tuckStrAppend(o, "<fn>")
+  elif T isnot object: tuckStrAppend(o, "<raw>")
+  elif tuckIsCase(T): tuckPutLive(o, v)
+  else:
+    tuckPutFields(o, v)
+    tuckStrAppend(o, static(" " & tuckTypeName($T)))
+
+proc tuckValueText*[T](v: T): string =
+  tuckPutValue(result, v)
 
 when not defined(freestanding):
   include "tuck_rt_stdlib_externs"

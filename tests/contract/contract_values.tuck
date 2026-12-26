@@ -1,0 +1,119 @@
+# The runtime contract, values: numbers, bits, text and Seqs. Every extern of
+# those std modules, printed alike on every backend and on a board.
+import bits
+import console
+import hash
+import math
+import seq
+import str
+
+fn near({value: f64, want: f64}) -> bool:
+  let off = value - want
+  return off < 0.0000001 and off > -0.0000001
+
+fn numbers():
+  "math" echo
+  let root = {value: 2.25} sqrt
+  let power = {base: 2.0, exp: 10.0} pow
+  let half = {base: 9.0, exp: 0.5} pow
+  let sine = {value: 1.0} sin
+  let cosine = {value: 1.0} cos
+  let log = {value: 10.0} ln
+  {value: root, want: 1.5} near echo
+  {value: power, want: 1024.0} near echo
+  {value: half, want: 3.0} near echo
+  {value: sine, want: 0.8414709848} near echo
+  {value: cosine, want: 0.5403023059} near echo
+  {value: log, want: 2.302585093} near echo
+
+fn words():
+  "bits" echo
+  let x: u64 = 0xF0F0
+  {a: x, b: 0xFF} bitAnd echo
+  {a: x, b: 0xFF} bitOr echo
+  {a: x, b: 0xFF} bitXor echo
+  {a: x} bitNot echo
+  {a: x, by: 4} shiftLeft echo
+  {a: x, by: 4} shiftRight echo
+  {a: x} popCount echo
+  {a: x} leadingZeros echo
+  {a: 0} leadingZeros echo
+  {a: x} trailingZeros echo
+  {a: 0} trailingZeros echo
+  {a: x, by: 56} rotateLeft echo
+  {a: x, by: 0} rotateLeft echo
+  {a: x, by: 8} rotateRight echo
+  {a: x} byteSwap echo
+  "hash" echo
+  {data: "tuck"} hash echo
+  {data: ""} hash echo
+  {key: 42} hashKey echo
+  {key: "tuck"} hashKey echo
+
+fn parsed({t: str}):
+  let got = {t: t} parseFloat
+  if got.ok:
+    got.value echo
+  else:
+    "none" echo
+
+fn lines({s: str}) -> str:
+  let parts = {s: s} splitLines
+  return {parts: parts, sep: "|"} joinStr
+
+fn letters():
+  "str" echo
+  let s = "hé, tuck"
+  {value: true} toStr echo
+  {value: -7} toStr echo
+  {value: 2.5} toStr echo
+  {value: 3.0} toStr echo
+  {value: 1.0e21} toStr echo
+  {value: 0.000001} toStr echo
+  {s: s, index: 0} charAt echo
+  {s: s, ch: "t"} containsChar echo
+  {s: s, ch: "z"} containsChar echo
+  {ch: "A"} ord echo
+  {t: s, index: 1} byteAt echo
+  {t: s} byteCount echo
+  {items: s} len echo
+  {s: "a\nb\r\n\nc"} lines echo
+  {s: "a\nb\n"} lines echo
+  {s: ""} lines echo
+  {parts: ["a", "", "c"], sep: "-"} joinStr echo
+  {bytes: [72, 105]} fromBytes echo
+  "parseFloat" echo
+  {t: "2.5"} parsed
+  {t: "-1e3"} parsed
+  {t: "7"} parsed
+  {t: ""} parsed
+  {t: "2.5x"} parsed
+  {t: " 2.5"} parsed
+
+fn lists():
+  "seq" echo
+  var xs: Seq[int] = [3, 1, 2]
+  xs = {items: xs, value: 9} push
+  {items: xs} count echo
+  {items: xs} len echo
+  {items: xs, index: 3} at echo
+  {items: xs, index: 0, value: 5} setAt
+  {items: xs, a: 0, b: 3} swap
+  xs[0] echo
+  xs[3] echo
+  var slots: Seq[str?] = ["one", none]
+  let @first = {items: slots, index: 0} takeOut
+  let @again = {items: slots, index: 0} takeOut
+  first.ok echo
+  again.ok echo
+  discard @first
+  discard @again
+
+fn main() -> int [io]:
+  numbers
+  words
+  letters
+  lists
+  {text: "done"} print
+  {text: "."} printLine
+  return 0

@@ -57,7 +57,12 @@
 ## correct for every program: `single` cannot use a second core, and `batch`
 ## changes when a message arrives.
 
+## A LIBRARY (`--lib`) runs its actors as `single` unless told otherwise: it is a
+## guest in the app's process. In the other modes the app's fns are still called
+## on the library's one thread only (docs/android/DESIGN.md).
+
 import std/strutils
+import run_target
 
 type
   ActorMode* = enum
@@ -130,6 +135,11 @@ var actorPolicy* = ActorPolicy(mode: amThread,
                                batchTimeoutMs: DefaultBatchTimeoutMs)
   ## The build's choice. Set once at startup from the CLI, read by codegen —
   ## the same shape as modules.buildTarget.
+
+proc actorThreads*(): bool =
+  ## Has each actor a thread of its own, in this build? A board and a kernel
+  ## have none to give.
+  actorPolicy.mode != amSingle and not bareBuild()
 
 proc parseActorMode*(name: string): tuple[mode: ActorMode, ok: bool] =
   ## `--actors:X` → the mode. An unknown name is reported, never defaulted: a

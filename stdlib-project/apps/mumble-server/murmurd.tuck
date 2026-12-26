@@ -1,0 +1,139 @@
+# murmurd — a Mumble server: clients connect, log in, talk in text and move
+# between rooms.
+#
+#   murmurd [--port N] [--users N] [--welcome TEXT] [--rooms "Den,Music"]
+#           [--identity FILE]
+#
+# FILE holds the server's private key and its certificate. The first start
+# makes one, signed by itself, that only its owner can read. A client shows its
+# fingerprint and remembers it, so keep the file. The password of the SuperUser
+# is in MURMUR_SUPERUSER; without one a new password is made up and printed.
+#
+# Part of the port of Mumble's server. Copyright (C) The Mumble Developers; see
+# LICENSE.mumble.
+import console
+import env
+import fs
+import net
+import seq
+import str
+import text
+import cli
+import crypto
+import encoding
+import tlspipe
+import mumblelogin
+import mumbleserver
+import mumbledoor
+
+const Port = 64738
+const Years = 3650          # days the server's own certificate is good for
+
+extern [c, header: "sys/stat.h"]:
+  # What no file this program makes will allow.
+  fn umask({mask: u32}) -> u32 [io]
+
+fn problem({text: str}) -> int [io: console]:
+  {text: "murmurd: " + text} printError
+  return 1
+
+# --- the server's identity --------------------------------------------------------
+
+fn makeIdentity({file: str}) -> str? [io]:
+  let made = {name: "murmurd", days: Years} newIdentity
+  let pem = {bytes: made} fromBytes
+  {mask: 63} umask discard              # 077: for its owner alone
+  let kept = {path: file, content: pem} writeFile
+  if not kept.ok:
+    return none
+  return pem
+
+fn identity({file: str}) -> str? [io]:
+  if not {path: file} fileExists:
+    return {file: file} makeIdentity
+  let got = {path: file} readFile
+  if not got.ok:
+    return none
+  return got.value.content
+
+# --- who and where -------------------------------------------------------------------
+
+fn rootPassword() -> str [io]:
+  let given = {name: "MURMUR_SUPERUSER", fallback: ""} envOr
+  if given != "":
+    return given
+  let bytes = {n: 9} randomBytes
+  let made = {bytes: bytes} toHex
+  {text: "The SuperUser's password, until the next start: " + made} printError
+  return made
+
+fn rooms({names: str}) -> Seq[Channel]:
+  let root = {id: 0, parent: none, name: "Root"} Channel
+  var all: Seq[Channel] = [root]
+  let listed = {t: names, at: ","} split
+  for name in listed:
+    let shown = {t: name} trim
+    if shown != "":
+      let room = {id: all.len, parent: 0, name: shown} Channel
+      all = {items: all, value: room} push
+  return all
+
+# --- the command line ----------------------------------------------------------------
+
+fn option({name: str, kind: ArgKind, help: str}) -> ArgSpec:
+  return {name: name, shortName: "", kind: kind, help: help, required: false} spec
+
+fn command() -> Command:
+  let port = {name: "port", kind: ANumber, help: "the TCP port (64738)"} option
+  let users = {name: "users", kind: ANumber, help: "how many may be logged in (100)"} option
+  let welcome = {name: "welcome", kind: AText, help: "what a client is greeted with"} option
+  let names = {name: "rooms", kind: AText, help: "rooms beside the Root, with commas"} option
+  let file = {name: "identity", kind: AText, help: "the key and certificate (murmurd.pem)"} option
+  let args: Seq[ArgSpec] = [port, users, welcome, names, file]
+  let noSubs: Seq[Command] = []
+  return {name: "murmurd", help: "a Mumble server", args: args, subcommands: noSubs} Command
+
+fn textOr({a: Args, name: str, other: str}) -> str:
+  let t = {a: a, name: name} textOf
+  if t.ok:
+    return t.value
+  return other
+
+fn numberOr({a: Args, name: str, other: int}) -> int:
+  let n = {a: a, name: name} numberOf
+  if n.ok:
+    return n.value ~int
+  return other
+
+fn serve({a: Args, tls: int}) -> int [io]:
+  let port = {a: a, name: "port", other: Port} numberOr
+  let l = {port: port} listen
+  if not l.ok:
+    return {text: "cannot listen on port " + port.toStr} problem
+  let password = rootPassword
+  let root = {id: 0, name: "SuperUser", password: password, admin: true} Account
+  let names = {a: a, name: "rooms", other: ""} textOr
+  let channels = {names: names} rooms
+  let users = {a: a, name: "users", other: 100} numberOr
+  var server = {accounts: [root], channels: channels, maxUsers: users} openServer
+  server.welcome = {a: a, name: "welcome", other: server.welcome} textOr
+  Door send opens {s: server, tls: tls}
+  {text: "murmurd listens on port " + port.toStr} printError
+  {lfd: l.value.fd} admits      # and the program lives for as long as this does
+  return 0
+
+fn main() -> int [io]:
+  let argv = commandLine
+  let a = {c: command, argv: argv} tryParse
+  if not a.ok:
+    let usage = {c: command} usageOf
+    {text: usage} printError
+    return 2
+  let file = {a: a.value, name: "identity", other: "murmurd.pem"} textOr
+  let pem = {file: file} identity
+  if not pem.ok:
+    return {text: "cannot read or make " + file} problem
+  let tls = {pem: pem.value} tlsServer
+  if tls < 0:
+    return {text: file + " holds no key and certificate that belong together"} problem
+  return {a: a.value, tls: tls} serve

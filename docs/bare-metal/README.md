@@ -39,6 +39,15 @@ real hardware yet. What works and what is next is in
 | `tests/metal/` | the metal programs; `host_sim/` holds their host shims, one twin per backend |
 | `tests/suites/metal_runtime.nim`, `sim_tick`, `sim_host`, `crash_decode`, `isr_discipline`, `svd_import`, `timing_report`, `error_policy` | the suites that pin it |
 
+## What a board has
+
+The console (`print`, `printLine`, `echo`), text, `std/math`, `std/hash`,
+`std/bits`, actors, tasks and `exit` work on a board. It has no clock, files,
+network, console input, processes or threads: `tuck ch FILE --board:NAME`
+refuses a call that needs one (TK-TG01) at its line, on every backend. Bring a
+clock with an `extern` of your own, such as a SysTick count.
+`compiler/run_target.nim` is the list.
+
 ## Run it
 
 Needs `qemu-system-arm`, `arm-none-eabi-gcc`, `meson` + `ninja` (once, for

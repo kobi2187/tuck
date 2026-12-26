@@ -16,6 +16,7 @@ import auto_alias
 import bare_variant
 import by_ref
 import c_backend
+import c_sanitizers
 import cli_smoke
 import complexity
 import containers_bench
@@ -81,6 +82,7 @@ import recursive_types
 import resources
 import resources_rt
 import roadmap
+import runtime_contract
 import safer_logic
 import scaling
 import sim_host
@@ -128,6 +130,7 @@ let registry: seq[Entry] = @[
   ("bare_variant",        SuiteProc(bare_variant.run),        true),
   ("by_ref",              SuiteProc(by_ref.run),              false),
   ("c_backend",           SuiteProc(c_backend.run),           false),
+  ("c_sanitizers",        SuiteProc(c_sanitizers.run),        false),
   ("cli_smoke",           SuiteProc(cli_smoke.run),           false),
   ("complexity",          SuiteProc(complexity.run),          true),
   ("containers_bench",    SuiteProc(containers_bench.run),    false),
@@ -193,6 +196,7 @@ let registry: seq[Entry] = @[
   ("resources",           SuiteProc(resources.run),           false),
   ("resources_rt",        SuiteProc(resources_rt.run),        false),
   ("roadmap",             SuiteProc(roadmap.run),             false),
+  ("runtime_contract",    SuiteProc(runtime_contract.run),    false),
   ("safer_logic",         SuiteProc(safer_logic.run),         true),
   ("scaling",             SuiteProc(scaling.run),             false),
   ("sim_host",            SuiteProc(sim_host.run),            false),

@@ -13,18 +13,6 @@ tuckˑtypeˑEthernetFrame :: struct {
 	ethertype: u16,
 }
 
-tuckˑtypeˑEthernetFrame_drop :: proc(x: tuckˑtypeˑEthernetFrame) {
-  rt.tuckDrop(x.dst)
-  rt.tuckDrop(x.src)
-}
-
-tuckˑtypeˑEthernetFrame_eq :: proc(a, b: tuckˑtypeˑEthernetFrame) -> bool {
-  if !rt.tuckEqual(a.dst, b.dst) { return false }
-  if !rt.tuckEqual(a.src, b.src) { return false }
-  if !(a.ethertype == b.ethertype) { return false }
-  return true
-}
-
 tuckˑtypeˑTemperature :: struct {
 	celsius: f32,
 }

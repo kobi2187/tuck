@@ -17,7 +17,7 @@
 # field by the id of the operand the checker chose.
 #
 # A FIELD: the checker types `r.data` from the slab's element and stamps the
-# access (Resolution.slabDerefs). Its RECEIVER becomes an exkSlabCell — the
+# access (resolution.slabDerefOf). Its RECEIVER becomes an exkSlabCell — the
 # value in the cell the reference names, reached through the runtime's checked
 # `tuckSlabCell` — so every backend prints `cell(r).data` with its ordinary
 # field emission, for a read and an assignment target alike, and the

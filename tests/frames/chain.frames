@@ -3,8 +3,7 @@ frame fn inner  (chain:6)
 frame fn outer  (chain:9)
   10:12  call inner (frame)
 frame task run  (chain:21)
-  22:12  yield, then call outer
-  23:19  yield, then call quiet
+  22:12  call outer (frame)
 native [io], reached from a root: quiet
 --frames:static would refuse:
   chain:7: in inner, 'sleepMs' waits inside the runtime, on a helper stack

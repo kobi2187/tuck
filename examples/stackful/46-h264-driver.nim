@@ -203,12 +203,13 @@ proc tuckˑfnˑVideo_DecodeError*(code: uint8): void =
   tuckˑregisterˑVI_CTRL_ENABLE_set(false)
 
 proc tuckˑfnˑfeed*(nal: tuckˑtypeˑNalKind, midFrame: bool): void =
+  tuckTurn()
   sendWaiting(tuckˑactorˑPipelineSingleton.mailbox, tuckˑactorˑPipelineMsg(tuckTag: msgNal, nal: nal, midFrame: midFrame), tuckˑactorˑPipelineSlot, "Pipeline")
   tuckNotifySend(tuckˑactorˑPipelineSlot)
   return
 
 proc tuckˑfnˑdrained*(): bool =
-  return (tuckArith(tuckˑactorˑPipelineSingleton.decoded, tuckˑactorˑPipelineSingleton.dropped, ovAdd, ovTrap, "int") >= 5)
+  return (tuckArith(tuckPeek(tuckˑactorˑPipelineSingleton.decoded), tuckPeek(tuckˑactorˑPipelineSingleton.dropped), ovAdd, ovTrap, "int") >= 5)
 
 proc tuckˑfnˑconfig*(): void =
   tuckˑfnˑfeed(tuckˑtypeˑNalKind.sps, false)
@@ -227,6 +228,7 @@ proc tuckˑfnˑstream*(): void =
 proc tuckˑfnˑmain*(): int =
   var tuckˑvˑf = (let tuckInv1 = tuckˑtypeˑFrame(width: 1920, height: 1080, bytes: 4096); validate(tuckInv1); tuckInv1)
   tuckˑfnˑstream()
+  tuckTurn()
   tuckWaitOn(tuckˑactorˑPipelineSlot, tuckˑfnˑdrained)
-  return tuckArith(tuckArith(tuckˑactorˑPipelineSingleton.decoded, 10, ovMul, ovTrap, "int"), tuckˑactorˑPipelineSingleton.dropped, ovAdd, ovTrap, "int")
+  return tuckArith(tuckArith(tuckPeek(tuckˑactorˑPipelineSingleton.decoded), 10, ovMul, ovTrap, "int"), tuckPeek(tuckˑactorˑPipelineSingleton.dropped), ovAdd, ovTrap, "int")
 

@@ -41,6 +41,8 @@ jobs:
       NIM_COMMIT: 198eb026e1dc693ff65416137447d57ddd102426
       ODIN_COMMIT: b2354a04b98cd1fe9aa592fc4396373f33bcdf2b
       TUCK_REQUIRE_ODIN: "1"
+      # gcc's address and undefined-behaviour runtimes come with the runner's gcc.
+      TUCK_REQUIRE_SANITIZERS: "1"
     steps:
       - uses: actions/checkout@v4
 

@@ -256,7 +256,7 @@ proc parseAliasBody*(p: var Parser, sp: Span, name: string,
   ## Keep both — assigning here used to CLOBBER the trailing ones, which is
   ## why `[saturating]` was silently dropped.
   discard p.advance()
-  let aliasType = p.parseType()
+  let aliasType = p.parseNamedBody()
   if p.current().kind == tkNewline: discard p.advance()
   for a in attrs: aliasType.attrs.add(a)
   Decl(span: sp, kind: dkType, name: name, generics: generics,
@@ -639,7 +639,7 @@ proc parseDistinctDecl*(p: var Parser, sp: Span): Decl =
   discard p.advance()
   let name = p.expectTypeName("distinct type").value
   discard p.expect(tkAssign)
-  let aliasType = p.parseType()
+  let aliasType = p.parseNamedBody()
   var attrs = aliasType.attrs  # parseType may have consumed [suffix: ms]
   attrs.add(TypeAttr(name: "distinct", value: "", span: sp))
   p.parseDeclAttrs(attrs)

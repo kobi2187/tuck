@@ -79,7 +79,7 @@ apply in a kernel.
 ## What a kernel module may not contain
 
 Each refusal fires at the source line, instead of as a C compiler or loader
-error later (`compiler/kernel_rules.nim`).
+error later (`compiler/target_rules.nim`).
 
 | Code | Refused | Instead |
 |---|---|---|

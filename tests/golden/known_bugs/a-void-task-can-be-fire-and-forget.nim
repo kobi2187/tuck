@@ -75,11 +75,11 @@ proc tuckSlExit(tuckF: ptr TuckFˑtuckˑtaskˑfire) =
 
 
 proc tuckˑfnˑdone*(): bool =
-  return (tuckˑactorˑSinkSingleton.hits == 5)
+  return (tuckPeek(tuckˑactorˑSinkSingleton.hits) == 5)
 
 proc tuckˑfnˑmain*(): int =
   tuckSlReady(addr TuckNewˑtuckˑtaskˑfire(nil, nil, nil).tuckHdr)
   tuckWaitOn(tuckˑactorˑSinkSlot, tuckˑfnˑdone)
   tuckˑmodˑscheduler.stop()
-  return tuckˑactorˑSinkSingleton.hits
+  return tuckPeek(tuckˑactorˑSinkSingleton.hits)
 

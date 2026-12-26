@@ -131,6 +131,8 @@ static inline void *tk_push(tk_seq *s, size_t elem) {
 tk_str tk_str_copy(tk_str s);
 tk_str tk_str_cat(tk_str a, tk_str b);
 void tk_str_append(tk_str *s, tk_str t);
+void tk_put_own(tk_str *o, tk_str t);     /* appends `t` and frees it */
+void tk_put_quoted(tk_str *o, tk_str t);  /* as Tuck writes a text: "a\n" */
 int tk_str_cmp(tk_str a, tk_str b);
 static inline bool tk_str_eq(tk_str a, tk_str b) {
   return a.len == b.len && (a.p == b.p || tk_same_bytes(a.p, b.p, (size_t)a.len));
@@ -205,7 +207,39 @@ static inline uint32_t tk_mulS_u32(uint32_t a, uint32_t b) {
   return w > UINT32_MAX ? UINT32_MAX : (uint32_t)w;
 }
 
-static inline int64_t tk_sat_wide(uint64_t v) { return v > INT64_MAX ? INT64_MAX : (int64_t)v; }
+/* A number on its way into a type that may not hold it (lowering_conversions):
+ * `fit` stops the program, `clamp` takes the nearest. By the source's kind:
+ * `i` signed, `u` unsigned, `f` a float, whose fraction is dropped. */
+TK_INLINE int64_t tk_fit_i(int64_t v, int64_t lo, int64_t hi, const char *t) {
+  if (!TK_LIKELY(v >= lo && v <= hi)) tk_overflow(t, "conversion");
+  return v;
+}
+TK_INLINE uint64_t tk_fit_u(uint64_t v, uint64_t hi, const char *t) {
+  if (!TK_LIKELY(v <= hi)) tk_overflow(t, "conversion");
+  return v;
+}
+static inline int64_t tk_clamp_i(int64_t v, int64_t lo, int64_t hi, const char *t) {
+  (void)t;
+  return v < lo ? lo : v > hi ? hi : v;
+}
+static inline uint64_t tk_clamp_u(uint64_t v, uint64_t hi, const char *t) {
+  (void)t;
+  return v > hi ? hi : v;
+}
+#ifndef TUCK_KERNEL
+TK_INLINE double tk_fit_f(double v, double lo, double hi, const char *t) {
+  if (!TK_LIKELY((v > lo - 1 || v == lo) && v < hi + 1)) tk_overflow(t, "conversion");
+  return v;
+}
+static inline int64_t tk_clamp_f(double v, int64_t lo, int64_t hi, const char *t) {
+  if (v != v) tk_overflow(t, "conversion");       /* no number is near NaN */
+  return v <= (double)lo ? lo : v >= (double)hi ? hi : (int64_t)v;
+}
+static inline uint64_t tk_clamp_fu(double v, uint64_t hi, const char *t) {
+  if (v != v) tk_overflow(t, "conversion");
+  return v <= 0 ? 0 : v >= (double)hi ? hi : (uint64_t)v;
+}
+#endif
 
 /* 64 bits: did the exact result fit? `*r` is the wrapped one either way. */
 #if defined(__GNUC__) && !defined(__TINYC__)
@@ -358,6 +392,7 @@ int tk_net_accept(int64_t fd, int64_t *client);
 int tk_net_connect(tk_str host, int64_t port, int64_t *fd);
 int tk_net_recv(int64_t fd, int64_t max, tk_str *data);
 int tk_net_send(int64_t fd, tk_str data, int64_t *sent);
+void tk_net_shutdown(int64_t fd);
 void tk_net_close(int64_t fd);
 
 #endif

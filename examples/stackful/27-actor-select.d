@@ -58,16 +58,19 @@ void sendFinish_tuckˑactorˑAccumulator(ref tuckˑactorˑAccumulator self) {
 
 
 bool tuckˑfnˑready() {
-    return tuckˑactorˑAccumulatorSingleton.done;
+    return rt.tuckPeek(tuckˑactorˑAccumulatorSingleton.done);
 }
 
 long tuckˑfnˑmain() {
     foreach (tuckˑvˑi; 1L .. 10L + 1) {
+        rt.tuckTurn();
         sendAdd_tuckˑactorˑAccumulator(tuckˑactorˑAccumulatorSingleton, tuckˑvˑi);
     }
+    rt.tuckTurn();
     sendFinish_tuckˑactorˑAccumulator(tuckˑactorˑAccumulatorSingleton);
+    rt.tuckTurn();
     rt.tuckWaitOn(tuckˑactorˑAccumulatorSlot, &tuckˑfnˑready);
-    return tuckˑactorˑAccumulatorSingleton.total;
+    return rt.tuckPeek(tuckˑactorˑAccumulatorSingleton.total);
 }
 
 int main(string[] args) {

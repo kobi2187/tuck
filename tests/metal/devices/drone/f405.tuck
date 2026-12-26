@@ -317,4 +317,4 @@ fn setupPeripherals() [fulfils: Board]:
   setupDshot
 
 fn micros() -> int [irq_safe, no_alloc, fulfils: MicrosClock]:
-  return TIM2_CNT.CNT ^int
+  return TIM2_CNT.CNT ~int

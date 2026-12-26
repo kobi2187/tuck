@@ -128,7 +128,7 @@ fn padded({data: Seq[u8]}) -> Seq[u8]:
   out = {items: out, value: 128} push
   for out.len % 64 != 56:
     out = {items: out, value: 0} push
-  let bitLen = {value: data.len} u64 * 8
+  let bitLen = data.len ~u64 * 8
   let lengthField = {value: bitLen, order: ByteOrder.Big} toBytes
   return {items: out, other: lengthField} append
 
@@ -203,7 +203,7 @@ fn sha256Tuck({data: Seq[u8]}) -> Seq[u8]:
     for j in 0 .. 3:
       let shifted = {a: state[i], by: (3 - j) * 8} shiftRight
       let low = {a: shifted, b: 255} bitAnd
-      let b = {value: low} u8
+      let b = low ~u8
       out = {items: out, value: b} push
   return out
 
@@ -229,9 +229,9 @@ fn hmacSha256Tuck({key: Seq[u8], data: Seq[u8]}) -> Seq[u8]:
 fn maskKey({key: Seq[u8], mask: u64}) -> Seq[u8]:
   var out: Seq[u8] = []
   for i in 0 .. 63:
-    let x = {value: key[i]} u64
+    let x = key[i] ^u64
     let y = {a: x, b: mask} bitXor
-    let b = {value: y} u8
+    let b = y ~u8
     out = {items: out, value: b} push
   return out
 
@@ -243,8 +243,8 @@ fn sameSecretTuck({a: Seq[u8], b: Seq[u8]}) -> bool:
     return false
   var diff: u64 = 0
   for i in 0 .. a.len - 1:
-    let x = {value: a[i]} u64
-    let y = {value: b[i]} u64
+    let x = a[i] ^u64
+    let y = b[i] ^u64
     let d = {a: x, b: y} bitXor
     diff = {a: diff, b: d} bitOr
   return diff == 0

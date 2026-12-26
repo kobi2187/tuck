@@ -140,7 +140,7 @@ proc genDFor*(ctx: var DCodegenCtx, e: Expr): string =
   var reserve = ""
   if e.fillTargets.len > 0:     # a counted loop that pushes: room first (#210)
     let r = e.iterable
-    let n = if r.kind == exkVar: "(" & ctx.genDExpr(r) & ").length"
+    let n = if r.kind == exkVar: ctx.genDOperand(r) & ".length"
             else: "(" & ctx.genDExpr(r.right) & " - " & ctx.genDExpr(r.left) &
                   (if r.binOp == boRangeIncl: " + 1)" else: ")")
     for t in e.fillTargets:
@@ -155,7 +155,7 @@ proc genDFor*(ctx: var DCodegenCtx, e: Expr): string =
   var conds: seq[string]
   for g in guards:
     conds.add "(" & ctx.genDExpr(g.low) & " >= 0) && (" & ctx.genDExpr(g.high) &
-              " <= cast(long)(" & ctx.genDExpr(g.recv) & ").length)"
+              " <= cast(long) " & ctx.genDOperand(g.recv) & ".length)"
   let outer = ctx.indD
   let head = "foreach (" & dForVars(e) & "; " & iterStr & ") {\n"
   inc ctx.indent

@@ -182,17 +182,17 @@ proc requestFn*(ctx: var CCodegenCtx, f: FnEntry, binds: Table[string, Type],
 
 proc requestValidator*(ctx: var CCodegenCtx, typeName: string): string =
   ## The fn that checks an invariant-carrying type's value (spec 4.7).
-  let d = ctx.prog.typeDecls[typeName]
+  let d = ctx.res.typeDecls[typeName]
   result = "validateˑ" & cName(typeName)
   if result in ctx.prog.done: return
   ctx.prog.done.incl result
   ctx.prog.protos.add "static void " & result & "(" & ctx.cType(Type(kind: tkNamed,
     name: typeName)) & " self);\n"
-  let home = if d.origin != NoModule: d.origin else: ctx.prog.typeHomes[typeName]
+  let home = if d.origin != NoModule: d.origin else: ctx.res.typeHomes[typeName]
   ctx.prog.jobs.add Job(kind: jkValidate, cname: result, fn: FnEntry(d: d, home: home))
 
 proc hasInvariants*(ctx: CCodegenCtx, typeName: string): bool =
-  let d = ctx.prog.typeDecls.getOrDefault(typeName)
+  let d = ctx.res.typeDecls.getOrDefault(typeName)
   d != nil and d.kind == dkType and declHasInvariants(d)
 
 proc fnRef*(ctx: var CCodegenCtx, f: FnEntry, want: Type): string =

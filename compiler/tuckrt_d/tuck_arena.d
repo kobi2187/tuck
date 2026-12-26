@@ -21,6 +21,7 @@
 module tuck_arena;
 
 import core.atomic : atomicStore, atomicLoad, cas, MemoryOrder;
+import core.sys.posix.pthread : pthread_key_t, pthread_key_create, pthread_setspecific;
 import core.sys.posix.sys.mman : mmap, PROT_READ, PROT_WRITE, MAP_PRIVATE,
     MAP_ANON, MAP_FAILED;
 
@@ -43,15 +44,101 @@ private struct Seg
     shared int lock;
     ubyte* bump;
     ubyte* end;
-    void* free;
+    void* free;   /// the depot: full lists of freed blocks, for any thread
 }
 
 private __gshared ubyte* base;
 private __gshared Seg[Classes] segs;
 /// Each thread's own free lists: a block freed here is reused here, with no
-/// lock. (Module-level variables are thread-local in D.) The shared segment
-/// is touched only to carve a fresh block.
-private void*[Classes] cache;
+/// lock. (Module-level variables are thread-local in D.) Two short lists of a
+/// class at most: a full one goes to the segment's depot, where any thread
+/// finds it, so what an actor frees is what the sender allocates next (issue
+/// #334), and a thread that ends leaves its lists there. Lists link their
+/// blocks by the first word; the depot links lists by the second word of each
+/// one's first block.
+private struct Held
+{
+    void* list, spare;
+    uint room;   /// blocks until `list` is full
+}
+private Held[Classes] mine;
+private bool known;                     /// its lists go to the depot when it ends
+private __gshared pthread_key_t ending;
+private enum size_t HeldBytes = 64 << 10;   // in a full list, at least 2 blocks
+
+pragma(inline, true)
+private uint full(size_t c) nothrow @nogc
+{
+    immutable n = HeldBytes / ClassBytes[c];
+    return n < 2 ? 2 : cast(uint) n;
+}
+
+private void handIn(size_t c, void* list) nothrow @nogc
+{
+    if (list is null) return;
+    lockSeg(segs[c]);
+    (cast(void**) list)[1] = segs[c].free;
+    segs[c].free = list;
+    unlockSeg(segs[c]);
+}
+
+private extern (C) void atEnd(void*) nothrow @nogc
+{
+    known = false;
+    foreach (c, ref m; mine)
+    {
+        handIn(c, m.list);
+        handIn(c, m.spare);
+        m = Held.init;
+    }
+}
+
+private void meet() nothrow @nogc
+{
+    if (known) return;
+    known = true;
+    pthread_setspecific(ending, &known);
+}
+
+/// The list is empty: the spare one, a list of the depot's, or a new block.
+private void* refill(size_t c) nothrow @nogc
+{
+    pragma(inline, false);
+    void* p = mine[c].spare;
+    meet();
+    mine[c].spare = null;
+    mine[c].room = full(c);
+    auto s = &segs[c];
+    lockSeg(*s);
+    if (p is null && s.free !is null)
+    {
+        p = s.free;
+        s.free = (cast(void**) p)[1];
+    }
+    if (p !is null)
+    {
+        mine[c].list = *cast(void**) p;
+        mine[c].room = 1;
+    }
+    else if (s.bump + ClassBytes[c] <= s.end)
+    {
+        p = s.bump;
+        s.bump += ClassBytes[c];
+    }
+    unlockSeg(*s);
+    return p;
+}
+
+/// The list is full (or this thread's first): it becomes the spare one, and that goes to the depot.
+private void spill(size_t c) nothrow @nogc
+{
+    pragma(inline, false);
+    meet();
+    handIn(c, mine[c].spare);
+    mine[c].spare = mine[c].list;
+    mine[c].list = null;
+    mine[c].room = full(c);
+}
 private __gshared ubyte[SmallTable / 16 + 1] classOf;   // (bytes + 15) / 16 -> class
 
 /// Reserve the range and fill the class table. A failed reservation leaves the
@@ -73,6 +160,7 @@ void tuckArenaInit()
         segs[i].bump = cast(ubyte*) p + i * SegBytes;
         segs[i].end = segs[i].bump + SegBytes;
     }
+    pthread_key_create(&ending, &atEnd);
     base = cast(ubyte*) p;
 }
 
@@ -98,20 +186,10 @@ void* tuckArenaAlloc(size_t bytes) nothrow @nogc
         c = 24;                       // 8 KB
         while (ClassBytes[c] < bytes) ++c;
     }
-    void* p = cache[c];
-    if (p !is null)
-    {
-        cache[c] = *cast(void**) p;
-        return p;
-    }
-    auto s = &segs[c];
-    lockSeg(*s);
-    if (s.bump + ClassBytes[c] <= s.end)
-    {
-        p = s.bump;
-        s.bump += ClassBytes[c];
-    }
-    unlockSeg(*s);
+    void* p = mine[c].list;
+    if (p is null) return refill(c);
+    mine[c].list = *cast(void**) p;
+    mine[c].room++;
     return p;
 }
 
@@ -146,8 +224,10 @@ bool tuckArenaFree(void* p) nothrow @nogc
     immutable off = cast(size_t)(cast(ubyte*) p - base);
     immutable c = off / SegBytes;
     if ((off % SegBytes) % ClassBytes[c] != 0) return true;
-    *cast(void**) p = cache[c];
-    cache[c] = p;
+    if (mine[c].room == 0) spill(c);
+    *cast(void**) p = mine[c].list;
+    mine[c].list = p;
+    mine[c].room--;
     return true;
 }
 

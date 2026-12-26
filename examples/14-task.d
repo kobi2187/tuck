@@ -50,16 +50,7 @@ rt.TuckHop TuckSˑtuckˑtaskˑfetchFeedˑ0(void* env)
     with (*tuckF)
     {
         tuckDefer0 = true;
-        return rt.tuckSlYield(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑfetchFeedˑ1);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑfetchFeedˑ1(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑfetchFeed*) env;
-    with (*tuckF)
-    {
-        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑfetchFeedˑ2, &TuckIOˑtuckˑtaskˑfetchFeedˑ0);
+        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑfetchFeedˑ1, &TuckIOˑtuckˑtaskˑfetchFeedˑ0);
     }
 }
 
@@ -72,7 +63,7 @@ void TuckIOˑtuckˑtaskˑfetchFeedˑ0(void* env)
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑfetchFeedˑ2(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑfetchFeedˑ1(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑfetchFeed*) env;
     with (*tuckF)

@@ -61,7 +61,7 @@ fn legacyLimit() -> int:
 
 # --- building ---------------------------------------------------------------------
 fn byteOf({n: int}) -> u8:
-  return {value: n % 256} u8
+  return (n % 256) ~u8
 
 # `into` with one field appended.
 fn field({into: Seq[u8], kind: int, data: Seq[u8]}) -> Seq[u8]:
@@ -87,7 +87,7 @@ fn advertisement({name: str, maker: AdvertData}) -> Seq[u8]?:
   let empty: Seq[u8] = []
   let flags: Seq[u8] = [beaconFlags]
   var out = {into: empty, kind: adFlags, data: flags} field
-  let id = {value: maker.companyId} int
+  let id = maker.companyId ^int
   var md: Seq[u8] = []
   let low = {n: id} byteOf
   let high = {n: id /i 256} byteOf
@@ -115,13 +115,13 @@ fn fields({data: Seq[u8]}) -> Seq[AdField]?:
   var out: Seq[AdField] = []
   var i = 0
   for i < data.len:
-    let size = {value: data[i]} int
+    let size = data[i] ^int
     if size == 0:
       # a zero length ends the significant part; the rest is padding
       return out
     if i + 1 + size > data.len:
       return none
-    let kind = {value: data[i + 1]} int
+    let kind = data[i + 1] ^int
     var body: Seq[u8] = []
     for k in i + 2 .. i + size:
       body = {items: body, value: data[k]} push

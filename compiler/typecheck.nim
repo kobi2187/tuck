@@ -1212,8 +1212,7 @@ proc checkActorCall(tc: var TypeChecker, e: Expr, name: string) =
   let handlers = tc.actorHandlerOwner.getOrDefault(name)
   # Inside an actor, its OWN member: whichever other actor also has one.
   if tc.currentActor != "" and tc.currentActor in members:
-    ensureId(e)       # a nullary call is built by the checker, id-less so far
-    semLayer.actorMemberCalls[e.id] = (tc.currentActor, name)
+    semLayer.markActorMember(e, tc.currentActor, name)
     # The member may write any field: what was known of its state ends here.
     # Whether a guard on one does (audit T3), `arm_subject` asks of the member.
     tc.forgetStates("self")
@@ -2227,7 +2226,7 @@ proc failIfMismatched(tc: TypeChecker, lt, rt: Type, what: string, sp: Span) =
   ## Both sides of an arithmetic or comparison operator must agree.
   if not isFlexible(lt) and not isFlexible(rt) and not tc.compatible(lt, rt):
     fail("Type Error: " & what & " between " & typeName(lt) & " and " &
-         typeName(rt), sp)
+         typeName(rt) & tc.howTheyDiffer(rt, lt), sp)
 
 proc widerOperand(lt, rt: Type): Type =
   ## The type an arithmetic result carries.
@@ -2336,11 +2335,16 @@ proc synthComparison(tc: TypeChecker, lt, rt: Type, e: Expr): Type =
   Type(span: e.span, kind: tkNamed, name: "bool")
 
 proc synthRange(lt, rt: Type, e: Expr): Type =
-  ## Range bounds must be integers.
+  ## Range bounds must be integers, and none wider than the `int` a loop counts
+  ## in: on a board an i64 is, so its conversion is written (#322).
   for (t, side) in operands(lt, rt, e):
     if not isFlexible(t) and typeName(t) notin IntegerTypeNames:
       fail("Type Error: range bounds must be integers, got " & typeName(t),
            side.span)
+    if typeName(t) in ["i64", "u64"] and wordIs32:
+      fail("Type Error: a range counts in int, which has 32 bits on this " &
+           "board, and this bound is " & typeName(t) &
+           ". Fix: convert it, `~int`", side.span)
   Type(span: e.span, kind: tkNamed, name: "range")
 
 proc boolOpName(op: BinOp): string =
@@ -2720,11 +2724,8 @@ proc bindArmPattern(tc: var TypeChecker, arm: var MatchArm, subjT: Type,
                 tc.namedType(arm.pattern.testType, arm.pattern.span), false)
     return
   if arm.pattern == nil or arm.pattern.kind notin {pkVar, pkBind, pkOr}: return
-  # A NAMED sum type's subject synthesizes as `tkNamed "Door"`, not the
-  # tkSum body directly (only an INLINE sum field type — no name to look
-  # up at all — synthesizes AS its own tkSum body). tc.resolve unwraps the
-  # name for the named case and is a no-op for the inline one (already not
-  # tkNamed), so one call covers both.
+  # The subject synthesizes as `tkNamed "Door"`, not the tkSum body, so the
+  # name is resolved first.
   let subjBody = tc.resolve(subjT)
   let variants = variantsNamed(arm.pattern, subjBody)
   if arm.pattern.kind == pkOr: tc.failIfAlternativeBinds(arm.pattern, variants)
@@ -2854,9 +2855,7 @@ proc matchDomain(tc: TypeChecker, subjT: Type, trackedType: string,
                 else: ""
   if sumName != "": tc.allVariants(sumName)
   elif subjT != nil and subjT.kind == tkSum:
-    # An INLINE sum (`st: {Red, Green, Blue}`): closed like a named one. It was
-    # skipped, so a missing arm built on no backend or picked the wrong arm
-    # (audit T6).
+    # A sum met as its body, not its name: closed all the same (audit T6).
     for v in subjT.variants: result.add(v.name)
     result
   elif subjT != nil and subjT.kind == tkNamed and subjT.name == "bool":
@@ -3981,8 +3980,7 @@ proc recordIfaceInstance(tc: TypeChecker, fnName: string, sig: FnSig,
   if not bounded: return
   var args: seq[Type]
   for g in sig.generics: args.add(bindings.getOrDefault(g))
-  ensureId(e)
-  semLayer.ifaceInstances[e.id] = args
+  semLayer.setIfaceInstance(e, args)
 
 proc checkWholeBind(tc: var TypeChecker, fnName: string, sig: FnSig, arg: Expr,
                     t: Type, bindings: var Table[string, Type]): bool =
@@ -4859,7 +4857,7 @@ proc suppliedFieldTypes(tc: var TypeChecker, e: Expr): Table[string, Type] =
   ## and the marker is exactly what this needs. Mirrors synthStruct's own
   ## per-field expectedType hint: this walks the same fields a SECOND
   ## time (asNamedCallee's own synthesize pass is the first), bypassing
-  ## synthStruct entirely, so a bare inline-sum-variant field value needs
+  ## synthStruct entirely, so a bare variant field value needs
   ## the same hint set here too or it resolves once and fails the next.
   if e.args.len == 1 and e.args[0] != nil and e.args[0].kind == exkStruct:
     for f in e.args[0].fields:
@@ -4949,6 +4947,27 @@ const ParenBuiltinNames = ["sizeof", "alignof", "offsetof"]
   ## primitive type name (int, str, ...) has nowhere to resolve FROM as a
   ## value — it was never one.
 
+proc failIfPlainConversionCall(tc: TypeChecker, e: Expr, name: string) =
+  ## TK-TY57: a number becomes another by `~` or `^`, which say whether it can
+  ## lose (owner, 2026-12-25). `{value: 5} u8` stays: the compiler knows the
+  ## value, and it has to fit, as in a cast. A named type's own rule says what
+  ## it does with a value that does not.
+  let v = convertedValue(e)
+  if v == nil: return
+  let src = tc.resolve(semLayer.typeFor(v))
+  if src == nil or not isNumeric(src): return
+  let known = evalConstExpr(tc.module, v)
+  let to = tc.aliasRoot(Type(kind: tkNamed, name: name))
+  let root = if to.isNumeric: to else: tc.resolve(to)
+  if not root.isNumeric: return
+  let rule = overflowRule(tc.typeDecls.getOrDefault(to.name, nil))
+  if known.isSome and rule in ["", "trapping"] and not fitsIn(root.name, known.get):
+    fail(dcTyCastOutOfRange, $known.get & " does not fit " & name, e.span)
+  if to.isNumeric and known.isNone and not isConstOperand(tc.module, v):
+    fail(dcTyConversionCall, "converting " & src.name & " to " & name &
+         " is written `" & castSpelling(src.name, to.name) & "` after the value, " &
+         "not as a call of the type", e.span)
+
 proc synthArgsAs(tc: var TypeChecker, e: Expr, name: string): Type =
   ## Type the arguments, then answer with a named type regardless — a
   ## conversion, where the args are checked but the result is the target type.
@@ -4961,6 +4980,7 @@ proc synthArgsAs(tc: var TypeChecker, e: Expr, name: string): Type =
   ## core.str's ASCII case fold.
   tc.withExpected(nil):
     for a in e.args: discard tc.synthesize(a)
+  tc.failIfPlainConversionCall(e, name)
   tc.namedType(name, e.span)
 
 proc synthCombinator(tc: var TypeChecker, e: Expr): Type =
@@ -5039,7 +5059,7 @@ proc asNamedCallee(tc: var TypeChecker, e: Expr, calleeName: string): Type =
     # constructedType -> suppliedFieldTypes re-synthesizes the same field
     # values a SECOND time (to read back each field's type without the
     # <uninit> stamp), so BOTH passes sit inside the hints — a bare
-    # inline-sum-variant field value resolves once and fails the next
+    # bare variant field value resolves once and fails the next
     # otherwise.
     tc.withFieldHints(hints):
       for a in e.args: discard tc.synthesize(a)
@@ -5413,9 +5433,8 @@ proc synthBareVariant(tc: var TypeChecker, e: Expr): Type =
   let regOwner = registryEventOwner(e.name)
   if regOwner != "": return tc.namedType(regOwner, e.span)
   if tc.expectedType != nil:
-    # Inline sum type (no name to find in typeDecls): the enclosing match's
-    # subject, or the assignment target's own type, IS the type, if this
-    # name is one of its variants.
+    # The enclosing match's subject, or the assignment target's own type, IS
+    # the type, if this name is one of its variants.
     let subjBody = tc.resolve(tc.expectedType)
     if subjBody != nil and subjBody.kind == tkSum and
        hasVariant(subjBody, e.name):
@@ -5440,7 +5459,7 @@ proc synthBareVariant(tc: var TypeChecker, e: Expr): Type =
   tc.failIfConstCollides(e, "")
   # Every legitimate shape a bare Capitalized-or-lowercase name can be —
   # local, nullary call, sum variant, registry event, pending marker,
-  # declared type/object name, inline sum variant inside a match arm — is
+  # declared type/object name, a variant of the expected type — is
   # handled above. Nothing genuine reaches here any more (confirmed by
   # assertNoMissingTypes across all 44 examples, TODO.md); a name that does
   # is undefined, and gradual typing's missing type sentinel is for a
@@ -5474,8 +5493,7 @@ proc synthVar(tc: var TypeChecker, e: Expr): Type =
     tc.markUsed(e.name)
     let key = tc.stateKey(e)
     if tc.varVariants.hasKey(key):               # spec 4.4b, read by the session check
-      ensureId(e)
-      semLayer.variantsAt[e.id] = tc.varVariants[key]
+      semLayer.noteVariants(e, tc.varVariants[key])
     if tc.resolvesToOwnerField(e.name): semLayer.markOwnerField(e)
     # A BARE read hands the whole value somewhere — returned, passed on,
     # discarded — so both questions travel with it. Reading it as the
@@ -5821,13 +5839,13 @@ proc failIfCastNotNumeric(e: Expr, target, src: Type) =
          e.span)
 
 proc failIfCastDirectionWrong(e: Expr, target, src: Type) =
-  ## TK-TY40: `^` marks a conversion that cannot lose, `~` one that can.
+  ## TK-TY40: `^` marks a conversion that cannot lose, `~` one that can, here
+  ## or where `int` has another width.
   if not isNumeric(src): return
-  let lossless = losslessConversion(src.name, target.name)
-  if e.castWiden and not lossless:
+  if e.castWiden and not losslessConversion(src.name, target.name):
     fail(dcTyCastDirection, "converting " & src.name & " to " & target.name &
          " can lose a value, so it is written `~" & target.name & "`", e.span)
-  if not e.castWiden and lossless:
+  if not e.castWiden and not canLose(src.name, target.name):
     fail(dcTyCastDirection, "converting " & src.name & " to " & target.name &
          " cannot lose anything, so it is written `^" & target.name & "`",
          e.span)
@@ -6165,8 +6183,7 @@ proc noteExit(tc: var TypeChecker, line: int) =
   ## The variant sets at an exit of the body being checked.
   let body = tc.bodyBlock
   if body == nil or tc.varVariants.len == 0: return
-  ensureId(body)
-  semLayer.exitVariants.mgetOrPut(body.id, @[]).add (line, tc.varVariants)
+  semLayer.noteExit(body, line, tc.varVariants)
 
 proc noteFallOff(tc: var TypeChecker, body: Expr) =
   ## A body that can run off its end: that end is an exit too (its defers ran).
@@ -6285,8 +6302,7 @@ proc synthDeclAssign(tc: var TypeChecker, e: Expr) =
   let given = tc.statesGiven(valT, e.assignVal)
   tc.bindName(e.target.name, valT, e.isMutable, span = e.span, site = e)
   if tc.transType(valT) != "":
-    ensureId(e)
-    semLayer.bindVariants[e.id] = tc.varVariants     # the others, read by `[exclusive]`
+    semLayer.noteBinding(e, tc.varVariants)     # the others, read by `[exclusive]`
   tc.noteDeclared(e, valT, given)
   if isWrapper(valT):
     tc.rememberErrTypes(e.target.name, e.assignVal)
@@ -7997,6 +8013,19 @@ proc checkErrHandler(tc: var TypeChecker, h: Decl) =
   for n in h.fnBody.nodes:
     if n.kind == exkTripleDot: n.stubFn = ""
 
+proc failIfNoOverflowRule(tc: TypeChecker, d: Decl) =
+  ## TK-TY56: a `distinct` integer says what happens to a value that does not
+  ## fit it (owner, 2026-12-25). Without the rule each backend had its own.
+  let t = d.typeBody
+  if t == nil or t.kind != tkNamed or isImportedCopy(d) or overflowRule(t) != "" or
+     not t.attrs.anyIt(it.name == "distinct"): return
+  let base = tc.resolve(Type(kind: tkNamed, name: t.name))
+  if not base.isNumeric or base.name in ["f32", "f64"]: return
+  fail(dcTyDistinctRule, "'" & d.name & "' is a distinct " & t.name & ", so it " &
+       "says what a value that does not fit does: `distinct " & d.name & " = " &
+       t.name & " [trapping]` stops the program, `[wrapping]` keeps the low " &
+       "bits, `[saturating]` takes the nearest value", d.span)
+
 proc checkDecl(tc: var TypeChecker, d: Decl) =
   ## The checker's declaration dispatch. Every DeclKind is named, so a new one
   ## fails to compile here until it is decided; kinds whose content the
@@ -8021,6 +8050,7 @@ proc checkDecl(tc: var TypeChecker, d: Decl) =
   of dkType:
     if d.typeBody != nil and d.typeBody.kind == tkRecord:
       failIfFieldInit(d.typeBody.fields, d.name)
+    tc.failIfNoOverflowRule(d)
     checkTransitions(tc.module, d)
     checkIdentityLine(d)
     tc.checkInvariants(d)
@@ -8810,7 +8840,7 @@ proc checkIfaceMatchesComplete(mods: seq[tuple[name, path: string, m: Module]]) 
   ## (`satisfies` may be attached from outside), and each one is a value the
   ## match can be handed.
   if ifaceMatches.len == 0: return
-  var real = initTable[ModuleId, Module]()
+  var real = initOrderedTable[ModuleId, Module]()
   for (_, _, m) in mods: real[m.id] = m
   for rec in ifaceMatches:
     if rec.catchAll: continue
@@ -8828,7 +8858,7 @@ proc checkIfaceMatchesComplete(mods: seq[tuple[name, path: string, m: Module]]) 
 
 proc selfRooted(res: Resolution, e: Expr): bool =
   ## Does `e` name `self` or a place inside it — `self.n`, `self.inner`, or
-  ## a field written bare (an owner field, Resolution.ownerFields)?
+  ## a field written bare (an owner field, resolution.isOwnerField)?
   var r = assignRoot(e)
   # An element write goes THROUGH the place: `self.cells[i] = v` changes self
   # as surely as `self.cells = ...` does (issue #100). assignRoot stops at an
@@ -9032,7 +9062,7 @@ proc checkSelfWrites(mods: seq[tuple[name, path: string, m: Module]]) =
   var writers = computeSelfWriters(mods)
   addHoistedWriters(mods, writers)
   semLayer.selfWriters = writers
-  var real = initTable[ModuleId, Module]()
+  var real = initOrderedTable[ModuleId, Module]()
   for (_, _, m) in mods: real[m.id] = m
   for call in memberCalls:
     if call.recvKind == rkVar: continue

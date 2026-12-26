@@ -36,7 +36,6 @@ type
     fastLoops*: HashSet[NodeId]
       ## loops whose unchecked copy is being printed (bounds_guard)
     module*: Module
-    hoisted*: seq[string]  # named decls hoisted out of field positions (inline enums)
     typeSection*: seq[string]  # object type headers — emitted with the types,
                               # ahead of every proc (Nim needs decl-before-use)
     retWrapped*: bool      # current fn returns !T/?T → returns auto-wrap
@@ -55,9 +54,6 @@ type
                            # printed as this jump instead (#216)
     frameVar*: string      # in a stackless stage: the frame's name ("tuckF");
                            # a `return` finishes the frame instead (#216)
-    inTask*: bool          # emitting a task body — [io] calls become async yields
-    preYielded*: HashSet[NodeId]  # [io] calls whose yield went BEFORE their
-                           # statement, so the call itself does not yield
     errPolicy*: string     # from the errors declaration; "" = strict
     lineInfo*: bool        # emit `{.line: (...).}:` on statements (--debug-lines)
     srcPath*: string       # the Tuck file those line pragmas name
@@ -142,21 +138,6 @@ proc taskOf*(ctx: CodegenCtx, call: Expr): Decl =
   ## The task `call` spawns, wherever it is declared (ast_query.taskCallee).
   taskCallee(ctx.res, ctx.module, call)
 
-proc fieldType*(ctx: var CodegenCtx, parent: string, f: FieldDef): string =
-  ## Field type emission. Nim forbids anonymous enums in field positions, so
-  ## an inline sum type is hoisted to a named enum `<Parent><Field>Kind`.
-  if f.typ != nil and f.typ.kind == tkSum:
-    var allNoFields = true
-    for v in f.typ.variants:
-      if v.fields.len > 0: allNoFields = false
-    if allNoFields and f.typ.variants.len > 0:
-      let enumName = parent & f.name.capitalize() & "Kind"
-      var tags: seq[string]
-      for v in f.typ.variants: tags.add(v.name)
-      ctx.hoisted.add("type " & enumName & "* = enum " & tags.join(", "))
-      return enumName
-  return genType(f.typ)
-
 proc newCodegenCtx*(m: Module, realModules: ModuleMap,
                    moduleName: string, res: Resolution,
                    lineInfo = false, srcPath = ""): CodegenCtx =
@@ -190,13 +171,6 @@ proc index*(ctx: var CodegenCtx): var DeclIndex =
   ctx.buildDeclIndex()
   ctx.idx
 
-proc saturatingBase*(ctx: var CodegenCtx, name: string): string =
-  ## spec 4.1: `[saturating]` clamps instead of wrapping. The ATTRIBUTE
-  ## decides, not the `distinct` keyword — `type X = u16 [saturating]` and
-  ## `distinct X = u16 [saturating]` mean the same thing (user ruling).
-  ## Returns the underlying Nim integer type, or "" when not saturating.
-  let t = ctx.index.saturatingType(name)
-  if t == nil: "" else: genType(t)
 
 proc externEmitName*(ctx: var CodegenCtx, fnName: string): string =
   ## The Nim/C proc name to emit for an extern with `[emit: "..."]`, or "" if
@@ -219,7 +193,8 @@ var nimExprGen*: proc(ctx: var CodegenCtx, e: Expr): string {.nimcall.}
 
 proc genExpr*(ctx: var CodegenCtx, e: Expr): string =
   ## One expression as Nim text: the dispatch in nim_expr.nim.
-  nimExprGen(ctx, e)
+  result = nimExprGen(ctx, e)
+  if ctx.res.isOthersWord(e): result = "tuckPeek(" & result & ")"
 
 var nimDeclGen*: proc(ctx: var CodegenCtx, d: Decl): string {.nimcall.}
   ## The declaration dispatch, installed by nim_decl.nim at load. A record's

@@ -13,85 +13,42 @@ import mumblemsg
 import mumblelogin
 import mumblesession
 import mumbleserver
-
-fn flag({on0: bool}) -> str:
-  if on0:
-    return "yes"
-  return "no"
-
-fn show({m: Msg}) -> str:
-  match m:
-    Reject: return "Reject: " + m.reason
-    ServerSync: return "ServerSync " + m.session.toStr + ": " + m.welcome
-    CodecVersion: return "CodecVersion"
-    ChannelState: return "ChannelState " + m.channel.toStr + " " + m.name
-    UserState: return "UserState " + m.session.toStr + " " + m.name + " in " + m.channel.toStr + " mute " + m.selfMute.flag
-    UserRemove: return "UserRemove " + m.session.toStr + " by " + m.actorId.toStr + ": " + m.reason
-    TextMessage: return "TextMessage from " + m.actorId.toStr + ": " + m.message
-    PermissionDenied: return "PermissionDenied: " + m.reason
-    Ping: return "Ping " + m.timestamp.toStr
-    QueryUsers: return "QueryUsers: " + m.names.len.toStr + " found"
-    UserStats: return "UserStats " + m.name
-    PluginDataTransmission: return "Plugin data from " + m.sender.toStr + ": " + m.data
-    _: return "?"
+import mumbleshow
 
 fn everyMessage() -> Seq[Msg]:
   let noTokens: Seq[str] = []
   let noIds: Seq[int] = []
-  var all: Seq[Msg] = []
-  let m0 = {release: "evil"} Msg.Version
-  all = {items: all, value: m0} push
-  let m1 = {packet: "x"} Msg.UDPTunnel
-  all = {items: all, value: m1} push
+  let bytes: Seq[u8] = [120]
+  let room: Seq[int] = [0]
+  let first: Seq[int] = [1]
+  let m0 = {number: 0, release: "evil"} Msg.Version
+  let m1 = {packet: bytes} Msg.UDPTunnel
   let m3 = {timestamp: 666} Msg.Ping
-  all = {items: all, value: m3} push
   let m4 = {kind: RejectType.NoReason, reason: "x"} Msg.Reject
-  all = {items: all, value: m4} push
-  let m5 = {session: 1, welcome: "x"} Msg.ServerSync
-  all = {items: all, value: m5} push
+  let m5 = {session: 1, maxBandwidth: 1, welcome: "x"} Msg.ServerSync
   let m6 = {channel: 1} Msg.ChannelRemove
-  all = {items: all, value: m6} push
   let m7 = {channel: 1, parent: 0, name: "x"} Msg.ChannelState
-  all = {items: all, value: m7} push
   let m8 = {session: 1, actorId: 1, reason: "x", ban: true} Msg.UserRemove
-  all = {items: all, value: m8} push
   let m9 = {session: 1, name: "x", channel: 1, selfMute: true, selfDeaf: true} Msg.UserState
-  all = {items: all, value: m9} push
   let m10 = {query: true} Msg.BanList
-  all = {items: all, value: m10} push
-  let m11 = {actorId: 1, session: 0 - 1, channel: 0, message: "let me in"} Msg.TextMessage
-  all = {items: all, value: m11} push
+  let m11 = {actorId: 1, sessions: noIds, channels: room, trees: noIds, message: "let me in"} Msg.TextMessage
   let m12 = {session: 1, reason: "x"} Msg.PermissionDenied
-  all = {items: all, value: m12} push
   let m13 = {channel: 0, query: true} Msg.ACL
-  all = {items: all, value: m13} push
   let m14 = {ids: noIds, names: noTokens} Msg.QueryUsers
-  all = {items: all, value: m14} push
-  let m15 = {nonce: "x"} Msg.CryptSetup
-  all = {items: all, value: m15} push
+  let m15 = {clientNonce: bytes} Msg.CryptSetup
   let m16 = {action: "x"} Msg.ContextActionModify
-  all = {items: all, value: m16} push
   let m17 = {action: "x"} Msg.ContextAction
-  all = {items: all, value: m17} push
-  let m18 = {query: true} Msg.UserList
-  all = {items: all, value: m18} push
+  let nobody: Seq[Seq[u8]] = []
+  let m18 = {users: nobody} Msg.UserList
   let m19 = {id: 1} Msg.VoiceTarget
-  all = {items: all, value: m19} push
   let m20 = {channel: 0, permissions: 0} Msg.PermissionQuery
-  all = {items: all, value: m20} push
   let m21 = {opus: true} Msg.CodecVersion
-  all = {items: all, value: m21} push
-  let m22 = {session: 1, name: "x"} Msg.UserStats
-  all = {items: all, value: m22} push
-  let m23 = {session: 1} Msg.RequestBlob
-  all = {items: all, value: m23} push
-  let m24 = {maxUsers: 9} Msg.ServerConfig
-  all = {items: all, value: m24} push
+  let m22 = {session: 1} Msg.UserStats
+  let m23 = {textures: first, comments: noIds, descriptions: noIds} Msg.RequestBlob
+  let m24 = {maxUsers: 9, messageLength: 9} Msg.ServerConfig
   let m25 = {pushToTalk: true} Msg.SuggestConfig
-  all = {items: all, value: m25} push
-  let m26 = {sender: 1, receiver: 1, data: "x"} Msg.PluginDataTransmission
-  all = {items: all, value: m26} push
-  return all
+  let m26 = {sender: 1, receivers: first, data: bytes, dataId: "x"} Msg.PluginDataTransmission
+  return [m0, m1, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26]
 
 object Show:
   s: Server
@@ -120,8 +77,15 @@ object Show:
     let m = {username: name, password: password, tokens: noTokens} Msg.Authenticate
     self.s.deliver {link: link, m: m}
 
-  fn say({self: Self, link: int, session: int, channel: int, text: str}) -> void:
-    let m = {actorId: 1, session: session, channel: channel, message: text} Msg.TextMessage
+  # To a channel, claiming to be session 1.
+  fn say({self: Self, link: int, channel: int, text: str}) -> void:
+    let nobody: Seq[int] = []
+    let m = {actorId: 1, sessions: nobody, channels: [channel], trees: nobody, message: text} Msg.TextMessage
+    self.s.deliver {link: link, m: m}
+
+  fn whisper({self: Self, link: int, session: int, text: str}) -> void:
+    let nowhere: Seq[int] = []
+    let m = {actorId: none, sessions: [session], channels: nowhere, trees: nowhere, message: text} Msg.TextMessage
     self.s.deliver {link: link, m: m}
 
   fn kick({self: Self, link: int, session: int}) -> void:
@@ -145,7 +109,7 @@ fn people() -> Seq[Account]:
 
 fn rooms() -> Seq[Channel]:
   var c: Seq[Channel] = []
-  let root = {id: 0, parent: 0 - 1, name: "Root"} Channel
+  let root = {id: 0, parent: none, name: "Root"} Channel
   c = {items: c, value: root} push
   let den = {id: 1, parent: 0, name: "Den"} Channel
   c = {items: c, value: den} push
@@ -188,7 +152,7 @@ fn main() -> int [io: console]:
   t.flush
 
   t.title {text: "a guest's text says who sent it, whatever it claims"}
-  t.say {link: guest, session: 0 - 1, channel: 0, text: "hi, alice here"}
+  t.say {link: guest, channel: 0, text: "hi, alice here"}
   t.flush
 
   t.title {text: "a guest may not kick"}
@@ -208,7 +172,12 @@ fn main() -> int [io: console]:
   t.title {text: "bob goes to the Den; the Root's talk stays there"}
   let den = {session: 2, name: "bob", channel: 1, selfMute: false, selfDeaf: false} Msg.UserState
   t.s.deliver {link: bob, m: den}
-  t.say {link: alice, session: 0 - 1, channel: 0, text: "who is left?"}
+  t.say {link: alice, channel: 0, text: "who is left?"}
+  t.flush
+
+  t.title {text: "bob mutes himself, and that is all that changes"}
+  let muted = {session: none, name: none, channel: none, selfMute: true, selfDeaf: none} Msg.UserState
+  t.s.deliver {link: bob, m: muted}
   t.flush
 
   t.title {text: "the server is full"}
@@ -218,7 +187,7 @@ fn main() -> int [io: console]:
 
   t.title {text: "alice kicks mallory, who says one more thing"}
   t.kick {link: alice, session: 4}
-  t.say {link: guest, session: 0 - 1, channel: 0, text: "still here"}
+  t.say {link: guest, channel: 0, text: "still here"}
   t.everything {link: guest}
   t.flush
 
@@ -229,7 +198,7 @@ fn main() -> int [io: console]:
 
   t.title {text: "read-only: talk goes on, a new login does not"}
   t.s.mode = Mode.ReadOnly
-  t.say {link: phone, session: 2, channel: 0 - 1, text: "just you"}
+  t.whisper {link: phone, session: 2, text: "just you"}
   t.kick {link: phone, session: 2}
   let late = t.arrive {name: "dave"}
   t.login {link: late, name: "dave", password: ""}

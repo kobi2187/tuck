@@ -50,8 +50,12 @@ proc own[T](x: var T, seen: var Seen) =
     for part in fields(x):
       when part isnot (enum or SomeNumber or bool or string): own(part, seen)
 
-proc clone*[T](x: T): T =
-  ## `x` with every node under it copied.
-  var seen: Seen
+proc clone*[T](x: T, seen: var Seen): T =
+  ## `x` with every node under it copied, `seen` holding what already is: two
+  ## trees copied with one `seen` share in the copy what they shared before.
   result = x
   own(result, seen)
+
+proc clone*[T](x: T): T =
+  var seen: Seen
+  clone(x, seen)

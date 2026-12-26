@@ -181,11 +181,7 @@ int main(void) {
   tuck_t_init();
   tuck_t_install(&h);
   if (tuck_t_addUp(100) != 10100) return 1;
-#ifdef TASKS_GO_ON
   tuck_t_later(5);
-#else
-  tuck_t_note(5);
-#endif
   for (int i = 0; tuck_t_logged() == 0; i++) {
     if (i == 500) return 2;                 /* nothing runs between calls */
     usleep(10000);
@@ -202,15 +198,222 @@ int main(void) {
   return 0;
 }
 """
+# Which thread each call back into the app arrives on (#316): the call's own code
+# on the thread that made the call, also after a wait; a task's or an actor's on
+# the library's. A task that waits for what never comes takes no processor time.
+const WhereLib = """
+import time
+
+public:
+  direct
+  waits
+  leaves
+  never
+
+extern:
+  fn mark({n: int}) -> void [io]
+
+actor Log:
+  count: int = 0
+  on add({n: int}) [io]:
+    count += n
+    {n: 40} mark
+
+fn many() -> bool:
+  return Log.count > 1000
+
+task work({n: int}) -> {v: int} [io]:
+  {n: n} mark
+  {ms: 5} time::sleepMs
+  {n: n + 1} mark
+  return {v: n}
+
+task waiter() [io]:
+  Log.waitUntil {pred: :many}
+
+fn direct() [io]:
+  {n: 1} mark
+  {ms: 5} time::sleepMs
+  {n: 2} mark
+  Log send add {n: 1}
+
+fn waits() -> int [io]:
+  let r = {n: 10} work
+  let v = r.v
+  {n: 12} mark
+  return v
+
+fn leaves() [io]:
+  {n: 20} work
+  {n: 22} mark
+
+fn never() [io]:
+  waiter
+"""
+const WhereC = """
+#define _GNU_SOURCE
+#include "t.h"
+#include <pthread.h>
+#include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
+static pthread_t app, lib;
+static int app_said[64], lib_said[64];      /* times each mark was made there */
+static void on_mark(int64_t n) {
+  if (pthread_equal(pthread_self(), app)) { __atomic_add_fetch(&app_said[n], 1, __ATOMIC_SEQ_CST); return; }
+  if (__atomic_load_n(&lib_said[10], __ATOMIC_SEQ_CST) == 0) lib = pthread_self();
+  if (!pthread_equal(pthread_self(), lib)) exit(9);   /* the library has one */
+  __atomic_add_fetch(&lib_said[n], 1, __ATOMIC_SEQ_CST);
+}
+static int only(int *here, int *there, int n) {
+  for (int i = 0; __atomic_load_n(&here[n], __ATOMIC_SEQ_CST) == 0; i++) {
+    if (i == 500) return 0;
+    usleep(10000);
+  }
+  return here[n] == 1 && there[n] == 0;
+}
+int main(void) {
+  tuck_t_Host h = {.mark = on_mark};
+  app = pthread_self();
+  tuck_t_init();
+  tuck_t_install(&h);
+  if (tuck_t_waits() != 10) return 1;
+  if (!only(lib_said, app_said, 10) || !only(lib_said, app_said, 11)) return 2;
+  if (!only(app_said, lib_said, 12)) return 3;
+  tuck_t_direct();
+  if (!only(app_said, lib_said, 1) || !only(app_said, lib_said, 2)) return 4;
+  if (!only(lib_said, app_said, 40)) return 5;
+  tuck_t_leaves();
+  if (!only(app_said, lib_said, 22)) return 6;
+  if (!only(lib_said, app_said, 20) || !only(lib_said, app_said, 21)) return 7;
+  tuck_t_never();
+  clock_t before = clock();
+  usleep(400000);
+  if (clock() - before > CLOCKS_PER_SEC / 10) return 8;
+  return 0;
+}
+"""
+
+const CoresLib = """
+public:
+  meet
+  met
+  tell
+  told
+  names
+  flood
+  heard
+
+extern:
+  fn onTold({n: int}) -> int [io]
+
+actor Left:
+  here: int = 0
+  done: int = 0
+  on go():
+    here = 1
+    for Right.here == 0:
+      done = 0
+    done = 1
+
+actor Right:
+  here: int = 0
+  done: int = 0
+  on go():
+    here = 1
+    for Left.here == 0:
+      done = 0
+    done = 1
+
+actor Teller:
+  name: str = "nobody"
+  sum: int = 0
+  on add({n: int}) [io]:
+    name = "teller"
+    sum += {n: n} onTold
+
+actor Slow [queue: 2, on_full: wait]:
+  count: int = 0
+  on add({n: int}):
+    count += n
+
+fn meet() [io]:
+  Left send go
+  Right send go
+
+fn met() -> bool:
+  return Left.done == 1 and Right.done == 1
+
+fn tell({n: int}) [io]:
+  Teller send add {n: n}
+
+fn told() -> int:
+  return Teller.sum
+
+fn names() -> int [io]:
+  return Teller.name.len
+
+fn flood({n: int}) [io]:
+  for i in 1 .. n:
+    Slow send add {n: 1}
+
+fn heard() -> int:
+  return Slow.count
+"""
+  ## A library whose actors have a thread each: two that finish only when both
+  ## run at once, one that calls the app, and one whose mailbox stays full.
+
+const CoresC = """
+#define _DEFAULT_SOURCE
+#include "t.h"
+#include <pthread.h>
+#include <unistd.h>
+static pthread_t lib;
+static int inside, wrong;
+/* Called for an actor: always on the library's thread, one at a time, and it may
+   call in and read what the very actor that called it holds. */
+static int64_t on_told(int64_t n) {
+  if (inside++ != 0) wrong = 1;
+  if (n == 1) lib = pthread_self();
+  else if (!pthread_equal(lib, pthread_self())) wrong = 2;
+  int64_t len = tuck_t_names();
+  inside--;
+  return len;
+}
+static void *flooder(void *a) { (void)a; tuck_t_flood(5000); return 0; }
+static int soon(int64_t (*got)(void), int64_t want) {
+  for (int i = 0; got() != want; i++) {
+    if (i == 1000) return 0;
+    usleep(5000);
+  }
+  return 1;
+}
+static int64_t met(void) { return tuck_t_met(); }
+int main(void) {
+  tuck_t_Host h = {.onTold = on_told};
+  tuck_t_init();
+  tuck_t_install(&h);
+  tuck_t_meet();                     /* each waits for the other to have begun */
+  if (!soon(met, 1)) return 1;
+  for (int i = 1; i <= 200; i++) tuck_t_tell(i);
+  if (!soon(tuck_t_told, 1200)) return 2;
+  if (wrong) return 2 + wrong;
+  pthread_t t[4];
+  for (int i = 0; i < 4; i++) if (pthread_create(&t[i], 0, flooder, 0)) return 5;
+  for (int i = 0; i < 4; i++) pthread_join(t[i], 0);
+  if (!soon(tuck_t_heard, 20000)) return 6;
+  return 0;
+}
+"""
 
 proc buildAndCall(t: var T, name, callerC: string, args = "", stops = "",
-                  cMode = "") =
+                  cMode = "", mode = "") =
   ## Build the current snippet as libt.so on each backend, generate its
   ## header, compile `callerC` against both with every warning an error,
   ## and run it (with `args`): it exits with the number of its first failed
   ## check. With `stops`, the call must instead END the process and say
-  ## `stops` on stderr. `cMode` is a flag for the C build alone,
-  ## whose caller is compiled with TASKS_GO_ON.
+  ## `stops` on stderr. `cMode` is a flag for the C build alone, `mode` one
+  ## for every build: each mode has a folder of its own, for they run at once.
   let dir = t.curDir
   writeFile(dir / "main.c", callerC)
   for b in libBackends():
@@ -218,16 +421,16 @@ proc buildAndCall(t: var T, name, callerC: string, args = "", stops = "",
     if b.missing != "":
       if t.phase != pCollect: t.skipBackend(b, bname)
       continue
-    let o = "out" & b.flag.replace("-", "_")
+    let o = "out" & (b.flag & mode).multiReplace(("-", "_"), (":", "_"), (" ", ""))
     let script = "set -e; cd " & quoteShell(dir) & "; " &
       (if b.pathDir != "": "PATH=" & quoteShell(b.pathDir) & ":$PATH; " else: "") &
       quoteShell(t.root / "tuck") & " b t.tuck --lib " & b.flag &
-      (if b.flag == "--c": cMode else: "") & " -o:" & o & " --root:" &
+      (if b.flag == "--c": cMode else: "") & mode & " -o:" & o & " --root:" &
       quoteShell(t.root) & " >build" & o & ".log 2>&1 || { cat build" & o & ".log; exit 90; }; " &
       "test -f " & o & "/libt.so || { cat build" & o & ".log; exit 91; }; " &
       quoteShell(t.root / "tuck") & " gen t.tuck --with:c-header -o:" & o & " --root:" &
-      quoteShell(t.root) & " >gen.log 2>&1 || { cat gen.log; exit 93; }; " &
-      "cc -std=c11 -Wall -Wextra -Werror -I" & o & " -o caller" & o & " main.c " & (if cMode != "" and b.flag == "--c": "-DTASKS_GO_ON " else: "") & "-L" & o & " -lt -lpthread " &
+      quoteShell(t.root) & " >gen" & o & ".log 2>&1 || { cat gen" & o & ".log; exit 93; }; " &
+      "cc -std=c11 -Wall -Wextra -Werror -I" & o & " -o caller" & o & " main.c -L" & o & " -lt -lpthread " &
       "-Wl,-rpath,\"$PWD/" & o & "\" || exit 92; " &
       (if stops == "": "./caller" & o & " " & args
        else: "if ./caller" & o & " " & args & " 2>err" & o & ".txt; then exit 95; fi; " &
@@ -339,9 +542,19 @@ fn less({i: int}) -> int:
   t.src PanicLib
   t.buildAndCall "--lib: an overflow inside an export stops and says why", PanicC,
     "less", "verflow"
-  # C has the one mode, so it is named for a run in the other. A task left by
-  # a call goes on by itself on C alone so far (#316).
-  t.src AsyncLib
-  t.buildAndCall "--lib: tasks and an actor, called from many threads", AsyncC,
-    cMode = " --concurrency:stackless"
+  # C has the one mode, so it is named for a run in the other.
+  #
+  # However its actors run, the app sees the same: one of its fns is called on
+  # the thread that called in, or on the library's one (docs/android/DESIGN.md).
+  for mode in ["single", "thread", "batch"]:
+    t.src AsyncLib
+    t.buildAndCall "--lib --actors:" & mode & ": tasks and an actor, called from many threads", AsyncC,
+      cMode = " --concurrency:stackless", mode = " --actors:" & mode
+    t.src WhereLib
+    t.buildAndCall "--lib --actors:" & mode & ": a call's code runs on its thread, tasks and actors on the library's", WhereC,
+      cMode = " --concurrency:stackless", mode = " --actors:" & mode
+    if mode != "single":
+      t.src CoresLib
+      t.buildAndCall "--lib --actors:" & mode & ": two actors run at once, and one calls the app", CoresC,
+        cMode = " --concurrency:stackless", mode = " --actors:" & mode
   t.finish()

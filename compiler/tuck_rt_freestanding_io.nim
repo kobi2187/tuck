@@ -19,3 +19,17 @@ proc printLine*(text: string) =
 proc printError*(text: string) =
   ## The same channel: a board or a kernel has one log.
   tuckPlatformPuts(cstring(text & "\n"))
+
+proc tuckEcho*[T](x: T) =
+  ## `x echo`: its text, on a line.
+  when T is string: printLine(x)
+  else:
+    var line = toStr(x)
+    printLine(line)
+    tuckDrop(line)
+
+proc tuckPlatformExit(rc: cint) {.importc: "tuck_board_exit", noreturn.}
+
+proc exit*(code: int) {.noreturn.} =
+  ## Ends the program with `code`, as its `main` returning it does.
+  tuckPlatformExit(cint(code and 0xFF))

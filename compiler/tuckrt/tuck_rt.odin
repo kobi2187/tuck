@@ -134,14 +134,14 @@ toStr :: proc(value: $T) -> string {
 	// what crossing the FFI boundary into a Tuck string has to mean.
 	when T == cstring {
 		return strings.clone(string(value))
-	} else when T == f64 {
-		return tuck_float_text(value, false)
-	} else when T == f32 {
-		return tuck_float_text(f64(value), true)
+	} else when intrinsics.type_is_float(T) {
+		return tuck_float_text(f64(value), size_of(T) == 4)
 	} else when intrinsics.type_is_integer(T) && size_of(T) <= 8 {
 		return tuckIntText(i128(value))
-	} else {
+	} else when intrinsics.type_is_enum(T) || intrinsics.type_is_boolean(T) || intrinsics.type_is_string(T) {
 		return fmt.aprint(value)
+	} else {
+		return tuckValueText(value)
 	}
 }
 
@@ -280,6 +280,7 @@ tuckStrAppend :: proc(s: ^string, t: string) {
 // `os.exit` is `_exit` — it runs no defers and no finalizers, which is the
 // same reason the resource registry closes its tables by hand there.
 TUCK_TRACK :: #config(TUCK_TRACK, false)
+TUCK_RELEASE :: #config(TUCK_RELEASE, false)   // `tuck build --release`
 
 when TUCK_TRACK {
 	gTrack: mem.Tracking_Allocator
@@ -422,15 +423,32 @@ containsChar :: proc(s: string, ch: string) -> bool {
 	return strings.contains(s, ch)
 }
 
+// A line ends at `\n`, `\r\n` or `\r`, and the last one needs no ending. Every
+// line is its own copy: an extern's result is fresh (it never views an argument
+// it does not declare `[view: x]`), so the caller owns, and frees, each one.
 splitLines :: proc(s: string) -> [dynamic]string {
-	// Every line is its own copy: an extern's result is fresh (it never
-	// views an argument it does not declare `[view: x]`), so the caller
-	// owns, and frees, each one.
-	lines, _ := strings.split_lines(s)
-	defer delete(lines)
-	result := make([dynamic]string, len(lines))
-	for line, i in lines do result[i] = strings.clone(line)
+	result: [dynamic]string
+	from := 0
+	for i := 0; i <= len(s); i += 1 {
+		end := i == len(s)
+		if end ? from == len(s) : s[i] != '\n' && s[i] != '\r' { continue }
+		append(&result, strings.clone(s[from:i]))
+		if !end && s[i] == '\r' && i + 1 < len(s) && s[i + 1] == '\n' { i += 1 }
+		from = i + 1
+	}
 	return result
+}
+
+// `v echo`: its `toStr`, on a line. What Odin prints the same way goes straight out.
+tuckEcho :: proc(x: $T) {
+	when intrinsics.type_is_integer(T) || intrinsics.type_is_boolean(T) || intrinsics.type_is_enum(T) ||
+	   intrinsics.type_is_string(T) {
+		fmt.println(x)
+	} else {
+		text := toStr(x)
+		fmt.println(text)
+		delete(text)
+	}
 }
 
 ord :: proc(ch: string) -> int {
@@ -478,20 +496,6 @@ ln :: proc(value: f64) -> f64 {
 	return math.ln(value)
 }
 
-// The hash of any key a table can hold: a string by its bytes (FNV-1a, as
-// `hash`), an integer, bool or enum by value, anything else by its text.
-hashKey :: proc(key: $T) -> u64 {
-	when T == string {
-		return hash(key)
-	} else when intrinsics.type_is_integer(T) || intrinsics.type_is_boolean(T) || intrinsics.type_is_enum(T) {
-		return tuckMix(u64(key))
-	} else {
-		text := fmt.aprint(key)
-		defer delete(text)
-		return hash(text)
-	}
-}
-
 // spec 7.4's `on_finish` vocabulary, as real syscalls on the reference. The
 // declaration PICKS one and the emitted table binds it, so there is one
 // mechanism — setResourceHooks overrides the same field, which is the escape
@@ -516,10 +520,11 @@ tuckResourceMisuse :: proc(table: string, what: string) {
 }
 
 reportOpenResources :: proc(t: ^ResourceTable) {
-	// 7.4's OPEN RESOURCES report. Debug builds only, and silent when there
-	// is nothing to say — a report that prints "0" every run is one people
-	// stop reading.
-	when ODIN_DEBUG {
+	// 7.4's OPEN RESOURCES report. Every build but a `--release` one, and
+	// silent when there is nothing to say — a report that prints "0" every run
+	// is one people stop reading. (Not ODIN_DEBUG: that asks for `-debug`,
+	// which Tuck does not pass, so nothing was ever reported.)
+	when !TUCK_RELEASE {
 		n := openResourceCount(t)
 		if n == 0 { return }
 		tuckErrf("OPEN RESOURCES [%s] (%d):\n", t.kind, n)
@@ -1327,11 +1332,11 @@ accept :: proc(fd: int) -> TuckResult(NetFd) {
 	// Suspends on the listening fd until a client arrives. Re-parks on a
 	// spurious wake (another coroutine took the connection first).
 	for {
-		tuckAwaitRead(fd)
 		sa: linux.Sock_Addr_In
 		c, err := linux.accept(linux.Fd(fd), &sa, {.NONBLOCK})
 		if err == .NONE do return tok(NetFd{fd = int(c)})
 		if err != .EAGAIN do return terr(NetFd, netErrCode(classifyErrno(err)))
+		tuckAwaitRead(fd)
 	}
 }
 
@@ -1373,31 +1378,48 @@ connect :: proc(host: string, port: int) -> TuckResult(NetFd) {
 	return tok(NetFd{fd = int(fd)})
 }
 
+// Where this thread reads what arrives, before it is copied out at the size it
+// turned out to have. One per thread, as nothing waits between the two: a
+// `recv` that waits holds no buffer. The thread's for good, so no leak report
+// should count it.
+@(private, thread_local)
+readBuffer: []u8
+
+@(private)
+roomToRead :: proc(size: int) -> []u8 {
+	if len(readBuffer) < size {
+		delete(readBuffer, runtime.heap_allocator())
+		readBuffer = make([]u8, size, runtime.heap_allocator())
+	}
+	return readBuffer[:size]
+}
+
 recv :: proc(fd: int, max: int) -> TuckResult(NetData) {
 	// An EMPTY result means the peer closed cleanly — not an error, so callers
 	// test `.data` for emptiness rather than matching a variant.
 	if max <= 0 do return tok(NetData{data = ""})
-	buf := make([]u8, max, context.allocator)
 	for {
-		tuckAwaitRead(fd)
-		n, err := linux.recv(linux.Fd(fd), buf[:], {})
+		buf := roomToRead(max)
+		n, err := linux.recv(linux.Fd(fd), buf[:], {.DONTWAIT})
 		if err == .NONE {
 			if n == 0 do return tok(NetData{data = ""})
 			return tok(NetData{data = strings.clone(string(buf[:n]))})
 		}
 		if err != .EAGAIN do return terr(NetData, netErrCode(classifyErrno(err)))
+		tuckAwaitRead(fd)
 	}
 }
 
 send :: proc(fd: int, data: string) -> TuckResult(NetSent) {
 	// Sends ALL of it, suspending on write-readiness whenever the kernel
 	// buffer fills. A partial write is not surfaced: the caller asked to send
-	// a value.
+	// a value. A peer that has left is an error to answer, never the SIGPIPE
+	// that would end the program (NOSIGNAL).
 	if len(data) == 0 do return tok(NetSent{sent = 0})
 	bytes := transmute([]u8)data
 	sent := 0
 	for sent < len(bytes) {
-		n, err := linux.send(linux.Fd(fd), bytes[sent:], {})
+		n, err := linux.send(linux.Fd(fd), bytes[sent:], {.NOSIGNAL})
 		if err == .NONE {
 			sent += n
 		} else if err == .EAGAIN {
@@ -1407,6 +1429,11 @@ send :: proc(fd: int, data: string) -> TuckResult(NetSent) {
 		}
 	}
 	return tok(NetSent{sent = sent})
+}
+
+// Ends the conversation both ways: whoever waits to read gets no data.
+shutdown :: proc(fd: int) {
+	linux.shutdown(linux.Fd(fd), .RDWR)
 }
 
 close :: proc(fd: int) {
@@ -1531,7 +1558,7 @@ fdRead :: proc(fd: int, max_: int) -> NetData {
 	buf := make([]u8, max_, context.allocator)
 	defer delete(buf)
 	for {
-		tuckAwaitRead(fd)
+		if !tuckReadyNow(fd) do tuckAwaitRead(fd) // a read here may block
 		n, err := linux.read(linux.Fd(fd), buf[:])
 		if err == .NONE {
 			if n == 0 do return NetData{data = ""}

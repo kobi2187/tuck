@@ -276,7 +276,7 @@ tuckˑobjectˑServer :: struct {
 }
 
 tuckˑobjectˑServerˑadmit :: proc (self: ^tuckˑobjectˑServer, i: int, key: int) -> bool {
-  tuckˑvˑs := tuckˑmodˑseq.takeOut(self^.waiting, i)
+  tuckˑvˑs := rt.takeOut(self^.waiting, i)
   if !(tuckˑvˑs.status == .Ok) {
       return false
   }

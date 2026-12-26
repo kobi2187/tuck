@@ -230,7 +230,7 @@ fn magnitude({x: BigInt}) -> BigInt:
 
 fn fromInt({n: i64}) -> BigInt:
   let base = limbBase
-  let wide = {value: n} int
+  let wide = n ~int
   var mag: Seq[int] = []
   var rest = wide
   for rest != 0:
@@ -315,8 +315,8 @@ fn toInt({x: BigInt}) -> i64?:
     acc = acc * base + limb
     i = i - 1
   if x.neg:
-    return {value: 0 - acc} i64
-  return {value: acc} i64
+    return (0 - acc) ^i64
+  return acc ^i64
 
 # --- text ---------------------------------------------------------------------------
 
@@ -343,7 +343,7 @@ fn text({x: BigInt}) -> str:
 
 fn digitAt({t: str, index: int}) -> int:
   let b = {t: t, index: index} byteAt
-  let v = {value: b} int
+  let v = b ^int
   if v >= 48 and v <= 57:
     return v - 48
   return 0 - 1
@@ -355,7 +355,7 @@ fn parse({t: str}) -> BigInt?:
   var neg = false
   if n > 0:
     let first = {t: t, index: 0} byteAt
-    let f = {value: first} int
+    let f = first ^int
     if f == 45 or f == 43:
       neg = f == 45
       start = 1

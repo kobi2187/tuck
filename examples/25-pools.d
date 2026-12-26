@@ -35,17 +35,13 @@ long tuckˑfnˑdrainOnce() {
         return 0L;
     }
     ubyte* tuckˑvˑdst = rt.tuckPoolAddr(tuckˑpoolˑRxBuffers, tuckˑvˑb.value);
-    scope(exit) rt.tuckDrop(tuckˑvˑdst);
     dmaFill(tuckˑvˑdst, 1L, 512L);
     rt.TuckResult!(ubyte[512]) tuckˑvˑrx = rt.tuckPoolRead(tuckˑpoolˑRxBuffers, tuckˑvˑb.value);
-    scope(exit) rt.tuckDrop(tuckˑvˑrx);
     rt.tuckPoolRelease(tuckˑpoolˑRxBuffers, tuckˑvˑb.value);
     if (!(tuckˑvˑrx.status == rt.TuckStatus.Ok)) {
         return 0L;
     }
     ubyte[512] tuckˑvˑbytes = tuckˑvˑrx.value;
-    scope(exit) rt.tuckDrop(tuckˑvˑbytes);
-    tuckˑvˑrx.value = typeof(tuckˑvˑrx.value).init;
     if ((rt.tuckArrayAt(tuckˑvˑbytes, 511L) != cast(ubyte)1)) {
         return 0L;
     }

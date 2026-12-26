@@ -223,11 +223,12 @@ tuckˑtypeˑDemand tuckˑfnˑpoll(Detector d) {
 }
 
 bool tuckˑfnˑsettled() {
-    return (tuckˑactorˑSignalsSingleton.cycles > 2L);
+    return (rt.tuckPeek(tuckˑactorˑSignalsSingleton.cycles) > 2L);
 }
 
 void tuckˑfnˑreport(Detector d) {
     tuckˑtypeˑDemand tuckˑvˑdemand = tuckˑfnˑpoll(d);
+    rt.tuckTurn();
     sendSense_tuckˑactorˑSignals(tuckˑactorˑSignalsSingleton, tuckˑvˑdemand, false);
     return;
 }
@@ -236,6 +237,7 @@ void tuckˑfnˑdrive() {
     tuckˑobjectˑLoopDetector tuckˑvˑloops = tuckˑobjectˑLoopDetector(lane: 1L);
     tuckˑobjectˑCameraDetector tuckˑvˑcamera = tuckˑobjectˑCameraDetector(confidence: cast(ubyte)91);
     tuckˑfnˑreport(Detector(DetectorTag.Detector_is_tuckˑobjectˑCameraDetector, tuckˑobjectˑCameraDetectorVal: tuckˑvˑcamera));
+    rt.tuckTurn();
     sendSense_tuckˑactorˑSignals(tuckˑactorˑSignalsSingleton, tuckˑtypeˑDemand.quiet, false);
     tuckˑfnˑreport(Detector(DetectorTag.Detector_is_tuckˑobjectˑLoopDetector, tuckˑobjectˑLoopDetectorVal: tuckˑvˑloops));
     return;
@@ -248,8 +250,9 @@ long tuckˑfnˑmain() {
         return 9L;
     }
     tuckˑfnˑdrive();
+    rt.tuckTurn();
     rt.tuckWaitOn(tuckˑactorˑSignalsSlot, &tuckˑfnˑsettled);
-    return tuckˑfnˑphaseIndex(tuckˑactorˑSignalsSingleton.phase);
+    return tuckˑfnˑphaseIndex(rt.tuckPeek(tuckˑactorˑSignalsSingleton.phase));
 }
 
 int main(string[] args) {

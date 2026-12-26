@@ -10,11 +10,6 @@ alias FileHandle = rt.ResourceHandle;
 __gshared rt.ResourceTable tuckRes_file = {kind: "file", cap: 8, policy: rt.RtResourcePolicy.Strict, onFull: rt.RtOnFull.Absent, sweepBatch: 0, onFinish: &rt.tuckResFlush};
 alias UdpHandle = rt.ResourceHandle;
 __gshared rt.ResourceTable tuckRes_udp = {kind: "udp", cap: 0, policy: rt.RtResourcePolicy.Lazy, onFull: rt.RtOnFull.Absent, sweepBatch: 0};
-void tuckResourcesShutdown() {
-    rt.shutdownResources(tuckRes_udp);
-    rt.shutdownResources(tuckRes_file);
-    rt.shutdownResources(tuckRes_net);
-}
 
 void tuck_unhandled(uint code, string site) {
     rt.tuckReportUnhandled(code, site);
@@ -58,6 +53,8 @@ int main(string[] args) {
     rt.tuckSetArgs(args);
     rt.tuckLeakMark();
     auto mainRc = tuckˑfnˑmain();
-    tuckResourcesShutdown();
+    rt.shutdownResources(tuckRes_udp);
+    rt.shutdownResources(tuckRes_file);
+    rt.shutdownResources(tuckRes_net);
     return rt.tuckLeakCheck(cast(int) mainRc);
 }

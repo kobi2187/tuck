@@ -158,6 +158,10 @@ proc pkgQualifier*(ctx: OdinCodegenCtx, id: ModuleId): string =
   ## (codegen_odin_emit.moduleImports), so a name and its import cannot disagree.
   ctx.used.moduleQualifier(ctx.module.id, id)
 
+proc resourceTable*(ctx: OdinCodegenCtx, kind: string): string =
+  ## A resource kind's table, through the package that declares it.
+  ctx.pkgQualifier(resourceOrigin(ctx.module, ctx.realModules, kind)) & resourceTableName(kind)
+
 proc importedTypeQualifier*(ctx: OdinCodegenCtx, name: string): string =
   ## `pkg.Name` for a type another module declares, else `Name`.
   ctx.pkgQualifier(moduleDeclaringType(ctx.module, name)) & name
@@ -289,6 +293,7 @@ proc odinType*(ctx: var OdinCodegenCtx, t: Type): string =
     if builtin != "": return builtin
     if slabOfRefType(t.name) != nil: return "rt.SlabRef"
     if poolOfHandleType(t.name) != nil: return "rt.PoolHandle"
+    if isImportedResourceHandle(ctx.module, ctx.realModules, t.name): return "rt.ResourceHandle"
     ctx.odinNamedFallback(t)
   of tkTuple: ctx.odinTupleType(t)
   of tkApp:
@@ -312,22 +317,6 @@ proc odinType*(ctx: var OdinCodegenCtx, t: Type): string =
   of tkUnion, tkRename, tkEffect:
     "rawptr"
 
-proc fieldType*(ctx: var OdinCodegenCtx, parent: string, f: FieldDef): string =
-  ## The Odin type of a field of `parent`. A payload-free inline sum is
-  ## hoisted as its own `<Parent><Field>Kind` enum, since Odin has no anonymous
-  ## enum in field position.
-  if f.typ != nil and f.typ.kind == tkSum:
-    var allNoFields = true
-    for v in f.typ.variants:
-      if v.fields.len > 0: allNoFields = false
-    if allNoFields and f.typ.variants.len > 0:
-      let enumName = parent & f.name.capitalize() & "Kind"
-      var tags: seq[string]
-      for v in f.typ.variants: tags.add(v.name)
-      ctx.hoisted.add(enumName & " :: enum { " & tags.join(", ") & " }")
-      return enumName
-  return ctx.odinType(f.typ)
-
 # --- Shared declaration lookups (mirror the Nim backend) -----------------------
 #
 # hasInvariants / externInvRet / isRecordType / isErrEnumRef used to be
@@ -345,10 +334,8 @@ proc genQualified*(ctx: OdinCodegenCtx, e: Expr): string =
     # scope merge: a package member is ALWAYS `pkg.name`, so the qualifier
     # has to be resolved here. Local declarations win; only a name this
     # module does not declare is searched for among the imports.
-    if not ctx.module.declaresFn(e.qualName):
-      for id, im in ctx.realModules:
-        if im.declaresFn(e.qualName):
-          return ctx.pkgQualifier(id) & e.qualName
+    let home = callableOrigin(ctx.module, ctx.realModules, e.qualName)
+    if home != NoModule: return ctx.pkgQualifier(home) & e.qualName
     # Not found anywhere (a bare fn reference like `:plus`, a local, or a
     # builtin): the name stands alone. Prefixing an empty module produced
     # `_plus`, an undeclared name.
@@ -381,7 +368,8 @@ var odinExprGen*: proc(ctx: var OdinCodegenCtx, e: Expr): string {.nimcall.}
 
 proc genOdinExpr*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## One expression as Odin text: the dispatch in odin_expr.nim.
-  odinExprGen(ctx, e)
+  result = odinExprGen(ctx, e)
+  if ctx.res.isOthersWord(e): result = "rt.tuckPeek(" & result & ")"
 
 var odinDeclGen*: proc(ctx: var OdinCodegenCtx, d: Decl): string {.nimcall.}
   ## The declaration dispatch, installed by odin_decl.nim at load.

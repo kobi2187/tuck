@@ -28,6 +28,7 @@ foreign crypto {
 @(default_calling_convention = "c", private)
 foreign ssl {
 	TLS_client_method :: proc() -> rawptr ---
+	signal :: proc(sig: c.int, handler: rawptr) -> rawptr ---     // libc's
 	SSL_CTX_new :: proc(m: rawptr) -> rawptr ---
 	SSL_CTX_set_default_verify_paths :: proc(cx: rawptr) -> c.int ---
 	SSL_CTX_set_verify :: proc(cx: rawptr, mode: c.int, cb: rawptr) ---
@@ -114,6 +115,7 @@ tlsConnect :: proc(host: string, port: int, verify: int) -> int {
 	target := strings.concatenate({host, ":", itoa(port)}, context.temp_allocator)
 	sock, derr := net.dial_tcp_from_hostname_and_port_string(target)
 	if derr != nil do return -1
+	signal(13, rawptr(uintptr(1)))   // SIGPIPE ignored. OpenSSL writes to the socket itself: a peer that left is an error, not a kill
 	ctx := SSL_CTX_new(TLS_client_method())
 	if ctx == nil do return -2
 	SSL_CTX_set_default_verify_paths(ctx)

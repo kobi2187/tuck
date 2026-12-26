@@ -7,9 +7,9 @@
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
-distinct Milliseconds = u32
-distinct Microseconds = u32
-distinct Seconds = u32
+distinct Milliseconds = u32 [trapping]
+distinct Microseconds = u32 [trapping]
+distinct Seconds = u32 [trapping]
 
 fn ms(value: u32) -> Milliseconds:
   value Milliseconds

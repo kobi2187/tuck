@@ -108,7 +108,6 @@ proc genTerm(ctx: var CCodegenCtx, f: Stages, t: Term) =
   of tkGoto:
     for c in f.leaving(t.leaves): ctx.line(c)
     ctx.line(f.jump(t.next))
-  of tkYield: ctx.line("return tk_yield_to(&tuckF->tk_hdr, " & f.stage(t.next) & ");")
   of tkBranch:
     ctx.line("if (" & ctx.genCExpr(t.cond) & ") " & f.jump(t.thenS))
     ctx.line(f.jump(t.elseS))
@@ -130,8 +129,7 @@ proc open(ctx: var CCodegenCtx, f: Stages) =
   for p in f.d.fnParams: ctx.defineInFrame(p.name, ctx.canon(p.typ))
   for v in f.plan.fields:
     if not v.isSlot: ctx.defineInFrame(v.name, ctx.canon(v.typ))
-  for lp in f.plan.loops:
-    if lp.kind == lkSeq: ctx.defineInFrame(lp.varName, ctx.canon(lp.elemType))
+  for (name, typ) in f.plan.elements: ctx.defineInFrame(name, ctx.canon(typ))
   for node, j in f.plan.jumps:
     ctx.frameJumps[cast[pointer](node)] = f.leaving(j.leaves) & f.jump(j.target)
 

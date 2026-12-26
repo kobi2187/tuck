@@ -24,11 +24,6 @@ FileHandle :: rt.ResourceHandle
 tuckRes_file: rt.ResourceTable = {kind = "file", cap = 8, policy = .Strict, onFull = .Absent, sweepBatch = 0, onFinish = rt.tuckResFlush}
 UdpHandle :: rt.ResourceHandle
 tuckRes_udp: rt.ResourceTable = {kind = "udp", cap = 0, policy = .Lazy, onFull = .Absent, sweepBatch = 0}
-tuckResourcesShutdown :: proc() {
-	rt.shutdownResources(&tuckRes_udp)
-	rt.shutdownResources(&tuckRes_file)
-	rt.shutdownResources(&tuckRes_net)
-}
 
 tuck_unhandled :: proc(code: u32, site: string) {
 	rt.tuckReportUnhandled(code, site)
@@ -74,7 +69,9 @@ tuckˑfnˑmain :: proc () -> int {
 main :: proc() {
 	context.allocator = rt.tuckTrackAllocator()
 	mainRc := tuckˑfnˑmain()
-	tuckResourcesShutdown()
+	rt.shutdownResources(&tuckRes_udp)
+	rt.shutdownResources(&tuckRes_file)
+	rt.shutdownResources(&tuckRes_net)
 	rt.tuckTrackCheck()
 	os.exit(mainRc)
 }

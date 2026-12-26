@@ -221,11 +221,12 @@ tuckˑfnˑpoll :: proc (d: Detector) -> tuckˑtypeˑDemand {
 }
 
 tuckˑfnˑsettled :: proc () -> bool {
-  return (tuckˑactorˑSignalsSingleton.cycles > 2)
+  return (rt.tuckPeek(tuckˑactorˑSignalsSingleton.cycles) > 2)
 }
 
 tuckˑfnˑreport :: proc (d: Detector) {
   tuckˑvˑdemand := tuckˑfnˑpoll(d)
+  rt.tuckTurn()
   sendSense_tuckˑactorˑSignals(&tuckˑactorˑSignalsSingleton, tuckˑvˑdemand, false)
   return
 }
@@ -234,6 +235,7 @@ tuckˑfnˑdrive :: proc () {
   tuckˑvˑloops := tuckˑobjectˑLoopDetector{lane = 1}
   tuckˑvˑcamera := tuckˑobjectˑCameraDetector{confidence = u8(91)}
   tuckˑfnˑreport(Detector{tag = .Detector_is_tuckˑobjectˑCameraDetector, tuckˑobjectˑCameraDetectorVal = tuckˑvˑcamera})
+  rt.tuckTurn()
   sendSense_tuckˑactorˑSignals(&tuckˑactorˑSignalsSingleton, tuckˑtypeˑDemand.quiet, false)
   tuckˑfnˑreport(Detector{tag = .Detector_is_tuckˑobjectˑLoopDetector, tuckˑobjectˑLoopDetectorVal = tuckˑvˑloops})
   return
@@ -246,8 +248,9 @@ tuckˑfnˑmain :: proc () -> int {
       return 9
   }
   tuckˑfnˑdrive()
+  rt.tuckTurn()
   rt.tuckWaitOn(tuckˑactorˑSignalsSlot, tuckˑfnˑsettled)
-  return tuckˑfnˑphaseIndex(tuckˑactorˑSignalsSingleton.phase)
+  return tuckˑfnˑphaseIndex(rt.tuckPeek(tuckˑactorˑSignalsSingleton.phase))
 }
 
 main :: proc() {

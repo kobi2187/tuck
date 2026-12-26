@@ -226,6 +226,13 @@ A second pass confirming effects add up across the whole program. It runs
 the shared semantic side-table, so if the effect pass ran first, its notes
 would be wiped before codegen ever saw them.
 
+What a pass knows about a node beside its syntax is ONE record, `NodeFacts`
+(`resolution.nim`), by node id: its type, the call it stands for, the declaration
+it names, and rarer facts. A copied node takes the whole record, less what
+depends on where it stood (`copyMeaning`). When each fact was a table of its own,
+a copy lost the ones the copying code forgot. A new fact is a field there with a
+setter and a reader, never a new table.
+
 This is a recurring theme in compilers — passes share state, and the ordering
 constraints between them are real but invisible. When you find one, write it
 down. (In this codebase it's written on `checkOrDie` in `tuck.nim`.)
@@ -414,6 +421,11 @@ ways from its twins:
 - **Expressions may print statements first.** C leaves the order of arguments
   open, so what must run earlier is named above the line (`temp`).
 
+- **One contract for the four runtimes (#106).** Each backend keeps a runtime in
+  its own language; `tests/suites/runtime_contract.nim` keeps them in step. The
+  programs in `tests/contract/` call every extern of `std/`, errors and edge
+  cases included, and every backend prints the same text (so does a board, for
+  what it has). An extern no program calls fails the suite.
 - **One storage runtime.** Slabs, pools and resources share `tuck_store.c`, whose
   tables know a cell's size and not its type, as `tk_seq` does. Every reference
   is a `tk_ref {slot, gen}`. It is linked only into a program that uses it.
@@ -442,8 +454,14 @@ ways from its twins:
   builds it, since TinyCC cannot hide a symbol. With tasks or actors it is
   compiled with `TUCK_LIB`: `tuck_task.c` then has one lock, taken by each
   exported function and given up around waits and host functions, and a thread of
-  its own for what runs between calls.
+  its own for what runs between calls. The lock and the thread are
+  `tuck_gate.c`, which the other three link as well (`tuck_lib.nim`,
+  `tuck_lib.odin`, the end of `tuck_coro.d`).
 
+- **One record of where the program runs.** `run_target.target` says what the
+  target has (a clock, files, a network, threads, floating point, ...), and
+  `target_rules.checkTarget` refuses, in the checker, a call that needs what it
+  has not (TK-TG01, TK-KN01..03). An emitter never refuses for the target.
 - **A board links another runtime under the same calls.** `--board:` compiles
   `tuck_metal.c` in place of `tuck_task.c` and `tuck_sys.c`: frames from a fixed
   block, a ring per mailbox, and every queue an interrupt can touch changed with
@@ -540,6 +558,10 @@ overflow check. `fill_last` keeps the element a loop pushed last in a local,
 where the text shows that `xs[i - 1]` is that one. `by_ref` passes a record that a fn consumes and hands back by
 reference (`Decl.refParams`, `Expr.refArgs`).
 
+A fifth, `library_reach`, is about build time: before lowering, a `tuck b`
+drops from its copy the library fns nothing in the program names. `tuck c`
+writes the modules whole.
+
 Ownership goes one step further: its decisions are not handed over as
 tables at all, but written into the tree as nodes the emitters print (the
 last step of `backend_prepare`). An append grown in place is `exkAppend`
@@ -551,6 +573,9 @@ and a test can assert on it. The decisions come from the ownership rules
 (`thoughts/shared/plans/2026-10-05-ownership-rules-proposal.md`):
 - rule U (`ownership_rules`) classifies every read of an owning value as a
   borrow or a sink;
+- what a type is made of (`type_layout`): its fields, elements or variants, one
+  level down, seen through aliases, generics and `+ Record`. Whether a value
+  owns storage is read off it, and so are the C backend's structs;
 - the elaborator (`ownership_elab`) answers rules P (which parameters a fn
   consumes), S (which sinks copy), D and M (where each owned place is dropped
   and reset) and G (what owning, dropping and copying a type means);
@@ -581,7 +606,13 @@ and a test can assert on it. The decisions come from the ownership rules
   parameters;
 - rule V (`ownership_check`) walks the Odin tree and confirms that every
   owned value is moved or dropped exactly once on every path, and that
-  nothing is read after it moved. It reads only the nodes.
+  nothing is read after it moved. It reads only the nodes;
+- `range_ends`: a counted loop reads its range once. An end the body could change, or that calls something, is bound to a name ahead of the loop (the hosts disagree on when they read it).
+- `turns` comes last. An `[io]` call pauses only when it has to wait (spec
+  §9.2), so the runtime counts the calls that might have, and ends a task's
+  turn after 16 of them. Under stackless the helper stack counts; ahead of a
+  statement that runs on a stack of its own, this pass writes the counting
+  call. `frames.mayWait` is the one answer to which calls those are.
 
 `TUCK_DEBUG_OWN=uses|params|drops|copies|verify` prints each rule's answers
 (`ownership_dump`).

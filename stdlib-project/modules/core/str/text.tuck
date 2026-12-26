@@ -43,7 +43,7 @@ fn charAtByte({t: str, index: int}) -> Char?:
 # A lead byte says how many bytes the character occupies. Everything below is
 # written on this one table, so the rule lives in one place.
 fn runeWidth({lead: u8}) -> int:
-  let b = {value: lead} int
+  let b = lead ^int
   if b < 128:
     return 1
   if b < 224:
@@ -58,10 +58,10 @@ fn continuationBits({t: str, index: int}) -> int:
   if index >= {t: t} byteCount:
     return 0
   let b = {t: t, index: index} byteAt
-  return {value: b} int % 64
+  return b ^int % 64
 
 fn leadBits({lead: u8, width: int}) -> int:
-  let b = {value: lead} int
+  let b = lead ^int
   if width == 1:
     return b
   if width == 2:
@@ -80,7 +80,7 @@ fn runeAt({t: str, at: int}) -> Rune?:
   var acc = {lead: lead, width: width} leadBits
   for i in 1 .. width - 1:
     acc = acc * 64 + {t: t, index: at + i} continuationBits
-  return {value: acc} u32
+  return acc ~u32
 
 # Where the NEXT rune starts. The one step every rune walk takes.
 fn nextRune({t: str, at: int}) -> int:
@@ -115,30 +115,30 @@ fn noBytes() -> Seq[u8]:
   return []
 
 fn encodeRune({r: Rune, into: Seq[u8]}) -> Seq[u8]:
-  let v = {value: r} int
+  let v = r ~int
   var out = into
   if v < 128:
-    let b = {value: v} u8
+    let b = v ~u8
     return {items: out, value: b} push
   if v < 2048:
-    let lead = {value: 192 + v /i 64} u8
+    let lead = (192 + v /i 64) ~u8
     out = {items: out, value: lead} push
-    let tail = {value: 128 + v % 64} u8
+    let tail = (128 + v % 64) ~u8
     return {items: out, value: tail} push
   if v < 65536:
-    let lead = {value: 224 + v /i 4096} u8
+    let lead = (224 + v /i 4096) ~u8
     out = {items: out, value: lead} push
-    let mid = {value: 128 + v /i 64 % 64} u8
+    let mid = (128 + v /i 64 % 64) ~u8
     out = {items: out, value: mid} push
-    let tail = {value: 128 + v % 64} u8
+    let tail = (128 + v % 64) ~u8
     return {items: out, value: tail} push
-  let lead = {value: 240 + v /i 262144} u8
+  let lead = (240 + v /i 262144) ~u8
   out = {items: out, value: lead} push
-  let hi = {value: 128 + v /i 4096 % 64} u8
+  let hi = (128 + v /i 4096 % 64) ~u8
   out = {items: out, value: hi} push
-  let mid = {value: 128 + v /i 64 % 64} u8
+  let mid = (128 + v /i 64 % 64) ~u8
   out = {items: out, value: mid} push
-  let tail = {value: 128 + v % 64} u8
+  let tail = (128 + v % 64) ~u8
   return {items: out, value: tail} push
 
 fn fromRunes({rs: Seq[Rune]}) -> str:
@@ -221,7 +221,7 @@ fn split({t: str, at: str}) -> Seq[str]:
 # Unicode whitespace is a table, not a rule, and a table belongs in a module
 # that says it carries one.
 fn isSpaceByte({b: u8}) -> bool:
-  let v = {value: b} int
+  let v = b ^int
   return v == 32 or v == 9 or v == 10 or v == 13
 
 fn trimStart({t: str}) -> str:
@@ -257,15 +257,15 @@ fn trim({t: str}) -> str:
 # folding is a table plus locale rules; `toLower` on a Turkish `I` is a
 # different answer, and guessing it here would be worse than not offering it.
 fn lowerByte({b: u8}) -> u8:
-  let v = {value: b} int
+  let v = b ^int
   if v >= 65 and v <= 90:
-    return {value: v + 32} u8
+    return (v + 32) ~u8
   return b
 
 fn upperByte({b: u8}) -> u8:
-  let v = {value: b} int
+  let v = b ^int
   if v >= 97 and v <= 122:
-    return {value: v - 32} u8
+    return (v - 32) ~u8
   return b
 
 fn toLowerAscii({t: str}) -> str:
@@ -293,7 +293,7 @@ fn checkAscii() -> int:
   let c = {t: "abc", index: 1} charAtByte
   if not c.ok:
     return 3
-  if {value: c.value} int != 98:
+  if c.value ^int != 98:
     return 4
   let past = {t: "abc", index: 9} charAtByte
   if past.ok:
@@ -363,7 +363,7 @@ fn checkRunes() -> int:
   let r = {t: s, at: 1} runeAt
   if not r.ok:
     return 27
-  if {value: r.value} int != 233:
+  if r.value ~int != 233:
     return 28
   let rs = {t: s} runes
   if {items: rs} count != 5:

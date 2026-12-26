@@ -1,0 +1,97 @@
+# The runtime contract, files: every extern of `std/fs`, and the name of each
+# error, printed alike on every backend. Leaves nothing behind.
+import console
+import fs
+import seq
+import str
+
+fn why({e: u32}):
+  match e:
+    FsError.NotFound: "NotFound" echo
+    FsError.AccessDenied: "AccessDenied" echo
+    FsError.IoFailed: "IoFailed" echo
+    FsError.NotEmpty: "NotEmpty" echo
+    _: "another" echo
+
+fn done({r: !void}):
+  match r:
+    ok: "ok" echo
+    err: {e: r.err} why
+
+fn show({path: str}) [io]:
+  let got = {path: path} readFile
+  match got:
+    ok: got.value.content echo
+    err: {e: got.err} why
+
+fn describe({path: str}) [io]:
+  let got = {path: path} pathInfo
+  match got:
+    ok:
+      got.value.isFolder echo
+      got.value.isLink echo
+      let dated = got.value.modifiedMs > 1000000000000
+      dated echo
+    err: {e: got.err} why
+
+fn made({dir: str, note: str}) [io]:
+  "make, write, append" echo
+  let folder = {path: dir} makeDir
+  {r: folder} done
+  let again = {path: dir} makeDir
+  {r: again} done
+  let wrote = {path: note, content: "one"} writeFile
+  {r: wrote} done
+  let added = {path: note, content: ",two"} appendFile
+  {r: added} done
+  let nowhere = {path: "contract_none/x", content: ""} writeFile
+  {r: nowhere} done
+
+fn asked({dir: str, note: str}) [io]:
+  "read" echo
+  {path: note} show
+  {path: "contract_none"} show
+  {path: dir} show
+  "exists" echo
+  {path: note} fileExists echo
+  {path: dir} fileExists echo
+  {path: "contract_none"} fileExists echo
+  "pathInfo" echo
+  {path: note} describe
+  {path: dir} describe
+  {path: "contract_none"} describe
+  let info = {path: note} pathInfo
+  if info.ok:
+    info.value.bytes echo
+
+fn undone({dir: str, note: str, moved: str}) [io]:
+  "rename" echo
+  let renamed = {path: note, to: moved} renamePath
+  {r: renamed} done
+  let absent = {path: note, to: moved} renamePath
+  {r: absent} done
+  "list" echo
+  let names = {path: dir} listDir
+  {parts: names, sep: ","} joinStr echo
+  let nobody = {path: "contract_none"} listDir
+  nobody.len echo
+  "remove" echo
+  let full = {path: dir} removeFolder
+  {r: full} done
+  let file = {path: moved} removeFile
+  {r: file} done
+  let gone = {path: moved} removeFile
+  {r: gone} done
+  let folder = {path: dir} removeFolder
+  {r: folder} done
+  let none2 = {path: dir} removeFolder
+  {r: none2} done
+
+fn main() -> int [io]:
+  let dir = "contract_dir"
+  let note = dir + "/note.txt"
+  let moved = dir + "/moved.txt"
+  {dir: dir, note: note} made
+  {dir: dir, note: note} asked
+  {dir: dir, note: note, moved: moved} undone
+  return 0

@@ -61,45 +61,64 @@ proc parseParenType(p: var Parser, sp: Span): Type =
   else:
     return Type(span: sp, kind: tkTuple, elems: types)
 
-proc parseBraceType(p: var Parser, sp: Span): Type =
-  ## {A, B} inline enum or {a: T, b: U} inline record
-  ## Told apart by the token after the first name: `,`, `}` or `=` means enum.
-  # `{A, B}` or `{A = 10, B = 20}` (explicit values, for C enums) vs a record
-  let isEnum = p.peek(2).kind in {tkComma, tkRBrace, tkAssign}
+proc atEnumBody(p: Parser): bool =
+  ## `{A, B}` or `{A = 10, B = 20}` (explicit values, for C enums), told from a
+  ## record by the token after the first name.
+  p.current().kind == tkLBrace and p.peek(1).kind == tkIdent and
+    p.peek(2).kind in {tkComma, tkRBrace, tkAssign}
+
+proc parseEnumBody(p: var Parser): Type =
+  ## `{A, B}`: the payload-free sum a `type` or `distinct` gives a name to.
+  let sp = p.getSpan()
   discard p.advance()
-  if isEnum:
-    var variants: seq[VariantDef]
-    while p.current().kind != tkRBrace and p.current().kind != tkEOF:
-      let vSp = p.getSpan()
-      let name = p.expect(tkIdent, "Expected tag name in enum").value
-      # `= N` pins the tag's numeric value. Required for C enums, whose
-      # values are rarely 0,1,2 — a mis-numbered tag is silently the wrong
-      # constant at the ABI boundary.
-      var val = ""
-      if p.current().kind == tkAssign:
+  var variants: seq[VariantDef]
+  while p.current().kind != tkRBrace and p.current().kind != tkEOF:
+    let vSp = p.getSpan()
+    let name = p.expect(tkIdent, "Expected tag name in enum").value
+    # `= N` pins the tag's numeric value. Required for C enums, whose
+    # values are rarely 0,1,2 — a mis-numbered tag is silently the wrong
+    # constant at the ABI boundary.
+    var val = ""
+    if p.current().kind == tkAssign:
+      discard p.advance()
+      if p.current().kind == tkMinus:
         discard p.advance()
-        if p.current().kind == tkMinus:
-          discard p.advance()
-          val = "-"
-        val.add(p.expect(tkIntLit, "Expected integer after '=' in enum").value)
-      variants.add(VariantDef(name: name, fields: @[], value: val, span: vSp))
-      if p.current().kind == tkComma:
-        discard p.advance()
-    discard p.expect(tkRBrace)
-    return Type(span: sp, kind: tkSum, variants: variants, transitions: @[], attrs: @[])
-  else:
-    var fields: seq[FieldDef]
-    while p.current().kind != tkRBrace and p.current().kind != tkEOF:
-      let fSp = p.getSpan()
-      let name = p.expectName("Expected field name in record definition").value
-      p.failIfHostKeyword(name, fSp, "field")
-      discard p.expect(tkColon)
-      let typ = p.parseType()
-      fields.add(FieldDef(name: name, typ: typ, attrs: @[], span: fSp))
-      if p.current().kind == tkComma:
-        discard p.advance()
-    discard p.expect(tkRBrace)
-    return Type(span: sp, kind: tkRecord, fields: fields, attrs: @[])
+        val = "-"
+      val.add(p.expect(tkIntLit, "Expected integer after '=' in enum").value)
+    variants.add(VariantDef(name: name, fields: @[], value: val, span: vSp))
+    if p.current().kind == tkComma:
+      discard p.advance()
+  discard p.expect(tkRBrace)
+  Type(span: sp, kind: tkSum, variants: variants, transitions: @[], attrs: @[])
+
+proc refuseUnnamedEnum(p: var Parser) =
+  ## `state: {Red, Green}`: an enum is a type of its own, so it has a name
+  ## (ruled 2026-12-25, #300).
+  let (line, col) = (p.current().line, p.current().column)
+  var tags: seq[string]
+  for v in p.parseEnumBody().variants:
+    tags.add(if v.value == "": v.name else: v.name & " = " & v.value)
+  let body = "{" & tags.join(", ") & "}"
+  p.reportError("`" & body & "` is an enum with no name. An enum is a type of " &
+                "its own. Fix: declare it, `type Name = " & body & "`, and " &
+                "write `Name` here.", line, col, dc = dcPaUnnamedEnum)
+
+proc parseBraceType(p: var Parser, sp: Span): Type =
+  ## `{a: T, b: U}`, a record written in place.
+  if p.atEnumBody(): p.refuseUnnamedEnum()
+  discard p.advance()
+  var fields: seq[FieldDef]
+  while p.current().kind != tkRBrace and p.current().kind != tkEOF:
+    let fSp = p.getSpan()
+    let name = p.expectName("Expected field name in record definition").value
+    p.failIfHostKeyword(name, fSp, "field")
+    discard p.expect(tkColon)
+    let typ = p.parseType()
+    fields.add(FieldDef(name: name, typ: typ, attrs: @[], span: fSp))
+    if p.current().kind == tkComma:
+      discard p.advance()
+  discard p.expect(tkRBrace)
+  Type(span: sp, kind: tkRecord, fields: fields, attrs: @[])
 
 # --- `Name`, `Name[args]`, `Name [attrs]` ----------------------------------
 #
@@ -348,6 +367,11 @@ proc parseType*(p: var Parser): Type =
   if result.kind == tkNamed and p.current().kind == tkDot and
      p.peek(1).kind == tkIdent:
     p.reportError(StateElsewhere)
+
+proc parseNamedBody*(p: var Parser): Type =
+  ## What `type X =` and `distinct X =` name: any type, or an enum's `{A, B}`,
+  ## which is written nowhere else.
+  if p.atEnumBody(): p.parseEnumBody() else: p.parseType()
 
 proc parseState(p: var Parser, typ: Type) =
   ## `.Authed` after `Conn`: one more state of `typ`.

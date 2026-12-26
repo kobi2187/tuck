@@ -160,17 +160,18 @@ fn main() -> int:
 
   # 4c. The Odin backend must clamp too: the same program wrapping on one
   # backend and clamping on the other is the divergence the parity commitment
-  # exists to stop. The Odin RUNTIME had tuckSat all along — only the emitter
-  # never called it. Assert the clamp is CALLED; "70000 is absent" would be
-  # wrong, since it legitimately appears as the argument: rt.tuckSat(u16, ...).
+  # exists to stop. Assert the clamp is CALLED.
   t.src """
 type SafeRPM = u16 [saturating]
 
+fn rpm({n: int}) -> SafeRPM:
+  return {value: n} SafeRPM
+
 fn main() -> int:
-  let s = 70000 SafeRPM
+  let s = {n: 70000} rpm
   return 0
 """
-  t.quietly: t.emitsOdin "", "tuckSat\\(u16"
+  t.quietly: t.emitsOdin "", "tuckClamp\\(u16"
   t.bugFixed "Odin backend clamps [saturating] too"
 
   # 5. RULING 2026-08-06, not a bug: attribute names are RESERVED in bracket
@@ -384,7 +385,7 @@ fn main() -> int:
   # bare alias. codegen_odin.nim's genAliasType matches only "distinct", so
   # `u16 [saturating]` emits `SafeRPM :: u16`: a plain alias, freely mixable with
   # any other u16, where Nim gives a type the compiler keeps separate.
-  # The clamping itself is right on both (tuckSat is emitted either way); what
+  # The clamping itself is right on both (the clamp is emitted either way); what
   # Odin loses is the type distinction.
   t.src """
 type SafeRPM = u16 [saturating]
@@ -1938,8 +1939,10 @@ fn main() -> int:
   t.quietly: t.hostRuns("an actor field starts at its initialiser", 82)
   t.bugFixed "an actor field starts at its initialiser (#87)"
   t.src """
+type Light = {Red, Yellow, Green}
+
 actor L:
-  state: {Red, Yellow, Green} = Yellow
+  state: Light = Yellow
   on next({}):
     state = Red
 
@@ -1949,7 +1952,7 @@ fn main() -> int:
     Yellow: 3
     Green: 4
 """
-  t.hostRuns "...a bare variant of an inline enum, too", 3
+  t.hostRuns "...a bare variant, too", 3
   t.src """
 type Order:
   qty: int
@@ -6681,10 +6684,10 @@ fn main() -> int:
   let a = {value: 25} Small
   let b = {value: 3} Ms
   let c = {value: 2} W
-  return {value: a} int + {value: b} int + {value: c} int
+  return a ^int + b ^int + c ^int
 """
   t.addFile("lib.tuck", """type Small = u8
-distinct Ms = u32
+distinct Ms = u32 [trapping]
 type W = u8 [wrapping]
 """)
   t.quietly: t.runs "A157: a conversion to an imported alias or distinct type", 30
@@ -7531,8 +7534,10 @@ type Maybe[T]:
   | Some({v: T})
   | Nothing
 
+type Colour = {Red, Green, Blue}
+
 type Holder:
-  st: {Red, Green, Blue}
+  st: Colour
   d: Door?
 
 fn main() -> int [io]:
@@ -7558,8 +7563,10 @@ type Maybe[T]:
   | Some({v: T})
   | Nothing
 
+type Colour = {Red, Green, Blue}
+
 type Holder:
-  st: {Red, Green, Blue}
+  st: Colour
   d: Door?
 
 fn main() -> int [io]:
@@ -7585,8 +7592,10 @@ type Maybe[T]:
   | Some({v: T})
   | Nothing
 
+type Colour = {Red, Green, Blue}
+
 type Holder:
-  st: {Red, Green, Blue}
+  st: Colour
   d: Door?
 
 fn main() -> int [io]:
@@ -7614,8 +7623,10 @@ type Maybe[T]:
   | Some({v: T})
   | Nothing
 
+type Colour = {Red, Green, Blue}
+
 type Holder:
-  st: {Red, Green, Blue}
+  st: Colour
   d: Door?
 
 fn main() -> int [io]:
@@ -9377,7 +9388,7 @@ extern [c, header: "ccb.h", lib: "ccb.c"]:
   t.bugFixed "A209: `:fn` to an imported C fn is cast to its callback type"
   t.emitsOdin "A209: Odin gives the fn the C convention", "addTwo :: proc \"c\" "
   t.emitsD "A209: D gives the fn the C convention", "extern \\(C\\) int tuckˑfnˑaddTwo"
-  t.runs "A209: the imported-callback program runs (1042 mod 256)", 18
+  t.hostRuns "A209: the imported-callback program runs (1042 mod 256)", 18
 
   # A210: a field several states share was read from the FIRST state that
   # declares it, whatever the value was: a FieldDefect on Nim, a wrong value on
@@ -15421,5 +15432,918 @@ fn main() -> int:
   const LenText = "A378: a length read in place reaches a generic call"
   t.quietly: t.hostRuns LenText, 7
   t.bugFixed LenText
+
+
+  # #300: `Seq[{Red, Green}]` checked and built nowhere. An enum has a name.
+  for where in ["actor L:\n  state: Seq[{Red, Green}] = [Red]\n",
+                "type T:\n  c: {Red, Green}\n",
+                "fn f({c: {Red, Green}}) -> int:\n  return 1\n",
+                "fn f() -> {Red, Green}:\n  return Red\n",
+                "type T:\n  c: {Red, Green}?\n",
+                "type T = {Red, Green} + {x: int}\n"]:
+    t.src where & "\nfn main() -> int:\n  return 0\n"
+    t.quietly: t.badCheck "A379: an enum with no name", "TK-PA20|Unexpected|Expected"
+    t.bugFixed "A379: an enum with no name is refused: " & where.splitLines[^2].strip
+  t.src """
+type T:
+  c: {Red = 1, Green = 2}
+
+fn main() -> int:
+  return 0
+"""
+  t.badCheck "...and the message gives the declaration to write",
+    "TK-PA20[\\s\\S]*type Name = \\{Red = 1, Green = 2\\}"
+  t.src """
+type Light = {Red, Green}
+distinct Lamp = {On, Off}
+
+type Two:
+  at: {x: int, y: int}
+  c: Seq[Light]
+
+fn main() -> int:
+  let two = {at: {x: 1, y: 2}, c: [Light.Red, Light.Green]} Two
+  let last = two.c[1]
+  return match last:
+    Red: 1
+    Green: two.at.y + 5
+"""
+  t.hostRuns "...a named one, and a record written in place, still work", 7
+
+  # A385: a plain value into a member's `T?` parameter passed the check and no
+  # backend built it: the call that is printed was not the one that was wrapped.
+  t.src """
+import str
+import seq
+
+interface Sink:
+  fn put({self: Self, value: int?}) -> int
+
+object Out:
+  satisfies Sink
+  total: int
+  fn put({self: Self, value: int?}) -> int:
+    if value.ok:
+      return value.value + self.total
+    return 0
+
+type Named:
+  | A({t: str})
+  | B
+
+fn sizeOf({name: str, other: str?}) -> int:
+  if other.ok:
+    return name.len + other.value.len
+  return name.len
+
+fn through({s: Sink}) -> int:
+  return s.put {value: 5}
+
+fn inArm({m: Named}) -> int:
+  let ab = "ab"
+  match m:
+    A: return ab.sizeOf {other: m.t}
+    B: return 0
+
+fn main() -> int:
+  let o = {total: 10} Out
+  let c = true
+  let a = o.put {value: if c: 1 else: none}
+  let n = o.put {value: none}
+  let list: Seq[int?] = []
+  let longer = list.push {value: 6}
+  let m = {t: "four"} Named.A
+  let t = {s: o} through
+  return a + n + longer.len + {m: m} inArm + t
+"""
+  t.quietly: t.hostRuns "A385: a plain value into a member's optional parameter", 33
+  t.bugFixed "A385: a plain value into a member's optional parameter is wrapped"
+
+  # A386 (#339): a task that an actor's handler started never ran where actors
+  # have threads: the actor slept on its mailbox and nobody ran its tasks. Here
+  # they wait on timers and send into the actor's own mailbox, full or not.
+  t.src """
+import str
+import console
+import time
+
+task report({n: int}) -> void [io]:
+  for round in 0 ..< 4:
+    if n % 3 == 0:
+      {ms: 2} sleepMs
+    Hub send done0 {n: 1}
+  Tally send add {n: n}
+
+actor Tally [queue: 2]:
+  sum: int = 0
+  adds: int = 0
+
+  on add({n: int}):
+    sum += n
+    adds += 1
+
+actor Hub [queue: 2]:
+  seen: int = 0
+  mail: int = 0
+
+  on ask({n: int}):
+    {n: n} report
+
+  on noise():
+    mail += 1
+
+  on done0({n: int}):
+    seen += n
+
+fn allIn() -> bool:
+  return Tally.adds == 100 and Hub.seen == 400
+
+fn main() -> int [io]:
+  for n in 0 ..< 100:
+    Hub send ask {n: n}
+    for k in 0 ..< 20:
+      Hub send noise {}
+  Tally.waitUntil {pred: :allIn}
+  let ok0 = Hub.seen == 400 and Hub.mail == 2000 and Tally.sum == 4950
+  {text: Hub.seen.toStr + " " + Hub.mail.toStr + " " + Tally.sum.toStr} printLine
+  if ok0:
+    return 7
+  return 1
+"""
+  t.quietly: t.hostRuns "A386: the tasks of an actor's handler run", 7, "400 2000 4950"
+  t.bugFixed "A386: a task started by an actor's handler runs"
+
+  # ...and the program waits for them at its end, as it does for main's own.
+  t.src """
+import console
+import time
+
+task later({n: int, wait: int}) -> void [io]:
+  {text: "started"} printLine
+  if wait > 0:
+    {ms: wait ~u32} sleepMs
+  {text: "ended"} printLine
+  Hub send done0 {n: n}
+
+actor Hub [queue: 8]:
+  seen: int = 0
+  asked: int = 0
+
+  on ask({wait: int}):
+    {n: 1, wait: wait} later
+    asked += 1
+
+  on done0({n: int}):
+    seen += n
+
+fn main() -> int [io]:
+  Hub send ask {wait: 0}
+  Hub send ask {wait: 5}
+  Hub send ask {wait: 200}
+  return 0
+"""
+  t.hostRuns "A386: ...and finish before the program does", 0, "(ended[\\s\\S]*){3}"
+
+  # A `recv` in another task hears of a `shutdown`, where a `close` left it.
+  # A fixed port stays below 32768: from there up the system gives them to
+  # outgoing connections, and one of those made this `listen` fail in CI.
+  t.src """
+import net
+import time
+
+task reads({fd: int}) -> int [io: net]:
+  let got = {fd: fd, max: 9} recv
+  {fd: fd} close
+  if not got.ok:
+    return 3
+  return got.value.data.len
+
+task ends({fd: int}) -> void [io]:
+  {ms: 20} sleepMs              # `reads` waits by now
+  {fd: fd} shutdown
+
+fn main() -> int [io]:
+  var port = 25873
+  var fd = -1
+  for fd < 0 and port < 32768:             # the first that is free
+    port += 1
+    let l = {port: port} listen
+    if l.ok:
+      fd = l.value.fd
+  let mine = {host: "127.0.0.1", port: port} connect
+  let theirs = {fd: fd} accept
+  if not mine.ok:
+    return 2
+  if not theirs.ok:
+    return 2
+  {fd: theirs.value.fd} ends
+  let left = {fd: theirs.value.fd} reads
+  return 40 + left
+"""
+  t.hostRuns "std/net: `shutdown` ends a recv that waits", 40
+
+  # A peer that left makes a write fail. It ended the program (SIGPIPE).
+  t.src """
+import net
+import time
+
+fn main() -> int [io]:
+  var port = 25874
+  var fd = -1
+  for fd < 0 and port < 32768:             # the first that is free
+    port += 1
+    let l = {port: port} listen
+    if l.ok:
+      fd = l.value.fd
+  let mine = {host: "127.0.0.1", port: port} connect
+  let theirs = {fd: fd} accept
+  if not mine.ok:
+    return 2
+  if not theirs.ok:
+    return 2
+  {fd: mine.value.fd} close
+  var failed = 0
+  for i in 0 ..< 4:
+    let sent = {fd: theirs.value.fd, data: "anyone there?"} send
+    if not sent.ok:
+      failed += 1
+    {ms: 5} sleepMs
+  if failed > 1:
+    return 42
+  return failed
+"""
+  t.hostRuns "A387: a write to a peer that left is an error, not the end", 42
+
+  t.src """
+import time
+
+task t1() -> int [io]:
+  let a = [1, 2, 3]
+  let b = [10, 20, 30]
+  var k = 0
+  for w in a:
+    {ms: 1} sleepMs
+    k += w
+  for w in b:
+    {ms: 1} sleepMs
+    k += w
+  return k
+
+task t2({n: int}) -> int [io]:
+  let r = t1
+  return r + n
+
+fn main() -> int [io]:
+  let r = {n: 0} t2
+  return r
+"""
+  t.hostRuns "A388: two waiting loops over one name, each with its own list", 66
+
+  t.src """
+import time
+import seq
+
+type Bag:
+  items: Seq[str]
+
+fn words() -> Seq[str]:
+  return ["a" + "b", "c"]
+
+task t1() -> int [io]:
+  var b = {items: ["ab" + "c", "d"]} Bag
+  var k = 0
+  for w in b.items:
+    {ms: 1} sleepMs
+    k += w.len
+    b.items = {items: b.items, value: w} push
+  for w in words:
+    {ms: 1} sleepMs
+    k += w.len
+  for w in {items: words, value: "xyz"} push:
+    {ms: 1} sleepMs
+    k += w.len
+  return k * 9 + b.items.len
+
+fn main() -> int [io]:
+  let r = t1
+  return r
+"""
+  t.hostRuns "A388: a waiting loop walks a field, a call, a payload call", 121
+
+  t.src """
+import time
+import seq
+import str
+import console
+
+# A member that waits, called from a task: its receiver is the task's own.
+object Bag:
+  names: Seq[str]
+  n: int
+  fn go({self: Self, by: int}) -> int [io]:
+    {ms: 1} sleepMs
+    self.n = self.n + by
+    for w in self.names:
+      {ms: 1} sleepMs
+      self.n = self.n + w.len
+    return self.n
+  fn grow({self: Self}) -> void [io]:
+    let word = "x" + self.n.toStr
+    {ms: 1} sleepMs
+    self.names = {items: self.names, value: word} push
+
+fn stir({b: Bag}) -> Bag [io]:
+  var mine = b
+  mine.grow
+  let n = mine.go {by: 1}
+  mine.n = n * 2
+  return mine
+
+task t1({by: int}) -> int [io]:
+  var b = {names: ["ab" + "c"], n: 4} Bag
+  b.grow
+  let r = b.go {by: by}
+  if b.n > 5:
+    b.grow
+  let c = {b: b} stir
+  {text: r.toStr + " " + b.n.toStr + " " + b.names.len.toStr + " " + c.n.toStr + " " + c.names[3]} printLine
+  return r
+
+fn main() -> int [io]:
+  let r = {by: 3} t1
+  let s = {by: 5} t1
+  return r + s
+"""
+  t.hostRuns "A389: a task calls an object's members that wait", 26, "12 12 3 48 x12\\s+14 14 3 52 x14"
+
+  t.src """
+import time
+
+actor Desk [queue: 4]:
+  total: int = 0
+  done: bool = false
+  on add({n: int}) [io]:
+    {n: n} twice
+    done = n == 3
+  fn twice({n: int}) -> void [io]:
+    for i in 0 ..< 2:
+      {n: n} once
+  fn once({n: int}) -> void [io]:
+    {ms: 1} sleepMs
+    total = total + n
+
+fn finished() -> bool:
+  return Desk.done
+
+fn main() -> int [io]:
+  Desk send add {n: 1}
+  Desk send add {n: 2}
+  Desk send add {n: 3}
+  Desk.waitUntil {pred: :finished}
+  return Desk.total
+"""
+  t.hostRuns "A389: an actor's member fn calls one that waits", 12
+
+  t.src """
+import time
+
+task three() -> int [io]:
+  {ms: 1} sleepMs
+  return 3
+
+task both() -> int [io]:
+  let a = three
+  let b = three
+  return a * 10 + b
+
+fn main() -> int [io]:
+  let r = both
+  let s = three
+  return r + s
+"""
+  t.hostRuns "A390: a task with no arguments, bound, is awaited", 36
+
+  t.src """
+import time
+import seq
+
+task t1() -> int [io]:
+  var a: Seq[int] = []
+  var piece: Seq[int] = [1, 2, 3]
+  {ms: 1} sleepMs
+  for x in piece:
+    a = {items: a, value: x} push
+  {ms: 1} sleepMs
+  var k = 0
+  for i in 0 ..< a.len:
+    k += a[i]
+    piece[i] = k
+  {ms: 1} sleepMs
+  return k * 10 + piece[2]
+
+fn main() -> int [io]:
+  let r = t1
+  return r
+"""
+  t.hostRuns "A391: a loop in a task that fills a list, and one that indexes it", 66
+
+  # What a waiting read, and a value given as an optional, leave behind: nothing.
+  t.src """
+import net
+import fs
+import str
+
+# The KB this program holds: the second number of `statm`, in pages.
+fn held() -> int [io]:
+  let got = {path: "/proc/self/statm"} readFile
+  if not got.ok:
+    return 0
+  let text = got.value.content
+  var word = 0
+  var n = 0
+  for i in 0 ..< text.len:
+    let c = {t: text, index: i} byteAt
+    if c == 32:
+      word += 1
+    elif word == 1:
+      n = n * 10 + (c ^int) - 48
+  return n * 4
+
+fn sizeOf({text: str, more: str?}) -> int:
+  if more.ok:
+    return text.len + more.value.len
+  return text.len
+
+fn back100() -> str:
+  let ten = "0123456789"
+  let fifty = ten + ten + ten + ten + ten
+  return fifty + fifty
+
+task answers({fd: int}) -> void [io]:
+  loop:
+    let got = {fd: fd, max: 4096} recv
+    if not got.ok:
+      break
+    if got.value.data.len == 0:
+      break
+    let sent = {fd: fd, data: got.value.data} send
+    if not sent.ok:
+      break
+  {fd: fd} close
+
+task asks({fd: int, rounds: int}) -> int [io]:
+  var heard = 0
+  for r in 0 ..< rounds:
+    let sent = {fd: fd, data: "how are you?"} send
+    if sent.ok:
+      let back = {fd: fd, max: 4096} recv
+      if back.ok:
+        heard += {text: "", more: back.value.data} sizeOf
+  return heard
+
+fn main() -> int [io]:
+  var port = 25876
+  var fd = -1
+  for fd < 0 and port < 32768:             # the first that is free
+    port += 1
+    let l = {port: port} listen
+    if l.ok:
+      fd = l.value.fd
+  let mine = {host: "127.0.0.1", port: port} connect
+  let theirs = {fd: fd} accept
+  if not mine.ok:
+    return 2
+  if not theirs.ok:
+    return 2
+  {fd: theirs.value.fd} answers
+  let first = {fd: mine.value.fd, rounds: 200} asks
+  let before = held
+  let then = {fd: mine.value.fd, rounds: 3000} asks
+  let grown = held - before
+  let long = back100 + back100
+  var k = 0
+  for i in 0 ..< 50000:
+    k += {text: "", more: long} sizeOf     # a plain value given as an optional
+  let wrapped = held - before - grown
+  {fd: mine.value.fd} close
+  if first != 2400 or then != 36000:
+    return 3
+  if grown > 1500:
+    return 4
+  if wrapped > 1500 or k != 10000000:
+    return 5
+  return 42
+"""
+  t.hostRuns "A392: reads and wrapped values do not grow the program", 42
+
+  # A393 (#347): a fn that waits, called by its bare name or as a field read.
+  t.src """
+import time
+
+fn rest() -> void [io]:
+  {ms: 2} sleepMs
+
+fn four() -> int [io]:
+  {ms: 2} sleepMs
+  return 4
+
+fn yes() -> bool [io]:
+  {ms: 1} sleepMs
+  return true
+
+fn half({n: int}) -> int [io]:
+  {ms: 1} sleepMs
+  return n /i 2
+
+task counts({n: int}) -> int [io]:
+  var k = n
+  rest
+  k += four
+  let more = four
+  if yes:
+    k += more
+  rest
+  let sum = four + four
+  let small = sum.half
+  sum.half discard
+  return k + sum + four + small + small.half
+
+fn main() -> int [io]:
+  let r = {n: 2} counts
+  return r
+"""
+  t.hostRuns "A393: a fn that waits, called without braces", 28
+
+  # A394 (#350): D's last collection stopped the runtime's own thread and took
+  # the heap from under it: a program that had read a file in a task crashed
+  # as it ended, once in some 40 runs on a busy machine.
+  t.src """
+import fs
+
+task reads() -> int [io]:
+  let r = {path: "/etc/hostname"} readFile
+  if r.ok:
+    return 5
+  return 1
+
+fn main() -> int [io]:
+  let r = reads
+  return r
+"""
+  let ends = t.needCmd(@["sh", "-c", "cd " & quoteShell(t.curDir) & " && " &
+    quoteShell(absolutePath("./tuck")) & " b t.tuck --dlang -o:ends --root:" & quoteShell(t.root) &
+    " > ends.log 2>&1 || { cat ends.log; exit 99; }; seq 600 | xargs -P 16 -I@ sh -c " &
+    "'timeout 20 ends/t_d; [ $? = 5 ] || echo crashed' | sort | uniq -c"], verb = vBuild)
+  if t.phase != pCollect:
+    const name = "A394: a D program whose task read a file ends, 600 times (regression guard)"
+    if t.skippedCmd(ends): t.skip name
+    else:
+      let (rc, output) = t.resultOf(ends)
+      if rc == 0 and output.strip == "": t.ok name else: t.no name, output.strip
+
+  # A396 (#352): a library may wrap a C file, and so may the library under it.
+  t.src """
+import outer
+
+fn main() -> int [io]:
+  return {n: 3} twice ^int
+"""
+  t.addFile "outer.tuck", """
+import inner
+
+extern [c, header: "shim.h", lib: "shim.c"]:
+  fn doubled({n: i32}) -> i32
+
+fn twice({n: i32}) -> i32 [io]:
+  let more = {n: n} plusOne
+  return {n: more} doubled
+"""
+  t.addFile "inner.tuck", """
+extern [c, header: "add.h", lib: "add.c"]:
+  fn added({n: i32}) -> i32
+
+fn plusOne({n: i32}) -> i32 [io]:
+  return {n: n} added
+"""
+  t.addFile "shim.h", "int doubled(int n);\n"
+  t.addFile "shim.c", "#include \"shim.h\"\nint doubled(int n) { return n * 2; }\n"
+  t.addFile "add.h", "int added(int n);\n"
+  t.addFile "add.c", "#include \"add.h\"\nint added(int n) { return n + 1; }\n"
+  t.hostRuns "A396: the C files of imported modules are linked", 8
+
+  # A395 (#351): a resource kind is its library's; the app names it, and the
+  # end of the program closes it, however many imports away it stands.
+  t.src """
+import pool
+import store
+
+resources:
+  file
+
+fn own({fd: int}) -> ?FileHandle [resource: file]:
+  return acquire fd, file
+
+fn ends({h: StoreHandle}) -> int:
+  finish h, store
+  return 5
+
+fn main() -> int:
+  let kept = {fd: 7} opened
+  let mine = {fd: 9} own
+  let done = {fd: 8} direct
+  if not kept.ok:
+    return 1
+  if not mine.ok:
+    return 2
+  if done.ok:
+    return {h: done.value} ends
+  return 3
+"""
+  t.addFile "pool.tuck", """
+import deep
+
+fn opened({fd: int}) -> ?DeepHandle [resource: deep]:
+  return acquire fd, deep
+"""
+  t.addFile "deep.tuck", """
+resources:
+  deep
+"""
+  t.addFile "store.tuck", """
+resources:
+  store
+
+fn direct({fd: int}) -> ?StoreHandle [resource: store]:
+  return acquire fd, store
+"""
+  t.hostRuns "A395: a library's kind is used by the app, and closed at the end", 5,
+             "file[\\s\\S]*deep"
+
+  # A398 (#354): a name means the module's own, then its imports', then the
+  # program's (compiler/scope.nim). A const was the first the program's hash
+  # table came to on Odin, D and C: a stranger's.
+  t.src """
+import eps
+
+fn main() -> int:
+  return Limit * 10 + {n: 1} fromEps
+"""
+  var before = ""
+  for i, m in ["alpha", "beta", "gamma", "delta", "eps"]:
+    t.addFile(m & ".tuck", (if before != "": "import " & before & "\n\n" else: "") &
+              "const Limit = " & $(i + 1) & "\n\nfn from" & m.capitalizeAscii &
+              "({n: int}) -> int:\n  return Limit * n\n")
+    before = m
+  t.hostRuns "A398: a const is the import's, not a stranger's", 55
+
+  t.src """
+import up
+
+fn main() -> int:
+  return {n: 4} mid
+"""
+  t.addFile("up.tuck", """import low
+
+fn mid({n: int}) -> int:
+  return {n: n} made
+""")
+  t.addFile("low.tuck", """type Cell = {n: int}
+slab Cells = Cell [leaks: ok]
+slab Told = Cell
+
+fn made({n: int}) -> int:
+  let c = Cells.new {n: n}
+  let d = Told.new {n: 1}
+  Told.free {r: d}
+  return c.n
+""")
+  t.hostRuns "A398: a slab two imports away builds on every backend", 4
+
+  # A399 (#355): what a call reaches is asked of its declaration, not of the
+  # name it prints as.
+  t.src """
+extern [c, header: "mine.h", lib: "mine.c"]:
+  fn push({n: int}) -> int
+  fn joinStr({n: int}) -> int
+
+fn main() -> int:
+  let a = {n: 1} push
+  return a * 10 - {n: 1} joinStr
+"""
+  t.addFile("mine.h", "long push(long n);\nlong joinStr(long n);\n")
+  t.addFile("mine.c", "long push(long n) { return n + 2; }\nlong joinStr(long n) { return n + 8; }\n")
+  t.hostRuns "A399: a C function named as the runtime's is the one called", 21
+
+  t.src """
+import lib
+
+fn main() -> int:
+  let t = readTemp
+  return t.deg + 10
+"""
+  t.addFile("lib.tuck", """type Temp:
+  deg: int
+  invariant:
+    deg >= 0
+
+extern [c, header: "t.h", lib: "t.c"]:
+  fn readTemp() -> Temp
+""")
+  t.addFile("t.h", "typedef struct { long deg; } CTemp;\nCTemp readTemp(void);\n")
+  t.addFile("t.c", "#include \"t.h\"\nCTemp readTemp(void) { CTemp t = { -5 }; return t; }\n")
+  for b in ["--odin", "--dlang", "--c"]:
+    t.builtRuns "A399: a value an imported extern returns is validated, " & b, b, 1
+  t.emits "A399: ...and on Nim", "validate\\("
+
+  # A400 (#357): what an object holds includes what `+ Record` brought, so a
+  # copy of it copies that too. Odin, D and C shared the list, and freed it twice.
+  t.src """
+import seq
+
+type Items = {xs: Seq[int]}
+
+object Bag:
+  n: int
+  + Items
+
+  fn grow({self: Bag, v: int}):
+    self.xs = {items: self.xs, value: v} push
+
+fn main() -> int:
+  var a = {n: 1, xs: [1, 2, 3]} Bag
+  var b = a
+  b.xs[0] = 50
+  let c = b
+  b.grow {v: 9}
+  b.xs[1] = 7
+  return a.xs[0] * 100 + c.xs[1] * 10 + b.xs.len
+"""
+  t.hostRuns "A400: a copied object has its own composed list", 124
+  t.odinTracked "A400: ...and each list is freed once", 124
+
+  t.src """
+type Items = {xs: Seq[int]}
+
+object Bag:
+  n: int
+  + Items
+
+fn main() -> int:
+  let a = {n: 1, xs: [1, 2, 3]} Bag
+  var ys: Seq[Bag] = [a, a]
+  ys[0].xs[0] = 50
+  let r = {bag: a, len: a.xs.len}
+  return a.xs[0] * 10 + ys[1].xs[0] + r.len
+"""
+  t.hostRuns "A400: two copies of one object in a list", 14
+  t.odinTracked "A400: ...and nothing is left of them", 14
+
+  # A401 (#358): a reference is one because something declared hands it out,
+  # not because its name ends in `Handle`.
+  t.src """
+import seq
+
+fn twice[ItemHandle]({x: ItemHandle}) -> Seq[ItemHandle]:
+  var out: Seq[ItemHandle] = []
+  out = {items: out, value: x} push
+  out = {items: out, value: x} push
+  return out
+
+fn main() -> int:
+  var a = [1, 2]
+  var both = {x: a} twice
+  both[0][0] = 40
+  a[1] = 9
+  return both[1][0] + both[0][0] + a[1] + both[1][1]
+"""
+  t.hostRuns "A401: a type parameter may be called ItemHandle", 52
+  t.odinTracked "A401: ...and what it stands for is freed", 52
+
+  # A402 (#359): an importer sees the fields `+ Record` brings an object.
+  t.src """
+import bag
+
+fn main() -> int:
+  var a = {n: 1, xs: [1, 2, 3]} Bag
+  var b = a
+  b.xs[0] = 50
+  let c = b
+  b.grow {v: 9}
+  b.xs[1] = 7
+  return a.xs[0] * 100 + c.xs[1] * 10 + b.xs.len
+"""
+  t.addFile("bag.tuck", """import seq
+
+type Items = {xs: Seq[int]}
+
+object Bag:
+  n: int
+  + Items
+
+  fn grow({self: Bag, v: int}):
+    self.xs = {items: self.xs, value: v} push
+""")
+  t.hostRuns "A402: an imported object keeps its composed fields", 124
+
+  # A403 (#360): a task whose calls never wait ends its turn now and then, so a
+  # sleeping one wakes on time. Two busy tasks kept a 5 ms sleep for 300 ms. The
+  # bound is loose: a loaded machine may be late, by far less than that.
+  t.src """
+import time
+
+actor Seen:
+  worst: u64 = 0
+
+  on slept({ns: u64}):
+    if ns > worst:
+      worst = ns
+
+task busy({ms: u64}) -> void [io]:
+  let start = monoNs
+  var now = start.ns
+  for now < start.ns + ms * 1000000:
+    let t = monoNs
+    now = t.ns
+
+task tick({n: int}) -> {done: int} [io]:
+  for i in 1 .. n:
+    let a = monoNs
+    {ms: 5} sleepMs
+    let b = monoNs
+    Seen send slept {ns: b.ns - a.ns}
+  return {done: n}
+
+fn main() -> int [io]:
+  {ms: 300} busy
+  {ms: 300} busy
+  let t = {n: 10} tick
+  {ms: 5} sleepMs
+  if Seen.worst > 150000000:
+    return 1
+  return t.done
+"""
+  t.hostRuns "A403: a busy task lets a sleeping one wake", 10
+
+  # A410 (#368): D's `monoNs` overflowed and began again from 0 every
+  # 18_446_744_073 ns, so a loop that waited across it never ended. A computer
+  # that has been on for longer reads more than that.
+  t.src """
+import time
+
+fn main() -> int [io]:
+  let t = monoNs
+  if t.ns > 18446744073:
+    return 7
+  return 1
+"""
+  t.hostRuns "A410: the clock does not begin again after 18 seconds", 7
+
+  # A406 (#363): a counted loop reads its range once, whatever the body does to
+  # it. Odin worked the end out on every turn; Nim read a plain name again, past
+  # the end the bounds guard had checked.
+  t.src """
+import seq
+
+fn half({n: int}) -> int:
+  "half" echo
+  return n /i 2
+
+fn grown({start: int}) -> int:
+  var turns = 0
+  var n = start
+  for j in 0 ..< n:
+    n += 1
+    turns += 1
+  for j in 1 .. n - start:
+    n += 1
+    turns += 1
+  return turns
+
+fn pushed({start: Seq[int]}) -> int:
+  var xs = start
+  var turns = 0
+  for i in 0 ..< {items: xs} count:
+    xs = {items: xs, value: i} push
+    turns += 1
+  for i in 0 ..< xs.len:
+    xs = {items: xs, value: i} push
+    turns += 1
+  return turns
+
+fn main() -> int:
+  var total = 0
+  for j in 0 .. {n: 6} half:
+    total += j
+  let xs: Seq[int] = [1, 2, 3]
+  var n = 3
+  for i in 0 ..< n:
+    total += xs[i]
+    if n < 2000000:
+      n += 1000
+  let g = {start: 3} grown
+  let p = {start: xs} pushed
+  return total * 10 + g + p
+"""
+  t.hostRuns "A406: a loop's range is read once", 135, r"\A\s*half\s*\z"
 
   t.finish()

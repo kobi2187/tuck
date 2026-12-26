@@ -37,21 +37,12 @@ proc genResourceTables*(d: Decl): string =
   ## names in its return type.
   for k in d.resKinds:
     result.add("type " & resourceHandleName(k.name) & "* = ResourceHandle\n")
-    let onFin = onFinishProc(k.onFinish)
+    let onFin = rtOnFinishProc(k.onFinish)
     result.add("var " & resourceTableName(k.name) & "* = ResourceTable(kind: " &
                escape(k.name) & ", cap: " & $k.cap & ", policy: " &
                rtPolicyName(k.policy) & ", onFull: " & rtOnFullName(k.onFull) &
                ", sweepBatch: " & $k.sweepBatch &
                (if onFin == "": "" else: ", onFinish: " & onFin) & ")\n")
-  if d.resKinds.len == 0: return
-  # §7.4's close-all, reached from the entry point. Across kinds it runs in
-  # REVERSE DECLARATION order, which is the same LIFO reading the within-table
-  # order already follows — a kind declared later is likelier to sit on top of
-  # an earlier one (a TLS session over its socket), and there is no other
-  # ordering the declarations can be read to state.
-  result.add("proc " & ResourceShutdownProc & "*() =\n")
-  for i in countdown(d.resKinds.len - 1, 0):
-    result.add("  shutdownResources(" & resourceTableName(d.resKinds[i].name) & ")\n")
 
 proc genPoolDecl*(d: Decl): string =
   ## spec 7.2: one static instance; acquire/release are the rt's generic

@@ -82,8 +82,8 @@ proc genSatWide(ctx: var CodegenCtx, e: Expr): string =
 proc genSatStore(ctx: var CodegenCtx, e: Expr, base: string): string =
   ## spec 4.1: a chain stored into a `[saturating]` type, clamped once.
   let named = genType(ctx.res.typeFor(e))
-  named & "(tuckSatI[" & genType(Type(kind: tkNamed, name: base)) & "](" &
-    ctx.genSatWide(e) & "))"
+  named & "(tuckClamp(" & genType(Type(kind: tkNamed, name: base)) & ", " &
+    ctx.genSatWide(e) & ", " & quoteTypeName(base) & "))"
 
 const SharedReads = {exkActorRef, exkRegisterRef, exkRegistryRef, exkPoolRef,
                      exkPoolOp, exkSlabRef, exkSlabOp}
@@ -159,17 +159,20 @@ proc genUnary*(ctx: var CodegenCtx, e: Expr): string =
                 "member reached the expression emitter"
   opStr & ctx.genExpr(e.operand)
 
-proc isIntegerType(t: Type): bool =
-  t != nil and t.kind == tkNamed and t.name in
-    ["int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize"]
-
 proc genCast*(ctx: var CodegenCtx, e: Expr): string =
-  ## `x ~u16` / `x ^u32`: Nim's own conversion, `uint16(x)`.
-  ##
-  ## A NARROWING `~` between integers drops the high bits, as it does on Odin
-  ## and D (`cast(T)`, `T(x)`). Nim's `T(x)` is range-checked and raised
-  ## RangeDefect on `0xFFFF_FFFF_FFFF_FFFF ~int`: the `cast` is the wrap.
-  if not e.castWiden and e.castType.isIntegerType and
-     ctx.res.typeFor(e.castOperand).isIntegerType:
-    return "cast[" & genType(e.castType) & "](" & ctx.genExpr(e.castOperand) & ")"
-  genType(e.castType) & "(" & ctx.genExpr(e.castOperand) & ")"
+  ## A numeric conversion, as `lowering_conversions` decided it. Nim's own
+  ## `T(x)` checks the range, so what keeps the low bits is a `cast`.
+  var v = ctx.genExpr(e.castOperand)
+  let to = genType(e.castType)
+  if e.castHow == chKeep: return to & "(" & v & ")"
+  let base = genType(Type(kind: tkNamed, name: e.castTo))
+  # A declared type is `distinct`: the helpers take the number under it.
+  if e.castFrom != "": v = genType(Type(kind: tkNamed, name: e.castFrom)) & "(" & v & ")"
+  let name = ", " & quoteTypeName(e.castTo) & ")"
+  let fit = case e.castHow
+            of chKeep: v
+            of chLowBits: "cast[" & base & "](" & v & ")"
+            of chTrap: "tuckFit(" & base & ", " & v & name
+            of chClamp: "tuckClamp(" & base & ", " & v & name
+            of chByType: "tuckLow(" & base & ", " & v & name
+  if to == base: fit else: to & "(" & fit & ")"

@@ -20,7 +20,7 @@
 # ...) or a field read or written through one of its references (`r.data`).
 # Holding or passing a reference touches nothing: it is 8 bytes of value.
 # Both are stamped by the checker — the operation as the field's resolved
-# exkSlabOp (asSlabOp), the access in Resolution.slabDerefs (asSlabDeref) —
+# exkSlabOp (asSlabOp), the access in resolution.slabDerefOf (asSlabDeref) —
 # so this pass reads answers rather than re-deriving them.
 #
 # WHAT "REACHES" MEANS. The call graph over every module of the program:
@@ -180,7 +180,7 @@ proc slabNamed(name: string): Decl =
 
 proc touchesAt(n: Expr, f: var Facts) =
   ## A slab operation (the field the checker resolved to an exkSlabOp), an
-  ## arena's reset, or a field through a reference (Resolution.slabDerefs)
+  ## arena's reset, or a field through a reference (resolution.slabDerefOf)
   ## at `n`.
   let stamped = semLayer.call(n)
   if n.kind == exkField and stamped != nil and stamped.kind == exkSlabOp:

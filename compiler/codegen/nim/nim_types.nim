@@ -107,6 +107,14 @@ proc genPayloadUnion(d: Decl, kindName: string): string =
       result.add("    of " & v.name & ": " & sumPayloadField(v.name) & "*: " &
                  sumPayloadType(d.name, v.name) & "\n")
 
+proc genEdgeNames(d: Decl): string =
+  ## Tells the runtime's `toStr` which payload fields are a recursive child.
+  for v in d.typeBody.variants:
+    let edges = edgeNames(v.fields)
+    if edges != "":
+      result.add("template tuckEdges*(T: typedesc[" & sumPayloadType(d.name, v.name) &
+                 "]): string = \"" & edges & "\"\n")
+
 proc genSharedFields(d: Decl): string =
   ## One accessor pair per field several variants share: `c.link` where `c` can
   ## be in more than one of them finds it in the live one. The `var` form is
@@ -151,6 +159,7 @@ proc genSumType*(ctx: var CodegenCtx, d: Decl): string =
   if hasPayload:
     res.add(genSumEquality(d))
     res.add(genSumDrop(d))
+    res.add(genEdgeNames(d))
     res.add(genSharedFields(d))
   if hasTransitions:
     # transition matrix: pure predicate + checked assignment
@@ -163,7 +172,7 @@ proc genRecordType*(ctx: var CodegenCtx, d: Decl): string =
   ## struct instead (a pointer alias when it has no fields — an opaque handle).
   var fieldsStr: seq[string]
   for f in d.typeBody.fields:
-    fieldsStr.add("  " & f.name & "*: " & ctx.fieldType(d.name, f))
+    fieldsStr.add("  " & f.name & "*: " & genType(f.typ))
   let fieldsBody = if fieldsStr.len > 0: fieldsStr.join("\n") else: "  discard"
   let tGen = if d.generics.len > 0: "[" & d.generics.join(", ") & "]" else: ""
   # A C struct (declared inside `extern [c, header: ...]`) must DECLARE the
@@ -187,7 +196,7 @@ proc genRecordType*(ctx: var CodegenCtx, d: Decl): string =
   var res = "type " & d.name & "*" & tGen & " = object\n" & fieldsBody & "\n"
   var invariantChecks: seq[string]
   # The predicate's bare names are the type's fields; the checker
-  # recorded them (Resolution.ownerFields), so they print as `self.<name>`.
+  # recorded them (resolution.isOwnerField), so they print as `self.<name>`.
   var checkCtx = CodegenCtx(definedVars: initHashSet[string](), indent: 0,
                             res: ctx.res)
   for member in d.typeMembers:
@@ -239,7 +248,7 @@ proc genObjectDecl*(ctx: var CodegenCtx, d: Decl): string =
   ## anything composed into it come back as top-level procs.
   var fields: seq[string]
   for f in d.objFields:
-    fields.add("  " & f.name & "*: " & ctx.fieldType(d.name, f))
+    fields.add("  " & f.name & "*: " & genType(f.typ))
   var members = ""
   for member in d.objMembers:
     # lowering.composeObject has already merged every RESOLVED `+ X`. What

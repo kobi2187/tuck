@@ -257,7 +257,7 @@ fn main() -> int:
   return d.len + d[2]
 """
   t.emits "a for over a Seq reserves its length", r"tuckReserve\(tuckˑvˑout, len\(xs\)\)"
-  t.emitsD "...and on D", r"rt\.tuckReserve\(tuckˑvˑout, \(xs\)\.length\)"
+  t.emitsD "...and on D", r"rt\.tuckReserve\(tuckˑvˑout, xs\.length\)"
   t.emitsOdin "...and Odin", r"rt\.tuckReserve\(&tuckˑvˑout, len\(xs\)\)"
   t.hostRuns("...and the result is right", 9)
 
@@ -830,7 +830,8 @@ fn main() -> int:
   t.omits "a loop that reads its own Seq's length reserves nothing", r"tuckReserve"
   t.hostRuns("...and sees the length so far", 5)
 
-  # A bound that calls something is evaluated once, by the loop alone.
+  # A bound that calls something is evaluated once, ahead of the loop (A406),
+  # and the room is reserved from what it gave.
   t.src """
 import seq
 
@@ -847,7 +848,9 @@ fn main() -> int:
   let xs = {k: 3} calls
   return xs.len
 """
-  t.omits "a bound that is a call reserves nothing", r"tuckReserve"
+  t.emits "a bound that is a call reserves from its one answer",
+          r"var (tuck\w+) = [^\n]*bound\([\s\S]*tuckReserve\([^\n]*\1"
+  t.omits "...and does not call it to reserve", r"tuckReserve\([^\n]*bound"
   t.hostRuns("...and the loop still runs it once", 5)
 
   # Odin drops a payload sum by a procedure derived from the type (#206), not
@@ -961,4 +964,27 @@ fn main() -> int:
   t.hostRuns("...and texts, optionals and long Seqs come out right", 7)
   t.odinTracked("...with every block given back once", 7)
 
+  # A block freed on another thread than the one that made it: main makes each
+  # message's text and the actor's thread frees it. The release allocators kept
+  # such blocks for the freeing thread, which makes none (issue #334): 40 MB here,
+  # and more with every message.
+  t.src """
+import str
+
+actor Sink:
+  total: int = 0
+  on take({s: str}):
+    total += s.len
+
+fn done() -> bool:
+  return Sink.total >= 18888890
+
+fn main() -> int:
+  for i in 0 ..< 2500000:
+    let s = "n" + i.toStr
+    Sink send take {s: s}
+  Sink.waitUntil {pred: :done}
+  return 0
+"""
+  t.hostPeakRss("texts made on one thread and freed on another are used again", 26624)
   t.finish()

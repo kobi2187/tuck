@@ -19,6 +19,7 @@ import "base:runtime"
 foreign {
 	tuck_board_puts :: proc "c" (s: cstring) ---
 	tuck_fatal :: proc "c" (msg: cstring) -> ! ---
+	tuck_board_exit :: proc "c" (rc: i32) -> ! ---
 	tuck_bind_init :: proc "c" () ---
 	tuck_irq_save :: proc "c" () -> u32 ---
 	tuck_irq_restore :: proc "c" (saved: u32) ---
@@ -312,6 +313,21 @@ tuckPuts :: proc "contextless" (s: string) {
 		tuck_board_puts(cstring(&putsBuf[0]))
 	}
 }
+
+print :: proc(text: string) { tuckPuts(text) }
+printLine :: proc(text: string) {
+	tuckPuts(text)
+	tuckPuts("\n")
+}
+printError :: proc(text: string) { printLine(text) } // a board has one log
+
+tuckEcho :: proc(x: $T) {
+	text := toStr(x)
+	printLine(text)
+	delete(text)
+}
+
+exit :: proc(code: int) -> ! { tuck_board_exit(i32(code & 0xFF)) }
 
 // --- the error policy and stubs (twins of tuck_rt.odin's) ---------------------
 

@@ -1,5 +1,7 @@
+type Light = {Red, Yellow, Green}
+
 actor TrafficLight [queue: 4]:
-  state: {Red, Yellow, Green} = Red
+  state: Light = Red
   
   on next():
     state = match state:

@@ -25,7 +25,7 @@
 import ast, ast_ops, sets, tables, algorithm, sequtils, strutils
 import typecheck_state
 import ast_query
-import typecheck_util
+import typecheck_util, run_target
 from type_merge import TypesMatch
 from parser_stringify import toString
 from resolution import arenaOfRefType, arenaSlabName
@@ -173,9 +173,13 @@ proc typeDifference(tc: TypeChecker, a, b: string,
      fa.mapIt(it.name) != fb.mapIt(it.name):
     result = "their fields are in another order, and the layout is fixed"
 
-proc howTheyDiffer*(tc: TypeChecker, got, want: Type): string =
-  ## For a mismatch report: why a value of one declared record type is not one
-  ## of the other, ready to follow "expects P but got Q". "" for other pairs.
+proc howToConvert(got, want: string): string =
+  ## What to write where a number of one type meets a place for another.
+  let word = if wordIs32 and "int" in [got, want]: " (int has 32 bits " & target.name & ")" else: ""
+  word & ". Fix: convert it, `" & castSpelling(got, want) & "`"
+
+proc howRecordsDiffer(tc: TypeChecker, got, want: Type): string =
+  ## Why a value of one declared record type is not one of the other.
   let (g, w) = (unwrapEffect(got), unwrapEffect(want))
   if g == nil or w == nil or g.kind != tkNamed or w.kind != tkNamed: return ""
   let (a, b) = (tc.aliasRoot(g).name, tc.aliasRoot(w).name)
@@ -187,6 +191,13 @@ proc howTheyDiffer*(tc: TypeChecker, got, want: Type): string =
   if a == b or not (tc.isRecordDecl(a) and tc.isRecordDecl(b)): return ""
   let why = tc.typeDifference(a, b, @[])
   if why == "": "" else: ": " & why & ". Fix: build the " & w.name & " from its fields, `{...} " & w.name & "`"
+
+proc howTheyDiffer*(tc: TypeChecker, got, want: Type): string =
+  ## For a mismatch report: why one declared record is not the other, or how a
+  ## number becomes another type, ready to follow "expects P but got Q". "" for
+  ## other pairs.
+  if isNumeric(got) and isNumeric(want): howToConvert(got.name, want.name)
+  else: tc.howRecordsDiffer(got, want)
 
 proc recordsAreOne(tc: TypeChecker, a, e: Type): bool =
   ## A value of declared record `a` where `e`, a declared record or an object,
@@ -224,7 +235,6 @@ proc nominalCompatible*(tc: TypeChecker, a, e: Type): bool =
   # written in the source (`~T` / `^T`, issue #16). A literal does not come
   # through here as the wrong width — synthLit gives it the place's type.
   if isNumeric(a) and isNumeric(e):
-    # `int` and `float` are the native word and f64, not different types.
     return numericCanon(a.name) == numericCanon(e.name)
   let ra = tc.resolve(a)
   let re = tc.resolve(e)

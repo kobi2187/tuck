@@ -23,10 +23,6 @@ type FileHandle* = ResourceHandle
 var tuckRes_file* = ResourceTable(kind: "file", cap: 8, policy: rtStrict, onFull: rtoAbsent, sweepBatch: 0, onFinish: tuckResFlush)
 type UdpHandle* = ResourceHandle
 var tuckRes_udp* = ResourceTable(kind: "udp", cap: 0, policy: rtLazy, onFull: rtoAbsent, sweepBatch: 0)
-proc tuckResourcesShutdown*() =
-  shutdownResources(tuckRes_udp)
-  shutdownResources(tuckRes_file)
-  shutdownResources(tuckRes_net)
 
 proc tuckErrName*(code: uint32): string =
   case code

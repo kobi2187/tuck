@@ -185,7 +185,13 @@ when TuckActorsBatch:
     ## message type of its own; an actor's `[urgent]` mailbox shares its
     ## ordinary one's type, and their sends landed in one staging buffer,
     ## handed to whichever mailbox registered first.
-    var all {.threadvar.}: seq[ptr Staging[T, Cap]]
+    # A library's callers and its thread share theirs, under its gate: the
+    # app's threads come and go, and each would leave its own behind.
+    when defined(tuckLib):
+      var libs {.global.}: seq[ptr Staging[T, Cap]]
+    var own {.threadvar.}: seq[ptr Staging[T, Cap]]
+    template all(): untyped =
+      (when defined(tuckLib): (if tuckOnActor(): addr own else: addr libs) else: addr own)[]
     for st in all:
       if st.mb == addr mb: return st
     # One per (thread, mailbox), for the thread's life: never freed.
@@ -423,7 +429,6 @@ proc tuckEcho*[T](x: T) =
   ## `x echo`. Nim's `echo` builds a text of whatever it is given, a string
   ## too, and leaves it: nothing collects under `--mm:none`. The line goes out
   ## in one write, so two threads' lines do not mix.
-  mixin `$`
   when T is string:
     when defined(android): printLine(x)
     else:
@@ -434,7 +439,7 @@ proc tuckEcho*[T](x: T) =
       flushFile(stdout)
       tuckDrop(line)
   else:
-    var text = $x
+    var text = toStr(x)
     tuckEcho(text)
     tuckDrop(text)
 
@@ -491,6 +496,21 @@ proc readLine*(): TuckResult[tuple[line: string]] =
   of iosIoFailed, iosNotFound, iosAccessDenied:
     terr[tuple[line: string]](errCode("console/IoError.IoFailed"))
 
+# The command line is not in the OS half: every tool reads it, and most open
+# nothing else.
+from std/cmdline import paramCount, paramStr
+
+proc argCount*(): tuple[total: int] =
+  ## How many command-line arguments were passed, not counting the program.
+  ## `total`, not `count`: std/seq's fn `count` would make a `count` field
+  ## unreadable in any module importing both (A83).
+  (total: paramCount())
+proc argAt*(index: int): tuple[arg: string] =
+  ## Command-line argument `index` (1-based; 0 is the program); "" outside
+  ## 0 .. argCount, as on Odin and D (A85) — paramStr raises instead.
+  if index < 0 or index > paramCount(): return (arg: "")
+  (arg: paramStr(index))
+
 when not defined(tuckNoOs):
   include "tuck_rt_os"
 
@@ -525,51 +545,6 @@ proc tuckVolatileLoad*(p: ptr uint32): uint32 {.inline.} =
 
 proc tuckVolatileStore*(p: ptr uint32, v: uint32) {.inline.} =
   {.emit: "*(volatile NU32*)`p` = `v`;".}
-
-# std/math — elementary float functions, direct passthroughs to Nim's own.
-proc sqrt*(value: float64): float64 =
-  ## Square root.
-  stdmath.sqrt(value)
-proc pow*(base, exp: float64): float64 =
-  ## `base` raised to `exp`.
-  stdmath.pow(base, exp)
-proc sin*(value: float64): float64 =
-  ## Sine of an angle in radians.
-  stdmath.sin(value)
-proc cos*(value: float64): float64 =
-  ## Cosine of an angle in radians.
-  stdmath.cos(value)
-proc ln*(value: float64): float64 =
-  ## Natural logarithm; the caller has already ruled out zero and negatives.
-  stdmath.ln(value)
-
-# std/hash — FNV-1a, 64-bit. Same algorithm as errCode above (32-bit,
-# compile-time only); this is the runtime, arbitrary-length variant.
-proc hash*(data: string): uint64 =
-  ## 64-bit FNV-1a of the string's bytes.
-  result = 14695981039346656037'u64
-  for c in data:
-    result = (result xor uint64(ord(c))) * 1099511628211'u64
-
-proc tuckMix(x: uint64): uint64 =
-  ## splitmix64's finalizer: spreads an integer's bits so the low ones, which a
-  ## table indexes by, depend on all of them. The same on every backend.
-  var z = x + 0x9e3779b97f4a7c15'u64
-  z = (z xor (z shr 30)) * 0xbf58476d1ce4e5b9'u64
-  z = (z xor (z shr 27)) * 0x94d049bb133111eb'u64
-  z xor (z shr 31)
-
-proc hashKey*[T](key: T): uint64 =
-  ## The hash of any key a table can hold: a string by its bytes (FNV-1a, as
-  ## `hash`), an integer, bool or enum by value, anything else by its text.
-  when T is string: hash(key)
-  elif T is SomeUnsignedInt: tuckMix(uint64(key))
-  elif T is SomeSignedInt: tuckMix(cast[uint64](int64(key)))
-  elif T is bool or T is enum: tuckMix(uint64(ord(key)))
-  else:
-    var text = $key
-    result = hash(text)
-    tuckDrop(text)
 
 # The single runtime facade: tuck_rt re-exports the async runtime so every
 # emitted program imports ONLY tuck_rt and reaches rt AND async names

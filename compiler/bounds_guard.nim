@@ -81,19 +81,21 @@ proc isIntLit(e: Expr): bool = e != nil and e.kind == exkLit and e.litKind == lk
 
 proc litValue(e: Expr): int = parseInt(e.litValue)
 
+proc lengthRead*(res: Resolution, e: Expr): Expr =
+  ## The name whose length `e` reads (`xs.len`, `xs.count`), or nil.
+  let c = res.call(e)
+  if c != nil and c.kind == exkCall and c.callee != nil and
+     c.callee.kind == exkVar and c.callee.name in ["len", "count"] and
+     c.args.len == 1 and c.args[0] != nil and c.args[0].kind == exkVar: c.args[0]
+  else: nil
+
 proc simpleBound(res: Resolution, e: Expr): bool =
   ## Names, numbers, arithmetic and `.len`: evaluating it twice changes nothing.
   if e == nil: return false
   case e.kind
   of exkLit: e.litKind == lkInt
   of exkVar: true
-  of exkField:
-    if res.hasCall(e):
-      let c = res.call(e)
-      c != nil and c.kind == exkCall and c.callee != nil and
-        c.callee.kind == exkVar and c.callee.name in ["len", "count"] and
-        c.args.len == 1 and c.args[0] != nil and c.args[0].kind == exkVar
-    else: false
+  of exkField: res.lengthRead(e) != nil
   of exkBinary:
     e.binOp in {boAdd, boSub, boMul} and res.simpleBound(e.left) and
       res.simpleBound(e.right)
@@ -175,8 +177,9 @@ proc affine(res: Resolution, e: Expr, loopVar: string,
 
 # --- which Seqs keep their length through the loop -----------------------------
 
-proc keepsLength(res: Resolution, m: Module, memo: var ConsumeMemo,
-                 body: Expr, name: string): bool =
+proc keepsLength*(res: Resolution, m: Module, memo: var ConsumeMemo,
+                  body: Expr, name: string): bool =
+  ## Does nothing in `body` change how long `name` is?
   for n in body.nodes:
     case n.kind
     of exkAssign:

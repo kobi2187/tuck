@@ -197,7 +197,7 @@ fn main() -> int:
            r"\(\(tuckˑvˑc == 3L\) \? 10L : 20L\)"
   t.emitsD "M2: index+value loop is D's native two-variable foreach",
            r"foreach \(tuckˑvˑi, tuckˑvˑx; tuckˑvˑxs\)"
-  t.emitsD "M2: echo maps to writeln", r"writeln\(tuckˑvˑtotal\)"
+  t.emitsD "M2: echo is the runtime's", r"rt\.tuckEcho\(tuckˑvˑtotal\)"
   t.omitsD "M2: nothing reaches for a runtime concat helper", "tuckConcat"
   t.runsD "M2: strings, loop and lists compute 38", 38, dmdExe
 
@@ -433,15 +433,18 @@ fn main() -> int:
   t.src """
 type SafeRPM = u16 [saturating]
 
+fn rpm({n: int}) -> SafeRPM:
+  return {value: n} SafeRPM
+
 fn main() -> int:
-  let over = 70000 SafeRPM
+  let over = {n: 70000} rpm
   let ok = 1200 SafeRPM
   if over == 65535 SafeRPM:
     return (ok ^int) /i 100
   return 1
 """
-  t.emitsD "T24: a saturating ctor clamps through the runtime, widened first",
-           r"rt\.tuckSat!\(ushort\)\(cast\(ulong\)\(70000L\)\)"
+  t.emitsD "T24: a saturating ctor clamps through the runtime",
+           r"rt\.tuckClamp!\("
   t.runsD "T24: 70000 CLAMPS to 65535 rather than wrapping to 4464",
           12, dmdExe
 
@@ -740,18 +743,18 @@ fn main() -> int:
   t.runsD "iface: wrap copies (3), a later wrap sees 9, so 3+9=12",
           12, dmdExe
 
-  # --- an inline sum in a field, and a member that declares no params ----
-  # Two gaps that met in one program. `{Red, Yellow, Green}` is a sum with
-  # no declaration, so it hoists to <Owner><Field>Kind — the same name the
-  # Nim and Odin backends give it — and its tags must be qualified, since
-  # a D enum member does not leak into module scope.
+  # --- an enum in a field, and a member that declares no params ----------
+  # An enum's tags must be qualified, since a D enum member does not leak
+  # into module scope.
   #
   # `advance` declares no parameters at all. `self` is supplied by
   # lowering.normalizeSelf now, not by each backend for itself; before that
   # this emitted a fn taking nothing whose body still said `self`.
   t.src """
+type Colour = {Red, Yellow, Green}
+
 object Light:
-  state: {Red, Yellow, Green}
+  state: Colour
 
   fn advance() -> int:
     return match self.state:
@@ -763,14 +766,12 @@ fn main() -> int:
   let l = {state: Green} Light
   return l.advance
 """
-  t.emitsD "inline sum: hoisted under <Owner><Field>Kind",
-           r"enum tuckˑobjectˑLightStateKind \{ Red, Yellow, Green \}"
-  t.emitsD "inline sum: a tag is qualified — D enum members do not leak",
-           r"case tuckˑobjectˑLightStateKind\.Green:"
+  t.emitsD "an enum's tag is qualified — D enum members do not leak",
+           r"case \S*Colour\.Green:"
   # By value: `advance` only reads its object (typecheck.checkSelfWrites).
   t.emitsD "member with no declared params still takes self",
            r"tuckˑobjectˑLightˑadvance\(tuckˑobjectˑLight self\)"
-  t.runsD "inline sum: state Green selects the second arm", 2, dmdExe
+  t.runsD "an enum field: state Green selects the second arm", 2, dmdExe
 
   # --- bake: a fn-typed slot is a FUNCTION POINTER, not a delegate -------
   # bake is fully lowered before codegen — what arrives is plain record

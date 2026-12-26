@@ -13,7 +13,7 @@ errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
 # Reflected polynomial 0xEDB88320, one table entry at a time.
 fn crcEntry({n: int}) -> u64:
-  var c = {value: n} u64
+  var c = n ~u64
   for k in 0 .. 7:
     let low = {a: c, b: 1} bitAnd
     let shifted = {a: c, by: 1} shiftRight
@@ -36,10 +36,10 @@ fn crc32Update({crc: u64, bytes: Seq[u8]}) -> u64:
   var c = {a: crc, b: 4294967295} bitXor
   for i in 0 .. bytes.len - 1:
     let b = bytes[i]
-    let byte = {value: b} u64
+    let byte = b ^u64
     let mixed = {a: c, b: byte} bitXor
     let index = {a: mixed, b: 255} bitAnd
-    let slot = {value: index} int
+    let slot = index ~int
     let entry = table[slot]
     let rest = {a: c, by: 8} shiftRight
     c = {a: entry, b: rest} bitXor
@@ -53,10 +53,10 @@ fn adler32({bytes: Seq[u8]}) -> u64:
   var b = 0
   for i in 0 .. bytes.len - 1:
     let v = bytes[i]
-    a = (a + {value: v} int) % 65521
+    a = (a + v ^int) % 65521
     b = (b + a) % 65521
-  let high = {value: b} u64
-  let low = {value: a} u64
+  let high = b ~u64
+  let low = a ~u64
   let shifted = {a: high, by: 16} shiftLeft
   return {a: shifted, b: low} bitOr
 

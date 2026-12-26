@@ -35,12 +35,20 @@ fn main() -> int [io]:
   t.cScript "a coroutine per task is refused", absolutePath("./tuck") &
             " c t.tuck --c --concurrency:stackful -o:o --root:" & t.root, 1,
             "C backend does not yet support tasks under --concurrency:stackful"
-  t.cScript "a thread per actor in a library is refused", absolutePath("./tuck") &
-            " b t.tuck --c --lib --actors:thread -o:o --root:" & t.root, 1,
-            "does not yet support --actors:thread"
-  t.cScript "...and with batched sends", absolutePath("./tuck") &
-            " b t.tuck --c --lib --actors:batch -o:o --root:" & t.root, 1,
-            "does not yet support --actors:batch"
+  # A release build has an allocator of its own; the app keeps its own `malloc`.
+  t.src """
+public:
+  twice
+
+fn twice({n: int}) -> int:
+  return n * 2
+"""
+  for flag in ["", " --odin", " --dlang", " --c"]:
+    t.cScript "--lib --release" & flag & " does not replace the app's malloc",
+      # Side by side, so each has a folder of its own.
+      "mkdir -p lib" & flag.strip & " && cd lib" & flag.strip & " && " &
+      absolutePath("./tuck") & " b ../t.tuck --lib --release" & flag & " -o:o --root:" & t.root &
+      " > log 2>&1 || { cat log; exit 99; }; nm -D --defined-only o/libt*.so | grep -wE 'malloc|free|calloc|realloc'; [ $? = 1 ]"
   # An actor in a long handler: main goes on, and a ping says it is busy. Under
   # `single` the handler would run inside the ping. Nothing is left unfreed.
   t.src """
@@ -140,7 +148,7 @@ fn main() -> int [io]:
   return 0
 """
   t.cScript "what needs an operating system is refused on a board", onBoard, 1,
-            "C backend does not yet support the extern 'sleepMs' on a board"
+            "[TK-TG01]: 'sleepMs' needs a clock, which a program on a board does not have"
   t.src """
 resources:
   file [cap: 2, on_finish: flush]
@@ -149,7 +157,7 @@ fn main() -> int:
   return 0
 """
   t.cScript "...and so is a resource the system would flush", onBoard, 1,
-            "does not yet support `on_finish: flush`, a call of the operating system's, on a board"
+            "[TK-TG01]: `on_finish` of 'file' calls the operating system, and there is none on a board"
   t.src """
 fn main() -> int:
   let big = {n: 2147483647} bump

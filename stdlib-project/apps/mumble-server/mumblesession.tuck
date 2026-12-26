@@ -13,6 +13,9 @@ import seq
 import mumblemsg
 import mumblelogin
 import mumbleconn
+import mumblevoice
+
+const MaxText = 5000            # bytes in one text message
 
 type Mode:
   | ReadWrite
@@ -83,10 +86,11 @@ type Effect:
   | Send({dest: int, m: Msg})                # to one session
   | SendChannel({channel: int, but: int, m: Msg})
   | SendAll({m: Msg})
+  | Speak({channel: int, but: int, m: Msg})  # to all in it who listen
   | Hello({m: Msg})                          # to this link, logged in or not
   | Verify({session: int, name: str, password: str})
   | Join({session: int, name: str, userId: int})
-  | Move({session: int, channel: int, selfMute: bool, selfDeaf: bool})
+  | Move({session: int, channel: int?, selfMute: bool?, selfDeaf: bool?})
   | HangUp({session: int})
   | NotPorted({what: str})
 
@@ -122,16 +126,47 @@ fn later({what: str}) -> Seq[Effect]:
 
 # --- a logged-in client's messages ------------------------------------------
 
-fn sendText({c: Conn.Authenticated, session: int, channel: int, message: str}) -> Seq[Effect]:
-  let nothing: Seq[Effect] = []
+# The sender is this client, whatever the message claims.
+fn sendText({c: Conn.Authenticated, sessions: Seq[int], channels: Seq[int], trees: Seq[int], message: str}) -> Seq[Effect]:
+  var out: Seq[Effect] = []
   if message == "":
-    return nothing
-  let m = {actorId: c.session, session: session, channel: channel, message: message} Msg.TextMessage
-  if session >= 0:
+    return out
+  if {t: message} byteCount > MaxText:
+    return {c: c, reason: "message too long"} deny
+  let m = {actorId: c.session, sessions: sessions, channels: channels, trees: trees, message: message} Msg.TextMessage
+  for session in sessions:
     let e = {dest: session, m: m} Effect.Send
-    return {e: e} one
-  let all = {channel: channel, but: c.session, m: m} Effect.SendChannel
-  return {e: all} one
+    out = {items: out, value: e} push
+  for channel in channels:
+    let e = {channel: channel, but: c.session, m: m} Effect.SendChannel
+    out = {items: out, value: e} push
+  if trees.len > 0:
+    let e = {what: "TextMessage to a tree"} Effect.NotPorted
+    out = {items: out, value: e} push
+  return out
+
+# Voice, when it does not come by UDP. It goes where the packet asks, and says
+# who spoke whatever the packet says.
+fn speak({c: Conn.Authenticated, packet: Seq[u8], members: Seq[Member]}) -> Seq[Effect]:
+  let nothing: Seq[Effect] = []
+  let me = {members: members, session: c.session} memberOf
+  if not me.ok:
+    return nothing
+  if me.value.selfMute:
+    return nothing
+  let v = {packet: packet} readVoice
+  match v:
+    Asked:
+      let heard = {v: v, c: c} spokenBy
+      let bytes = {v: heard} writeVoice
+      let m = {packet: bytes} Msg.UDPTunnel
+      if v.target == ToMyself:
+        return {c: c, m: m} reply
+      if v.target != ToChannel:
+        return {what: "a whisper"} later
+      let e = {channel: me.value.channel, but: c.session, m: m} Effect.Speak
+      return {e: e} one
+    _: return nothing
 
 fn kick({p: KickPermit.Granted, reason: str}) -> Seq[Effect]:
   let m = {session: p.target, actorId: p.by, reason: reason, ban: false} Msg.UserRemove
@@ -154,11 +189,12 @@ fn removeUser({c: Conn.Authenticated, session: int, reason: str, ban: bool, memb
       return {p: p, reason: reason} kick
     _: return {c: c, reason: "kick"} deny
 
-# A client changes its own state here. Changing another's needs a permit of its
-# own, which stage 3 brings.
-fn changeState({c: Conn.Authenticated, session: int, channel: int, selfMute: bool, selfDeaf: bool}) -> Seq[Effect]:
-  if session != c.session:
-    return {c: c, reason: "change another user"} deny
+# A client changes its own state here, named or not. Changing another's needs a
+# permit of its own, which stage 3 brings.
+fn changeState({c: Conn.Authenticated, session: int?, channel: int?, selfMute: bool?, selfDeaf: bool?}) -> Seq[Effect]:
+  if session.ok:
+    if session.value != c.session:
+      return {c: c, reason: "change another user"} deny
   let e = {session: c.session, channel: channel, selfMute: selfMute, selfDeaf: selfDeaf} Effect.Move
   return {e: e} one
 
@@ -173,19 +209,23 @@ fn queryUsers({c: Conn.Authenticated, ids: Seq[int], accounts: Seq[Account]}) ->
   let m = {ids: found, names: names} Msg.QueryUsers
   return {c: c, m: m} reply
 
-fn stats({c: Conn.Authenticated, session: int, members: Seq[Member]}) -> Seq[Effect]:
+fn stats({c: Conn.Authenticated, session: int?, members: Seq[Member]}) -> Seq[Effect]:
   let nothing: Seq[Effect] = []
-  let who = {members: members, session: session} memberOf
+  if not session.ok:
+    return nothing
+  let who = {members: members, session: session.value} memberOf
   if not who.ok:
     return nothing
-  let m = {session: session, name: who.value.name} Msg.UserStats
+  let m = {session: session.value} Msg.UserStats
   return {c: c, m: m} reply
 
-fn relay({c: Conn.Authenticated, receiver: int, data: str}) -> Seq[Effect]:
-  # The sender is this client, whatever the message claims.
-  let m = {sender: c.session, receiver: receiver, data: data} Msg.PluginDataTransmission
-  let e = {dest: receiver, m: m} Effect.Send
-  return {e: e} one
+fn relay({c: Conn.Authenticated, receivers: Seq[int], data: Seq[u8], dataId: str}) -> Seq[Effect]:
+  let m = {sender: c.session, receivers: receivers, data: data, dataId: dataId} Msg.PluginDataTransmission
+  var out: Seq[Effect] = []
+  for dest in receivers:
+    let e = {dest: dest, m: m} Effect.Send
+    out = {items: out, value: e} push
+  return out
 
 type Room:
   mode: Mode
@@ -209,12 +249,13 @@ fn whenAuthenticated({c: Conn.Authenticated, m: Msg, room: Room}) -> Seq[Effect]
     Ping:
       let pong = {timestamp: m.timestamp} Msg.Ping
       return {c: c, m: pong} reply
-    TextMessage: return {c: c, session: m.session, channel: m.channel, message: m.message} sendText
+    TextMessage: return {c: c, sessions: m.sessions, channels: m.channels, trees: m.trees, message: m.message} sendText
     UserRemove: return {c: c, session: m.session, reason: m.reason, ban: m.ban, members: room.members} removeUser
     UserState: return {c: c, session: m.session, channel: m.channel, selfMute: m.selfMute, selfDeaf: m.selfDeaf} changeState
     QueryUsers: return {c: c, ids: m.ids, accounts: room.accounts} queryUsers
     UserStats: return {c: c, session: m.session, members: room.members} stats
-    PluginDataTransmission: return {c: c, receiver: m.receiver, data: m.data} relay
+    PluginDataTransmission: return {c: c, receivers: m.receivers, data: m.data, dataId: m.dataId} relay
+    UDPTunnel: return {c: c, packet: m.packet, members: room.members} speak
     PermissionQuery: return {what: "PermissionQuery"} later
     ChannelRemove: return {what: "ChannelRemove"} later
     ChannelState: return {what: "ChannelState"} later
@@ -223,7 +264,6 @@ fn whenAuthenticated({c: Conn.Authenticated, m: Msg, room: Room}) -> Seq[Effect]
     ContextAction: return {what: "ContextAction"} later
     UserList: return {what: "UserList"} later
     RequestBlob: return {what: "RequestBlob"} later
-    UDPTunnel: return {what: "UDPTunnel"} later
     CryptSetup: return {what: "CryptSetup"} later
     VoiceTarget: return {what: "VoiceTarget"} later
 
@@ -296,11 +336,10 @@ object Session:
   fn hangUp({self: Self}) -> void:
     self.c = Conn.Rejected
 
-  # The session id of a client that is logged in.
-  fn liveSession({self: Self}) -> int?:
+  fn isOver({self: Self}) -> bool:
     match self.c:
-      Authenticated: return self.c.session
-      _: return none
+      Rejected: return true
+      _: return false
 
 fn openSession({link: int}) -> Session:
   let c = {link: link} Conn.Connected

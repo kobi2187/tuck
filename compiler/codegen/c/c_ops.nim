@@ -2,9 +2,10 @@
 #
 # Operators: checked and wrapping arithmetic, comparisons, `and`/`or`, negation,
 # casts, and indexing.
-import std/[sets, strutils]
-import ../../[ast, ast_query, resolution, bounds_guard, codegen_common]
+import std/[sets, strutils, tables]
+import ../../[ast, ast_query, resolution, bounds_guard, codegen_common, lowering_conversions]
 import ./c_ctx, ./c_types, ./c_helpers, ./c_literals
+from ../../typecheck_util import wordIs32
 
 proc cBinOp(op: BinOp): string =
   case op
@@ -128,13 +129,38 @@ proc genCUnary*(ctx: var CCodegenCtx, e: Expr): string =
   of uoNot: "(!" & ctx.genCExpr(e.operand) & ")"
   of uoComposition: raiseAssert "codegen_c: a `+ Type` composition member reached the emitter"
 
+const CLimit = {"i8": "INT8", "i16": "INT16", "i32": "INT32", "i64": "INT64", "int": "INT64",
+                "u8": "UINT8", "u16": "UINT16", "u32": "UINT32", "u64": "UINT64",
+                "usize": "UINT64"}.toTable
+
+proc genFitting(e: Expr, src: string, v: string): string =
+  ## `v`, looked at before it is converted: the helper is the source's kind
+  ## (`i`, `u`, `f`), its limits the target's.
+  let word = if wordIs32: e.castTo.multiReplace(("int", "i32"), ("usize", "u32")) else: e.castTo
+  let unsigned = word[0] == 'u'
+  let high = CLimit[word] & "_MAX"
+  let low = if unsigned: "0" else: CLimit[word] & "_MIN"
+  let verb = if e.castHow == chClamp: "tk_clamp_" else: "tk_fit_"
+  let name = ", " & quoteTypeName(e.castTo) & ")"
+  if src in ["f32", "f64"]:
+    if e.castHow == chClamp and unsigned: verb & "fu(" & v & ", " & high & name
+    else: verb & "f(" & v & ", " & low & ", " & high & name
+  elif src[0] == 'u': verb & "u(" & v & ", " & high & name
+  else: verb & "i(" & v & ", " & low & ", " & (if word == "u64": "INT64_MAX" else: high) & name
+
 proc genCCast*(ctx: var CCodegenCtx, e: Expr): string =
-  ## `x ~u16`: a conversion between numbers. One to a type of the same shape
-  ## changes nothing.
+  ## A numeric conversion, as `lowering_conversions` decided it: C's own, which
+  ## keeps the low bits, or a helper that looks first. A type parameter is
+  ## known here, so its conversion is decided here, by the same rule.
   let want = ctx.shapeOf(e.castType)
   let v = ctx.genCExpr(e.castOperand)
-  if want.kind in {skInt, skFloat, skBool, skEnum, skRaw}: "((" & want.c & ")" & v & ")"
-  else: v
+  var how = e.castHow
+  var src = e.castFrom
+  if how == chByType:
+    src = ctx.shapeFor(e.castOperand).key
+    how = if primOf(src) == "" or src == "bool": chKeep
+          else: conversionHow(src, e.castTo, "", false)
+  "((" & want.c & ")" & (if how in {chKeep, chLowBits}: v else: genFitting(e, src, v)) & ")"
 
 # --- indexing ----------------------------------------------------------------------
 

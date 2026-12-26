@@ -26,7 +26,7 @@ fn spi2({tx: int}) -> int:
   SPI2_DR.DR = tx ~u32
   for not SPI2_SR.RXNE:
     discard
-  return SPI2_DR.DR ^int
+  return SPI2_DR.DR ~int
 
 fn chipSelect({active: bool}):
   if active:

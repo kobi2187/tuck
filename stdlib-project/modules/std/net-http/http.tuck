@@ -83,7 +83,7 @@ fn percentEncode({t: str}) -> str:
   var parts: Seq[str] = []
   for i in 0 .. {t: t} byteCount - 1:
     let b = {t: t, index: i} byteAt
-    let c = {value: b} int
+    let c = b ^int
     if {c: c} isUnreserved:
       let ch = {s: t, index: i} charAt
       parts = {items: parts, value: ch} push
@@ -109,16 +109,16 @@ fn percentDecode({t: str}) -> str:
   let n = {t: t} byteCount
   for i < n:
     let b = {t: t, index: i} byteAt
-    let c = {value: b} int
+    let c = b ^int
     if c == 37 and i + 2 < n:
       let h1 = {t: t, index: i + 1} byteAt
       let h2 = {t: t, index: i + 2} byteAt
-      let c1 = {value: h1} int
-      let c2 = {value: h2} int
+      let c1 = h1 ^int
+      let c2 = h2 ^int
       let hi = {c: c1} hexValue
       let lo = {c: c2} hexValue
       if hi >= 0 and lo >= 0:
-        let v = {value: hi * 16 + lo} u8
+        let v = (hi * 16 + lo) ~u8
         bytes = {items: bytes, value: v} push
         i = i + 3
         continue
@@ -204,7 +204,7 @@ fn parseUrl({t: str}) -> Url?:
     if not n.ok:
       return none
     host = h.value
-    port = {value: n.value} int
+    port = n.value ~int
   if host == "":
     return none
   return {scheme: scheme.value, host: host, port: port, path: path, query: query, fragment: fragment} Url
@@ -308,7 +308,7 @@ fn parseResponse({raw: str}) -> Response?:
       reason = reason + " "
     reason = reason + words[i]
   let headers = {lines: lines, start: 1} headersFrom
-  let st = {value: code.value} int
+  let st = code.value ~int
   return {status: st, reason: reason, headers: headers, body: parts.value.body} Response
 
 # --- the server's half -------------------------------------------------------------------------

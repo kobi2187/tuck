@@ -16,8 +16,6 @@ type TuckFˑtuckˑtaskˑcompute* = object
     tuckˑvˑb: tuple[v: int]
 
 proc TuckSˑtuckˑtaskˑcomputeˑ0*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑcomputeˑ1*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑcomputeˑ2*(env: pointer): TuckHop {.nimcall.}
 proc tuckSlExit(tuckF: ptr TuckFˑtuckˑtaskˑcompute)
 proc TuckNewˑtuckˑtaskˑcompute*(tuckAt: ptr TuckFˑtuckˑtaskˑcompute, tuckRes: ptr TuckSlot[tuple[r: int]], tuckDest: ptr tuple[r: int], base: int): ptr TuckFˑtuckˑtaskˑcompute =
   if tuckAt == nil: result = tuckSlAlloc(TuckFˑtuckˑtaskˑcompute)
@@ -35,21 +33,7 @@ proc TuckSˑtuckˑtaskˑcomputeˑ0*(env: pointer): TuckHop {.nimcall.} =
   template base: untyped = tuckF.base
   template tuckˑvˑa: untyped = tuckF.tuckˑvˑa
   template tuckˑvˑb: untyped = tuckF.tuckˑvˑb
-  return tuckSlYield(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑcomputeˑ1)
-
-proc TuckSˑtuckˑtaskˑcomputeˑ1*(env: pointer): TuckHop {.nimcall.} =
-  let tuckF = cast[ptr TuckFˑtuckˑtaskˑcompute](env)
-  template base: untyped = tuckF.base
-  template tuckˑvˑa: untyped = tuckF.tuckˑvˑa
-  template tuckˑvˑb: untyped = tuckF.tuckˑvˑb
   tuckˑvˑa = tuckˑfnˑstepIo(base)
-  return tuckSlYield(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑcomputeˑ2)
-
-proc TuckSˑtuckˑtaskˑcomputeˑ2*(env: pointer): TuckHop {.nimcall.} =
-  let tuckF = cast[ptr TuckFˑtuckˑtaskˑcompute](env)
-  template base: untyped = tuckF.base
-  template tuckˑvˑa: untyped = tuckF.tuckˑvˑa
-  template tuckˑvˑb: untyped = tuckF.tuckˑvˑb
   tuckˑvˑb = tuckˑfnˑstepIo(base)
   return tuckSlRet(tuckF, (r: tuckArith(tuckˑvˑa.v, tuckˑvˑb.v, ovAdd, ovTrap, "int")), tuckSlExit)
 

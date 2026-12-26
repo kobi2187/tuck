@@ -60,9 +60,9 @@ proc genBinary*(ctx: var OdinCodegenCtx, e: Expr): string =
   let satBase = ctx.res.satStoreBase(e)
   if satBase != "":
     # spec 4.1: a chain stored into a `[saturating]` type, clamped once.
-    return ctx.odinType(ctx.res.typeFor(e)) & "(rt.tuckSatI(" &
+    return ctx.odinType(ctx.res.typeFor(e)) & "(rt.tuckClamp(" &
            ctx.odinType(Type(kind: tkNamed, name: satBase)) & ", " &
-           ctx.genSatWide(e) & "))"
+           ctx.genSatWide(e) & ", " & quoteTypeName(satBase) & "))"
   if e.binOp in {boAdd, boSub, boMul}:
     let plan = ctx.res.arithPlan(ctx.module, ctx.realModules, e,
                                  e.provedSum(ctx.fastLoops))
@@ -105,5 +105,15 @@ proc genUnary*(ctx: var OdinCodegenCtx, e: Expr): string =
   opStr & operand
 
 proc genOdinCast*(ctx: var OdinCodegenCtx, e: Expr): string =
-  ## `x ~u16` / `x ^u32`: Odin's type conversion, `u16(x)`.
-  ctx.odinType(e.castType) & "(" & ctx.genOdinExpr(e.castOperand) & ")"
+  ## A numeric conversion, as `lowering_conversions` decided it: Odin's own
+  ## `u16(x)`, which keeps the low bits, or a helper that looks first.
+  let to = ctx.odinType(e.castType)
+  let v = ctx.genOdinExpr(e.castOperand)
+  let helper = case e.castHow
+               of chKeep, chLowBits: return to & "(" & v & ")"
+               of chTrap: "rt.tuckFit("
+               of chClamp: "rt.tuckClamp("
+               of chByType: "rt.tuckLow("
+  let base = ctx.odinType(Type(kind: tkNamed, name: e.castTo))
+  let fit = helper & base & ", " & v & ", " & quoteTypeName(e.castTo) & ")"
+  if to == base: fit else: to & "(" & fit & ")"

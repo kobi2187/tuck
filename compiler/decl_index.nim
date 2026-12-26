@@ -28,8 +28,6 @@ type DeclIndex* = object
   recordNames: HashSet[string]   ## records AND objects — both construct with
                                  ## named fields, so both answer isRecordType
   invariantTypes: HashSet[string]
-  saturating: Table[string, Type]
-  externInvRets: Table[string, string]  ## extern fn -> invariant return type
   externEmits: Table[string, string]    ## extern fn -> its `[emit: "..."]`
 
 # A Module is a plain value object with no identity — no name, no id — so a
@@ -38,17 +36,12 @@ type DeclIndex* = object
 # clearer: the lifetime is visible instead of hidden in a table.
 
 proc indexExterns(idx: var DeclIndex, m: Module) =
-  ## A SECOND pass: an extern's invariant-carrying return type is looked up
-  ## in `invariantTypes`, which the first pass has to finish filling (a type
-  ## may be declared after the extern that returns it).
+  ## The externs' `[emit:]` names.
   for mem in m.externFns():
     if mem.externEmit != "": idx.externEmits[mem.name] = mem.externEmit
-    if mem.fnReturnType != nil and mem.fnReturnType.kind == tkNamed and
-       mem.fnReturnType.name in idx.invariantTypes:
-      idx.externInvRets[mem.name] = mem.fnReturnType.name
 
 proc buildDeclIndex*(m: Module): DeclIndex =
-  ## Builds the index in one pass over `m`'s decls, then a second over its
+  ## Builds the index in one pass over `m`'s decls, then one over its
   ## externs (`indexExterns`), which needs the invariant set finished first.
   for d in m.decls:
     if d == nil: continue
@@ -59,8 +52,6 @@ proc buildDeclIndex*(m: Module): DeclIndex =
       if d.typeBody != nil and d.typeBody.kind == tkRecord:
         result.recordNames.incl(d.name)
       if declHasInvariants(d): result.invariantTypes.incl(d.name)
-      let sat = declSaturatingType(d)
-      if sat != nil: result.saturating[d.name] = sat
     of dkFn, dkTask, dkActor, dkMixin, dkExtern, dkPending, dkPool, dkSlab, dkArena, dkFnSig, dkRegistry,
        dkRegister, dkBuffer, dkBind, dkDevice, dkSystem, dkFulfils, dkExpr, dkConst, dkStaticAssert, dkErrors, dkImport,
        dkSelect, dkSatisfies, dkInterface, dkGroup, dkWhen,
@@ -80,16 +71,6 @@ proc hasInvariants*(idx: DeclIndex, name: string): bool =
   ## Does the type `name` declare invariants, so a value of it must be
   ## validated where it is built or returned?
   name in idx.invariantTypes
-
-proc saturatingType*(idx: DeclIndex, name: string): Type =
-  ## The saturating integer type a named type wraps, or nil when it is not
-  ## declared saturating.
-  idx.saturating.getOrDefault(name, nil)
-
-proc externInvRet*(idx: DeclIndex, fnName: string): string =
-  ## The invariant-carrying type an extern fn returns, or "" — its result must
-  ## be validated at the call, since no Tuck body produced it.
-  idx.externInvRets.getOrDefault(fnName, "")
 
 proc externEmitName*(idx: DeclIndex, fnName: string): string =
   ## This MODULE's extern's `[emit:]` name, or "".

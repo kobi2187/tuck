@@ -57,7 +57,7 @@ fn elementStep({path: str, open: int}) -> {step: Step, next: int}?:
   let n = {t: digits.value} parseInt
   if not n.ok:
     return none
-  let at = {value: n.value} int
+  let at = n.value ~int
   let s = {position: at} Step.Element
   return {step: s, next: open + close.value + 2}
 
@@ -105,8 +105,8 @@ fn follow({doc: Json, steps: Seq[Step]}) -> Json?:
 fn numberText({n: f64}) -> str:
   let limit = 1000000000000000.0
   if n > 0.0 - limit and n < limit:
-    let whole = {value: n} i64
-    if {value: whole} f64 == n:
+    let whole = n ~i64
+    if whole ~f64 == n:
       return {value: whole} toStr
   return {value: n} toStr
 

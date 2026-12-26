@@ -52,21 +52,17 @@ type TuckFˑtuckˑtaskˑserve* = object
     tuckDefer0: bool
 
 proc TuckSˑtuckˑtaskˑserveˑ0*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑserveˑ1*(env: pointer): TuckHop {.nimcall.}
 proc TuckIOˑtuckˑtaskˑserveˑ0*(env: pointer) {.nimcall.}
+proc TuckSˑtuckˑtaskˑserveˑ1*(env: pointer): TuckHop {.nimcall.}
 proc TuckSˑtuckˑtaskˑserveˑ2*(env: pointer): TuckHop {.nimcall.}
 proc TuckSˑtuckˑtaskˑserveˑ3*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑserveˑ4*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑserveˑ5*(env: pointer): TuckHop {.nimcall.}
 proc TuckIOˑtuckˑtaskˑserveˑ1*(env: pointer) {.nimcall.}
+proc TuckSˑtuckˑtaskˑserveˑ4*(env: pointer): TuckHop {.nimcall.}
+proc TuckIOˑtuckˑtaskˑserveˑ2*(env: pointer) {.nimcall.}
+proc TuckSˑtuckˑtaskˑserveˑ5*(env: pointer): TuckHop {.nimcall.}
+proc TuckIOˑtuckˑtaskˑserveˑ3*(env: pointer) {.nimcall.}
 proc TuckSˑtuckˑtaskˑserveˑ6*(env: pointer): TuckHop {.nimcall.}
 proc TuckSˑtuckˑtaskˑserveˑ7*(env: pointer): TuckHop {.nimcall.}
-proc TuckIOˑtuckˑtaskˑserveˑ2*(env: pointer) {.nimcall.}
-proc TuckSˑtuckˑtaskˑserveˑ8*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑserveˑ9*(env: pointer): TuckHop {.nimcall.}
-proc TuckIOˑtuckˑtaskˑserveˑ3*(env: pointer) {.nimcall.}
-proc TuckSˑtuckˑtaskˑserveˑ10*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑserveˑ11*(env: pointer): TuckHop {.nimcall.}
 proc tuckSlExit(tuckF: ptr TuckFˑtuckˑtaskˑserve)
 proc TuckXˑtuckˑtaskˑserveˑ1(tuckF: ptr TuckFˑtuckˑtaskˑserve)
 proc TuckNewˑtuckˑtaskˑserve*(tuckAt: ptr TuckFˑtuckˑtaskˑserve, tuckRes: ptr TuckSlot[bool], tuckDest: ptr bool, lfd: int): ptr TuckFˑtuckˑtaskˑserve =
@@ -85,88 +81,60 @@ proc TuckSˑtuckˑtaskˑserveˑ0*(env: pointer): TuckHop {.nimcall.} =
   template lfd: untyped = tuckF.lfd
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckOwnTmp1: untyped = tuckF.tuckOwnTmp1
-  return tuckSlYield(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ1)
+  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ1, TuckIOˑtuckˑtaskˑserveˑ0)
 
 proc TuckSˑtuckˑtaskˑserveˑ1*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑserve](env)
   template lfd: untyped = tuckF.lfd
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckOwnTmp1: untyped = tuckF.tuckOwnTmp1
-  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ2, TuckIOˑtuckˑtaskˑserveˑ0)
+  if tuckˑvˑc.ok: return TuckSˑtuckˑtaskˑserveˑ3(env)
+  else: return TuckSˑtuckˑtaskˑserveˑ7(env)
 
 proc TuckSˑtuckˑtaskˑserveˑ2*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑserve](env)
   template lfd: untyped = tuckF.lfd
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckOwnTmp1: untyped = tuckF.tuckOwnTmp1
-  if tuckˑvˑc.ok: return TuckSˑtuckˑtaskˑserveˑ4(env)
-  else: return TuckSˑtuckˑtaskˑserveˑ11(env)
+  return tuckSlRetVoid(tuckF, tuckSlExit)
 
 proc TuckSˑtuckˑtaskˑserveˑ3*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑserve](env)
   template lfd: untyped = tuckF.lfd
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckOwnTmp1: untyped = tuckF.tuckOwnTmp1
-  return tuckSlRetVoid(tuckF, tuckSlExit)
+  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ4, TuckIOˑtuckˑtaskˑserveˑ1)
 
 proc TuckSˑtuckˑtaskˑserveˑ4*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑserve](env)
   template lfd: untyped = tuckF.lfd
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckOwnTmp1: untyped = tuckF.tuckOwnTmp1
-  return tuckSlYield(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ5)
+  tuckF.tuckDefer0 = true
+  discard tuckOwnTmp1
+  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ5, TuckIOˑtuckˑtaskˑserveˑ2)
 
 proc TuckSˑtuckˑtaskˑserveˑ5*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑserve](env)
   template lfd: untyped = tuckF.lfd
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckOwnTmp1: untyped = tuckF.tuckOwnTmp1
-  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ6, TuckIOˑtuckˑtaskˑserveˑ1)
+  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ6, TuckIOˑtuckˑtaskˑserveˑ3)
 
 proc TuckSˑtuckˑtaskˑserveˑ6*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑserve](env)
   template lfd: untyped = tuckF.lfd
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckOwnTmp1: untyped = tuckF.tuckOwnTmp1
-  tuckF.tuckDefer0 = true
-  discard tuckOwnTmp1
-  return tuckSlYield(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ7)
+  TuckXˑtuckˑtaskˑserveˑ1(tuckF)
+  return TuckSˑtuckˑtaskˑserveˑ2(env)
 
 proc TuckSˑtuckˑtaskˑserveˑ7*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑserve](env)
   template lfd: untyped = tuckF.lfd
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckOwnTmp1: untyped = tuckF.tuckOwnTmp1
-  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ8, TuckIOˑtuckˑtaskˑserveˑ2)
-
-proc TuckSˑtuckˑtaskˑserveˑ8*(env: pointer): TuckHop {.nimcall.} =
-  let tuckF = cast[ptr TuckFˑtuckˑtaskˑserve](env)
-  template lfd: untyped = tuckF.lfd
-  template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
-  template tuckOwnTmp1: untyped = tuckF.tuckOwnTmp1
-  return tuckSlYield(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ9)
-
-proc TuckSˑtuckˑtaskˑserveˑ9*(env: pointer): TuckHop {.nimcall.} =
-  let tuckF = cast[ptr TuckFˑtuckˑtaskˑserve](env)
-  template lfd: untyped = tuckF.lfd
-  template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
-  template tuckOwnTmp1: untyped = tuckF.tuckOwnTmp1
-  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ10, TuckIOˑtuckˑtaskˑserveˑ3)
-
-proc TuckSˑtuckˑtaskˑserveˑ10*(env: pointer): TuckHop {.nimcall.} =
-  let tuckF = cast[ptr TuckFˑtuckˑtaskˑserve](env)
-  template lfd: untyped = tuckF.lfd
-  template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
-  template tuckOwnTmp1: untyped = tuckF.tuckOwnTmp1
-  TuckXˑtuckˑtaskˑserveˑ1(tuckF)
-  return TuckSˑtuckˑtaskˑserveˑ3(env)
-
-proc TuckSˑtuckˑtaskˑserveˑ11*(env: pointer): TuckHop {.nimcall.} =
-  let tuckF = cast[ptr TuckFˑtuckˑtaskˑserve](env)
-  template lfd: untyped = tuckF.lfd
-  template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
-  template tuckOwnTmp1: untyped = tuckF.tuckOwnTmp1
-  return TuckSˑtuckˑtaskˑserveˑ3(env)
+  return TuckSˑtuckˑtaskˑserveˑ2(env)
 
 proc TuckIOˑtuckˑtaskˑserveˑ0*(env: pointer) {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑserve](env)
@@ -228,33 +196,29 @@ type TuckFˑtuckˑtaskˑclient* = object
     tuckDefer0: bool
 
 proc TuckSˑtuckˑtaskˑclientˑ0*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑclientˑ1*(env: pointer): TuckHop {.nimcall.}
 proc TuckIOˑtuckˑtaskˑclientˑ0*(env: pointer) {.nimcall.}
+proc TuckSˑtuckˑtaskˑclientˑ1*(env: pointer): TuckHop {.nimcall.}
 proc TuckSˑtuckˑtaskˑclientˑ2*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑclientˑ3*(env: pointer): TuckHop {.nimcall.}
 proc TuckIOˑtuckˑtaskˑclientˑ6*(env: pointer) {.nimcall.}
-proc TuckSˑtuckˑtaskˑclientˑ4*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑclientˑ5*(env: pointer): TuckHop {.nimcall.}
+proc TuckSˑtuckˑtaskˑclientˑ3*(env: pointer): TuckHop {.nimcall.}
 proc TuckIOˑtuckˑtaskˑclientˑ1*(env: pointer) {.nimcall.}
+proc TuckSˑtuckˑtaskˑclientˑ4*(env: pointer): TuckHop {.nimcall.}
+proc TuckIOˑtuckˑtaskˑclientˑ2*(env: pointer) {.nimcall.}
+proc TuckSˑtuckˑtaskˑclientˑ5*(env: pointer): TuckHop {.nimcall.}
+proc TuckIOˑtuckˑtaskˑclientˑ3*(env: pointer) {.nimcall.}
 proc TuckSˑtuckˑtaskˑclientˑ6*(env: pointer): TuckHop {.nimcall.}
 proc TuckSˑtuckˑtaskˑclientˑ7*(env: pointer): TuckHop {.nimcall.}
-proc TuckIOˑtuckˑtaskˑclientˑ2*(env: pointer) {.nimcall.}
+proc TuckIOˑtuckˑtaskˑclientˑ5*(env: pointer) {.nimcall.}
 proc TuckSˑtuckˑtaskˑclientˑ8*(env: pointer): TuckHop {.nimcall.}
 proc TuckSˑtuckˑtaskˑclientˑ9*(env: pointer): TuckHop {.nimcall.}
-proc TuckIOˑtuckˑtaskˑclientˑ3*(env: pointer) {.nimcall.}
 proc TuckSˑtuckˑtaskˑclientˑ10*(env: pointer): TuckHop {.nimcall.}
+proc TuckIOˑtuckˑtaskˑclientˑ4*(env: pointer) {.nimcall.}
 proc TuckSˑtuckˑtaskˑclientˑ11*(env: pointer): TuckHop {.nimcall.}
-proc TuckIOˑtuckˑtaskˑclientˑ5*(env: pointer) {.nimcall.}
 proc TuckSˑtuckˑtaskˑclientˑ12*(env: pointer): TuckHop {.nimcall.}
 proc TuckSˑtuckˑtaskˑclientˑ13*(env: pointer): TuckHop {.nimcall.}
 proc TuckSˑtuckˑtaskˑclientˑ14*(env: pointer): TuckHop {.nimcall.}
-proc TuckIOˑtuckˑtaskˑclientˑ4*(env: pointer) {.nimcall.}
 proc TuckSˑtuckˑtaskˑclientˑ15*(env: pointer): TuckHop {.nimcall.}
 proc TuckSˑtuckˑtaskˑclientˑ16*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑclientˑ17*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑclientˑ18*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑclientˑ19*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑclientˑ20*(env: pointer): TuckHop {.nimcall.}
 proc tuckSlExit(tuckF: ptr TuckFˑtuckˑtaskˑclient)
 proc TuckXˑtuckˑtaskˑclientˑ1(tuckF: ptr TuckFˑtuckˑtaskˑclient)
 proc TuckNewˑtuckˑtaskˑclient*(tuckAt: ptr TuckFˑtuckˑtaskˑclient, tuckRes: ptr TuckSlot[bool], tuckDest: ptr bool, port: int): ptr TuckFˑtuckˑtaskˑclient =
@@ -273,146 +237,118 @@ proc TuckSˑtuckˑtaskˑclientˑ0*(env: pointer): TuckHop {.nimcall.} =
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return tuckSlYield(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ1)
+  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ1, TuckIOˑtuckˑtaskˑclientˑ0)
 
 proc TuckSˑtuckˑtaskˑclientˑ1*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ2, TuckIOˑtuckˑtaskˑclientˑ0)
+  if tuckˑvˑc.ok: return TuckSˑtuckˑtaskˑclientˑ3(env)
+  else: return TuckSˑtuckˑtaskˑclientˑ15(env)
 
 proc TuckSˑtuckˑtaskˑclientˑ2*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  if tuckˑvˑc.ok: return TuckSˑtuckˑtaskˑclientˑ4(env)
-  else: return TuckSˑtuckˑtaskˑclientˑ19(env)
+  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ16, TuckIOˑtuckˑtaskˑclientˑ6)
 
 proc TuckSˑtuckˑtaskˑclientˑ3*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ20, TuckIOˑtuckˑtaskˑclientˑ6)
+  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ4, TuckIOˑtuckˑtaskˑclientˑ1)
 
 proc TuckSˑtuckˑtaskˑclientˑ4*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return tuckSlYield(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ5)
+  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ5, TuckIOˑtuckˑtaskˑclientˑ2)
 
 proc TuckSˑtuckˑtaskˑclientˑ5*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ6, TuckIOˑtuckˑtaskˑclientˑ1)
+  tuckF.tuckDefer0 = true
+  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ6, TuckIOˑtuckˑtaskˑclientˑ3)
 
 proc TuckSˑtuckˑtaskˑclientˑ6*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return tuckSlYield(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ7)
+  if tuckˑvˑr.ok: return TuckSˑtuckˑtaskˑclientˑ8(env)
+  else: return TuckSˑtuckˑtaskˑclientˑ13(env)
 
 proc TuckSˑtuckˑtaskˑclientˑ7*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ8, TuckIOˑtuckˑtaskˑclientˑ2)
+  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ14, TuckIOˑtuckˑtaskˑclientˑ5)
 
 proc TuckSˑtuckˑtaskˑclientˑ8*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  tuckF.tuckDefer0 = true
-  return tuckSlYield(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ9)
+  if (tuckˑvˑr.value.data == "pong"): return TuckSˑtuckˑtaskˑclientˑ10(env)
+  else: return TuckSˑtuckˑtaskˑclientˑ12(env)
 
 proc TuckSˑtuckˑtaskˑclientˑ9*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ10, TuckIOˑtuckˑtaskˑclientˑ3)
+  return TuckSˑtuckˑtaskˑclientˑ7(env)
 
 proc TuckSˑtuckˑtaskˑclientˑ10*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  if tuckˑvˑr.ok: return TuckSˑtuckˑtaskˑclientˑ12(env)
-  else: return TuckSˑtuckˑtaskˑclientˑ17(env)
+  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ11, TuckIOˑtuckˑtaskˑclientˑ4)
 
 proc TuckSˑtuckˑtaskˑclientˑ11*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ18, TuckIOˑtuckˑtaskˑclientˑ5)
+  return tuckSlRetVoid(tuckF, tuckSlExit)
 
 proc TuckSˑtuckˑtaskˑclientˑ12*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  if (tuckˑvˑr.value.data == "pong"): return TuckSˑtuckˑtaskˑclientˑ14(env)
-  else: return TuckSˑtuckˑtaskˑclientˑ16(env)
+  return TuckSˑtuckˑtaskˑclientˑ9(env)
 
 proc TuckSˑtuckˑtaskˑclientˑ13*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return TuckSˑtuckˑtaskˑclientˑ11(env)
+  return TuckSˑtuckˑtaskˑclientˑ7(env)
 
 proc TuckSˑtuckˑtaskˑclientˑ14*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ15, TuckIOˑtuckˑtaskˑclientˑ4)
+  return tuckSlRetVoid(tuckF, tuckSlExit)
 
 proc TuckSˑtuckˑtaskˑclientˑ15*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
   template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return tuckSlRetVoid(tuckF, tuckSlExit)
+  return TuckSˑtuckˑtaskˑclientˑ2(env)
 
 proc TuckSˑtuckˑtaskˑclientˑ16*(env: pointer): TuckHop {.nimcall.} =
-  let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
-  template port: untyped = tuckF.port
-  template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
-  template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return TuckSˑtuckˑtaskˑclientˑ13(env)
-
-proc TuckSˑtuckˑtaskˑclientˑ17*(env: pointer): TuckHop {.nimcall.} =
-  let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
-  template port: untyped = tuckF.port
-  template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
-  template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return TuckSˑtuckˑtaskˑclientˑ11(env)
-
-proc TuckSˑtuckˑtaskˑclientˑ18*(env: pointer): TuckHop {.nimcall.} =
-  let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
-  template port: untyped = tuckF.port
-  template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
-  template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return tuckSlRetVoid(tuckF, tuckSlExit)
-
-proc TuckSˑtuckˑtaskˑclientˑ19*(env: pointer): TuckHop {.nimcall.} =
-  let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
-  template port: untyped = tuckF.port
-  template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
-  template tuckˑvˑr: untyped = tuckF.tuckˑvˑr
-  return TuckSˑtuckˑtaskˑclientˑ3(env)
-
-proc TuckSˑtuckˑtaskˑclientˑ20*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑclient](env)
   template port: untyped = tuckF.port
   template tuckˑvˑc: untyped = tuckF.tuckˑvˑc
@@ -497,7 +433,7 @@ proc TuckXˑtuckˑtaskˑclientˑ1(tuckF: ptr TuckFˑtuckˑtaskˑclient) =
 
 
 proc tuckˑfnˑdone*(): bool =
-  return tuckˑactorˑResultSingleton.ready
+  return tuckPeek(tuckˑactorˑResultSingleton.ready)
 
 proc tuckˑfnˑmain*(): int =
   var tuckˑvˑl = tuckˑmodˑnet.listen(34593)
@@ -508,6 +444,6 @@ proc tuckˑfnˑmain*(): int =
       tuckWaitOn(tuckˑactorˑResultSlot, tuckˑfnˑdone)
       tuckˑmodˑnet.close(tuckˑvˑl.value.fd)
       tuckˑmodˑscheduler.stop()
-      return tuckˑactorˑResultSingleton.code
+      return tuckPeek(tuckˑactorˑResultSingleton.code)
   return 1
 

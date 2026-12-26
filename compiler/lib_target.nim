@@ -37,7 +37,7 @@
 # The Nim backend's; the Odin and D twins (DESIGN.md step 9) are
 # compiler/lib_odin.nim and compiler/lib_d.nim, and C's is
 # compiler/codegen/c/c_lib.nim, over the same report and ABI.
-import std/[json, strutils]
+import std/[json, sequtils, strutils]
 
 proc nimType(spelled: string): string =
   ## The Nim type the Nim backend emits for a boundary type Tuck spells so.
@@ -83,8 +83,9 @@ proc valueOut(expr: string, t: JsonNode): string =
   of "bool": expr
   else: cSideType(t) & "(" & expr & ")"
 
-proc exportWrapper(e: JsonNode, mangled: string): string =
-  ## One export's C function.
+proc exportWrapper(e: JsonNode, mangled: string, gated: bool): string =
+  ## One export's C function. `gated`: the library has tasks or actors, so a
+  ## call takes its gate (compiler/tuck_lib.nim).
   let sym = e["symbol"].getStr
   let res = e["result"]
   let fails = e["fails"].getBool
@@ -100,7 +101,8 @@ proc exportWrapper(e: JsonNode, mangled: string): string =
   let ret = if fails: "int32" elif void: "void" else: cSideType(res)
   let call = mangled & "(" & args.join(", ") & ")"
   result = "proc " & sym & "*(" & params.join(", ") & "): " & ret &
-           " {.exportc: \"" & sym & "\", dynlib, cdecl.} =\n  try:\n" & pre
+           " {.exportc: \"" & sym & "\", dynlib, cdecl.} =\n" &
+           (if gated: "  tuckLibEnter()\n  defer: tuckLibLeave()\n" else: "") & "  try:\n" & pre
   if fails:
     result.add "    var tuckR = " & call & "\n" & post &
       "    if tuckR.status != tsOk:\n" &
@@ -172,17 +174,47 @@ proc hostArg(name: string, t: JsonNode): string =
   of "bool": name
   else: cSideType(t) & "(" & name & ")"
 
-proc hostResult(call: string, res: JsonNode): string =
-  ## The body after the slot check: the call, and its result as Tuck's.
-  case res["kind"].getStr
-  of "void", "bool": "  " & call & "\n"
-  of "str", "bytes":
-    let conv = if res["kind"].getStr == "str": "tuckLibStrIn" else: "tuckLibBytesIn"
-    "  let tuckR = " & call & "\n  result = " & conv &
-      "(tuckR)\n  tuckLibCFree(tuckR.data)\n"
-  else: "  " & nimType(res["spelled"].getStr) & "(" & call & ")\n"
+proc hostResult(call: string, res: JsonNode, gated: bool): string =
+  ## The body after the slot check: the call, and its result as Tuck's. The
+  ## app's code runs outside the library's gate, so it may call back in.
+  let leave = if gated: "  tuckLibLeave()\n" else: ""
+  let back = if gated: "  tuckLibEnter()\n" else: ""
+  if res["kind"].getStr == "void": return leave & "  " & call & "\n" & back
+  leave & "  let tuckR = " & call & "\n" & back &
+    (case res["kind"].getStr
+     of "bool": "  tuckR\n"
+     of "str": "  result = tuckLibStrIn(tuckR)\n  tuckLibCFree(tuckR.data)\n"
+     of "bytes": "  result = tuckLibBytesIn(tuckR)\n  tuckLibCFree(tuckR.data)\n"
+     else: "  " & nimType(res["spelled"].getStr) & "(tuckR)\n")
 
-proc hostProc(i: JsonNode, install: string): string =
+proc hostHop(called: string, i: JsonNode): string =
+  ## The body of a host import in a gated library: the call, made on this thread,
+  ## or on the library's for an actor with a thread of its own. The arguments
+  ## travel by address: the actor waits, so they stay where they are.
+  let res = i["result"]
+  let void = res["kind"].getStr == "void"
+  var names, fields, inits, sent: seq[string]
+  for p in i["params"]:
+    let n = p["name"].getStr
+    names.add n
+    fields.add "p_" & n & ": ptr " & nimType(p["type"]["spelled"].getStr)
+    inits.add "p_" & n & ": unsafeAddr " & n
+    sent.add "e.p_" & n & "[]"
+  if not void: fields.add "back: " & nimType(res["spelled"].getStr)
+  let there = called & "(" & sent.join(", ") & ")"
+  result = "  when not TuckActorsSingle:\n    if tuckOnActor():\n" &
+    "      type Env = object\n" &
+    (if fields.len == 0: "        nothing: int\n"
+     else: fields.mapIt("        " & it & "\n").join) &
+    "      var env = Env(" & inits.join(", ") & ")\n" &
+    "      tuckCallApp(proc (at: pointer) {.cdecl.} =\n" &
+    "        let e = cast[ptr Env](at)\n" &
+    (if void: "        " & there else: "        tuckStore(e.back, " & there & ")") &
+    ", addr env)\n" &
+    "      return" & (if void: "" else: " tuckMove(env.back)") & "\n" &
+    "  " & called & "(" & names.join(", ") & ")\n"
+
+proc hostProc(i: JsonNode, install: string, gated: bool): string =
   ## One host import: the Nim proc the Tuck call site names, over its slot.
   let n = i["name"].getStr
   let res = i["result"]
@@ -192,13 +224,16 @@ proc hostProc(i: JsonNode, install: string): string =
     params.add pn & ": " & nimType(p["type"]["spelled"].getStr)
     args.add hostArg(pn, p["type"])
   let ret = if res["kind"].getStr == "void": "" else: ": " & nimType(res["spelled"].getStr)
-  "proc " & n & "(" & params.join(", ") & ")" & ret & " =\n" &
+  let sig = "(" & params.join(", ") & ")" & ret & " =\n"
+  let called = "tuckHost_" & n
+  "proc " & (if gated: called else: n) & sig &
     "  if tuckLibHost." & n & " == nil:\n" &
     "    tuckLibPanic(\"" & n & "\", \"called before the app installed it (" &
     install & ")\")\n" &
-    hostResult("tuckLibHost." & n & "(" & args.join(", ") & ")", res) & "\n"
+    hostResult("tuckLibHost." & n & "(" & args.join(", ") & ")", res, gated) & "\n" &
+    (if gated: "proc " & n & sig & hostHop(called, i) & "\n" else: "")
 
-proc hostSection(report: JsonNode): string =
+proc hostSection(report: JsonNode, gated: bool): string =
   ## `tuck_<m>_Host`, `tuck_<m>_install` and the host procs; "" with no host
   ## import. The table's fields are in report order, as the header's are.
   let install = report["lifecycle"]{"install"}.getStr
@@ -215,7 +250,7 @@ proc hostSection(report: JsonNode): string =
     "proc " & install & "*(h: ptr tuckLibHostTable) {.exportc: \"" & install &
     "\", dynlib, cdecl.} =\n  tuckLibHost = h[]\n\n"
   for i in report["imports"]:
-    if i["provider"].getStr == "host": result.add hostProc(i, install)
+    if i["provider"].getStr == "host": result.add hostProc(i, install, gated)
 
 proc libNimMainPrefix*(module: string): string =
   ## Nim's `--nimMainPrefix`: NimMain becomes `tuck_<m>_NimMain`, so two Tuck
@@ -223,10 +258,12 @@ proc libNimMainPrefix*(module: string): string =
   "tuck_" & module & "_"
 
 proc libEntry*(report: JsonNode, mangledOf: proc (name: string): string,
-               startup: string): string =
+               startup: string, gated: bool): string =
   ## The Nim appended to the entry module for a `--lib` build: the boundary
   ## helpers, `tuck_<m>_init`, `tuck_<m>_free`, and one wrapper per export.
   ## `startup` is what a hosted main runs before main, one statement a line.
+  ## `gated`: it has tasks or actors, so its calls share a gate and it has a
+  ## thread of its own (compiler/tuck_lib.nim).
   let m = report["module"].getStr
   let initSym = report["lifecycle"]["init"].getStr
   result = LibPrelude &
@@ -236,15 +273,17 @@ proc libEntry*(report: JsonNode, mangledOf: proc (name: string): string,
     "  if tuckLibStarted: return\n  " &
     # After NimMain, which runs this module's own initialisers: the flag's
     # `= false` among them.
-    libNimMainPrefix(m) & "NimMain()\n  tuckLibStarted = true\n"
+    libNimMainPrefix(m) & "NimMain()\n  tuckLibStarted = true\n" &
+    (if gated: "  tuckLibEnter()\n" else: "")
   for ln in startup.splitLines:
     if ln.strip != "": result.add "  " & ln.strip & "\n"
+  if gated: result.add "  tuckLibBegin()\n  tuckLibLeave()\n"
   let freeSym = "tuck_" & m & "_free"
   result.add "\nproc " & freeSym & "*(p: pointer) {.exportc: \"" & freeSym &
              "\", dynlib, cdecl.} =\n  tuckLibCFree(p)\n\n"
   for e in report["exports"]:
-    result.add exportWrapper(e, mangledOf(e["name"].getStr))
-  result.add hostSection(report)
+    result.add exportWrapper(e, mangledOf(e["name"].getStr), gated)
+  result.add hostSection(report, gated)
 
 proc libExportsMap*(module: string): string =
   ## A linker version script exporting the library's C interface and nothing

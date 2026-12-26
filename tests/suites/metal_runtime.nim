@@ -68,7 +68,47 @@ proc metal(t: var T, name, stage, slot: string, wantRc: int,
   for b in backends:
     t.metalOne(name, stage, slot, wantRc, wants, extra, board, input, b)
 
+proc refusedOn(t: var T, name, flags, says: string) =
+  ## `tuck ch` refuses the snippet built with `flags`, saying `says`.
+  let idx = t.needCmd(@["sh", "-c", "./tuck ch " & t.curDir / "t.tuck " & flags])
+  if t.phase == pCollect: return
+  let (rc, text) = t.resultOf(idx)
+  if rc != 0 and says in text: t.ok name
+  else: t.no name, "wanted " & says & ", got rc=" & $rc & ": " & text
+
+proc refusals(t: var T) =
+  ## A405 (#362): the checker knows the target, so what a board lacks is refused
+  ## at the line that asks, whatever the backend. The host compiler used to say
+  ## it (`undeclared identifier: 'sleepMs'`).
+  const Board = "--board:lm3s6965evb"
+  for (what, code, says) in [
+      ("a sleep", "import time\n\nfn main() -> int [io]:\n  {ms: 5} sleepMs\n  return 0\n",
+       "t.tuck:4:11: Target Error [TK-TG01]: 'sleepMs' needs a clock"),
+      ("a clock read with no payload", "import time\n\nfn main() -> int [io]:\n" &
+       "  let t = monoNs\n  if t.ns > 5:\n    return 1\n  return 0\n", "'monoNs' needs a clock"),
+      ("a file", "import fs\n\nfn main() -> int [io]:\n  if {path: \"x\"} fileExists:\n" &
+       "    return 1\n  return 0\n", "'fileExists' needs files"),
+      ("a timeout", "task t({a: int}) -> {r: int} [io]:\n  var c = a\n  on select:\n" &
+       "    | timeout {5} -> {}: c = 1\n  return {r: c}\n\nfn main() -> int [io]:\n" &
+       "  let r = {a: 1} t\n  return r.r\n", "`on select` on `timeout` needs a clock")]:
+    t.src code
+    t.okCheck "A405: " & what & " is fine on a computer"
+    t.refusedOn "A405: " & what & " is refused on a board", Board, says
+  t.src "import time\n\nfn main() -> int [io]:\n  {ms: 5} sleepMs\n  return 0\n"
+  t.refusedOn "A405: ...and in a kernel module", "--target:linux-kmod", "in a kernel module does not have"
+  t.refusedOn "A405: ...and under --freestanding", "--freestanding", "without an operating system"
+  t.src "actor A:\n  n: int = 0\n\n  on add({k: int}):\n    n += k\n\nfn main() -> int:\n  return 0\n"
+  t.refusedOn "A405: --actors:thread is refused on a board", Board & " --actors:thread", "runs actors on threads"
+  # A library fn is judged where the program calls it, by what it leads to; one
+  # that is only imported is not judged at all.
+  t.src "import lateness\n\nfn main() -> int [io]:\n  if late:\n    return 1\n  return 0\n"
+  t.addFile "std/lateness.tuck", "import time\n\nfn late() -> bool [io]:\n  let t = monoNs\n" &
+    "  return t.ns > 5\n\nfn calm() -> int:\n  return 1\n"
+  t.refusedOn "A405: a library fn that reads the clock is refused where it is called",
+              Board & " --root:" & t.curDir, "'late' calls 'monoNs', which needs a clock"
+
 proc run*(t: var T) =
+  t.refusals()
   # --- the lowering, as text: no toolchain ---------------------------------
   t.src """
 register FLAG at 0x20000100:
@@ -206,6 +246,8 @@ fn main() -> int:
   # #313: D gave `int` 64 bits here, and the same program another answer.
   t.metal("A362: `int` has 32 bits on a board, `i64` 64", "word_int", "word-int", 37,
           @["qemu exit: 37"], board = "lm3s6965evb")
+  t.metal("A397: a number that does not fit converts on a board as on a host",
+          "convert_fit", "convert-fit", 15, @["qemu exit: 15"], board = "lm3s6965evb")
   t.metal("A362: an `int` past 32 bits traps on a board", "panic_int32", "panic-int32", 1,
           @["PANIC: arithmetic overflow"], board = "lm3s6965evb")
   t.src "fn main() -> int:\n  let big = 5000000000\n  return 1\n"
@@ -215,12 +257,31 @@ fn main() -> int:
     const name = "A362: a number too big for a board's `int` is refused"
     if rc != 0 and "does not fit int" in text: t.ok name
     else: t.no name, "exit " & $rc & ": " & text
+  # #322: where the word has 32 bits, `int` and i64 are two types.
+  for (what, code, says) in [
+      ("an i64 returned as an int", "fn f({w: i64}) -> int:\n  return w\n", "convert it, `~int`"),
+      ("an int added to an i64", "fn f({w: i64, n: int}) -> i64:\n  return w + n\n", "convert it, `^i64`"),
+      ("an i64 as a range's bound", "fn f({w: i64}):\n  for i in 0 ..< w:\n    discard i\n", "a range counts in int"),
+      ("`^int` from a u32", "fn f({n: u32}) -> int:\n  return n ^int\n", "it is written `~int`"),
+      ("both directions, written", "fn f({w: i64}) -> int:\n  return w ~int\n\nfn g({n: int}) -> i64:\n  return n ^i64\n\n" &
+       "fn h({n: u32, u: u64}) -> int:\n  let s = u ~usize\n  return n ~int + s ~int\n", "")]:
+    t.src code & "\nfn main() -> int:\n  return 7\n"
+    for (flag, where) in [("--board:lm3s6965evb", "on a board"), ("", "on a host")]:
+      let r = t.needCmd(@["sh", "-c", "./tuck ch " & t.curDir / "t.tuck " & flag])
+      if t.phase == pCollect: continue
+      let (rc, text) = t.resultOf(r)
+      let refused = says != "" and flag != ""
+      let name = "A384: " & what & (if refused: " is refused " else: " checks ") & where
+      if (rc != 0) == refused and (not refused or says in text): t.ok name
+      else: t.no name, "exit " & $rc & ": " & text
   t.metal("a stale pool handle panics on metal, naming the pool check",
           "pool_stale", "pool-stale", 1,
           @["PANIC: TUCK POOL: read of slot 0, which nobody holds"],
           board = "lm3s6965evb")
   t.metal("A364: resource tables, with a cap and without, on a board", "resource_table",
           "resources", 7, @["qemu exit: 7"], board = "lm3s6965evb")
+  t.metal("A404: exit, echo, print, sqrt and hash need no operating system", "std_fns",
+          "std-fns", 7, @["HASH 12638187200555641996", "MATH", "true"], board = "lm3s6965evb")
   # What only an OS or its clock can do is refused by Tuck (#319).
   for (what, code, says) in [
       ("a ping", "actor A:\n  n: int = 0\n\n  on add({k: int}):\n    n += k\n\n" &

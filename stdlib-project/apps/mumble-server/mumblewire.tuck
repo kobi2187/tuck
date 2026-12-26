@@ -1,0 +1,457 @@
+# mumblewire — the 27 messages as bytes, and back.
+#
+# The field numbers are those of Mumble's src/Mumble.proto (commit d6a6f5e), and
+# a message's own number is its place in `Msg`. Copyright (C) The Mumble
+# Developers; see LICENSE.mumble.
+#
+# `decode` answers `none` for what is not a message: bytes that are no Protocol
+# Buffers, a required field left out, a number from a newer client. A field that
+# may be left out and has a plain type in `Msg` reads as its default.
+import seq
+import str
+import protobuf
+import mumblemsg
+import mumbleframe
+
+const IdRange: u64 = 4294967296             # an id is 32 bits, whatever was sent
+const NoCelt: u64 = 18446744071562067979    # -2147483637: a codec unused since Opus
+
+# --- reading -------------------------------------------------------------------
+
+# One message's fields. `idIf` and its kind say when one was left out; `idAt` and
+# its kind read that as the default.
+object Incoming:
+  r: ProtoReader
+
+  fn has({self: Self, num: int}) -> bool:
+    let n = self.r.numberAt {num: num}
+    return n.ok
+
+  fn numberOr0({self: Self, num: int}) -> u64:
+    let n = self.r.numberAt {num: num}
+    if n.ok:
+      return n.value
+    return 0
+
+  fn idAt({self: Self, num: int}) -> int:
+    return (self.numberOr0 {num: num} % IdRange) ~int
+
+  fn idIf({self: Self, num: int}) -> int?:
+    if self.has {num: num}:
+      return self.idAt {num: num}
+    return none
+
+  # A packed list that is cut short reads as empty.
+  fn idsAt({self: Self, num: int}) -> Seq[int]:
+    var ids: Seq[int] = []
+    let all = self.r.numbersAt {num: num}
+    if all.ok:
+      for n in all.value:
+        ids = {items: ids, value: (n % IdRange) ~int} push
+    return ids
+
+  fn flagAt({self: Self, num: int}) -> bool:
+    return self.numberOr0 {num: num} != 0
+
+  fn flagIf({self: Self, num: int}) -> bool?:
+    return self.r.flagAt {num: num}
+
+  fn textAt({self: Self, num: int}) -> str:
+    let t = self.r.textAt {num: num}
+    if t.ok:
+      return t.value
+    return ""
+
+  fn textIf({self: Self, num: int}) -> str?:
+    return self.r.textAt {num: num}
+
+  fn textsAt({self: Self, num: int}) -> Seq[str]:
+    return self.r.textsAt {num: num}
+
+  fn blobsAt({self: Self, num: int}) -> Seq[Seq[u8]]:
+    return self.r.blobsAt {num: num}
+
+  fn blobIf({self: Self, num: int}) -> Seq[u8]?:
+    return self.r.blobAt {num: num}
+
+  fn blobAt({self: Self, num: int}) -> Seq[u8]:
+    let b = self.r.blobAt {num: num}
+    if b.ok:
+      return b.value
+    return []
+
+fn readVersion({f: Incoming}) -> Msg:
+  let release = f.textAt {num: 2}
+  if f.has {num: 5}:
+    let full = f.numberOr0 {num: 5}
+    return {number: full, release: release} Msg.Version
+  # Before 1.5: major, minor and patch in 16, 8 and 8 bits.
+  let old = f.numberOr0 {num: 1} % IdRange
+  let major = old /i 65536
+  let minor = old /i 256 % 256
+  let number = ((major * 65536 + minor) * 65536 + old % 256) * 65536
+  return {number: number, release: release} Msg.Version
+
+fn readAuthenticate({f: Incoming}) -> Msg:
+  let username = f.textAt {num: 1}
+  let password = f.textAt {num: 2}
+  let tokens = f.textsAt {num: 3}
+  return {username: username, password: password, tokens: tokens} Msg.Authenticate
+
+fn readPing({f: Incoming}) -> Msg:
+  let timestamp = f.numberOr0 {num: 1}
+  return {timestamp: timestamp} Msg.Ping
+
+fn rejectOf({number: int}) -> RejectType:
+  match number:
+    1: return RejectType.WrongVersion
+    2: return RejectType.InvalidUsername
+    3: return RejectType.WrongUserPW
+    4: return RejectType.WrongServerPW
+    5: return RejectType.UsernameInUse
+    6: return RejectType.ServerFull
+    7: return RejectType.NoCertificate
+    8: return RejectType.AuthenticatorFail
+    9: return RejectType.NoNewConnections
+    _: return RejectType.NoReason
+
+fn readReject({f: Incoming}) -> Msg:
+  let number = f.idAt {num: 1}
+  let kind = {number: number} rejectOf
+  let reason = f.textAt {num: 2}
+  return {kind: kind, reason: reason} Msg.Reject
+
+fn readServerSync({f: Incoming}) -> Msg:
+  let session = f.idAt {num: 1}
+  let maxBandwidth = f.idAt {num: 2}
+  let welcome = f.textAt {num: 3}
+  return {session: session, maxBandwidth: maxBandwidth, welcome: welcome} Msg.ServerSync
+
+fn readChannelRemove({f: Incoming}) -> Msg?:
+  if not f.has {num: 1}:
+    return none
+  let channel = f.idAt {num: 1}
+  return {channel: channel} Msg.ChannelRemove
+
+fn readChannelState({f: Incoming}) -> Msg:
+  let channel = f.idIf {num: 1}
+  let parent = f.idIf {num: 2}
+  let name = f.textIf {num: 3}
+  return {channel: channel, parent: parent, name: name} Msg.ChannelState
+
+fn readUserRemove({f: Incoming}) -> Msg?:
+  if not f.has {num: 1}:
+    return none
+  let session = f.idAt {num: 1}
+  let actorId = f.idIf {num: 2}
+  let reason = f.textAt {num: 3}
+  let ban = f.flagAt {num: 4}
+  return {session: session, actorId: actorId, reason: reason, ban: ban} Msg.UserRemove
+
+fn readUserState({f: Incoming}) -> Msg:
+  let session = f.idIf {num: 1}
+  let name = f.textIf {num: 3}
+  let channel = f.idIf {num: 5}
+  let selfMute = f.flagIf {num: 9}
+  let selfDeaf = f.flagIf {num: 10}
+  return {session: session, name: name, channel: channel, selfMute: selfMute, selfDeaf: selfDeaf} Msg.UserState
+
+fn readBanList({f: Incoming}) -> Msg:
+  let query = f.flagAt {num: 2}
+  return {query: query} Msg.BanList
+
+fn readTextMessage({f: Incoming}) -> Msg?:
+  let message = f.textIf {num: 5}
+  if not message.ok:
+    return none
+  let actorId = f.idIf {num: 1}
+  let sessions = f.idsAt {num: 2}
+  let channels = f.idsAt {num: 3}
+  let trees = f.idsAt {num: 4}
+  return {actorId: actorId, sessions: sessions, channels: channels, trees: trees, message: message.value} Msg.TextMessage
+
+fn readPermissionDenied({f: Incoming}) -> Msg:
+  let session = f.idIf {num: 3}
+  let reason = f.textAt {num: 4}
+  return {session: session, reason: reason} Msg.PermissionDenied
+
+fn readAcl({f: Incoming}) -> Msg?:
+  if not f.has {num: 1}:
+    return none
+  let channel = f.idAt {num: 1}
+  let query = f.flagAt {num: 5}
+  return {channel: channel, query: query} Msg.ACL
+
+fn readQueryUsers({f: Incoming}) -> Msg:
+  let ids = f.idsAt {num: 1}
+  let names = f.textsAt {num: 2}
+  return {ids: ids, names: names} Msg.QueryUsers
+
+fn readCryptSetup({f: Incoming}) -> Msg:
+  let clientNonce = f.blobIf {num: 2}
+  return {clientNonce: clientNonce} Msg.CryptSetup
+
+fn readContextActionModify({f: Incoming}) -> Msg?:
+  let action = f.textIf {num: 1}
+  if not action.ok:
+    return none
+  return {action: action.value} Msg.ContextActionModify
+
+fn readContextAction({f: Incoming}) -> Msg?:
+  let action = f.textIf {num: 3}
+  if not action.ok:
+    return none
+  return {action: action.value} Msg.ContextAction
+
+fn readUserList({f: Incoming}) -> Msg:
+  let users = f.blobsAt {num: 1}
+  return {users: users} Msg.UserList
+
+fn readVoiceTarget({f: Incoming}) -> Msg:
+  let id = f.idAt {num: 1}
+  return {id: id} Msg.VoiceTarget
+
+fn readPermissionQuery({f: Incoming}) -> Msg:
+  let channel = f.idIf {num: 1}
+  let permissions = f.idAt {num: 2}
+  return {channel: channel, permissions: permissions} Msg.PermissionQuery
+
+fn readCodecVersion({f: Incoming}) -> Msg:
+  let opus = f.flagAt {num: 4}
+  return {opus: opus} Msg.CodecVersion
+
+fn readUserStats({f: Incoming}) -> Msg:
+  let session = f.idIf {num: 1}
+  return {session: session} Msg.UserStats
+
+fn readRequestBlob({f: Incoming}) -> Msg:
+  let textures = f.idsAt {num: 1}
+  let comments = f.idsAt {num: 2}
+  let descriptions = f.idsAt {num: 3}
+  return {textures: textures, comments: comments, descriptions: descriptions} Msg.RequestBlob
+
+fn readServerConfig({f: Incoming}) -> Msg:
+  let messageLength = f.idAt {num: 4}
+  let maxUsers = f.idAt {num: 6}
+  return {maxUsers: maxUsers, messageLength: messageLength} Msg.ServerConfig
+
+fn readSuggestConfig({f: Incoming}) -> Msg:
+  let pushToTalk = f.flagIf {num: 3}
+  return {pushToTalk: pushToTalk} Msg.SuggestConfig
+
+fn readPluginData({f: Incoming}) -> Msg:
+  let sender = f.idIf {num: 1}
+  let receivers = f.idsAt {num: 2}
+  let data = f.blobAt {num: 3}
+  let dataId = f.textAt {num: 4}
+  return {sender: sender, receivers: receivers, data: data, dataId: dataId} Msg.PluginDataTransmission
+
+fn readFields({kind: int, f: Incoming}) -> Msg?:
+  match kind:
+    0: return {f: f} readVersion
+    2: return {f: f} readAuthenticate
+    3: return {f: f} readPing
+    4: return {f: f} readReject
+    5: return {f: f} readServerSync
+    6: return {f: f} readChannelRemove
+    7: return {f: f} readChannelState
+    8: return {f: f} readUserRemove
+    9: return {f: f} readUserState
+    10: return {f: f} readBanList
+    11: return {f: f} readTextMessage
+    12: return {f: f} readPermissionDenied
+    13: return {f: f} readAcl
+    14: return {f: f} readQueryUsers
+    15: return {f: f} readCryptSetup
+    16: return {f: f} readContextActionModify
+    17: return {f: f} readContextAction
+    18: return {f: f} readUserList
+    19: return {f: f} readVoiceTarget
+    20: return {f: f} readPermissionQuery
+    21: return {f: f} readCodecVersion
+    22: return {f: f} readUserStats
+    23: return {f: f} readRequestBlob
+    24: return {f: f} readServerConfig
+    25: return {f: f} readSuggestConfig
+    26: return {f: f} readPluginData
+    _: return none
+
+fn decode({frame: Frame}) -> Msg?:
+  if frame.kind == 1:                        # voice, not Protocol Buffers
+    return {packet: frame.payload} Msg.UDPTunnel
+  let r = {data: frame.payload} readProto
+  if not r.ok:
+    return none
+  let f = {r: r.value} Incoming
+  return {kind: frame.kind, f: f} readFields
+
+# --- writing -------------------------------------------------------------------
+
+# One message's fields on their way out. What may be left out is, when it is `none`.
+object Outgoing:
+  w: ProtoWriter
+
+  fn id({self: Self, num: int, value: int?}) -> void:
+    if value.ok:
+      self.w.number {num: num, value: value.value ~u64}
+
+  fn ids({self: Self, num: int, value: Seq[int]}) -> void:
+    for n in value:
+      self.w.number {num: num, value: n ~u64}
+
+  fn flag({self: Self, num: int, value: bool?}) -> void:
+    if value.ok:
+      self.w.flag {num: num, value: value.value}
+
+  fn text({self: Self, num: int, value: str?}) -> void:
+    if value.ok:
+      self.w.text {num: num, value: value.value}
+
+  fn blob({self: Self, num: int, value: Seq[u8]?}) -> void:
+    if value.ok:
+      self.w.blob {num: num, value: value.value}
+
+  # Both spellings, for clients from before 1.5.
+  fn versionNumber({self: Self, value: u64}) -> void:
+    let major = value /i 281474976710656
+    let minor = value /i IdRange % 65536
+    let patch = value /i 65536 % 65536
+    self.w.number {num: 1, value: major * 65536 + minor % 256 * 256 + patch % 256}
+    self.w.number {num: 5, value: value}
+
+fn rejectNumber({kind: RejectType}) -> int:
+  match kind:
+    NoReason: return 0
+    WrongVersion: return 1
+    InvalidUsername: return 2
+    WrongUserPW: return 3
+    WrongServerPW: return 4
+    UsernameInUse: return 5
+    ServerFull: return 6
+    NoCertificate: return 7
+    AuthenticatorFail: return 8
+    NoNewConnections: return 9
+
+fn encode({m: Msg}) -> Frame:
+  var f = {w: newProto} Outgoing
+  var kind = 0
+  match m:
+    Version:
+      kind = 0
+      f.versionNumber {value: m.number}
+      f.text {num: 2, value: m.release}
+    UDPTunnel: return {kind: 1, payload: m.packet} Frame
+    Authenticate:
+      kind = 2
+      f.text {num: 1, value: m.username}
+      f.text {num: 2, value: m.password}
+      for t in m.tokens:
+        f.text {num: 3, value: t}
+      f.flag {num: 5, value: true}
+    Ping:
+      kind = 3
+      f.w.number {num: 1, value: m.timestamp}
+    Reject:
+      kind = 4
+      let why = {kind: m.kind} rejectNumber
+      f.id {num: 1, value: why}
+      f.text {num: 2, value: m.reason}
+    ServerSync:
+      kind = 5
+      f.id {num: 1, value: m.session}
+      f.id {num: 2, value: m.maxBandwidth}
+      f.text {num: 3, value: m.welcome}
+    ChannelRemove:
+      kind = 6
+      f.id {num: 1, value: m.channel}
+    ChannelState:
+      kind = 7
+      f.id {num: 1, value: m.channel}
+      f.id {num: 2, value: m.parent}
+      f.text {num: 3, value: m.name}
+    UserRemove:
+      kind = 8
+      f.id {num: 1, value: m.session}
+      f.id {num: 2, value: m.actorId}
+      f.text {num: 3, value: m.reason}
+      f.flag {num: 4, value: m.ban}
+    UserState:
+      kind = 9
+      f.id {num: 1, value: m.session}
+      f.text {num: 3, value: m.name}
+      f.id {num: 5, value: m.channel}
+      f.flag {num: 9, value: m.selfMute}
+      f.flag {num: 10, value: m.selfDeaf}
+    BanList:
+      kind = 10
+      f.flag {num: 2, value: m.query}
+    TextMessage:
+      kind = 11
+      f.id {num: 1, value: m.actorId}
+      f.ids {num: 2, value: m.sessions}
+      f.ids {num: 3, value: m.channels}
+      f.ids {num: 4, value: m.trees}
+      f.text {num: 5, value: m.message}
+    PermissionDenied:
+      kind = 12
+      f.id {num: 3, value: m.session}
+      f.text {num: 4, value: m.reason}
+      f.id {num: 5, value: 0}                 # a refusal in words
+    ACL:
+      kind = 13
+      f.id {num: 1, value: m.channel}
+      f.flag {num: 5, value: m.query}
+    QueryUsers:
+      kind = 14
+      f.ids {num: 1, value: m.ids}
+      for n in m.names:
+        f.text {num: 2, value: n}
+    CryptSetup:
+      kind = 15
+      f.blob {num: 2, value: m.clientNonce}
+    ContextActionModify:
+      kind = 16
+      f.text {num: 1, value: m.action}
+    ContextAction:
+      kind = 17
+      f.text {num: 3, value: m.action}
+    UserList:
+      kind = 18
+      for u in m.users:
+        f.blob {num: 1, value: u}
+    VoiceTarget:
+      kind = 19
+      f.id {num: 1, value: m.id}
+    PermissionQuery:
+      kind = 20
+      f.id {num: 1, value: m.channel}
+      f.id {num: 2, value: m.permissions}
+    CodecVersion:
+      kind = 21
+      f.w.number {num: 1, value: NoCelt}
+      f.id {num: 2, value: 0}
+      f.flag {num: 3, value: true}
+      f.flag {num: 4, value: m.opus}
+    UserStats:
+      kind = 22
+      f.id {num: 1, value: m.session}
+    RequestBlob:
+      kind = 23
+      f.ids {num: 1, value: m.textures}
+      f.ids {num: 2, value: m.comments}
+      f.ids {num: 3, value: m.descriptions}
+    ServerConfig:
+      kind = 24
+      f.flag {num: 3, value: false}           # messages are plain text
+      f.id {num: 4, value: m.messageLength}
+      f.id {num: 6, value: m.maxUsers}
+    SuggestConfig:
+      kind = 25
+      f.flag {num: 3, value: m.pushToTalk}
+    PluginDataTransmission:
+      kind = 26
+      f.id {num: 1, value: m.sender}
+      f.ids {num: 2, value: m.receivers}
+      f.blob {num: 3, value: m.data}
+      f.text {num: 4, value: m.dataId}
+  return {kind: kind, payload: f.w.bytes} Frame

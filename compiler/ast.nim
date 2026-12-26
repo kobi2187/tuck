@@ -408,6 +408,15 @@ type
     ppRoute      ## `continue`: the handler runs and the program goes on
     ppLog        ## a `--mock` stub: goes on, no handler
 
+  ConvHow* = enum
+    ## What a numeric conversion does with a value its target cannot hold.
+    chKeep       ## nothing: every value arrives as it was
+    chLowBits    ## keeps the low bits
+    chTrap       ## stops the program
+    chClamp      ## takes the nearest value the target has
+    chByType     ## a type parameter's value: `chLowBits` for an integer,
+                 ## `chTrap` for a float, known where it is instantiated
+
   ExprKind* = enum
     ## Every expression and statement node kind. Each backend's and the
     ## checker's dispatch names all of them, so a new kind stops the build until
@@ -703,6 +712,9 @@ type
       castOperand*: Expr
       castType*: Type
       castWiden*: bool    ## written `^T` (widening) rather than `~T` (narrowing)
+      castHow*: ConvHow   ## what it does to a value that does not fit, with
+      castFrom*, castTo*: string  ## the numbers under both types ("" for none):
+                          ## lowering_conversions decides, an emitter prints
     of exkBlock:
       stmts*: seq[Expr]
     of exkIf:
@@ -1331,8 +1343,8 @@ type
 
 
 
-  ModuleMap* = Table[ModuleId, Module]
-    ## The imported modules of a program, by identity.
+  ModuleMap* = OrderedTable[ModuleId, Module]
+    ## The imported modules of a program, by identity, in the order they load.
 
 var declsVersion*: int
   ## Moves on when a declaration is renamed or a module's list of them is

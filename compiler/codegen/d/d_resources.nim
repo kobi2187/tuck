@@ -27,17 +27,9 @@ proc genDResourceTables*(d: Decl): string =
   ## handle table, not one thread's.
   for k in d.resKinds:
     result.add("alias " & resourceHandleName(k.name) & " = rt.ResourceHandle;\n")
-    let onFin = onFinishProc(k.onFinish)
+    let onFin = rtOnFinishProc(k.onFinish)
     result.add("__gshared rt.ResourceTable " & resourceTableName(k.name) &
                " = {kind: " & escape(k.name) & ", cap: " & $k.cap &
                ", policy: " & dPolicyName(k.policy) & ", onFull: " &
                dOnFullName(k.onFull) & ", sweepBatch: " & $k.sweepBatch &
                (if onFin == "": "" else: ", onFinish: &rt." & onFin) & "};\n")
-  if d.resKinds.len == 0: return
-  # §7.4's close-all, reached from the entry point. Reverse DECLARATION order
-  # across kinds — the same LIFO reading the within-table order follows.
-  result.add("void " & ResourceShutdownProc & "() {\n")
-  for i in countdown(d.resKinds.len - 1, 0):
-    result.add("    rt.shutdownResources(" &
-               resourceTableName(d.resKinds[i].name) & ");\n")
-  result.add("}\n")

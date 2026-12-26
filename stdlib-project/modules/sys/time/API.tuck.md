@@ -12,9 +12,9 @@ working code**. `std/time.tuck` already ships `nowMs`, `sleepMs`, the
 ## What the real module already has, and got right
 
 ```tuck
-distinct Milliseconds = u32
-distinct Microseconds = u32
-distinct Seconds = u32
+distinct Milliseconds = u32 [trapping]
+distinct Microseconds = u32 [trapping]
+distinct Seconds = u32 [trapping]
 
 fn ms(value: u32) -> Milliseconds:
   value Milliseconds

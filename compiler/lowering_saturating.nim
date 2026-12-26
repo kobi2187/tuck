@@ -15,7 +15,7 @@
 # This pass marks each `+ - *` chain whose value is stored into a saturating
 # type (`satStores`); each emitter then computes that chain on a 64-bit
 # intermediate which itself saturates (`tuckArith` with the Sat policy) and
-# clamps the result to the type once (`tuckSatI`). Exact for every base
+# clamps the result to the type once (`tuckClamp`). Exact for every base
 # narrower than 64 bits, as the spec promises for u8/u16/u32. A 64-bit base
 # has no wider intermediate, so each of its operators saturates instead
 # (`codegen_common.overflowPlan`, #246).
@@ -31,11 +31,7 @@ proc satBaseOf(m: Module, real: ModuleMap, t: Type): string =
   ## bits, here or in an import, else "".
   if t == nil or t.kind != tkNamed: return ""
   let name = t.name.split("::")[^1]
-  var base = declSaturatingType(m.findDecl(dkType, name))
-  if base == nil:
-    for _, other in real:
-      base = declSaturatingType(other.findDecl(dkType, name))
-      if base != nil: break
+  let base = declSaturatingType(declAnywhere(m, real, name, dkType))
   if base == nil or base.kind != tkNamed or base.name in WideInts: return ""
   base.name
 

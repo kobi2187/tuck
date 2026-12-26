@@ -16,7 +16,9 @@
 #
 # A NUMBER IS READ DIRECTLY, and never waits: it is one word in the actor's own
 # memory, so it is the old value or the new one. So is the length of a text or
-# a list kept there. An element of a list is not: the list's block may be freed
+# a list kept there. The mark `othersWord` tells the backends to read it anew each
+# time: their optimisers would hoist it out of a loop that waits for it (#367).
+# An element of a list is not: the list's block may be freed
 # under the reader. An actor with no handlers has no thread, and nothing changes
 # its fields: they are read directly too.
 #
@@ -31,6 +33,7 @@ import ast, ast_ops, ast_query, decl_index, resolution, name_prefix
 from system_super import restartSites
 from typecheck_util import NumericNames
 from codegen_common import collectHandlers
+from actor_mode import actorThreads
 
 type Pass = ref object
   res: Resolution
@@ -150,6 +153,10 @@ proc askReset(p: Pass, e: Expr) =
   e.stmts = @[Expr(span: e.span, kind: exkDiscard, id: newNodeId(),
                    discardVal: p.request(e, actor, reset, @[]))]
 
+proc readAnew(p: Pass, e: Expr, actor, here: string) =
+  ## `e` is one word of `actor`'s, whose thread may change it at any time.
+  if actorThreads() and actor != here and p.answers(actor): p.res.markOthersWord(e)
+
 proc visit(p: Pass, e: Expr, here: string)
 
 proc visitPlace(p: Pass, e: Expr, part: Part, here: string): bool =
@@ -157,13 +164,17 @@ proc visitPlace(p: Pass, e: Expr, part: Part, here: string): bool =
   if part.indices.len > 1: return false             # what leads to it is asked for
   let t = p.res.typeFor(e)
   if p.oneWord(t) and not part.inHeap:              # read directly
+    p.readAnew(e, part.actor, here)
     for b in part.indices: p.visit(b.brArgs[0], here)
     return true
   if t != nil: p.ask(e, part)
 
 proc visit(p: Pass, e: Expr, here: string) =
   ## Every read below `e` of an actor other than `here`.
-  if e == nil or p.isLength(e): return
+  if e == nil: return
+  if p.isLength(e):
+    p.readAnew(e, p.partOf(e.receiver).actor, here)
+    return
   if e.kind == exkBlock and e.id in restartSites:
     p.askReset(e)
     return

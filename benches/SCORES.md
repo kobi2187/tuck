@@ -1708,3 +1708,35 @@ slow one", not as a rate.
 
 Copying such a record was measured too (`rt.tuckCopy`, also a walk): 0.135 s for
 three million, the same as `--c`'s 0.136, so it stays.
+
+## Build time: only the library a program uses (2026-12-25, #303)
+
+Two costs, both paid for code that never runs. A build gave the backend every fn
+of every imported library module, tests included; it now takes the ones the
+program names (`library_reach`), 771 lines of Nim for `havlak` in place of 4,837.
+And a program that reads its command line brought in the OS half of the Nim
+runtime (files, processes), because `argCount` and `argAt` lived there.
+
+Best of 5, whole `tuck b`, `--stdlib:stdlib-project`, with a `tuck` built without
+`-d:release` (an optimised one takes 0.2 s of `havlak`, this one 0.6):
+
+| | before | after |
+|---|---|---|
+| havlak, Nim | 2.42 s | 1.25 s |
+| havlak, Odin | 1.95 s | 1.24 s |
+| havlak, D | 1.66 s | 1.10 s |
+| `trim` and `printLine`, Nim | 0.60 s | 0.56 s |
+
+**Tried and rejected: Nim's incremental mode (`--ic:on`).** Now that a build
+reads less, it loses on every program of more than a few lines. Rebuild after an
+edit, best of 4 or more:
+
+| | normal | `--ic:on` |
+|---|---|---|
+| `return 3` | 0.38 s | 0.31 s |
+| matching_engine | 0.47 s | 0.52 s |
+| world_server | 0.52 s | 0.71 s |
+| havlak | 1.89 s | 2.44 s |
+| 1,500 small fns | 5.6 s | 7.1 s |
+
+A first build takes 3 to 11 s with it, against 0.5 to 6.3.

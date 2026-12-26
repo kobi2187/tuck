@@ -15,7 +15,6 @@ long tuckˑfnˑplus(long a, long b) {
 
 void tuckˑfnˑmain() {
     tuckˑtypeˑCalc tuckˑvˑc = tuckˑtypeˑCalc(add: &tuckˑfnˑplus);
-    scope(exit) rt.tuckDrop(tuckˑvˑc.add);
     long tuckˑvˑr = tuckˑvˑc.add(40L, 2L);
     tuckˑmodˑsys.exit(tuckˑvˑr);
 }

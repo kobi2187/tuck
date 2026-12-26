@@ -15,11 +15,11 @@ proc `<=`*(a, b: tuckˑtypeˑSafeRPM): bool {.borrow.}
 proc `$`*(a: tuckˑtypeˑSafeRPM): string {.borrow.}
 
 proc tuckˑfnˑmain*(): int =
-  var tuckˑvˑover = tuckˑtypeˑSafeRPM(tuckSat[uint16](uint64(70000)))
-  var tuckˑvˑok = tuckˑtypeˑSafeRPM(tuckSat[uint16](uint64(1200)))
-  if (tuckˑvˑover == tuckˑtypeˑSafeRPM(tuckSat[uint16](uint64(65535)))):
+  var tuckˑvˑover = tuckˑtypeˑSafeRPM(65535'u16)
+  var tuckˑvˑok = tuckˑtypeˑSafeRPM(1200)
+  if (tuckˑvˑover == tuckˑtypeˑSafeRPM(65535)):
     if true:
-      if (tuckˑvˑok == tuckˑtypeˑSafeRPM(tuckSat[uint16](uint64(1200)))):
+      if (tuckˑvˑok == tuckˑtypeˑSafeRPM(1200)):
         if true:
           return 0
       return 2

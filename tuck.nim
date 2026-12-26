@@ -59,11 +59,13 @@ import compiler/cell_changes  # what may change in a slab while a value is lent 
 import compiler/slab_owner  # who may touch a slab (TK-AC08/09), after typecheck
 import compiler/actor_watch  # the other actors a waitUntil predicate reads (#221)
 import compiler/ssa_liveness
+import compiler/bare_calls
 import compiler/ssa_query, compiler/ssa_cache, compiler/ssa_ir
 import compiler/complexity
 import compiler/typecheck
 import compiler/mangle
 import compiler/codegen_common  # nimEntryStem: the ENTRY module's file stem
+from compiler/ast_query import programHasTasks
 import compiler/shape_pool
                                  # needs the same shadowing check an import
                                  # already gets — see the outName fix below
@@ -100,7 +102,7 @@ import compiler/kernel_target  # `--target:linux-kmod | windows-kmd`
 import compiler/android_target # `--target:android-arm64 | android-x86_64`
 import compiler/droid_doctor   # `tuck droid doctor`
 import compiler/droid_app      # `tuck droid new | app.tuck`: the Gradle envelope
-import compiler/kernel_rules   # what a kernel module may not contain
+import compiler/run_target, compiler/target_rules  # where the program runs, and what it lacks
 import compiler/system_check   # the system layer: device / system / fulfils
 import compiler/system_protocol, compiler/system_lease, compiler/taken, compiler/state_owner, compiler/system_pins, compiler/system_manifest, compiler/system_session, compiler/system_owner, compiler/system_share, compiler/system_super  # ...and its protocol order (TK-SY15)
 import compiler/event_audit # `tuck audit --events`: the event surface
@@ -113,6 +115,7 @@ import compiler/proptest
 import compiler/verbose
 import compiler/backend_prepare
 import compiler/resolve_refs
+import compiler/c_sources
 import compiler/name_fold   # M17: names Nim folds to one
 
 const CommandHelp = {
@@ -160,7 +163,7 @@ run). Writes beside the source file, or into -o:DIR if given.
   --report-narrowing  list every `x ~T` cast: where, the types, and whether
                  the value was confirmed to fit or the risk is the author's
   --actors:MODE  how actors get their CPU: thread (default), single, batch
-                 (--c: single by default)
+                 (--c, --lib: single by default)
   --batch-count:N, --batch-timeout:MS  when a staged batch flushes
                  (--actors:batch only)
   --concurrency:MODE  how tasks pause: stackless (default), stackful (#216)
@@ -539,7 +542,9 @@ options:
                           over in groups. Faster under load; a message
                           arrives when its batch flushes, not when sent.
                 With --c `single` is the default: a thread per actor needs
-                clang or gcc, which build more slowly than tcc.
+                clang or gcc, which build more slowly than tcc. With --lib
+                it is the only one: the actors run on the library's own
+                thread, and one thread runs Tuck code at a time.
                 See compiler/actor_mode.nim for the full trade.
   --concurrency:MODE (compile/build) how a task pauses (#216). The same
                 pauses, the same order, the same results in both modes.
@@ -621,6 +626,14 @@ proc ensureMinicoro(): string =
     die("tuck: could not build the coroutine runtime from " & vendor)
   moveFile(work / "minicoro.a", result)
   removeDir(work)
+
+proc buildGate(android: AndroidAbi, dest: string) =
+  ## The library lock (compiler/tuckrt_c/tuck_gate.c) as the object an Odin or D
+  ## library with tasks or actors links. Nim and C compile it themselves.
+  let cc = if android != aaNone: quoteShell(ndkClang(androidNdk(), android)) else: "cc"
+  let src = getAppDir() / "compiler" / "tuckrt_c" / "tuck_gate.c"
+  if execShellCmd(cc & " -O2 -fPIC -c " & quoteShell(src) & " -o " & quoteShell(dest)) != 0:
+    die("tuck: could not build the library runtime from " & src)
 
 proc dieSyntax(err: ref SyntaxError) {.noreturn.} =
   ## Print a front-end rejection the way the lexer and parser used to print it
@@ -982,7 +995,9 @@ proc checkOrDie(path: string, loaded: var seq[LoadedModule],
   # The slabs the checker made for arenas (one per element type) join their
   # arena's module now, before anything that walks declarations: liveness,
   # ownership, mangling and the emitters all find them as declared slabs.
-  for lm in loaded.mitems: placeArenaSlabs(lm.m)
+  for lm in loaded.mitems:
+    placeArenaSlabs(lm.m)
+    callBareNames(semLayer, lm.m)
   # Last-use facts, whole-program and ONCE. After typecheck because that
   # resets the semantic layer (same constraint the effect pass below has);
   # before the per-backend deepCopies because the answer is about the
@@ -1127,7 +1142,7 @@ var reportNarrowing = false
   ## `--report-narrowing`: list every `~` cast after a successful check.
 
 var isrCheckError = false
-var kernelBuildTarget = ktNone   ## `--target:` judged after checking (kernel_rules)
+var kernelBuildTarget = ktNone   ## `--target:` judged after checking (target_rules)
   ## `--isr-check:error`: turn the ISR shared-state inventory into a gate.
   ## `tuck audit FILE --isr` remains the report at every setting. The gate is
   ## opt-in while the corpus is cleaned up; the default is deliberately quiet.
@@ -1348,10 +1363,7 @@ proc checkProgram(path: string, needBodies = false,
     checkTaken(semLayer, result.mapIt((it.path, it.m)))
     checkStateOwners(semLayer, result.mapIt((it.path, it.m)))
     gateIsrShared(result)
-    if kernelBuildTarget != ktNone:
-      checkKernelRules(semLayer, result.mapIt((it.path, it.m)),
-                       @[getAppDir() / "std", getAppDir() / "stdlib-project"],
-                       $kernelBuildTarget)
+    checkTarget(semLayer, result.mapIt((it.path, it.m)))
   except SemanticError as err:
     dieSemanticError(path, err)
   # Non-fatal diagnostics, printed at the offending line exactly as an error
@@ -1582,7 +1594,7 @@ when isMainModule:
   # mmap'd stack), actors on one thread (there are no threads), and Tuck line
   # numbers in DWARF so a fault decodes to the line that caused it.
   var board: BoardConf
-  var metalCObjs: seq[string]   ## `extern ... lib: "x.c"` objects a board build links
+  var cObjects: seq[string]   ## the program's own C (`extern [c, lib: "x.c"]`), compiled
   var cProgram: CFile        # --c: what the link line needs beside the file itself
   for o in opts:
     if o.startsWith("--board:"): board = loadBoard(o["--board:".len .. ^1])
@@ -1593,9 +1605,7 @@ when isMainModule:
            " is stackless: --concurrency:stackful needs mmap'd stacks", 1)
     # Odin and D build for a board too (bare-metal roadmap Phase 8): their
     # emitters write the board entry and the driver copies the metal runtime.
-    metalBuild = board.name != ""
-    wordIs32 = metalBuild
-    kernelBuild = inKernel
+    target = if board.name != "": aBoard elif inKernel: aKernel else: bareMetal
     # A board build names Tuck lines in its PANICs (`--debug-lines`, which
     # the board profile turns on): Odin and D tag each generated statement.
     debugLineTags = board.name != ""
@@ -1722,12 +1732,13 @@ when isMainModule:
       die("tuck: no such actor mode: '" & name & "'\n" &
           "  available: " & actorModeNames())
     actorPolicy.mode = m
-    if "--c" in opts and m != amSingle and "--lib" in opts:
-      die("tuck: a C library runs its actors on one thread of its own; " &
-          "it does not yet support --actors:" & $m)
+    if m != amSingle and target.lacks(fcThreads):
+      die("tuck: --actors:" & $m & " runs actors on threads, and there are none " &
+          target.name)
   # C's default is the mode its fastest compiler can build: TinyCC has no
-  # thread-local variables, which a thread per actor needs.
-  if "--c" in opts and not opts.anyIt(it.startsWith("--actors:")): actorPolicy.mode = amSingle
+  # thread-local variables, which a thread per actor needs. A library's is the
+  # same on every backend: one thread runs Tuck code at a time (#316).
+  if ("--c" in opts or "--lib" in opts) and not opts.anyIt(it.startsWith("--actors:")): actorPolicy.mode = amSingle
   var batchKnobGiven = false
   for o in opts:
     for (flag, isCount) in [("--batch-count:", true), ("--batch-timeout:", false)]:
@@ -2175,14 +2186,23 @@ when isMainModule:
     for o in opts:
       if o.startsWith("-o:"): outDir = o[3 .. ^1]
     if outDir == "": outDir = "."
+    proc programObjects(mods: seq[LoadedModule]): seq[string] =
+      ## The program's own C, for the machine it will run on.
+      let compile = if metalBuild: "arm-none-eabi-gcc -c -mthumb -mno-unaligned-access -mcpu=" & board.cpu
+                    else: "cc -c -fPIC"
+      try: result = mods.buildCObjects(outDir, compile)
+      except IOError as e: die("tuck: " & e.msg)
     createDir(outDir)
     let base = extractFilename(path).changeFileExt("")
     # import path from the output dir back to the runtime module
     let rtDir = getAppDir() / "compiler"
     let rtImport = relativePath(rtDir / "tuck_rt", outDir).replace('\\', '/')
-    var realModules = initTable[ModuleId, Module]()
+    var realModules = initOrderedTable[ModuleId, Module]()
     for lm in prog[0 ..< prog.high]:
       realModules[lm.id] = lm.m
+    # A library with tasks or actors has a lock and a thread of its own (#316).
+    let libGated = libBuild and (programHasTasks(prog[^1].m, realModules) or
+                                 programRunsActors(prog[^1].m, realModules))
     # Mangling runs ONCE over the WHOLE IMPORT CLOSURE and the shared
     # Resolution, BEFORE the per-backend copies. Whole-program because a
     # qualified reference names a decl in another module — `http::get` is a
@@ -2223,9 +2243,12 @@ when isMainModule:
     # the tree (injectTailReturn), so a shared one would hand Beef whatever
     # Nim's pass left behind. Node ids survive the copy, so the Resolution
     # built during checking stays reachable from either clone.
+    # A build hands the backend only the library fns the program reaches; `tuck c`
+    # writes the modules whole, for reading.
+    let usedOnly = cmd in ["build", "b"]
     case backend
     of bkNim:
-      let nimTree = prepare(prog, bkNim, semLayer, outDir)
+      let nimTree = prepare(prog, bkNim, semLayer, outDir, usedOnly)
       if verifyStages: assertTreeIds("nim lowering", nimTree.modules)
       let nimProg = nimTree.mods
       let nimReal = nimTree.real
@@ -2272,7 +2295,7 @@ when isMainModule:
         for lm in nimProg: nimMods.add(lm.m)
         assertChainsLowered(nimMods)
     of bkOdin:
-      let odTree = prepare(prog, bkOdin, semLayer, outDir)
+      let odTree = prepare(prog, bkOdin, semLayer, outDir, usedOnly)
       let odProg = odTree.mods
       let odReal = odTree.real
       if verifyStages:
@@ -2295,14 +2318,14 @@ when isMainModule:
           vSub(lm.name, ts)
         let tsEntry = epochTime()
         let odPath = outDir / (base & ".odin")
-        writeFile(odPath, trimFeatures(emitOdin(odProg[^1].m, semLayer, odReal, base, shapes)) &
+        writeFile(odPath, trimFeatures(emitOdin(odProg[^1].m, semLayer, odReal, base, shapes, lib = libBuild)) &
                   tuckSourceTrailer(absolutePath(odProg[^1].path)))
         echo "wrote ", odPath
         if libBuild:
           # A second file of the package: the C interface (lib_odin.nim).
           let libPath = outDir / (base & "_lib.odin")
           writeFile(libPath, libOdinFile(libReport,
-            proc (n: string): string = mangleName(n, nkFn)))
+            proc (n: string): string = mangleName(n, nkFn), libGated))
           echo "wrote ", libPath
         let shapesOdin = emitOdinShapes(shapes)
         if shapesOdin != "":
@@ -2335,30 +2358,14 @@ when isMainModule:
                                  rtDst / "minicoro.a"):
             die("tuck: building minicoro.a for " & $androidTargetOf(opts) & " failed")
         else: copyFile(ensureMinicoro(), rtDst / "minicoro.a")
-      # C sources an extern block binds with `lib: "path/to.c"`. Nim takes the
-      # .c directly via {.compile.}; Odin cannot compile C, so it links the
-      # object — build it here, next to where the emitted `foreign import`
-      # expects it.
-      for d in odProg[^1].m.decls:
-        if d == nil or d.kind != dkExtern: continue
-        for mem in d.mixinMembers:
-          if mem.kind != dkFn or not mem.isExtern: continue
-          if not mem.externLib.endsWith(".c"): continue
-          let cSrc = parentDir(path) / mem.externLib
-          if not fileExists(cSrc): continue
-          let obj = outDir / mem.externLib.changeFileExt("o")
-          createDir(obj.parentDir())
-          # On a board, for the board's core, and linked with the program.
-          let cc = if metalBuild: "arm-none-eabi-gcc -c -mthumb -mno-unaligned-access -mcpu=" & board.cpu
-                   else: "cc -c -fPIC"
-          if execShellCmd(cc & " " & quoteShell(cSrc) & " -o " & quoteShell(obj)) != 0:
-            die("tuck: failed to compile C source " & cSrc)
-          if metalBuild and obj notin metalCObjs: metalCObjs.add obj
+        if libGated: buildGate(androidTargetOf(opts), rtDst / "tuck_gate.o")
+      # Odin compiles no C: its `foreign import` links the objects made here.
+      cObjects = programObjects(odProg)
     of bkDlang:
       # Third backend, same discipline: its own deepCopy (lowering mutates),
       # one .d file per module (D modules are files, unlike Odin's package
       # directories), runtime rides along as a sibling tuck_rt.d.
-      let dTree = prepare(prog, bkDlang, semLayer, outDir)
+      let dTree = prepare(prog, bkDlang, semLayer, outDir, usedOnly)
       let dProg = dTree.mods
       let dReal = dTree.real
       if verifyStages:
@@ -2378,7 +2385,7 @@ when isMainModule:
         let dPath = outDir / (base & ".d")
         writeFile(dPath, emitD(dProg[^1].m, semLayer, dReal, base, shapes, lib = libBuild) &
                   (if libBuild: libDEntry(libReport,
-                     proc (n: string): string = mangleName(n, nkFn)) else: "") &
+                     proc (n: string): string = mangleName(n, nkFn), libGated) else: "") &
                   tuckSourceTrailer(absolutePath(dProg[^1].path)))
         echo "wrote ", dPath
         if libBuild: writeFile(outDir / "exports.map", libExportsMap(libReport["module"].getStr))
@@ -2386,24 +2393,7 @@ when isMainModule:
         if shapesD != "": writeFile(outDir / ("mod_" & shapes.module & ".d"), shapesD)
         vSub(dProg[^1].name, tsEntry)
         vEnd(psEmitting, t0)
-      # A vendored `.c` an extern block binds: compile it to an object the
-      # dmd link step picks up. Same step the Odin path takes above — dmd,
-      # like odin, does not compile C itself.
-      for d in dProg[^1].m.decls:
-        if d == nil or d.kind != dkExtern: continue
-        for mem in d.mixinMembers:
-          if mem.kind != dkFn or not mem.isExtern: continue
-          if not mem.externLib.endsWith(".c"): continue
-          let cSrc = parentDir(path) / mem.externLib
-          if not fileExists(cSrc): continue
-          let obj = outDir / mem.externLib.changeFileExt("o")
-          createDir(obj.parentDir())
-          # On a board, for the board's core, and linked with the program.
-          let cc = if metalBuild: "arm-none-eabi-gcc -c -mthumb -mno-unaligned-access -mcpu=" & board.cpu
-                   else: "cc -c -fPIC"
-          if execShellCmd(cc & " " & quoteShell(cSrc) & " -o " & quoteShell(obj)) != 0:
-            die("tuck: failed to compile C source " & cSrc)
-          if metalBuild and obj notin metalCObjs: metalCObjs.add obj
+      cObjects = programObjects(dProg)   # dmd compiles no C either
       let rtSrcD = getAppDir() / "compiler" / (if metalBuild: "tuckrt_d_metal" else: "tuckrt_d")
       if dirExists(rtSrcD):
         if metalBuild:         # a hosted build's runtime modules must not be picked up
@@ -2411,6 +2401,8 @@ when isMainModule:
             removeFile(outDir / extractFilename(f))
         for f in walkFiles(rtSrcD / "*.d"):
           copyFile(f, outDir / extractFilename(f))
+        if metalBuild:         # what needs no OS is one file for both runtimes
+          copyFile(getAppDir() / "compiler" / "tuckrt_d" / "tuck_text.d", outDir / "tuck_text.d")
       # The coroutine engine is the SAME vendored C library all three
       # backends drive (compiler/vendor/minicoro), prebuilt as minicoro.a —
       # that is what keeps concurrency semantics and performance shape from
@@ -2425,12 +2417,13 @@ when isMainModule:
         writeFile(outDir / "tuck_logtag.d", tuckLogTagModule(base.replace("-", "_")))
         writeFile(outDir / "ldc-android.conf", ldcAndroidConf(dAndroid))
       else: copyFile(ensureMinicoro(), outDir / "minicoro.a")
+      if libGated: buildGate(dAndroid, outDir / "tuck_gate.o")
     of bkC:
       # The whole program is one C file: C has no modules, and a C compiler
       # drops nothing across files.
       if kernelBuildTarget != ktNone:
         debugLineTags = true
-      let cTree = prepare(prog, bkC, semLayer, outDir)
+      let cTree = prepare(prog, bkC, semLayer, outDir, usedOnly)
       if verifyStages:
         assertChainsLowered(cTree.modules)
         assertTreeIds("c lowering", cTree.modules)
@@ -2443,7 +2436,7 @@ when isMainModule:
       echo "wrote ", cPath
       vEnd(psEmitting, t0)
       for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c", "tuck_store.h", "tuck_store.c",
-                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c", "tuck_threads.h",
+                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c", "tuck_gate.c", "tuck_threads.h",
                 "tuck_metal.c"]:
         copyFile(getAppDir() / "compiler" / "tuckrt_c" / f, outDir / f)
       copyFile(getAppDir() / "compiler" / "vendor" / "minicoro" / "minicoro.h",
@@ -2534,30 +2527,29 @@ when isMainModule:
         let usesRuntime = actorNames.len > 0 or hasTasks
         var boot = ""
         # Handlers for another module's registry are handed over before
-        # anything can raise (each module's tuckRegister). A module
-        # only another module imports is imported here by name.
+        # anything can raise (each module's tuckRegister).
         var registerCalls = ""
-        var extraImports = ""
-        proc importedDirectly(id: ModuleId): bool =
-          for d in m.decls:
-            if d != nil and d.kind == dkImport and d.importTarget == id: return true
+        # The modules this entry names something of. One that only another
+        # module imports is imported here too (A18, #354).
+        var named = @[NoModule]
+        for d in m.decls:
+          if d != nil and d.kind == dkImport: named.add d.importTarget
+        proc names(id: ModuleId) =
+          if id in named: return
+          named.add id
+          writeFile(mainNim, "import " & nameOf(id) & " as " & moduleAlias(id) &
+                             "\n" & readFile(mainNim))
         for hm in handlerMods:
-          if not importedDirectly(hm):
-            extraImports.add("import " & nameOf(hm) & " as " & moduleAlias(hm) & "\n")
+          names(hm)
           registerCalls.add("  " & moduleAlias(hm) & "." & RegisterProc & "()\n")
         if registersAnything(m): registerCalls.add("  " & RegisterProc & "()\n")
-        if extraImports != "": writeFile(mainNim, extraImports & readFile(mainNim))
         var asyncInit = ""
         var asyncDrive = ""
         let freestandingMode = isFreestandingBuild(opts)
         if usesRuntime and freestandingMode:
           # Actors on metal (bare-metal roadmap 2.0): the same registration
           # as hosted, minus tuck_async; each actor is a stackless frame.
-          var viaMid = ""
-          for am in actorModules:
-            if not importedDirectly(am):
-              viaMid.add("import " & nameOf(am) & " as " & moduleAlias(am) & "\n")
-          if viaMid != "": writeFile(mainNim, viaMid & readFile(mainNim))
+          for am in actorModules: names(am)
           for a in actorNames: boot.add("  registerActor" & a & "()\n")
         if usesRuntime and not freestandingMode:
           let asyncImp = relativePath(getAppDir() / "compiler" / "tuck_async", outDir).replace('\\', '/')
@@ -2566,11 +2558,7 @@ when isMainModule:
           if semLayer.awaitsSignals(m, realModules): asyncInit = "  " & AwaitSignalsProc & "()\n" & asyncInit
           # `registerActor<Name>` lives in the actor's module, so the entry
           # names that module even when only another module imports it (A18).
-          var viaMid = ""
-          for am in actorModules:
-            if not importedDirectly(am):
-              viaMid.add("import " & nameOf(am) & " as " & moduleAlias(am) & "\n")
-          if viaMid != "": writeFile(mainNim, viaMid & readFile(mainNim))
+          for am in actorModules: names(am)
           for a in actorNames: boot.add("  registerActor" & a & "()\n")
           if hasTasks: asyncDrive = "\n  tuckRun()"
           # Stackless frames nobody awaited still run to their end (#216).
@@ -2585,10 +2573,13 @@ when isMainModule:
         # table. It has to run BEFORE the process exits, which is why a
         # value-returning main binds its result first rather than exiting
         # inline — `quit(tuck_main())` leaves nowhere to put this.
-        var resShutdown =
-          if declaresResources(m): "\n  " & ResourceShutdownProc & "()" else: ""
+        var resShutdown = ""
+        for r in resourcesToClose(m, realModules):
+          names(r.origin)
+          resShutdown.add "\n  shutdownResources(" & resourceTableName(r.kind) & ")"
         # The slab proposal's exit report (Q3): cells never freed, per slab.
         for s in reportedSlabs(m, realModules):
+          names(s.origin)
           resShutdown.add "\n  tuckSlabReport(" & s.name & ")"
         # Wait for every actor to empty its mailbox before the process exits.
         # An actor runs on its own DETACHED thread, so without this a `send`
@@ -2630,7 +2621,7 @@ when isMainModule:
           # then the exports (compiler/lib_target.nim).
           writeFile(mainNim, readFile(mainNim) &
             libEntry(libReport, proc (n: string): string = mangleName(n, nkFn),
-                     registerCalls & asyncInit & boot))
+                     registerCalls & asyncInit & boot, libGated))
         elif kernel != ktNone:
           # A kernel module: main is the init, `unload` (when declared) the
           # exit; the platform glue calls both (compiler/kernel_target.nim).
@@ -2779,22 +2770,16 @@ when isMainModule:
         # there. (Without this the build worked only when -o was the source's
         # own directory.)
         var kernelCSources: seq[string]   # extern C a kernel's build compiles
-        for lm in prog:
-          for d in lm.m.decls:
-            if d == nil or d.kind != dkExtern: continue
-            for mem in d.mixinMembers:
-              if mem.kind != dkFn or not mem.isExtern: continue
-              if not mem.externLib.endsWith(".c"): continue
-              let srcDir = parentDir(lm.path)
-              for rel in [mem.externLib, mem.externHeader]:
-                if rel == "" or isAbsolute(rel): continue
-                let src = srcDir / rel
-                let dst = binNim.parentDir() / rel
-                if fileExists(src) and not fileExists(dst):
-                  createDir(dst.parentDir())
-                  copyFile(src, dst)
-              let cSrc = binNim.parentDir() / mem.externLib
-              if cSrc notin kernelCSources: kernelCSources.add cSrc
+        for c in prog.cSources:
+          for rel in [c.file, c.header]:
+            if rel == "" or isAbsolute(rel): continue
+            let src = c.dir / rel
+            let dst = binNim.parentDir() / rel
+            if fileExists(src) and not (fileExists(dst) and sameFile(src, dst)):
+              createDir(dst.parentDir())
+              copyFile(src, dst)     # again each time: the source may have changed
+          let cSrc = binNim.parentDir() / c.file
+          if cSrc notin kernelCSources: kernelCSources.add cSrc
         # The modules this program is made of, as emitted; one with a body of its
         # own in Nim (`impl: nim`) may use the runtime in ways not seen here.
         var emittedNim = @[binNim]
@@ -2810,6 +2795,8 @@ when isMainModule:
         # says a defect on stderr, which on Android goes nowhere.
         let panicFlag = if libBuild: "" else: "--panics:on "
         let nimOpts = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & panicFlag & nimFlags & asyncFlags & osDefine(emittedNim) &
+                     # The gate makes the shared scheduler safe, which Nim cannot see.
+                     (if libGated: " -d:tuckLib --threadAnalysis:off" else: "") &
                      systemSlotFlags &
                      nimDefinesFor(actorPolicy) & invFlag &
                      speedFlags &
@@ -2839,7 +2826,7 @@ when isMainModule:
           let elf = outDir / binBase
           let odT0 = epochTime()
           if not buildOdinForBoard(board, outDir, elf, odinExe, binds, bindPaths,
-                                   atBuffers, "--debug-lines" in opts, metalCObjs,
+                                   atBuffers, "--debug-lines" in opts, cObjects,
                                    release = wantRelease, sizing = metalSize.odinSizingFlags):
             die("tuck: odin compilation for --board:" & board.name & " failed")
           echo "built ", elf, "  ", reportBuild(elf, (epochTime() - odT0) * 1000)
@@ -2850,7 +2837,7 @@ when isMainModule:
           let odinBin = if libBuild: outDir / libFileName(libReport["module"].getStr)
                         else: outDir / (binBase & "_odin")
           # -o:none is Odin's fastest path; -o:speed is the release build.
-          let odinOpt = (if wantRelease: "-o:speed" else: "-o:none") &
+          let odinOpt = (if wantRelease: "-o:speed -define:TUCK_RELEASE=true" else: "-o:none") &
                         (if "--native" in opts: " -microarch:native" else: "")
           # TUCK_ODIN_EXTRA: flags appended verbatim. The test suite sets
           # `-thread-count:1` — Odin's threaded checker crashes itself now
@@ -2871,6 +2858,7 @@ when isMainModule:
                          else: " -out:" & quoteShell(odinBin)) &
                         (if noInvariants: " -define:tuckNoInvariants=true" else: "") &
                         odinDefinesFor(actorPolicy) &
+                        (if libGated: " -define:TUCK_LIB=true" else: "") &
                         " " & getEnv("TUCK_ODIN_EXTRA")
           let odT0 = epochTime()
           let odRc = execShellCmd(odinCmd)
@@ -2905,7 +2893,7 @@ when isMainModule:
           writeDSizing(metalSize, outDir)
           if not buildDForBoard(board, outDir, outDir / (base & ".d"), elf, implDirs,
                                 binds, bindPaths, atBuffers, "--debug-lines" in opts,
-                                metalCObjs, release = wantRelease):
+                                cObjects, release = wantRelease):
             die("tuck: D compilation for --board:" & board.name & " failed")
           echo "built ", elf, "  ", reportBuild(elf, (epochTime() - dT0) * 1000)
         elif dmdExe == "":
@@ -2931,34 +2919,15 @@ when isMainModule:
           # Objects built from vendored C sources ride on the command line:
           # dmd's pragma(lib) is for SYSTEM libraries and would turn a path
           # into a -l<path> the linker cannot resolve.
-          #
-          # Only the objects THIS driver compiled from an `extern ... lib:
-          # "x.c"` — collected by name, not by sweeping the output tree. A
-          # walkDirRec over outDir also picked up Nim's .nimcache objects and
-          # any stale build product, which made the dmd link fail with
-          # duplicate and foreign symbols (observed, not theorised).
-          # One `extern [... lib: "x.c"]:` block commonly declares several
-          # fns sharing that one C source (point.c's counterBump AND
-          # counterFree, say) — collect by unique OBJECT PATH, not once per
-          # matching fn, or the same .o rides the dmd command line twice and
-          # the linker sees every symbol in it twice ("multiple definition").
-          var seenObjs: HashSet[string]
-          var cObjs = ""
-          for d in m.decls:
-            if d == nil or d.kind != dkExtern: continue
-            for mem in d.mixinMembers:
-              if mem.kind != dkFn or not mem.isExtern: continue
-              if not mem.externLib.endsWith(".c"): continue
-              let obj = outDir / mem.externLib.changeFileExt("o")
-              if obj in seenObjs: continue
-              if fileExists(obj):
-                seenObjs.incl(obj)
-                cObjs.add(" " & quoteShell(obj))
+          # Only the objects THIS build made, never a sweep of the output tree:
+          # that picked up Nim's .nimcache objects and stale build products.
+          let cObjs = cObjects.mapIt(" " & quoteShell(it)).join
           # The coroutine engine's C archive, linked when it is present —
           # dmd -i pulls in tuck_coro.d, whose extern(C) declarations this
           # resolves.
           let mcoA = outDir / "minicoro.a"
-          let mcoArg = if fileExists(mcoA): " " & quoteShell(mcoA) else: ""
+          let mcoArg = (if fileExists(mcoA): " " & quoteShell(mcoA) else: "") &
+                       (if libGated: " " & quoteShell(outDir / "tuck_gate.o") else: "")
           # `impl: d "..."` modules. Unlike Nim's `import ./shim/x` or
           # Odin's `import "./shim"` (both a path baked into the import
           # itself), a D `import` is a bare module name resolved only
@@ -2986,6 +2955,7 @@ when isMainModule:
             writeFile(outDir / "tuck_batch.d", dBatchModule(actorPolicy))
           let dInv = (if noInvariants: " -version=tuckNoInvariants" else: "") &
                      dDefinesFor(actorPolicy) &
+                     (if libGated: " -version=TuckLib" else: "") &
                      " " & getEnv("TUCK_DMD_EXTRA")
           let dCmd = quoteShell(dmdExe) & " -i" & dOpt & dInv &
                      (if libBuild: " -shared -fPIC" else: "") &

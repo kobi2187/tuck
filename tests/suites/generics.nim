@@ -118,13 +118,13 @@ fn main() -> int:
   let r = {n: 5} zeroOr
   if not r.ok:
     return 1
-  return {value: r.value} int - 5
+  return r.value ~int - 5
 """
   t.okCheck "a literal in a ?T return checks"
   t.hostBuilds "...and every backend accepts its width"
 
   # --- a NARROWING conversion ----------------------------------------------
-  # `{value: wide} u8` is explicit by construction — the author wrote the type
+  # `wide ~u8` is explicit by construction — the author wrote the type
   # name — but D's `ubyte(x)` is a type constructor that only performs the
   # conversions it would do implicitly, so a ulong argument was "cannot
   # implicitly convert expression of type ulong to ubyte". It emits a `cast`.
@@ -133,12 +133,12 @@ import bits
 
 fn lowByte({x: u64}) -> u8:
   let low = {a: x, b: 255} bitAnd
-  return {value: low} u8
+  return low ~u8
 
 fn main() -> int:
   let v = {value: 258} u64
   let b = {x: v} lowByte
-  return {value: b} int - 2
+  return b ^int - 2
 """
   t.okCheck "a narrowing conversion checks"
   t.emitsD "D casts rather than constructing", r"cast\(ubyte\)"
@@ -298,7 +298,7 @@ fn main() -> int:
   let n: int = 3
   var total: u64 = 0
   total = total + 1
-  return acc.len - n + {value: total} int - 1
+  return acc.len - n + total ~int - 1
 """
   t.okCheck "a stated type on a local checks"
   t.emits "Nim states it too rather than re-inferring", r"var tuckˑvˑacc: seq\[int\]"
@@ -564,20 +564,20 @@ fn main() -> int:
 
   # A CONVERSION types its argument with no expectation — the source is
   # whatever it already is, and the target is what comes out. Letting the
-  # target reach the argument stamped the LITERAL in `{value: v + 32} u8` as
+  # target reach the argument stamped the LITERAL in `(v + 32) ~u8` as
   # u8 while `v` stayed an int, and Nim answered "type mismatch: tuck_v +
   # 32'u8". Found writing core.str's ASCII case fold.
   t.src """
 fn lowerByte({b: u8}) -> u8:
-  let v = {value: b} int
+  let v = b ^int
   if v >= 65 and v <= 90:
-    return {value: v + 32} u8
+    return (v + 32) ~u8
   return b
 
 fn main() -> int:
   let sixtyFive = {value: 65} u8
   let got = {b: sixtyFive} lowerByte
-  return {value: got} int - 97
+  return got ^int - 97
 """
   t.okCheck "a conversion over an expression checks"
   t.hostBuilds "...on every backend"

@@ -3,14 +3,14 @@ package main
 
 import rt "./tuckrt"
 
-tuckˑactorˑTrafficLightStateKind :: enum { Red, Yellow, Green }
+tuckˑtypeˑLight :: enum { Red, Yellow, Green }
 
 tuckˑactorˑTrafficLightMsgKind :: enum { msgNext }
 tuckˑactorˑTrafficLightMsg :: struct {
 	tuckTag: tuckˑactorˑTrafficLightMsgKind,
 }
 tuckˑactorˑTrafficLight :: struct {
-	state: tuckˑactorˑTrafficLightStateKind,
+	state: tuckˑtypeˑLight,
 	mailbox: rt.Mailbox(tuckˑactorˑTrafficLightMsg, 4),
 }
 
@@ -19,7 +19,7 @@ tuckˑactorˑTrafficLightSingleton: tuckˑactorˑTrafficLight
 handleMsg_tuckˑactorˑTrafficLight :: proc(self: ^tuckˑactorˑTrafficLight, msg: tuckˑactorˑTrafficLightMsg) {
 	switch msg.tuckTag {
 	case .msgNext:
-    self.state = ((self.state == .Red) ? .Green : ((self.state == .Green) ? .Yellow : .Red))
+    self.state = ((self.state == tuckˑtypeˑLight.Red) ? tuckˑtypeˑLight.Green : ((self.state == tuckˑtypeˑLight.Green) ? tuckˑtypeˑLight.Yellow : tuckˑtypeˑLight.Red))
 	}
 }
 
@@ -43,7 +43,7 @@ sendNext_tuckˑactorˑTrafficLight :: proc(self: ^tuckˑactorˑTrafficLight) {
 
 main :: proc() {
 	context.allocator = rt.tuckTrackAllocator()
-	tuckˑactorˑTrafficLightSingleton.state = .Red
+	tuckˑactorˑTrafficLightSingleton.state = tuckˑtypeˑLight.Red
 	rt.tuckAsyncInit()
 	tuckˑactorˑTrafficLightSlot = rt.tuckStartActorFrame(drain_tuckˑactorˑTrafficLight)
 	rt.tuckDrainActors()

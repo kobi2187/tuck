@@ -58,7 +58,7 @@ type Temperature:           # with invariant
   invariant:
     celsius >= -273
 
-distinct Meters = int       # distinct unit type
+distinct Meters = int [trapping]       # distinct unit type
 fnsig Adder = {a: int, b: int} -> int    # named fn signature
 const maxSize = 100
 ```

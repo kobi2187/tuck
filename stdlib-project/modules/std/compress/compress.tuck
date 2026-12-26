@@ -86,7 +86,7 @@ const clOrder: Seq[int] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2
 fn crcTable() -> Seq[u64]:
   var table: Seq[u64] = []
   for n in 0 .. 255:
-    var c: u64 = {value: n} u64
+    var c: u64 = n ~u64
     for k in 0 .. 7:
       let low = {a: c, b: 1} bitAnd
       let half = {a: c, by: 1} shiftRight
@@ -101,10 +101,10 @@ fn crc32({data: Seq[u8]}) -> u64:
   let table = crcTable
   var c: u64 = 4294967295
   for i in 0 .. data.len - 1:
-    let b = {value: data[i]} u64
+    let b = data[i] ^u64
     let mixed = {a: c, b: b} bitXor
     let idx = {a: mixed, b: 255} bitAnd
-    let at = {value: idx} int
+    let at = idx ~int
     let rest = {a: c, by: 8} shiftRight
     c = {a: table[at], b: rest} bitXor
   return {a: c, b: 4294967295} bitXor
@@ -113,15 +113,15 @@ fn adler32({data: Seq[u8]}) -> u64:
   var s1 = 1
   var s2 = 0
   for i in 0 .. data.len - 1:
-    s1 = (s1 + {value: data[i]} int) % 65521
+    s1 = (s1 + data[i] ^int) % 65521
     s2 = (s2 + s1) % 65521
-  return {value: s2 * 65536 + s1} u64
+  return (s2 * 65536 + s1) ~u64
 
 # --- reading bits ---------------------------------------------------------------
 # A position is a BIT index into `data`, least significant bit of each byte
 # first, as DEFLATE reads. Callers check there is a bit left before asking.
 fn bitAt({data: Seq[u8], pos: int}) -> int:
-  let byte = {value: data[pos /i 8]} int
+  let byte = data[pos /i 8] ^int
   return byte /i pow2[pos % 8] % 2
 
 # `n` bits as a number, the first bit read being the lowest; -1 past the end.
@@ -228,7 +228,7 @@ fn inflateCodes({data: Seq[u8], pos: int, produced: Seq[u8], lit: Huffman, dist:
     p = s.value.pos
     let sym = s.value.sym
     if sym < 256:
-      let b = {value: sym} u8
+      let b = sym ~u8
       out = {items: out, value: b} push
     elif sym == 256:
       return {data: out, pos: p} Inflated
@@ -263,8 +263,8 @@ fn inflateStored({data: Seq[u8], pos: int, produced: Seq[u8]}) -> Inflated?:
   let at = (pos + 7) /i 8
   if at + 4 > data.len:
     return none
-  let len = {value: data[at]} int + {value: data[at + 1]} int * 256
-  let nlen = {value: data[at + 2]} int + {value: data[at + 3]} int * 256
+  let len = data[at] ^int + data[at + 1] ^int * 256
+  let nlen = data[at + 2] ^int + data[at + 3] ^int * 256
   if len + nlen != 65535:
     return none
   if at + 4 + len > data.len:
@@ -315,14 +315,14 @@ fn readLengths({data: Seq[u8], pos: int, cl: Huffman, total: int}) -> Inflated?:
   # the lengths ride in `data` as bytes so the result is an `Inflated`
   var lengthBytes: Seq[u8] = []
   for i in 0 .. lengths.len - 1:
-    let b = {value: lengths[i]} u8
+    let b = lengths[i] ~u8
     lengthBytes = {items: lengthBytes, value: b} push
   return {data: lengthBytes, pos: p} Inflated
 
 fn slice16({lengths: Seq[u8], start: int, total: int}) -> Seq[int]:
   var out: Seq[int] = []
   for i in 0 .. total - 1:
-    let one = {value: lengths[start + i]} int
+    let one = lengths[start + i] ^int
     out = {items: out, value: one} push
   return out
 
@@ -431,12 +431,12 @@ fn flushBits({vals: Seq[int], widths: Seq[int]}) -> Seq[u8]:
     acc = acc + vals[i] * pow2[held]
     held = held + widths[i]
     for held >= 8:
-      let b = {value: acc % 256} u8
+      let b = (acc % 256) ~u8
       out = {items: out, value: b} push
       acc = acc /i 256
       held = held - 8
   if held > 0:
-    let b = {value: acc} u8
+    let b = acc ~u8
     out = {items: out, value: b} push
   return out
 
@@ -473,9 +473,9 @@ fn distSym({dist: int}) -> int:
 
 # --- LZ77 over a one-slot hash table, emitting the fixed code ------------------------
 fn hashAt({data: Seq[u8], at: int}) -> int:
-  let a = {value: data[at]} int
-  let b = {value: data[at + 1]} int
-  let c = {value: data[at + 2]} int
+  let a = data[at] ^int
+  let b = data[at + 1] ^int
+  let c = data[at + 2] ^int
   return (a * 1021 + b * 31 + c) % 4093
 
 fn matchRun({data: Seq[u8], prior: int, at: int}) -> int:
@@ -520,7 +520,7 @@ fn deflateFixed({data: Seq[u8]}) -> Seq[u8]:
           {items: head, index: h2, value: at + k} setAt
       at = at + best
     else:
-      let c = {value: data[at]} int
+      let c = data[at] ^int
       let lc = {sym: c} fixedLit
       vals = {items: vals, value: lc.value} push
       widths = {items: widths, value: lc.width} push
@@ -546,7 +546,7 @@ fn deflateStored({data: Seq[u8]}) -> Seq[u8]:
     let nlen = 65535 - n
     let head: Seq[int] = [final, n % 256, n /i 256, nlen % 256, nlen /i 256]
     for i in 0 .. 4:
-      let b = {value: head[i]} u8
+      let b = head[i] ~u8
       out = {items: out, value: b} push
     for i in 0 .. n - 1:
       out = {items: out, value: data[at + i]} push
@@ -568,7 +568,7 @@ fn deflate({data: Seq[u8], level: Level}) -> Seq[u8]:
 
 # --- zlib and gzip ------------------------------------------------------------------
 fn byteOf({n: int}) -> u8:
-  return {value: n % 256} u8
+  return (n % 256) ~u8
 
 # zlib ends in a big-endian Adler-32; gzip in little-endian CRC-32 and size.
 fn pushWord({items: Seq[u8], word: u64, order: ByteOrder}) -> Seq[u8]:
@@ -608,7 +608,7 @@ fn packGzip({data: Seq[u8], level: Level}) -> Seq[u8]:
     out = {items: out, value: body[i]} push
   let sum = {data: data} crc32
   out = {items: out, word: sum, order: ByteOrder.Little} pushWord
-  let size = {value: data.len} u64
+  let size = data.len ~u64
   return {items: out, word: size, order: ByteOrder.Little} pushWord
 
 # `none` for Zstd, which this module does not implement.
@@ -631,8 +631,8 @@ fn bytesFrom({data: Seq[u8], start: int}) -> Seq[u8]:
 fn unzlib({data: Seq[u8]}) -> Seq[u8]?:
   if data.len < 6:
     return none
-  let cmf = {value: data[0]} int
-  let flg = {value: data[1]} int
+  let cmf = data[0] ^int
+  let flg = data[1] ^int
   if cmf % 16 != 8 or (cmf * 256 + flg) % 31 != 0 or flg /i 32 % 2 != 0:
     return none
   let body = {data: data, start: 2} bytesFrom
@@ -657,12 +657,12 @@ fn skipZero({data: Seq[u8], at: int}) -> int:
   return i + 1
 
 fn gzipBodyStart({data: Seq[u8]}) -> int:
-  let flg = {value: data[3]} int
+  let flg = data[3] ^int
   var at = 10
   if flg /i 4 % 2 == 1:
     if at + 2 > data.len:
       return -1
-    at = at + 2 + {value: data[at]} int + {value: data[at + 1]} int * 256
+    at = at + 2 + data[at] ^int + data[at + 1] ^int * 256
   if flg /i 8 % 2 == 1 and at >= 0:
     at = {data: data, at: at} skipZero
   if flg /i 16 % 2 == 1 and at >= 0:
@@ -679,7 +679,7 @@ fn gzipTrailerMatches({data: Seq[u8], trailer: Seq[u8], at: int}) -> bool:
     return false
   if not size.ok:
     return false
-  let actualSize = {value: data.len % 4294967296} u64
+  let actualSize = (data.len % 4294967296) ~u64
   return {data: data} crc32 == crc.value and actualSize == size.value
 
 fn ungzip({data: Seq[u8]}) -> Seq[u8]?:

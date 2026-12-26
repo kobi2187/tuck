@@ -10,15 +10,15 @@ alias tuckˑtypeˑMicroseconds = uint;
 alias tuckˑtypeˑSeconds = uint;
 
 tuckˑtypeˑMilliseconds tuckˑfnˑms(uint value) {
-    return tuckˑtypeˑMilliseconds(value);
+    return cast(tuckˑtypeˑMilliseconds)(value);
 }
 
 tuckˑtypeˑMicroseconds tuckˑfnˑus(uint value) {
-    return tuckˑtypeˑMicroseconds(value);
+    return cast(tuckˑtypeˑMicroseconds)(value);
 }
 
 tuckˑtypeˑSeconds tuckˑfnˑs(uint value) {
-    return tuckˑtypeˑSeconds(value);
+    return cast(tuckˑtypeˑSeconds)(value);
 }
 
 tuckˑmodˑshapes_32_duration_units.TRec_epochMs!(ulong) nowMs() {

@@ -51,12 +51,12 @@ fn fnvStep({acc: u64, octet: u64}) -> u64:
   let m = {value: mixed} Wrapped
   let prime = {value: fnvPrime} Wrapped
   let product = m * prime
-  return {value: product} u64
+  return product ^u64
 
 fn hashBytes({data: Seq[u8]}) -> u64:
   var h = fnvOffsetBasis
   for i in 0 .. data.len - 1:
-    let octet = {value: data[i]} u64
+    let octet = data[i] ^u64
     h = {acc: h, octet: octet} fnvStep
   return h
 
@@ -80,7 +80,7 @@ fn u64Bytes({x: u64}) -> Seq[u8]:
   for i < 8:
     let shifted = {a: x, by: i * 8} shiftRight
     let octet = {a: shifted, b: 255} bitAnd
-    let b = {value: octet} u8
+    let b = octet ~u8
     out = {items: out, value: b} push
     i = i + 1
   return out

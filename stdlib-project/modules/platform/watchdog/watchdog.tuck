@@ -49,7 +49,7 @@ actor Watchdog [queue: 16]:
   on check({nowMs: u64}):
     checks += 1
     if running:
-      let limit = {value: timeoutMs} u64
+      let limit = timeoutMs ^u64
       if nowMs - lastFeedMs > limit:
         tripped = true
 

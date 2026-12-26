@@ -88,16 +88,7 @@ rt.TuckHop TuckSˑtuckˑtaskˑserveˑ0(void* env)
     auto tuckF = cast(TuckFˑtuckˑtaskˑserve*) env;
     with (*tuckF)
     {
-        return rt.tuckSlYield(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑserveˑ1);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑserveˑ1(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑserve*) env;
-    with (*tuckF)
-    {
-        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑserveˑ2, &TuckIOˑtuckˑtaskˑserveˑ0);
+        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑserveˑ1, &TuckIOˑtuckˑtaskˑserveˑ0);
     }
 }
 
@@ -110,17 +101,17 @@ void TuckIOˑtuckˑtaskˑserveˑ0(void* env)
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑserveˑ2(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑserveˑ1(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑserve*) env;
     with (*tuckF)
     {
-        if ((tuckˑvˑc.status == rt.TuckStatus.Ok)) return TuckSˑtuckˑtaskˑserveˑ4(env);
-        return TuckSˑtuckˑtaskˑserveˑ11(env);
+        if ((tuckˑvˑc.status == rt.TuckStatus.Ok)) return TuckSˑtuckˑtaskˑserveˑ3(env);
+        return TuckSˑtuckˑtaskˑserveˑ7(env);
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑserveˑ3(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑserveˑ2(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑserve*) env;
     with (*tuckF)
@@ -129,21 +120,12 @@ rt.TuckHop TuckSˑtuckˑtaskˑserveˑ3(void* env)
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑserveˑ4(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑserveˑ3(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑserve*) env;
     with (*tuckF)
     {
-        return rt.tuckSlYield(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑserveˑ5);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑserveˑ5(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑserve*) env;
-    with (*tuckF)
-    {
-        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑserveˑ6, &TuckIOˑtuckˑtaskˑserveˑ1);
+        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑserveˑ4, &TuckIOˑtuckˑtaskˑserveˑ1);
     }
 }
 
@@ -156,23 +138,14 @@ void TuckIOˑtuckˑtaskˑserveˑ1(void* env)
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑserveˑ6(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑserveˑ4(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑserve*) env;
     with (*tuckF)
     {
         tuckDefer0 = true;
         cast(void) tuckOwnTmp1;
-        return rt.tuckSlYield(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑserveˑ7);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑserveˑ7(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑserve*) env;
-    with (*tuckF)
-    {
-        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑserveˑ8, &TuckIOˑtuckˑtaskˑserveˑ2);
+        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑserveˑ5, &TuckIOˑtuckˑtaskˑserveˑ2);
     }
 }
 
@@ -185,21 +158,12 @@ void TuckIOˑtuckˑtaskˑserveˑ2(void* env)
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑserveˑ8(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑserveˑ5(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑserve*) env;
     with (*tuckF)
     {
-        return rt.tuckSlYield(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑserveˑ9);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑserveˑ9(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑserve*) env;
-    with (*tuckF)
-    {
-        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑserveˑ10, &TuckIOˑtuckˑtaskˑserveˑ3);
+        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑserveˑ6, &TuckIOˑtuckˑtaskˑserveˑ3);
     }
 }
 
@@ -212,22 +176,22 @@ void TuckIOˑtuckˑtaskˑserveˑ3(void* env)
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑserveˑ10(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑserveˑ6(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑserve*) env;
     with (*tuckF)
     {
         TuckXˑtuckˑtaskˑserveˑ1(tuckF);
-        return TuckSˑtuckˑtaskˑserveˑ3(env);
+        return TuckSˑtuckˑtaskˑserveˑ2(env);
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑserveˑ11(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑserveˑ7(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑserve*) env;
     with (*tuckF)
     {
-        return TuckSˑtuckˑtaskˑserveˑ3(env);
+        return TuckSˑtuckˑtaskˑserveˑ2(env);
     }
 }
 
@@ -289,16 +253,7 @@ rt.TuckHop TuckSˑtuckˑtaskˑclientˑ0(void* env)
     auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
     with (*tuckF)
     {
-        return rt.tuckSlYield(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ1);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ1(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
-    with (*tuckF)
-    {
-        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ2, &TuckIOˑtuckˑtaskˑclientˑ0);
+        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ1, &TuckIOˑtuckˑtaskˑclientˑ0);
     }
 }
 
@@ -311,22 +266,22 @@ void TuckIOˑtuckˑtaskˑclientˑ0(void* env)
     }
 }
 
+rt.TuckHop TuckSˑtuckˑtaskˑclientˑ1(void* env)
+{
+    auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
+    with (*tuckF)
+    {
+        if ((tuckˑvˑc.status == rt.TuckStatus.Ok)) return TuckSˑtuckˑtaskˑclientˑ3(env);
+        return TuckSˑtuckˑtaskˑclientˑ15(env);
+    }
+}
+
 rt.TuckHop TuckSˑtuckˑtaskˑclientˑ2(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
     with (*tuckF)
     {
-        if ((tuckˑvˑc.status == rt.TuckStatus.Ok)) return TuckSˑtuckˑtaskˑclientˑ4(env);
-        return TuckSˑtuckˑtaskˑclientˑ19(env);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ3(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
-    with (*tuckF)
-    {
-        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ20, &TuckIOˑtuckˑtaskˑclientˑ6);
+        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ16, &TuckIOˑtuckˑtaskˑclientˑ6);
     }
 }
 
@@ -339,21 +294,12 @@ void TuckIOˑtuckˑtaskˑclientˑ6(void* env)
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ4(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑclientˑ3(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
     with (*tuckF)
     {
-        return rt.tuckSlYield(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ5);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ5(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
-    with (*tuckF)
-    {
-        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ6, &TuckIOˑtuckˑtaskˑclientˑ1);
+        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ4, &TuckIOˑtuckˑtaskˑclientˑ1);
     }
 }
 
@@ -366,21 +312,12 @@ void TuckIOˑtuckˑtaskˑclientˑ1(void* env)
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ6(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑclientˑ4(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
     with (*tuckF)
     {
-        return rt.tuckSlYield(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ7);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ7(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
-    with (*tuckF)
-    {
-        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ8, &TuckIOˑtuckˑtaskˑclientˑ2);
+        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ5, &TuckIOˑtuckˑtaskˑclientˑ2);
     }
 }
 
@@ -393,22 +330,13 @@ void TuckIOˑtuckˑtaskˑclientˑ2(void* env)
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ8(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑclientˑ5(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
     with (*tuckF)
     {
         tuckDefer0 = true;
-        return rt.tuckSlYield(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ9);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ9(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
-    with (*tuckF)
-    {
-        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ10, &TuckIOˑtuckˑtaskˑclientˑ3);
+        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ6, &TuckIOˑtuckˑtaskˑclientˑ3);
     }
 }
 
@@ -421,22 +349,22 @@ void TuckIOˑtuckˑtaskˑclientˑ3(void* env)
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ10(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑclientˑ6(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
     with (*tuckF)
     {
-        if ((tuckˑvˑr.status == rt.TuckStatus.Ok)) return TuckSˑtuckˑtaskˑclientˑ12(env);
-        return TuckSˑtuckˑtaskˑclientˑ17(env);
+        if ((tuckˑvˑr.status == rt.TuckStatus.Ok)) return TuckSˑtuckˑtaskˑclientˑ8(env);
+        return TuckSˑtuckˑtaskˑclientˑ13(env);
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ11(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑclientˑ7(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
     with (*tuckF)
     {
-        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ18, &TuckIOˑtuckˑtaskˑclientˑ5);
+        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ14, &TuckIOˑtuckˑtaskˑclientˑ5);
     }
 }
 
@@ -449,31 +377,31 @@ void TuckIOˑtuckˑtaskˑclientˑ5(void* env)
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ12(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑclientˑ8(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
     with (*tuckF)
     {
-        if ((tuckˑvˑr.value.data == "pong")) return TuckSˑtuckˑtaskˑclientˑ14(env);
-        return TuckSˑtuckˑtaskˑclientˑ16(env);
+        if ((tuckˑvˑr.value.data == "pong")) return TuckSˑtuckˑtaskˑclientˑ10(env);
+        return TuckSˑtuckˑtaskˑclientˑ12(env);
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ13(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑclientˑ9(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
     with (*tuckF)
     {
-        return TuckSˑtuckˑtaskˑclientˑ11(env);
+        return TuckSˑtuckˑtaskˑclientˑ7(env);
     }
 }
 
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ14(void* env)
+rt.TuckHop TuckSˑtuckˑtaskˑclientˑ10(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
     with (*tuckF)
     {
-        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ15, &TuckIOˑtuckˑtaskˑclientˑ4);
+        return rt.tuckSlOnStack(&tuckF.tuckHdr, &TuckSˑtuckˑtaskˑclientˑ11, &TuckIOˑtuckˑtaskˑclientˑ4);
     }
 }
 
@@ -486,52 +414,52 @@ void TuckIOˑtuckˑtaskˑclientˑ4(void* env)
     }
 }
 
+rt.TuckHop TuckSˑtuckˑtaskˑclientˑ11(void* env)
+{
+    auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
+    with (*tuckF)
+    {
+        return TuckRetˑtuckˑtaskˑclient(tuckF);
+    }
+}
+
+rt.TuckHop TuckSˑtuckˑtaskˑclientˑ12(void* env)
+{
+    auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
+    with (*tuckF)
+    {
+        return TuckSˑtuckˑtaskˑclientˑ9(env);
+    }
+}
+
+rt.TuckHop TuckSˑtuckˑtaskˑclientˑ13(void* env)
+{
+    auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
+    with (*tuckF)
+    {
+        return TuckSˑtuckˑtaskˑclientˑ7(env);
+    }
+}
+
+rt.TuckHop TuckSˑtuckˑtaskˑclientˑ14(void* env)
+{
+    auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
+    with (*tuckF)
+    {
+        return TuckRetˑtuckˑtaskˑclient(tuckF);
+    }
+}
+
 rt.TuckHop TuckSˑtuckˑtaskˑclientˑ15(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
     with (*tuckF)
     {
-        return TuckRetˑtuckˑtaskˑclient(tuckF);
+        return TuckSˑtuckˑtaskˑclientˑ2(env);
     }
 }
 
 rt.TuckHop TuckSˑtuckˑtaskˑclientˑ16(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
-    with (*tuckF)
-    {
-        return TuckSˑtuckˑtaskˑclientˑ13(env);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ17(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
-    with (*tuckF)
-    {
-        return TuckSˑtuckˑtaskˑclientˑ11(env);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ18(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
-    with (*tuckF)
-    {
-        return TuckRetˑtuckˑtaskˑclient(tuckF);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ19(void* env)
-{
-    auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
-    with (*tuckF)
-    {
-        return TuckSˑtuckˑtaskˑclientˑ3(env);
-    }
-}
-
-rt.TuckHop TuckSˑtuckˑtaskˑclientˑ20(void* env)
 {
     auto tuckF = cast(TuckFˑtuckˑtaskˑclient*) env;
     with (*tuckF)
@@ -564,7 +492,7 @@ void TuckXˑtuckˑtaskˑclientˑ1(TuckFˑtuckˑtaskˑclient* tuckF)
 }
 
 bool tuckˑfnˑdone() {
-    return tuckˑactorˑResultSingleton.ready;
+    return rt.tuckPeek(tuckˑactorˑResultSingleton.ready);
 }
 
 long tuckˑfnˑmain() {
@@ -575,7 +503,7 @@ long tuckˑfnˑmain() {
         rt.tuckWaitOn(tuckˑactorˑResultSlot, &tuckˑfnˑdone);
         tuckˑmodˑnet.close(tuckˑvˑl.value.fd);
         tuckˑmodˑscheduler.stop();
-        return tuckˑactorˑResultSingleton.code;
+        return rt.tuckPeek(tuckˑactorˑResultSingleton.code);
     }
     return 1L;
 }

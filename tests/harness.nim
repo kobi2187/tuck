@@ -919,6 +919,8 @@ proc stageOdinPkg*(dir, odinSrc: string) =
     copyFile(f, dir / "tuckrt" / f.lastPathPart)
   if fileExists("compiler/tuckrt/minicoro.a"):
     copyFile("compiler/tuckrt/minicoro.a", dir / "tuckrt" / "minicoro.a")
+  for f in walkFiles(odinSrc.parentDir / "*.o"):   # the program's own C
+    copyFile(f, dir / f.lastPathPart)
   # An IMPORTED Tuck module emits as a sibling `mod_<name>/` package that the
   # main file imports by relative path, so it has to be staged too. Without
   # this a multi-module program failed here with `import cmp "./mod_cmp"` —
@@ -926,8 +928,15 @@ proc stageOdinPkg*(dir, odinSrc: string) =
   # behind, which reads as a backend bug and is not one.
   for d in walkDirs(odinSrc.parentDir / "mod_*"):
     createDir(dir / d.lastPathPart)
-    for f in walkFiles(d / "*.odin"):
-      copyFile(f, dir / d.lastPathPart / f.lastPathPart)
+    for f in walkFiles(d / "*"):
+      if f.splitFile.ext in [".odin", ".o"]:   # `.o`: the module's own C (A396)
+        copyFile(f, dir / d.lastPathPart / f.lastPathPart)
+
+proc dBuildArgv(dmd, dir: string): seq[string] =
+  ## Builds what `tuck c --dlang` left in `dir`, with the objects of the
+  ## program's own C (`lib: "x.c"`), its imported modules' included.
+  @["sh", "-c", "exec \"$1\" -i \"-I$2\" \"$2/t.d\" \"$2/minicoro.a\" \"-of=$2/prog\" " &
+                "$(find \"$2\" -name '*.o' ! -name prog.o)", "d-build", dmd, dir]
 
 # --- the host-acceptance assertion ---------------------------------------
 #
@@ -1039,8 +1048,7 @@ proc hostRuns*(t: var T, name: string, code: int, pattern = "", cCode = -1) =
   if dmdExe.len > 0:
     let e = t.needD()
     let dir = t.curDir / "dlang"
-    let b = t.needCmdAfter(@[dmdExe, "-i", "-I" & dir, dir / "t.d",
-                             dir / "minicoro.a", "-of=" & dir / "prog"],
+    let b = t.needCmdAfter(dBuildArgv(dmdExe, dir),
                            e, proc (dir: string) = discard, dir)
     dR = t.needCmdAfter(@["timeout", "10", dir / "prog"], b,
                         proc (dir: string) = discard, dir, verb = vRun)
@@ -1066,6 +1074,30 @@ proc hostRuns*(t: var T, name: string, code: int, pattern = "", cCode = -1) =
     ran.add label
   if ran.len == 0: t.skip name
   else: t.ok name & "  [" & ran.join(", ") & "]"
+
+proc builtRuns*(t: var T, name, backend: string, code: int, flags = "") =
+  ## `tuck b` with ONE backend's flag (`--odin`, `--dlang`, `--c`; "" is Nim)
+  ## and any other `flags`, run, asserting the exit code: for a program one of
+  ## the others cannot build, or a build the other verbs do not make.
+  let missing = (backend == "--odin" and findOdin().len == 0) or
+                (backend == "--dlang" and findDmd().len == 0)
+  if missing:
+    if t.phase == pReport: t.skip name
+    return
+  let dir = t.curDir / "built" & (backend & flags).multiReplace((":", "_"), (" ", ""))
+  let bin = if backend == "": "t" else: "t_" & (if backend == "--dlang": "d" else: backend[2 .. ^1])
+  let path = if backend == "--dlang": "PATH=" & findDmd().parentDir & ":$PATH; export PATH; "
+             else: ""
+  let r = t.needCmdAfter(@["sh", "-c", path & tuckExe & " b " & t.curDir / "t.tuck" &
+                   " " & backend & " " & flags & " -o:" & dir & " --root:" & t.root & " > " & dir &
+                   ".log 2>&1 || { cat " & dir & ".log; exit 99; }; exec timeout 10 " &
+                   dir / bin],
+                 t.need(vCheck), proc (dir: string) = discard, dir, verb = vRun)
+  if t.phase != pReport: return
+  if t.skippedCmd(r): t.skip name; return
+  let (rc, output) = t.resultOf(r)
+  if rc == code: t.ok name
+  else: t.no name, "exited " & $rc & ", wanted " & $code & ": " & tailLines(output, 3)
 
 proc odinTracked*(t: var T, name: string, code: int) =
   ## Build on Odin with every allocation tracked (`-define:TUCK_TRACK=true`)
@@ -1174,8 +1206,7 @@ proc hostPeakRss*(t: var T, name: string, budgetKB: int) =
   if dmdExe.len > 0:
     let e = t.needD()
     let dir = t.curDir / "dlang"
-    let b = t.needCmdAfter(@[dmdExe, "-i", "-I" & dir, dir / "t.d",
-                             dir / "minicoro.a", "-of=" & dir / "prog"],
+    let b = t.needCmdAfter(dBuildArgv(dmdExe, dir),
                            e, noPrep, dir)
     dR = t.needCmdAfter(@[measure, $budgetKB, dir / "prog"], b,
                         noPrep, dir, verb = vRun)
@@ -1219,8 +1250,7 @@ proc hostBuilds*(t: var T, name: string) =
   if dmdExe.len > 0:
     let e = t.needD()
     let dir = t.curDir / "dlang"
-    dB = t.needCmdAfter(@[dmdExe, "-i", "-I" & dir, dir / "t.d",
-                          dir / "minicoro.a", "-of=" & dir / "prog"],
+    dB = t.needCmdAfter(dBuildArgv(dmdExe, dir),
                         e, proc (dir: string) = discard, dir)
   let cB = t.cLeg(run = false)
   if t.phase == pCollect: return

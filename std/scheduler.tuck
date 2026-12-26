@@ -15,7 +15,8 @@ errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 fnsig Predicate = {} -> bool
 
 extern:
-  # Run THIS thread's tasks until `pred` holds. For a condition about an
+  # Run THIS thread's tasks until `pred` holds, or until nothing is left that
+  # could make it hold (no task can run or wake, no actor is busy). For a condition about an
   # actor, use `<Actor>.waitUntil` instead — it registers the predicate with
   # that actor, which evaluates it on its own thread and wakes you, with no
   # polling and no race.

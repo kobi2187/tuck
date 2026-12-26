@@ -17,17 +17,6 @@ tuckˑtypeˑCtx :: struct {
 	op: tuckˑfnsigˑBinOp,
 }
 
-tuckˑtypeˑCtx_drop :: proc(x: tuckˑtypeˑCtx) {
-  rt.tuckDrop(x.op)
-}
-
-tuckˑtypeˑCtx_eq :: proc(a, b: tuckˑtypeˑCtx) -> bool {
-  if !(a.a == b.a) { return false }
-  if !(a.b == b.b) { return false }
-  if !rt.tuckEqual(a.op, b.op) { return false }
-  return true
-}
-
 tuckˑfnˑplus :: proc (a: int, b: int) -> int {
   return rt.tuckArith(a, b, .Add, .Trap, "int")
 }
@@ -38,10 +27,8 @@ tuckˑfnˑapplyOperation :: proc (a: int, b: int, op: tuckˑfnsigˑBinOp) -> int
 
 tuckˑfnˑmain :: proc () {
   tuckˑvˑx := tuckˑtypeˑCtx{a = 5, b = 10}
-  defer rt.tuckDrop(tuckˑvˑx.op)
   tuckˑvˑwithOp := TRec_a_b_op(int, int, tuckˑfnsigˑBinOp){a = tuckˑvˑx.a, b = tuckˑvˑx.b, op = tuckˑfnˑplus}
   tuckˑvˑsmaller := TRec_a_b_op(int, int, tuckˑfnsigˑBinOp){a = tuckˑvˑwithOp.a, b = 2, op = tuckˑvˑwithOp.op}
-  defer rt.tuckDrop(tuckˑvˑsmaller.op)
   tuckˑvˑr := tuckˑfnˑapplyOperation(tuckˑvˑsmaller.a, tuckˑvˑsmaller.b, tuckˑvˑsmaller.op)
   _ = tuckˑvˑr
   return

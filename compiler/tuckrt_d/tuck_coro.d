@@ -21,6 +21,8 @@ module tuck_coro;
 import tuck_say : tuckSay;
 import tuck_arena;
 import tuck_sl;   // stackless frames are ready work too (#216)
+import tuck_gate;
+public import tuck_gate : tuckOnActor;   // a library's calls into the app ask it
 import core.stdc.stdlib : abort;
 import core.sys.posix.unistd : read, write, close, pipe2, pipe;
 import core.sys.posix.fcntl : fcntl, F_SETFL, O_NONBLOCK;
@@ -98,6 +100,7 @@ struct Coroutine
     void delegate() entryPoint;
     CoroutineState state;
     bool ownsEntry;      /// the entry's closure frame is this coroutine's alone
+    Coroutine* nextIdle; /// a library's: the next one waiting for a condition
 }
 
 // PER THREAD, not per program. Each actor runs on its own OS thread with its
@@ -206,21 +209,25 @@ void destroyCoroutine(Coroutine* c)
 // stack path entirely. (Nim disables its stack-walker for the same reason —
 // tuck_async.nim's mandatory --stackTrace:off; Odin has no GC and needs
 // neither.)
-private Coroutine** readyQueue;
-private size_t readyHead;   /// next to run
-private size_t readyTail;   /// next free slot
-private size_t readyCap;
+private struct ReadyRing
+{
+    Coroutine** items;
+    size_t head;   /// next to run
+    size_t tail;   /// next free slot
+    size_t cap;
+}
+mixin TuckPerSide!(ReadyRing, "ring");
 private bool stopped;
 
 private void growQueue()
 {
     import core.stdc.stdlib : realloc;
-    size_t newCap = readyCap == 0 ? 64 : readyCap * 2;
-    auto p = cast(Coroutine**) realloc(readyQueue,
+    size_t newCap = ring.cap == 0 ? 64 : ring.cap * 2;
+    auto p = cast(Coroutine**) realloc(ring.items,
                                        newCap * (Coroutine*).sizeof);
     if (p is null) tuckCoroFail("out of memory growing the run queue");
-    readyQueue = p;
-    readyCap = newCap;
+    ring.items = p;
+    ring.cap = newCap;
 }
 
 /// Ready coroutines, plus one when stackless frames (#216) are ready: they
@@ -228,33 +235,33 @@ private void growQueue()
 /// runs them (tuck_coro.nim's runNext says why).
 private size_t readyCount() { return coroCount + (tuckSlHasReady() ? 1 : 0); }
 /// Ready COROUTINES alone: what the ring buffer holds.
-private size_t coroCount() { return readyTail - readyHead; }
+private size_t coroCount() { return ring.tail - ring.head; }
 
 /// Put a coroutine on the run queue.
 void schedule(Coroutine* c)
 {
     if (c is null || c.state == CoroutineState.Finished) return;
-    if (readyTail == readyCap)
+    if (ring.tail == ring.cap)
     {
         // Reclaim the consumed prefix before growing: a long-running program
         // would otherwise walk the buffer forever.
-        if (readyHead > 0)
+        if (ring.head > 0)
         {
             import core.stdc.string : memmove;
-            memmove(readyQueue, readyQueue + readyHead,
+            memmove(ring.items, ring.items + ring.head,
                     coroCount * (Coroutine*).sizeof);
-            readyTail -= readyHead;
-            readyHead = 0;
+            ring.tail -= ring.head;
+            ring.head = 0;
         }
-        if (readyTail == readyCap) growQueue();
+        if (ring.tail == ring.cap) growQueue();
     }
-    readyQueue[readyTail++] = c;
+    ring.items[ring.tail++] = c;
 }
 
 private Coroutine* takeReady()
 {
     if (coroCount == 0) return null;
-    return readyQueue[readyHead++];
+    return ring.items[ring.head++];
 }
 
 /// Create a coroutine for `fn` and queue it. The Tuck-facing spawn.
@@ -438,6 +445,14 @@ private bool tuckLendUntil(int fd, bool write, long timeoutMs)
 {
     import core.sys.posix.poll : pollfd, poll, POLLIN, POLLOUT;
     import core.time : MonoTime;
+    static if (tuckLib)
+    {
+        if (tuckInLibrary)
+        {
+            if (tuckSlDriving > 0) tuckSlCannotPark();
+            return waitOutside(fd, write, timeoutMs);
+        }
+    }
     initLoop();
     immutable start = MonoTime.currTime;
     pollfd pfd = pollfd(fd, write ? POLLOUT : POLLIN, 0);
@@ -462,6 +477,14 @@ private bool tuckLendUntil(int fd, bool write, long timeoutMs)
     }
 }
 
+/// Would a read of `fd` find something, or its end, without waiting?
+bool tuckReadyNow(long fd)
+{
+    import core.sys.posix.poll : poll, pollfd, POLLIN;
+    auto p = pollfd(cast(int) fd, POLLIN);
+    return poll(&p, 1, 0) > 0;
+}
+
 /// Suspend until `fd` is readable.
 void tuckAwaitRead(long fd)
 {
@@ -484,8 +507,10 @@ void tuckAwaitWrite(long fd)
 }
 
 /// Cooperative sleep: suspend this coroutine for `ms`, driven by the reactor.
+/// None at all is no wait.
 void tuckSleep(long ms)
 {
+    if (ms <= 0) return;
     initLoop();
     if (activeCoroutine is null) { tuckLendUntil(-1, false, ms); return; }
     int tfd;
@@ -500,6 +525,7 @@ void tuckSleep(long ms)
 /// registered would later wake a coroutine that has moved on.
 bool tuckAwaitReadOrTimeout(long fd, long timeoutMs)
 {
+    if (tuckReadyNow(fd)) return true;
     initLoop();
     if (activeCoroutine is null) return tuckLendUntil(cast(int) fd, false, timeoutMs);
     auto rfd = cast(int) fd;
@@ -538,7 +564,10 @@ private bool runOnce(int timeoutMs = 100)
     initLoop();
     if (timeoutMs != 0) aboutToSleep();
     epoll_event[64] events;
+    // A library's thread: the callers have the gate while it sleeps.
+    static if (tuckLib) if (timeoutMs != 0 && tuckInLibrary) tuck_gate_sleep();
     int n = epoll_wait(gLoop.epfd, events.ptr, 64, timeoutMs);
+    static if (tuckLib) if (timeoutMs != 0 && tuckInLibrary) tuck_gate_woke();
     if (n <= 0) return false;
 
     // A read racing a timeout can land BOTH sides in one batch, so a
@@ -564,10 +593,38 @@ private bool runOnce(int timeoutMs = 100)
 }
 
 /// Run one coroutine off the ready queue, reaping it if it finished.
+private enum LookEvery = 64;
+private int sinceLook;              // since this thread looked at its reactor
+private bool framed;            // the last step was a frame's
+
+/// Counts a statement that may wait. True: the one running has had its turn.
+private bool takesTurn()
+{
+    if (!tuckTurnOver()) return false;
+    sinceLook = LookEvery;          // a long one: see what came meanwhile
+    return true;
+}
+
+/// Ahead of a statement that may wait, in code on a stack of its own (turns.nim).
+void tuckTurn()
+{
+    if (activeCoroutine !is null && takesTurn()) tuckYield();
+}
+
+/// Frames and coroutines go by turns, and the reactor is looked at now and then:
+/// work that is always ready kept the rest from ever running (#360).
 private void stepOne()
 {
-    if (tuckSlRunOne()) return;
+    if (++sinceLook >= LookEvery)
+    {
+        sinceLook = 0;
+        if (gLoop.inited && gLoop.waiters.length > 0) runOnce(0);
+    }
+    framed = !(framed && coroCount > 0) && tuckSlRunOne();
+    if (framed) return;
     auto c = takeReady();
+    static if (tuckLib) if (tuckInLibrary) tuck_gate_touch();
+    tuckCalls = 0;
     resume(c);
     if (c.state == CoroutineState.Finished) destroyCoroutine(c);
 }
@@ -589,7 +646,10 @@ void tuckRun()
     }
 }
 
-void tuckStop() { stopped = true; }
+private __gshared bool gStopped;
+    /// `stop()` was called: tasks that still wait do not hold up the exit
+
+void tuckStop() { stopped = true; gStopped = true; }
 
 private __gshared bool signalsAwaited;
 
@@ -616,8 +676,8 @@ private void startDeaf(Thread t)
 
 void tuckAsyncInit()
 {
-    readyHead = 0;
-    readyTail = 0;
+    ring.head = 0;
+    ring.tail = 0;
     stopped = false;
     initLoop();
 }
@@ -716,7 +776,9 @@ void tuckSubmitBlocking(BlockingFn fn, void* arg)
 {
     if (activeCoroutine is null)
     {
+        static if (tuckLib) if (tuckInLibrary) tuckLibLeave();   // the caller's own thread blocks
         fn(arg);
+        static if (tuckLib) if (tuckInLibrary) tuckLibEnter();
         return;
     }
     initLoop();
@@ -782,6 +844,7 @@ void spawnResult(T, F, Args...)(TuckAsyncResult!T slot, F fn, Args args)
 T tuckSlAwaitMain(T)(TuckSlot!T* s)
 {
     initLoop();
+    static if (tuckLib) if (tuckInLibrary) while (!s.done) tuckGiveWay();
     while (!s.done)
     {
         if (readyCount > 0) { stepOne(); continue; }
@@ -799,7 +862,8 @@ T awaitResult(T)(TuckAsyncResult!T slot)
 {
     while (!slot.done)
     {
-        if (inCoroutine())
+        if (tuckInLibrary) tuckGiveWay();
+        else if (inCoroutine())
             tuckYield();
         else
         {
@@ -875,6 +939,11 @@ private struct ActorSlot
     ActorSlot*[] watchers;/// who to wake after each message, one entry per
                           /// wait; guarded by gSlotsLock
     bool watchNew;        /// one came since the last pass; gSlotsLock
+    // What its handlers started runs here too (#339), and while such a task
+    // waits, so must the actor: for the reactor, where `bell` wakes it.
+    bool napping;         /// asleep in the reactor, not on `cond`; `lock`
+    bool hasTasks;        /// some task waits, as of the last park; `lock`
+    int[2] bell;          /// a pipe, made for the first nap
     // The liveness channel (`Actor.pingUs` / `Actor.alive`). NOT a message: a
     // probe is a word in the slot, so it passes whatever waits in the mailbox
     // and runs no handler.
@@ -925,6 +994,9 @@ private enum ActorSpinMax = 4096;
 private enum ActorSpinMin = 16;
 
 private ActorSlot* gMySlot;                  /// per thread: the slot it serves
+private bool gHandling;                      /// per thread: in one of its handlers?
+    /// A task it started may wait for room in its mailbox; the handler, which
+    /// would make the room, may not.
 
 private void checkWaiters(ActorSlot* slot)
 {
@@ -970,14 +1042,38 @@ private void checkWaiters(ActorSlot* slot)
         write(fd, &b, 1);
         close(fd);
     }
+    tellLibrary();
     tuckFreeBlock(cast(void*) woken.ptr);
+}
+
+/// What this actor just did, a thread inside the library may be waiting for.
+private void tellLibrary()
+{
+    static if (tuckLib && !tuckSingle) tuck_gate_changed();
+}
+private shared bool gRoomWanted;   /// one there waits for room in some mailbox
+private void tellOfRoom()
+{
+    import core.atomic : MemoryOrder, atomicExchange;
+    static if (tuckLib && !tuckSingle)
+        if (atomicLoad!(MemoryOrder.raw)(gRoomWanted) && atomicExchange(&gRoomWanted, false))
+            tellLibrary();
+}
+
+/// Wake an actor whose lock the caller holds, from whichever sleep it is in.
+private void wakeHeld(ActorSlot* slot)
+{
+    slot.pending = true;
+    if (!slot.napping) { slot.cond.notify(); return; }
+    slot.napping = false;        // one ring a nap
+    ubyte b = 1;
+    write(slot.bell[1], &b, 1);
 }
 
 private void wakeActor(ActorSlot* slot)
 {
     slot.lock.lock();
-    slot.pending = true;
-    slot.cond.notify();
+    wakeHeld(slot);
     slot.lock.unlock();
 }
 
@@ -1055,6 +1151,7 @@ private void answerProbe(ActorSlot* slot)
     slot.answered = p;
     atomicStore!(MemoryOrder.raw)(slot.ackAt, nowNs());
     atomicStore!(MemoryOrder.rel)(slot.ackId, p);
+    tellLibrary();
 }
 
 /// Make the copies other threads wait for (tuckAsk), on the actor's own thread,
@@ -1072,6 +1169,7 @@ private void answerAsks(ActorSlot* slot)
         atomicStore!(MemoryOrder.rel)(ask.done, true);
         ask = next;
     }
+    tellLibrary();
 }
 
 /// An actor that waits for another one still answers reads of its own fields,
@@ -1093,21 +1191,68 @@ void tuckCheckWaiters()
         answerAsks(gMySlot);
         checkWaiters(gMySlot);
         wakeWatchers(gMySlot);
+        tellOfRoom();
     }
+}
+
+/// Handle what is in the mailbox; false when it was empty.
+private bool handleMail(ActorSlot* slot)
+{
+    gHandling = true;
+    scope (exit) gHandling = false;
+    return slot.drain();
+}
+
+/// One step of what this actor's handlers started; false when nothing can run
+/// now. The reactor gets a look in even if something always can.
+private bool runTask(ref uint steps)
+{
+    if (gLoop.waiters.length > 0 && (++steps & 63) == 0) runOnce(0);
+    if (readyCount == 0) return false;
+    stepOne();
+    return true;
+}
+
+/// Sleep until a socket or timer that a task waits for, or the bell. Called and
+/// left with the slot's lock held.
+private void napInReactor(ActorSlot* slot)
+{
+    if (slot.bell[1] == 0)
+    {
+        pipe(slot.bell);
+        epoll_event ev;
+        ev.events = EPOLLIN;
+        ev.data.fd = slot.bell[0];
+        epoll_ctl(gLoop.epfd, EPOLL_CTL_ADD, slot.bell[0], &ev);
+    }
+    slot.napping = true;
+    slot.lock.unlock();
+    runOnce(-1);
+    slot.lock.lock();
+    if (slot.napping) { slot.napping = false; return; }
+    ubyte b;
+    read(slot.bell[0], &b, 1);
 }
 
 private void actorMain(ActorSlot* slot)
 {
+    static if (tuckLib && !tuckSingle) tuckOnActor = true;
     tuckAsyncInit();          // this thread's own scheduler and reactor
     gMySlot = slot;
     int spinBudget = ActorSpinMin;   // each actor earns its own
+    uint steps;
     while (true)
     {
-        if (slot.drain()) continue;
+        if (handleMail(slot))
+        {
+            runTask(steps);  // a flood of mail does not starve them
+            continue;
+        }
         answerProbe(slot);   // a ping that found the actor idle or spinning
         answerAsks(slot);
         checkWaiters(slot);
         if (slot.watchNew) wakeWatchers(slot);
+        if (runTask(steps)) continue;
         // Spin for as long as spinning has been paying. A producer that is
         // still running hands over more work within nanoseconds, while a
         // park costs a futex sleep here and a wake at the next sender.
@@ -1116,7 +1261,7 @@ private void actorMain(ActorSlot* slot)
         bool gotWork = false;
         foreach (_; 0 .. spinBudget)
         {
-            if (slot.drain()) { gotWork = true; break; }
+            if (handleMail(slot)) { gotWork = true; break; }
         }
         if (gotWork)
         {
@@ -1139,10 +1284,11 @@ private void actorMain(ActorSlot* slot)
         // so the arming store is visible before any send that could follow.
         slot.lock.lock();
         slot.working = false;
+        slot.hasTasks = gLoop.waiters.length > 0;
         immutable mustPark = !slot.pending;
         if (mustPark) atomicStore(slot.parked, true);
         slot.lock.unlock();
-        if (mustPark && slot.drain())
+        if (mustPark && handleMail(slot))
         {
             atomicStore(slot.parked, false);
             slot.lock.lock();
@@ -1151,7 +1297,8 @@ private void actorMain(ActorSlot* slot)
             continue;
         }
         slot.lock.lock();
-        while (!slot.pending && !slot.retiring) slot.cond.wait();
+        if (!slot.hasTasks) while (!slot.pending && !slot.retiring) slot.cond.wait();
+        else if (!slot.pending && !slot.retiring) napInReactor(slot);
         if (slot.retiring)
         {
             slot.lock.unlock();
@@ -1182,7 +1329,7 @@ private struct FlushHook
     void* key;                       /// the mailbox
 }
 
-private FlushHook[] gFlushHooks;
+mixin TuckPerSide!(FlushHook[], "gFlushHooks");
 
 void tuckRegisterFlush(bool function(void*) flush, bool function(void*) flushDue,
                        void* data, void* key)
@@ -1202,14 +1349,7 @@ private void wakeAllParked()
 {
     if (gSlotsLock is null) return;
     gSlotsLock.lock();
-    foreach (s; gActorSlots)
-    {
-        if (!atomicLoad(s.parked)) continue;
-        s.lock.lock();
-        s.pending = true;
-        s.cond.notify();
-        s.lock.unlock();
-    }
+    foreach (s; gActorSlots) if (atomicLoad(s.parked)) wakeActor(s);
     gSlotsLock.unlock();
 }
 
@@ -1326,7 +1466,8 @@ void tuckWaitOn(void* handle, bool function() pred, scope string[] reads...)
         // One thread: re-test between scheduler passes, which run the actors.
         while (!pred())
         {
-            if (inCoroutine()) tuckYield();
+            static if (tuckLib) tuckGiveWay();
+            else if (inCoroutine()) tuckYield();
             else pumpOnce();
         }
     }
@@ -1344,8 +1485,7 @@ private void waitOnThread(void* handle, bool function() pred, scope string[] rea
     watchOthers(slot, reads);
     slot.lock.lock();
     tuckPushPtr(slot.waiters, w);
-    slot.pending = true;      // evaluate ONCE IMMEDIATELY: it may already hold
-    slot.cond.notify();
+    wakeHeld(slot);           // evaluate ONCE IMMEDIATELY: it may already hold
     slot.lock.unlock();
     // From a TASK: park through the reactor — blocking the thread would freeze
     // every other task on it.
@@ -1366,7 +1506,8 @@ private void waitOnThread(void* handle, bool function() pred, scope string[] rea
         while (read(fds[0], &b, 1) != 1)
         {
             answerWhileWaiting();
-            if (readyCount > 0) stepOne();
+            if (tuckInLibrary) tuckGiveWay();
+            else if (readyCount > 0) stepOne();
             else runOnce(1);
         }
     }
@@ -1398,8 +1539,20 @@ void tuckDrainActors()
         while (readyCount > 0) stepOne();
         return;
     }
-    while (!allActorsIdle()) {}
+    import core.time : dur;
+    for (uint looks = 0; !allActorsIdle(); ++looks)
+        if (looks > askSpins) Thread.sleep(dur!"usecs"(50));   // a task of an actor's still waits
     retireActors();
+}
+
+/// Nothing on this thread can run or wake, and no actor on a thread of its own
+/// is busy: no condition that does not hold by now ever will.
+private bool nothingLeft()
+{
+    if (readyCount > 0 || gLoop.waiters.length > 0) return false;
+    static if (tuckBatchMode) tuckFlushStaged();
+    static if (tuckSingle) return true;
+    else return gSlotsLock is null || allActorsIdle();
 }
 
 private bool allActorsIdle()
@@ -1409,7 +1562,7 @@ private bool allActorsIdle()
     foreach (s; gActorSlots)
     {
         s.lock.lock();
-        if (s.pending || s.working) allIdle = false;
+        if (s.pending || s.working || (s.hasTasks && !gStopped)) allIdle = false;
         s.lock.unlock();
     }
     gSlotsLock.unlock();
@@ -1428,7 +1581,7 @@ private void retireActors()
     {
         s.lock.lock();
         s.retiring = true;
-        s.cond.notify();
+        wakeHeld(s);
         s.lock.unlock();
     }
     foreach (s; slots) s.thread.join();
@@ -1467,11 +1620,7 @@ void tuckNotifySend(void* handle)
         else tuckSlReady(&slot.frame);
         return;
     }
-    if (!atomicLoad(slot.parked)) return;
-    slot.lock.lock();
-    slot.pending = true;
-    slot.cond.notify();
-    slot.lock.unlock();
+    if (atomicLoad(slot.parked)) wakeActor(slot);
 }
 
 /// The send that found `actor`'s mailbox full cannot go on (R6): the actor
@@ -1495,9 +1644,9 @@ void tuckAwaitRoom(void* handle, string actor)
         tuckMailboxFull(actor, "the actor was never started, so nothing drains it");
     auto slot = cast(ActorSlot*) handle;
     static if (tuckSingle)
-        immutable selfSend = (inCoroutine() && running() is slot.co) || gFrameActor is slot;
+        immutable selfSend = inCoroutine() ? running() is slot.co : gFrameActor is slot;
     else
-        immutable selfSend = gMySlot is slot;
+        immutable selfSend = gMySlot is slot && gHandling && !inCoroutine();
     if (selfSend)
         tuckMailboxFull(actor, "it sent to itself, and the actor that would " ~
                         "make room is the one waiting. Declare `on_full: drop` " ~
@@ -1505,7 +1654,13 @@ void tuckAwaitRoom(void* handle, string actor)
     static if (tuckBatchMode) tuckFlushStaged();
     tuckNotifySend(handle);
     answerWhileWaiting();
-    if (inCoroutine()) tuckYield();          // re-queues the caller first
+    if (tuckInLibrary)
+    {
+        static if (!tuckSingle) atomicStore(gRoomWanted, true);
+        tuckGiveWay(tuckSingle ? -1 : 1);
+    }
+    else if (inCoroutine()) tuckYield();     // re-queues the caller first
+    else if (gMySlot is slot) handleMail(slot);   // a frame it started
     else if (readyCount > 0) stepOne();
     else static if (tuckSingle) runOnce(1);
     else Thread.yield();
@@ -1528,13 +1683,7 @@ long tuckPingNs(void* handle, long withinMs)
     immutable id = atomicOp!"+="(slot.probe, 1);
     // Wake it the way a send does: the probe may be all there is to do.
     static if (tuckSingle) tuckNotifySend(handle);
-    else
-    {
-        slot.lock.lock();
-        slot.pending = true;
-        slot.cond.notify();
-        slot.lock.unlock();
-    }
+    else wakeActor(slot);
     while (atomicLoad!(MemoryOrder.acq)(slot.ackId) < id)
     {
         if (nowNs() >= deadline) return -1;
@@ -1551,7 +1700,8 @@ long tuckPingNs(void* handle, long withinMs)
 private void answerStep()
 {
     answerWhileWaiting();
-    if (inCoroutine()) tuckYield();
+    if (tuckInLibrary) tuckGiveWay(1);
+    else if (inCoroutine()) tuckYield();
     else if (readyCount > 0) stepOne();
     else static if (tuckSingle) runOnce(1);
     else Thread.yield();
@@ -1575,7 +1725,7 @@ void tuckAskSlot(void* handle, ActorAsk* ask)
     {
         answerStep();
         // The actor is inside a long handler: stop burning a core on it.
-        if (steps > askSpins && !inCoroutine() && readyCount == 0)
+        if (steps > askSpins && !tuckInLibrary && !inCoroutine() && readyCount == 0)
             Thread.sleep(dur!"usecs"(50));
     }
 }
@@ -1586,6 +1736,27 @@ bool tuckAnswersItself(void* handle)
 {
     static if (tuckSingle) return true;
     else return handle is null || gMySlot is cast(ActorSlot*) handle;
+}
+
+/// A number of an actor's, which its thread may change at any time: the compiler
+/// may keep no copy of it from one look to the next (#367). A loop that waits for
+/// one sends nothing meanwhile, so this looks at the deadline of what is staged.
+T tuckPeek(T)(T x)
+{
+    lookAgain();
+    static if (tuckBatchMode) tuckFlushDueStaged();
+    return x;
+}
+version (LDC) private void lookAgain()
+{
+    import ldc.llvmasm : __asm;
+    pragma(inline, true);
+    __asm("", "~{memory}");
+}
+else private void lookAgain()          // dmd keeps nothing across a call
+{
+    pragma(inline, false);
+    asm { nop; }
 }
 
 /// A read of a text, list or record of another actor (`Log.name`): `read`
@@ -1633,9 +1804,8 @@ void runTasksUntil(bool function() pred)
 {
     while (!pred())
     {
-        // Nothing queued and nothing parked on the reactor: no progress
-        // possible, and spinning further would never make pred() true.
-        if (readyCount == 0 && gLoop.waiters.length == 0) break;
+        if (tuckInLibrary) { tuckGiveWay(10); continue; }
+        if (nothingLeft()) break;
         if (readyCount > 0) stepOne();
         else runOnce(10);
     }
@@ -1658,40 +1828,59 @@ private struct TuckSlWorker
     void function(void*) body;
     TuckFrameHdr* frame;
     bool done, parked;
+    TuckSlWorker* nextIdle;
 }
 
-private TuckSlWorker*[] slIdleWorkers;   // thread-local, as the frames
+// The idle ones, linked through themselves: a D array that is popped and then
+// appended to is allocated again each time (it guards the elements it dropped),
+// and every wait does both.
+mixin TuckPerSide!(TuckSlWorker*, "slIdleWorkers");
+
+/// Apart from `tuckSlOnStack`, as D makes room for what a delegate captures
+/// whenever the fn around it is entered: there, at every wait.
+private TuckSlWorker* newWorker()
+{
+    auto self = new TuckSlWorker;
+    self.co = newCoroutine(delegate() {
+        for (;;)
+        {
+            self.body(self.frame);
+            self.done = true;
+            if (self.parked) tuckSlReady(self.frame);   // the frame waited for this
+            self.nextIdle = slIdleWorkers;
+            slIdleWorkers = self;
+            suspend();                                  // idle until the next statement
+        }
+    });
+    return self;
+}
 
 TuckHop tuckSlOnStack(TuckFrameHdr* f, TuckStageFn next, void function(void*) body)
 {
     f.stage = next;
     TuckSlWorker* w;
-    if (slIdleWorkers.length > 0)
+    if (slIdleWorkers !is null)
     {
-        w = slIdleWorkers[$ - 1];
-        slIdleWorkers.length -= 1;
+        w = slIdleWorkers;
+        slIdleWorkers = w.nextIdle;
     }
-    else
-    {
-        w = new TuckSlWorker;
-        auto self = w;
-        w.co = newCoroutine(delegate() {
-            for (;;)
-            {
-                self.body(self.frame);
-                self.done = true;
-                if (self.parked) tuckSlReady(self.frame);   // the frame waited for this
-                slIdleWorkers ~= self;
-                suspend();                                  // idle until the next statement
-            }
-        });
-    }
+    else w = newWorker();
     w.body = body;
     w.frame = f;
     w.done = false;
     w.parked = false;
-    resume(w.co);
-    if (w.done) return TuckHop(next, f);
+    static if (tuckLib) if (tuckInLibrary && tuck_gate_ours() == 0)   // a stack runs on the library's thread alone
+    {
+        w.parked = true;
+        schedule(w.co);
+        return TuckHop.init;
+    }
+    if (takesTurn()) schedule(w.co);
+    else
+    {
+        resume(w.co);
+        if (w.done) return TuckHop(next, f);
+    }
     w.parked = true;
     return TuckHop.init;
 }
@@ -1703,4 +1892,152 @@ void* tuckStartActorFrame(DrainProc drain, string name = "")
 {
     static if (tuckSingle) return startSingle(drain, true);
     else return tuckStartActor(drain, name);
+}
+
+// ---------------------------------------------------------------------------
+// a library with tasks or actors (issue #316)
+// ---------------------------------------------------------------------------
+// The twin of compiler/tuck_lib.nim, which explains it. A call runs on the
+// thread that made it; what a call leaves behind runs on the library's own
+// thread. The ready frames and coroutines are the whole library's, guarded by
+// the gate (compiler/tuckrt_c/tuck_gate.c). A caller runs ready frames itself
+// and never resumes a coroutine: a stack goes on where it started, so
+// coroutines and the reactor are the library's thread's alone.
+static if (!tuckLib) void tuckGiveWay(int ms = -1) {}   // a program's calls are its own
+static if (tuckLib)
+{
+    private enum napMs = 10;                    /// between two looks, when nothing says to look
+    private __gshared Coroutine* idleFirst, idleLast;   /// waiting for a condition
+    private __gshared bool progress;            /// has anything moved since they last looked
+    private __gshared bool hadProgress;         /// ...as it was before the coroutine now running
+    private __gshared uint steps;
+
+    private int workLeft()
+    {
+        if (readyCount > 0) return gateReady;
+        return idleFirst !is null ? gateLooking : 0;
+    }
+
+    /// Tuck code follows: at the start of an export, and after the app's own code.
+    void tuckLibEnter() { tuck_gate_take(); }
+    /// None does: at the end of an export, and before the app's own code.
+    void tuckLibLeave()
+    {
+        aboutToSleep();     // what was sent in here is on its way (--actors:batch)
+        tuck_gate_give(workLeft());
+    }
+
+    /// `run(env)` calls the app's own function. For an actor on a thread of its
+    /// own it is made by the library's thread: the app's code is called from no
+    /// other that the app did not start.
+    void tuckCallApp(void function(void*) run, void* env)
+    {
+        static extern (C) void meanwhile() { answerWhileWaiting(); }
+        static struct Errand { void function(void*) run; void* env; }
+        static extern (C) void made(void* at) { auto e = cast(Errand*) at; e.run(e.env); }
+        auto e = Errand(run, env);
+        aboutToSleep();
+        tuck_gate_errand(&made, &e, &meanwhile);
+    }
+
+    /// Run one piece of ready work. A task that looks at its condition and finds
+    /// it unchanged is no progress (tuckGiveWay puts `progress` back).
+    private bool step()
+    {
+        if (tuckSlRunOne()) return progress = true;
+        if (coroCount == 0) return false;
+        hadProgress = progress;
+        progress = true;
+        stepOne();
+        return true;
+    }
+
+    /// One step, or a turn for the idle; false when there is neither.
+    private bool turn()
+    {
+        if (tuck_gate_serve()) return progress = true;   // an actor's call into the app
+        if (step())
+        {
+            if (gLoop.waiters.count > 0 && (++steps & 63) == 0) runOnce(0);
+            return true;
+        }
+        if (idleFirst is null) return false;
+        if (gLoop.waiters.count > 0 || !progress) runOnce(progress ? 0 : napMs);
+        progress = false;
+        while (idleFirst !is null)
+        {
+            auto c = idleFirst;
+            idleFirst = c.nextIdle;
+            schedule(c);
+        }
+        idleLast = null;
+        return true;
+    }
+
+    /// One step of waiting for something other Tuck code will do, for at most
+    /// about `ms` (-1: until something moves). The caller then looks again.
+    void tuckGiveWay(int ms = -1)
+    {
+        if (auto me = activeCoroutine)
+        {
+            progress = hadProgress;
+            me.nextIdle = null;
+            if (idleLast is null) idleFirst = me; else idleLast.nextIdle = me;
+            idleLast = me;
+            suspend();
+        }
+        else if (tuck_gate_ours() == 0) 
+        {
+            if (tuckSlRunOne()) return;
+            aboutToSleep();
+            tuck_gate_wait(ms, workLeft());
+        }
+        else if (!turn()) runOnce(ms > 0 && ms < napMs ? ms : napMs);
+    }
+
+    /// A caller waits for `fd` on its own thread, outside the gate: the
+    /// library's thread runs the tasks meanwhile.
+    private bool waitOutside(int fd, bool write, long timeoutMs)
+    {
+        import core.stdc.errno : errno, EINTR;
+        import core.sys.posix.poll : pollfd, poll, POLLIN, POLLOUT;
+        import core.time : MonoTime;
+        immutable start = MonoTime.currTime;
+        auto pfd = pollfd(fd, write ? POLLOUT : POLLIN, 0);
+        tuckLibLeave();
+        scope (exit) tuckLibEnter();
+        for (;;)
+        {
+            immutable spent = (MonoTime.currTime - start).total!"msecs";
+            immutable left = timeoutMs < 0 ? -1 : spent >= timeoutMs ? 0 : timeoutMs - spent;
+            immutable got = poll(&pfd, 1, cast(int) left);
+            if (got >= 0 || errno != EINTR) return got > 0;   // a signal is no answer
+        }
+    }
+
+    /// The library's thread, entered with the gate taken.
+    private extern (C) void runForever()
+    {
+        initLoop();
+        epoll_event ev;
+        ev.events = EPOLLIN;
+        ev.data.fd = tuck_gate_bell();
+        epoll_ctl(gLoop.epfd, EPOLL_CTL_ADD, ev.data.fd, &ev);
+        for (;;)
+        {
+            if (!turn()) runOnce(-1);
+            else if (tuck_gate_crowded())
+            {
+                tuckLibLeave();
+                tuckLibEnter();
+            }
+        }
+    }
+
+    /// Start the library's thread: the end of `tuck_<m>_init`.
+    void tuckLibStart()
+    {
+        if (tuck_gate_start(&runForever, signalsAwaited) == 0)
+            tuckCoroFail("the library's own thread could not be started");
+    }
 }

@@ -78,13 +78,7 @@ TuckRetˑtuckˑtaskˑserve :: proc(tuckF: ^TuckFˑtuckˑtaskˑserve) -> rt.TuckH
 TuckSˑtuckˑtaskˑserveˑ0 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑserve)(env)
   using tuckF
-  return rt.tuckSlYield(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ1)
-}
-
-TuckSˑtuckˑtaskˑserveˑ1 :: proc(env: rawptr) -> rt.TuckHop {
-  tuckF := (^TuckFˑtuckˑtaskˑserve)(env)
-  using tuckF
-  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ2, TuckIOˑtuckˑtaskˑserveˑ0)
+  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ1, TuckIOˑtuckˑtaskˑserveˑ0)
 }
 
 TuckIOˑtuckˑtaskˑserveˑ0 :: proc(env: rawptr) {
@@ -94,29 +88,23 @@ TuckIOˑtuckˑtaskˑserveˑ0 :: proc(env: rawptr) {
   _ = tuckˑvˑc
 }
 
-TuckSˑtuckˑtaskˑserveˑ2 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑserveˑ1 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑserve)(env)
   using tuckF
-  if (tuckˑvˑc.status == .Ok) do return TuckSˑtuckˑtaskˑserveˑ4(env)
-  return TuckSˑtuckˑtaskˑserveˑ11(env)
+  if (tuckˑvˑc.status == .Ok) do return TuckSˑtuckˑtaskˑserveˑ3(env)
+  return TuckSˑtuckˑtaskˑserveˑ7(env)
 }
 
-TuckSˑtuckˑtaskˑserveˑ3 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑserveˑ2 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑserve)(env)
   using tuckF
   return TuckRetˑtuckˑtaskˑserve(tuckF)
 }
 
-TuckSˑtuckˑtaskˑserveˑ4 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑserveˑ3 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑserve)(env)
   using tuckF
-  return rt.tuckSlYield(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ5)
-}
-
-TuckSˑtuckˑtaskˑserveˑ5 :: proc(env: rawptr) -> rt.TuckHop {
-  tuckF := (^TuckFˑtuckˑtaskˑserve)(env)
-  using tuckF
-  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ6, TuckIOˑtuckˑtaskˑserveˑ1)
+  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ4, TuckIOˑtuckˑtaskˑserveˑ1)
 }
 
 TuckIOˑtuckˑtaskˑserveˑ1 :: proc(env: rawptr) {
@@ -126,18 +114,12 @@ TuckIOˑtuckˑtaskˑserveˑ1 :: proc(env: rawptr) {
   _ = tuckOwnTmp1
 }
 
-TuckSˑtuckˑtaskˑserveˑ6 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑserveˑ4 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑserve)(env)
   using tuckF
   tuckDefer0 = true
   _ = tuckOwnTmp1
-  return rt.tuckSlYield(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ7)
-}
-
-TuckSˑtuckˑtaskˑserveˑ7 :: proc(env: rawptr) -> rt.TuckHop {
-  tuckF := (^TuckFˑtuckˑtaskˑserve)(env)
-  using tuckF
-  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ8, TuckIOˑtuckˑtaskˑserveˑ2)
+  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ5, TuckIOˑtuckˑtaskˑserveˑ2)
 }
 
 TuckIOˑtuckˑtaskˑserveˑ2 :: proc(env: rawptr) {
@@ -146,16 +128,10 @@ TuckIOˑtuckˑtaskˑserveˑ2 :: proc(env: rawptr) {
   _ = tuckˑmodˑnet.send(tuckˑvˑc.value.fd, "pong")
 }
 
-TuckSˑtuckˑtaskˑserveˑ8 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑserveˑ5 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑserve)(env)
   using tuckF
-  return rt.tuckSlYield(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ9)
-}
-
-TuckSˑtuckˑtaskˑserveˑ9 :: proc(env: rawptr) -> rt.TuckHop {
-  tuckF := (^TuckFˑtuckˑtaskˑserve)(env)
-  using tuckF
-  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ10, TuckIOˑtuckˑtaskˑserveˑ3)
+  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑserveˑ6, TuckIOˑtuckˑtaskˑserveˑ3)
 }
 
 TuckIOˑtuckˑtaskˑserveˑ3 :: proc(env: rawptr) {
@@ -164,17 +140,17 @@ TuckIOˑtuckˑtaskˑserveˑ3 :: proc(env: rawptr) {
   tuckˑmodˑnet.close(tuckˑvˑc.value.fd)
 }
 
-TuckSˑtuckˑtaskˑserveˑ10 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑserveˑ6 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑserve)(env)
   using tuckF
   TuckXˑtuckˑtaskˑserveˑ1(tuckF)
-  return TuckSˑtuckˑtaskˑserveˑ3(env)
+  return TuckSˑtuckˑtaskˑserveˑ2(env)
 }
 
-TuckSˑtuckˑtaskˑserveˑ11 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑserveˑ7 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑserve)(env)
   using tuckF
-  return TuckSˑtuckˑtaskˑserveˑ3(env)
+  return TuckSˑtuckˑtaskˑserveˑ2(env)
 }
 
 TuckExitˑtuckˑtaskˑserve :: proc(tuckF: ^TuckFˑtuckˑtaskˑserve) {
@@ -223,13 +199,7 @@ TuckRetˑtuckˑtaskˑclient :: proc(tuckF: ^TuckFˑtuckˑtaskˑclient) -> rt.Tuc
 TuckSˑtuckˑtaskˑclientˑ0 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
   using tuckF
-  return rt.tuckSlYield(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ1)
-}
-
-TuckSˑtuckˑtaskˑclientˑ1 :: proc(env: rawptr) -> rt.TuckHop {
-  tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
-  using tuckF
-  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ2, TuckIOˑtuckˑtaskˑclientˑ0)
+  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ1, TuckIOˑtuckˑtaskˑclientˑ0)
 }
 
 TuckIOˑtuckˑtaskˑclientˑ0 :: proc(env: rawptr) {
@@ -239,17 +209,17 @@ TuckIOˑtuckˑtaskˑclientˑ0 :: proc(env: rawptr) {
   _ = tuckˑvˑc
 }
 
+TuckSˑtuckˑtaskˑclientˑ1 :: proc(env: rawptr) -> rt.TuckHop {
+  tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
+  using tuckF
+  if (tuckˑvˑc.status == .Ok) do return TuckSˑtuckˑtaskˑclientˑ3(env)
+  return TuckSˑtuckˑtaskˑclientˑ15(env)
+}
+
 TuckSˑtuckˑtaskˑclientˑ2 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
   using tuckF
-  if (tuckˑvˑc.status == .Ok) do return TuckSˑtuckˑtaskˑclientˑ4(env)
-  return TuckSˑtuckˑtaskˑclientˑ19(env)
-}
-
-TuckSˑtuckˑtaskˑclientˑ3 :: proc(env: rawptr) -> rt.TuckHop {
-  tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
-  using tuckF
-  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ20, TuckIOˑtuckˑtaskˑclientˑ6)
+  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ16, TuckIOˑtuckˑtaskˑclientˑ6)
 }
 
 TuckIOˑtuckˑtaskˑclientˑ6 :: proc(env: rawptr) {
@@ -258,16 +228,10 @@ TuckIOˑtuckˑtaskˑclientˑ6 :: proc(env: rawptr) {
   sendPut_tuckˑactorˑResult(&tuckˑactorˑResultSingleton, 4)
 }
 
-TuckSˑtuckˑtaskˑclientˑ4 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑclientˑ3 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
   using tuckF
-  return rt.tuckSlYield(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ5)
-}
-
-TuckSˑtuckˑtaskˑclientˑ5 :: proc(env: rawptr) -> rt.TuckHop {
-  tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
-  using tuckF
-  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ6, TuckIOˑtuckˑtaskˑclientˑ1)
+  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ4, TuckIOˑtuckˑtaskˑclientˑ1)
 }
 
 TuckIOˑtuckˑtaskˑclientˑ1 :: proc(env: rawptr) {
@@ -276,16 +240,10 @@ TuckIOˑtuckˑtaskˑclientˑ1 :: proc(env: rawptr) {
   _ = tuckˑmodˑnet.send(tuckˑvˑc.value.fd, "ping")
 }
 
-TuckSˑtuckˑtaskˑclientˑ6 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑclientˑ4 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
   using tuckF
-  return rt.tuckSlYield(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ7)
-}
-
-TuckSˑtuckˑtaskˑclientˑ7 :: proc(env: rawptr) -> rt.TuckHop {
-  tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
-  using tuckF
-  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ8, TuckIOˑtuckˑtaskˑclientˑ2)
+  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ5, TuckIOˑtuckˑtaskˑclientˑ2)
 }
 
 TuckIOˑtuckˑtaskˑclientˑ2 :: proc(env: rawptr) {
@@ -295,17 +253,11 @@ TuckIOˑtuckˑtaskˑclientˑ2 :: proc(env: rawptr) {
   _ = tuckˑvˑr
 }
 
-TuckSˑtuckˑtaskˑclientˑ8 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑclientˑ5 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
   using tuckF
   tuckDefer0 = true
-  return rt.tuckSlYield(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ9)
-}
-
-TuckSˑtuckˑtaskˑclientˑ9 :: proc(env: rawptr) -> rt.TuckHop {
-  tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
-  using tuckF
-  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ10, TuckIOˑtuckˑtaskˑclientˑ3)
+  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ6, TuckIOˑtuckˑtaskˑclientˑ3)
 }
 
 TuckIOˑtuckˑtaskˑclientˑ3 :: proc(env: rawptr) {
@@ -314,17 +266,17 @@ TuckIOˑtuckˑtaskˑclientˑ3 :: proc(env: rawptr) {
   tuckˑmodˑnet.close(tuckˑvˑc.value.fd)
 }
 
-TuckSˑtuckˑtaskˑclientˑ10 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑclientˑ6 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
   using tuckF
-  if (tuckˑvˑr.status == .Ok) do return TuckSˑtuckˑtaskˑclientˑ12(env)
-  return TuckSˑtuckˑtaskˑclientˑ17(env)
+  if (tuckˑvˑr.status == .Ok) do return TuckSˑtuckˑtaskˑclientˑ8(env)
+  return TuckSˑtuckˑtaskˑclientˑ13(env)
 }
 
-TuckSˑtuckˑtaskˑclientˑ11 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑclientˑ7 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
   using tuckF
-  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ18, TuckIOˑtuckˑtaskˑclientˑ5)
+  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ14, TuckIOˑtuckˑtaskˑclientˑ5)
 }
 
 TuckIOˑtuckˑtaskˑclientˑ5 :: proc(env: rawptr) {
@@ -333,23 +285,23 @@ TuckIOˑtuckˑtaskˑclientˑ5 :: proc(env: rawptr) {
   sendPut_tuckˑactorˑResult(&tuckˑactorˑResultSingleton, 3)
 }
 
-TuckSˑtuckˑtaskˑclientˑ12 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑclientˑ8 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
   using tuckF
-  if (tuckˑvˑr.value.data == "pong") do return TuckSˑtuckˑtaskˑclientˑ14(env)
-  return TuckSˑtuckˑtaskˑclientˑ16(env)
+  if (tuckˑvˑr.value.data == "pong") do return TuckSˑtuckˑtaskˑclientˑ10(env)
+  return TuckSˑtuckˑtaskˑclientˑ12(env)
 }
 
-TuckSˑtuckˑtaskˑclientˑ13 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑclientˑ9 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
   using tuckF
-  return TuckSˑtuckˑtaskˑclientˑ11(env)
+  return TuckSˑtuckˑtaskˑclientˑ7(env)
 }
 
-TuckSˑtuckˑtaskˑclientˑ14 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑclientˑ10 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
   using tuckF
-  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ15, TuckIOˑtuckˑtaskˑclientˑ4)
+  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑclientˑ11, TuckIOˑtuckˑtaskˑclientˑ4)
 }
 
 TuckIOˑtuckˑtaskˑclientˑ4 :: proc(env: rawptr) {
@@ -358,37 +310,37 @@ TuckIOˑtuckˑtaskˑclientˑ4 :: proc(env: rawptr) {
   sendPut_tuckˑactorˑResult(&tuckˑactorˑResultSingleton, 42)
 }
 
+TuckSˑtuckˑtaskˑclientˑ11 :: proc(env: rawptr) -> rt.TuckHop {
+  tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
+  using tuckF
+  return TuckRetˑtuckˑtaskˑclient(tuckF)
+}
+
+TuckSˑtuckˑtaskˑclientˑ12 :: proc(env: rawptr) -> rt.TuckHop {
+  tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
+  using tuckF
+  return TuckSˑtuckˑtaskˑclientˑ9(env)
+}
+
+TuckSˑtuckˑtaskˑclientˑ13 :: proc(env: rawptr) -> rt.TuckHop {
+  tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
+  using tuckF
+  return TuckSˑtuckˑtaskˑclientˑ7(env)
+}
+
+TuckSˑtuckˑtaskˑclientˑ14 :: proc(env: rawptr) -> rt.TuckHop {
+  tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
+  using tuckF
+  return TuckRetˑtuckˑtaskˑclient(tuckF)
+}
+
 TuckSˑtuckˑtaskˑclientˑ15 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
   using tuckF
-  return TuckRetˑtuckˑtaskˑclient(tuckF)
+  return TuckSˑtuckˑtaskˑclientˑ2(env)
 }
 
 TuckSˑtuckˑtaskˑclientˑ16 :: proc(env: rawptr) -> rt.TuckHop {
-  tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
-  using tuckF
-  return TuckSˑtuckˑtaskˑclientˑ13(env)
-}
-
-TuckSˑtuckˑtaskˑclientˑ17 :: proc(env: rawptr) -> rt.TuckHop {
-  tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
-  using tuckF
-  return TuckSˑtuckˑtaskˑclientˑ11(env)
-}
-
-TuckSˑtuckˑtaskˑclientˑ18 :: proc(env: rawptr) -> rt.TuckHop {
-  tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
-  using tuckF
-  return TuckRetˑtuckˑtaskˑclient(tuckF)
-}
-
-TuckSˑtuckˑtaskˑclientˑ19 :: proc(env: rawptr) -> rt.TuckHop {
-  tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
-  using tuckF
-  return TuckSˑtuckˑtaskˑclientˑ3(env)
-}
-
-TuckSˑtuckˑtaskˑclientˑ20 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑclient)(env)
   using tuckF
   return TuckRetˑtuckˑtaskˑclient(tuckF)
@@ -410,7 +362,7 @@ TuckXˑtuckˑtaskˑclientˑ1 :: proc(tuckF: ^TuckFˑtuckˑtaskˑclient) {
 }
 
 tuckˑfnˑdone :: proc () -> bool {
-  return tuckˑactorˑResultSingleton.ready
+  return rt.tuckPeek(tuckˑactorˑResultSingleton.ready)
 }
 
 tuckˑfnˑmain :: proc () -> int {
@@ -421,7 +373,7 @@ tuckˑfnˑmain :: proc () -> int {
       rt.tuckWaitOn(tuckˑactorˑResultSlot, tuckˑfnˑdone)
       tuckˑmodˑnet.close(tuckˑvˑl.value.fd)
       tuckˑmodˑscheduler.stop()
-      return tuckˑactorˑResultSingleton.code
+      return rt.tuckPeek(tuckˑactorˑResultSingleton.code)
   }
   return 1
 }

@@ -10,11 +10,13 @@ struct tuckˑtypeˑExpr_Num {
 
 struct tuckˑtypeˑExpr_Neg {
     tuckˑtypeˑExpr[] operand;
+    enum tuckEdges = " operand ";
 }
 
 struct tuckˑtypeˑExpr_Add {
     tuckˑtypeˑExpr[] left;
     tuckˑtypeˑExpr[] right;
+    enum tuckEdges = " left right ";
 }
 
 struct tuckˑtypeˑExpr {

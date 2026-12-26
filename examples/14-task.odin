@@ -47,13 +47,7 @@ TuckSˑtuckˑtaskˑfetchFeedˑ0 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑfetchFeed)(env)
   using tuckF
   tuckDefer0 = true
-  return rt.tuckSlYield(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑfetchFeedˑ1)
-}
-
-TuckSˑtuckˑtaskˑfetchFeedˑ1 :: proc(env: rawptr) -> rt.TuckHop {
-  tuckF := (^TuckFˑtuckˑtaskˑfetchFeed)(env)
-  using tuckF
-  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑfetchFeedˑ2, TuckIOˑtuckˑtaskˑfetchFeedˑ0)
+  return rt.tuckSlOnStack(&tuckF.tuckHdr, TuckSˑtuckˑtaskˑfetchFeedˑ1, TuckIOˑtuckˑtaskˑfetchFeedˑ0)
 }
 
 TuckIOˑtuckˑtaskˑfetchFeedˑ0 :: proc(env: rawptr) {
@@ -63,7 +57,7 @@ TuckIOˑtuckˑtaskˑfetchFeedˑ0 :: proc(env: rawptr) {
   _ = tuckˑvˑresp
 }
 
-TuckSˑtuckˑtaskˑfetchFeedˑ2 :: proc(env: rawptr) -> rt.TuckHop {
+TuckSˑtuckˑtaskˑfetchFeedˑ1 :: proc(env: rawptr) -> rt.TuckHop {
   tuckF := (^TuckFˑtuckˑtaskˑfetchFeed)(env)
   using tuckF
   tuckDefer1 = true

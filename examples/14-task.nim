@@ -19,9 +19,8 @@ type TuckFˑtuckˑtaskˑfetchFeed* = object
     tuckDefer1: bool
 
 proc TuckSˑtuckˑtaskˑfetchFeedˑ0*(env: pointer): TuckHop {.nimcall.}
-proc TuckSˑtuckˑtaskˑfetchFeedˑ1*(env: pointer): TuckHop {.nimcall.}
 proc TuckIOˑtuckˑtaskˑfetchFeedˑ0*(env: pointer) {.nimcall.}
-proc TuckSˑtuckˑtaskˑfetchFeedˑ2*(env: pointer): TuckHop {.nimcall.}
+proc TuckSˑtuckˑtaskˑfetchFeedˑ1*(env: pointer): TuckHop {.nimcall.}
 proc tuckSlExit(tuckF: ptr TuckFˑtuckˑtaskˑfetchFeed)
 proc TuckXˑtuckˑtaskˑfetchFeedˑ0(tuckF: ptr TuckFˑtuckˑtaskˑfetchFeed)
 proc TuckNewˑtuckˑtaskˑfetchFeed*(tuckAt: ptr TuckFˑtuckˑtaskˑfetchFeed, tuckRes: ptr TuckSlot[TuckResult[tuple[feed: tuckˑtypeˑFeed]]], tuckDest: ptr TuckResult[tuple[feed: tuckˑtypeˑFeed]], url: string): ptr TuckFˑtuckˑtaskˑfetchFeed =
@@ -40,15 +39,9 @@ proc TuckSˑtuckˑtaskˑfetchFeedˑ0*(env: pointer): TuckHop {.nimcall.} =
   template url: untyped = tuckF.url
   template tuckˑvˑresp: untyped = tuckF.tuckˑvˑresp
   tuckF.tuckDefer0 = true
-  return tuckSlYield(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑfetchFeedˑ1)
+  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑfetchFeedˑ1, TuckIOˑtuckˑtaskˑfetchFeedˑ0)
 
 proc TuckSˑtuckˑtaskˑfetchFeedˑ1*(env: pointer): TuckHop {.nimcall.} =
-  let tuckF = cast[ptr TuckFˑtuckˑtaskˑfetchFeed](env)
-  template url: untyped = tuckF.url
-  template tuckˑvˑresp: untyped = tuckF.tuckˑvˑresp
-  return tuckSlOnStack(addr tuckF.tuckHdr, TuckSˑtuckˑtaskˑfetchFeedˑ2, TuckIOˑtuckˑtaskˑfetchFeedˑ0)
-
-proc TuckSˑtuckˑtaskˑfetchFeedˑ2*(env: pointer): TuckHop {.nimcall.} =
   let tuckF = cast[ptr TuckFˑtuckˑtaskˑfetchFeed](env)
   template url: untyped = tuckF.url
   template tuckˑvˑresp: untyped = tuckF.tuckˑvˑresp

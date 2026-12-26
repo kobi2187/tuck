@@ -47,4 +47,4 @@ fn bucketOf[T: Hashable]({value: T, buckets: int}) -> int:
   # way on all three. So the mask is what this verb needs regardless, and the
   # conversion's behaviour on a digest-sized value is a question still open.
   let low = {a: h, b: 1073741823} bitAnd
-  return {value: low} int % buckets
+  return low ~int % buckets

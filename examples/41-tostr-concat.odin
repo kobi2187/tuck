@@ -23,12 +23,12 @@ tuckˑtypeˑJar_eq :: proc(a, b: tuckˑtypeˑJar) -> bool {
 
 tuckˑfnˑmain :: proc () {
   tuckˑvˑn := 99
-  tuckOwnTmp1 := tuckˑmodˑstr.toStr(tuckˑvˑn)
+  tuckOwnTmp1 := rt.toStr(tuckˑvˑn)
   defer rt.tuckDrop(tuckOwnTmp1)
   tuckˑvˑs := rt.tuckConcat(tuckOwnTmp1, " bottles")
   defer rt.tuckDrop(tuckˑvˑs)
   tuckˑmodˑconsole.printLine(tuckˑvˑs)
-  tuckOwnTmp2 := tuckˑmodˑstr.toStr(tuckˑvˑn)
+  tuckOwnTmp2 := rt.toStr(tuckˑvˑn)
   defer rt.tuckDrop(tuckOwnTmp2)
   tuckˑvˑt := rt.tuckConcat(tuckOwnTmp2, " more")
   defer rt.tuckDrop(tuckˑvˑt)
@@ -38,7 +38,7 @@ tuckˑfnˑmain :: proc () {
   tuckˑvˑc := tuckˑvˑj.count
   tuckOwnTmp3 := rt.tuckConcat(tuckˑvˑj.label, ": ")
   defer rt.tuckDrop(tuckOwnTmp3)
-  tuckOwnTmp4 := tuckˑmodˑstr.toStr(tuckˑvˑc)
+  tuckOwnTmp4 := rt.toStr(tuckˑvˑc)
   defer rt.tuckDrop(tuckOwnTmp4)
   tuckˑvˑu := rt.tuckConcat(tuckOwnTmp3, tuckOwnTmp4)
   defer rt.tuckDrop(tuckˑvˑu)

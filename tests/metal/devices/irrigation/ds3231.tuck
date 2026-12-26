@@ -84,7 +84,7 @@ fn receiveByte({last: bool}) -> !int [io, error: RtcError]:
     n = n + 1
     if n > spins:
       err RtcError.BusTimeout
-  return I2C1_DR.DR ^int
+  return I2C1_DR.DR ~int
 
 fn pointAt({reg: int}) -> !int [io, error: RtcError]:
   ## START, the write address, and the register pointer.

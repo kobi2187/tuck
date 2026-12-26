@@ -3,7 +3,7 @@
 # GETTING A TREE READY FOR ONE BACKEND — the stage between checking and
 # emitting, in one place.
 #
-# Seven steps, always the same seven, always in this order:
+# Nine steps, always the same nine, always in this order:
 #
 #   1. CLONE. Each backend lowers its own copy (`tree_clone`), because lowering and the
 #      emitters both mutate the tree in place. Sharing one would hand the
@@ -33,6 +33,9 @@
 #      parameters (`exkDrop` in a `deferReleases` defer, `dropsOld`, rules D
 #      and P), and the resets after a move on some paths (`exkReset`, rule M).
 #      Rule V (`ownership_check`, TUCK_DEBUG_OWN=verify) then checks it.
+#   8. PASS BY REFERENCE a consumed record that comes back (`passByReference`).
+#   9. SAY WHO GOES NEXT (`turns`): ahead of each statement that may wait, in
+#      code on a stack of its own, a call that counts it (spec 9.2).
 #
 # ONE TREE, THREE PRINTERS. Every step but 2 takes no backend
 # (`prepareCommon`): a copy, a drop or a reset is the same fact on all three
@@ -62,7 +65,7 @@
 #
 # WHAT IS NOT HERE: emitting. Each backend prints differently and that is the
 # point of having three; `prepare` ends where the printing starts.
-import tables, times, os, strutils
+import tables, sets, times, os, strutils, sequtils
 import ast, ast_ops, tree_clone
 import modules
 import resolution
@@ -76,11 +79,15 @@ import ownership_nodes
 from ownership_elab import uniqueNames
 import cond_statements
 import append_fill, fill_last, bounds_guard, arith_fits
+import range_ends
 import ownership_check
 import ownership_write
 import ownership_rules
 import ownership_dump
 import by_ref
+import library_reach
+import type_layout
+import turns
 import actor_reads
 import pipeline
 import verbose
@@ -155,36 +162,25 @@ var preparedOnce = false
   ## backend prepared in the same process would read the first one's
   ## decisions as its own. Every path in tuck.nim prepares exactly one.
 
-proc relinkInto(res: Resolution, own: Table[NodeId, Expr], call: Expr) =
-  ## Every operand of the resolved `call` that is a node of the program's
-  ## tree becomes THAT node, at any depth.
-  if call == nil: return
-  for slot in call.childSlots:
-    if slot == nil: continue
-    if slot.id.isSet and slot.id in own: slot = own[slot.id]
-    else:
-      res.relinkInto(own, slot)
-      if res.hasCall(slot): res.relinkInto(own, res.call(slot))
+proc cloneWithCalls(res: Resolution, m: Module): Module =
+  ## A copy of `m`, and of what the checker resolved in it. A resolved call
+  ## (`x.f {a: 1}`, `xs[i]`) lives beside the tree and its operands ARE the
+  ## tree's nodes. Copied apart, each operand was two objects under one id: a
+  ## pass that rewrote one left the other as it was (#242, #244).
+  var seen: Seen
+  result = clone(m, seen)
+  var done: HashSet[NodeId]
+  var ahead: seq[Expr]
+  for b in result.bodies: ahead.add b
+  while ahead.len > 0:
+    for n in ahead.pop.nodes:
+      if not res.hasCall(n) or done.containsOrIncl(n.id): continue
+      let call = clone(res.call(n), seen)
+      res.setCall(n, call)
+      ahead.add call
 
-proc relinkCalls(res: Resolution, mods: seq[Module]) =
-  ## A call the checker resolved (`x.f {a: 1}`, `xs[i]`) lives beside the
-  ## tree, and its operands ARE the tree's nodes. The clone copied the tree
-  ## alone, so each operand was a second object under one id: a pass that
-  ## rewrote the tree's left the one the emitter prints as it was (an
-  ## interface call as a receiver reached it unlowered, #244), and one that
-  ## rewrote the call's left the tree's (a list bound ahead of its statement
-  ## was held by two nodes, #242). Joined again, one node is one object.
-  var own = initTable[NodeId, Expr]()
-  for m in mods:
-    for b in m.bodies:
-      for n in b.nodes:
-        if n.id.isSet: own[n.id] = n
-  for m in mods:
-    for b in m.bodies:
-      for n in b.nodes:
-        if res.hasCall(n): res.relinkInto(own, res.call(n))
-
-proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
+proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution,
+                   usedOnly: bool): BackendTree =
   ## Steps 1 and 3-7: the program every backend prints, lowered and with its
   ## ownership written in as nodes. It takes no backend: a copy, a drop, a
   ## reset or a named temporary is the same fact on all three, and each
@@ -192,12 +188,12 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
   ## has a collector).
   for lm in prog:                                                   # 1. clone
     result.mods.add LoadedModule(name: lm.name, path: lm.path,
-                                 m: clone(lm.m))
-  var cloned: seq[Module]
-  for lm in result.mods: cloned.add lm.m
-  relinkCalls(semLayer, cloned)                #    ...and its calls share it
+                                 m: cloneWithCalls(semLayer, lm.m))
+  dropLacking(result.mods)
+  if usedOnly: dropUnreached(result.mods)      #    a build takes what it uses
   for lm in result.mods[0 ..< result.mods.high]:
     result.real[lm.id] = lm.m
+  semLayer.indexTypes(result.mods.mapIt(it.m))
   let t0 = vBegin(psLowering)
   for lm in result.mods.mitems: askActors(semLayer, lm.m)
                                          #    another actor's text is asked for
@@ -225,6 +221,7 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
     # re-deciding from a predicate.
     splitConditions(semLayer, lm.m)            # one that builds a text (#275)
     uniqueNames(semLayer, lm.m)                # a shadowing local is renamed
+    bindRangeEnds(semLayer, lm.m)              # a loop's range is read once
     materializeAppends(semLayer, lm.m)
     markFills(semLayer, lm.m)                  # a counted loop that pushes (#210)
     carryLastPushed(semLayer, lm.m)            # `xs[i - 1]` it just pushed
@@ -239,18 +236,24 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution): BackendTree =
   # 8. A CONSUMED RECORD THAT COMES BACK goes by reference. After the rules,
   # because it reads their moves; it adds fns, so not in the loop above.
   for lm in result.mods.mitems: passByReference(semLayer, lm.m)
+  # 9. Who goes next, once every statement that may wait is in its place.
+  let turns = result.mods.mapIt(it.m).hasTurns
+  for lm in result.mods:
+    if turns: writeTurns(semLayer, lm.m)
   vEnd(psLowering, t0)
 
 proc prepare*(prog: seq[LoadedModule], backend: Backend,
-              semLayer: Resolution, outDir: string): BackendTree =
-  ## Steps 1-7, for one backend. The checked program goes in; a private,
+              semLayer: Resolution, outDir: string,
+              usedOnly = false): BackendTree =
+  ## Steps 1-9, for one backend. The checked program goes in; a private,
   ## lowered copy with its ownership written in comes out. Everything but
-  ## step 2 is the same for every backend (`prepareCommon`).
+  ## step 2 is the same for every backend (`prepareCommon`). `usedOnly` leaves
+  ## out the library fns the program does not reach.
   doAssert not preparedOnce,
     "backend_prepare: a second backend prepared in one process would read " &
     "the first one's twin decisions (keyed by node id)"
   preparedOnce = true
-  result = prepareCommon(prog, semLayer)
+  result = prepareCommon(prog, semLayer, usedOnly)
   for i, lm in result.mods:                                        # 2. rebase
     # Relative to where THIS module's file is written: Odin emits an imported
     # module as the package `mod_<name>/`, a directory below the entry (A82).

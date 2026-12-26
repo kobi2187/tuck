@@ -83,6 +83,7 @@ type
     dcPaArenaBlock = "TK-PA18"          ## an arena written as a block
                                           ## (`arena X:` + body), not a decl
     dcPaFloatType = "TK-PA19"           ## the type `float`: write f64 or f32
+    dcPaUnnamedEnum = "TK-PA20"         ## `{A, B}` where a type is used, not declared
 
     # --- TY: type ---------------------------------------------------------
     dcTyMismatch = "TK-TY01"            ## a value does not fit where it flows
@@ -161,6 +162,8 @@ type
     dcTyWrapperArm = "TK-TY53"          ## an arm of a match on a `T?`/`T!` that is none of its cases
     dcTyIsTest = "TK-TY54"              ## `x is Name` where x can hold no Name
     dcTyRecordArm = "TK-TY55"           ## `{a: 1}:` as an arm of a match
+    dcTyDistinctRule = "TK-TY56"        ## a distinct integer with no overflow rule
+    dcTyConversionCall = "TK-TY57"      ## `{value: n} u8` for a value not known here
 
     # --- CO / DE / ST / TR / CN / EF / PE / PO / SE / SM -------------------
     dcCoNotImplemented = "TK-CO01"      ## a `satisfies` member is missing
@@ -255,6 +258,7 @@ type
     dcKnFloat = "TK-KN01"               ## floating point in a kernel module
     dcKnAddress = "TK-KN02"             ## a physical address (`buffer`, `register at`) in a kernel module
     dcKnBind = "TK-KN03"                ## `bind` in a kernel module
+    dcTgLacks = "TK-TG01"               ## a call for what the target does not have
     dcSyUndeclaredCall = "TK-SY01"      ## a call into another instance with no declared edge
     dcSyUnlistedOp = "TK-SY02"          ## a call the edge between two instances does not list
     dcSyNotServed = "TK-SY03"           ## a call to an operation the device does not serve
@@ -349,6 +353,7 @@ proc categoryName*(d: DiagCode): string =
   of "BD": "Bind"
   of "BF": "Buffer"
   of "KN": "Kernel"
+  of "TG": "Target"
   of "SY": "System"
   of "SC": "State"
   of "RE": "Register"
@@ -605,7 +610,9 @@ proc parseExplanation(d: DiagCode): string =
     "that can LOSE something (narrower, or a sign crossing: `-5` into `u32` " &
     "is wider in bits and still lossy); `^T` marks one that cannot (u8 to " &
     "u16, f32 to f64). Writing the wrong one hides the thing a reader " &
-    "greps for. Fix: use the other sigil. A cast of a constant is exempt, " &
+    "greps for. `int` has 64 bits on a host and 32 on a board, so a " &
+    "conversion that loses on either may be written `~`: `w ~int` from an " &
+    "i64 builds for both. Fix: use the other sigil. A cast of a constant is exempt, " &
     "because there the compiler checks the value itself (TK-TY41)."
   of dcTyCastOutOfRange:
     "A cast of a literal or `const` is CHECKED, not trusted: the compiler " &
@@ -689,6 +696,20 @@ proc parseExplanation(d: DiagCode): string =
     "inside it the fields of `Circle` are read as in that arm. A value that is " &
     "not a sum has no variants: compare it with `==`. Which object an interface " &
     "value holds is asked by a match, `| Flac f ->`, which also names it."
+  of dcTyDistinctRule:
+    "A type declared over an integer has a range, and arithmetic or a " &
+    "conversion can leave it. A `distinct` one says what happens then: " &
+    "`[trapping]` stops the program, `[wrapping]` keeps the low bits, " &
+    "`[saturating]` takes the nearest value the type has. Fix: add one, as in " &
+    "`distinct Milliseconds = u32 [trapping]`, which is what a plain integer " &
+    "does. Text, floats and handles need none."
+  of dcTyConversionCall:
+    "One number type becomes another by a postfix sigil, which says whether " &
+    "the value can change: `n ~u8` can lose, `b ^int` cannot. Calling the " &
+    "type (`{value: n} u8`, `n u8`) said neither, so it is kept for a value " &
+    "the compiler knows and checks: `5 u8`, `{value: Limit} u8`. Fix: write " &
+    "the sigil the message names. A type declared over a number is still " &
+    "called, `{value: n} Milliseconds`: its attribute says what it does."
   of dcTyRecordArm:
     "An arm of a `match` names a variant, a constant or a literal. A record " &
     "has fields to test instead, and a test of several is an `if` with `and`, " &
@@ -768,6 +789,14 @@ proc parseExplanation(d: DiagCode): string =
     "the places you can search for. Fix: write `f64` (what `float` used to " &
     "mean) or `f32`. A float LITERAL with nothing to take a width from is an " &
     "f64, and one written where an f32 is expected is an f32."
+  of dcPaUnnamedEnum:
+    "An enum is a type of its own, so it has a name. `state: {Red, Green}` " &
+    "gave a field an enum nothing else could name: no other field, parameter " &
+    "or list could hold one of its values, and a list of one built on no " &
+    "backend (#300). Ruled 2026-12-25. Fix: declare it, " &
+    "`type Light = {Red, Green}`, and write `state: Light`. A record may " &
+    "still be written in place, `{x: int, y: int}`: two records with the same " &
+    "fields are the same type, and two enums are not."
   of dcPaWordOperator:
     "`mod` and `div` are word-operators in Nim, Pascal and Python; in Tuck " &
     "they are `%` and `/i`. Left alone, a bare word between two operands " &
@@ -1477,6 +1506,13 @@ proc ruleExplanation(d: DiagCode): string =
     "has no table a module can write: the driver asks the kernel for its " &
     "interrupt (request_irq on Linux, IoConnectInterruptEx on Windows) and " &
     "the kernel calls the handler. Fix: request it behind an `extern [c]`."
+  of dcTgLacks:
+    "The program is built for a board or a kernel (`--board:NAME`, " &
+    "`--freestanding`, `--target:linux-kmod`), and this call needs what only " &
+    "a computer with an operating system has: a clock (`sleepMs`, `monoNs`, " &
+    "a ping, a timeout), files, a network, console input or processes. Fix: " &
+    "bring the board's own (`extern [impl: ...]` or `extern [c]`, such as a " &
+    "timer's tick), or keep the call out of this build with `when TARGET`."
   of dcSyUndeclaredCall:
     "A function belonging to one system instance calls an operation of another, and the `system` declares no edge between the two. The system declaration says who talks to whom; this call is a connection it does not show. Fix: declare it (`a -> b: op`) if it is intended, or route the call through an instance that is allowed to make it."
   of dcSyUnlistedOp:

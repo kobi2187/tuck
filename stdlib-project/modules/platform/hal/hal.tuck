@@ -153,7 +153,7 @@ fn toMillivolts({raw: u16, resolution: int, vrefMv: int}) -> int:
   var full = 1
   for i in 0 .. resolution - 1:
     full = full * 2
-  return {value: raw} int * vrefMv /i (full - 1)
+  return raw ^int * vrefMv /i (full - 1)
 
 # The mean of `n` samples, to damp noise.
 fn averaged[A: AdcChannel]({channel: A, n: int}) -> Sampled[A] [io]:
@@ -162,8 +162,8 @@ fn averaged[A: AdcChannel]({channel: A, n: int}) -> Sampled[A] [io]:
   for i in 0 .. n - 1:
     let s = {self: c} sample
     c = s.channel
-    total = total + {value: s.raw} int
-  let mean = {value: total /i n} u16
+    total = total + s.raw ^int
+  let mean = (total /i n) ~u16
   return {channel: c, raw: mean} Sampled
 
 # Duty in percent (0..100, clamped) as the per-mille the group takes.
@@ -173,7 +173,7 @@ fn dutyPercent[W: PwmChannel]({pwm: W, percent: int}) -> W [io]:
     p = 0
   if p > 100:
     p = 100
-  let permille = {value: p * 10} u16
+  let permille = (p * 10) ~u16
   return {self: pwm, permille: permille} setDuty
 
 # --- simulated peripherals: providers for the checks -------------------------------
@@ -227,7 +227,7 @@ fn i2cTransfer({self: SimI2c, device: u8, sent: Seq[u8], want: int, timeoutMs: u
   var pointer = self.pointer
   for i in 0 .. sent.len - 1:
     if i == 0:
-      pointer = {value: sent[0]} int
+      pointer = sent[0] ^int
     else:
       {items: regs, index: pointer % 256, value: sent[i]} setAt
       pointer = pointer + 1

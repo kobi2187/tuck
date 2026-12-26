@@ -190,7 +190,7 @@ fn byteAt({value: u64, shift: int}) -> u8:
     return {value: 0} u8
   let moved = {a: value, by: shift} shiftRight
   let low = {a: moved, b: 255} bitAnd
-  return {value: low} u8
+  return low ~u8
 
 # `value` as a `width`-byte field: 2 for a u16 slot, 4 for a u32, 8 for the
 # whole word. Bytes above `width` are dropped.
@@ -209,7 +209,7 @@ fn uintAt({bytes: Seq[u8], at: int, width: int, order: ByteOrder}) -> u64?:
     return
   var acc: u64 = 0
   for i in 0 .. width - 1:
-    let octet = {value: bytes[at + i]} u64
+    let octet = bytes[at + i] ^u64
     let shift = {order: order, index: i, width: width} shiftFor
     let placed = {a: octet, by: shift} shiftLeft
     acc = {a: acc, b: placed} bitOr

@@ -7,7 +7,7 @@
 import std/[strutils, sets, tables, options]
 import ../../[ast, resolution, ast_query, codegen_common, concurrency]
 from ../../ownership_elab import owning, dropsDeep
-import ./odin_ctx, ./odin_expr, ./odin_memory
+import ./odin_ctx, ./odin_expr, ./odin_memory, ./odin_fns
 
 const DefaultMailboxSize = "8"
   ## Messages an actor's ring holds unless `[queue: N]` says otherwise.
@@ -23,7 +23,7 @@ proc genOdinActorMemberFn*(ctx: var OdinCodegenCtx, m: Decl,
                   fnReturnType: m.fnReturnType, fnBody: m.fnBody,
                   fnEffects: m.fnEffects, fnDepth: m.fnDepth,
                   ownedParams: m.ownedParams)
-  ctx.genOdinDecl(copy)
+  ctx.genOdinFnDecl(copy)     # no frame form: handlers run on the actor's stack
 
 proc mailboxSize*(m: Module, d: Decl): string =
   ## The resolved NUMBER — see codegen_common.actorQueueSize.
@@ -34,11 +34,10 @@ proc mailboxSize*(m: Module, d: Decl): string =
   DefaultMailboxSize
 
 proc actorFieldLines*(ctx: var OdinCodegenCtx, d: Decl): seq[string] =
-  ## The actor state struct's field lines, one per declared field, each typed
-  ## through `fieldType` so inline sums hoist under the actor's name.
+  ## The actor state struct's field lines, one per declared field.
   let ind = "  ".repeat(ctx.indent)
   for f in d.actorFields:
-    result.add(ind & "\t" & f.name & ": " & ctx.fieldType(d.name, f) & ",")
+    result.add(ind & "\t" & f.name & ": " & ctx.odinType(f.typ) & ",")
 
 proc collectActorInits(ctx: var OdinCodegenCtx, d: Decl) =
   ## The singleton's starting field values (#87), for the entry point.

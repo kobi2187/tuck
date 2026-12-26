@@ -9,6 +9,7 @@ edge    mumblelogin.Login  Asked -> Accepted: check
 edge    mumblelogin.Login  Asked -> Refused
 edge    mumblesession.KickPermit  Unchecked -> Denied
 edge    mumblesession.KickPermit  Unchecked -> Granted: checkKick
+edge    mumblevoice.Voice  Asked -> Heard: spokenBy
 fn      mumbleconn.beginAuth  ({c: Conn.Connected}) -> Conn.Authenticating
 fn      mumbleconn.finishAuth  ({c: Conn.Authenticating, l: Login.Accepted | Login.Refused}) -> Conn.Authenticated | Conn.Rejected
 fn      mumbleconn.setTokens  ({c: Conn.Authenticated}) -> Conn.Authenticated
@@ -16,7 +17,7 @@ fn      mumblelogin.check  ({l: Login.Asked}) -> Login.Accepted | Login.Refused
 fn      mumblelogin.refuse  ({l: Login.Asked}) -> Login.Refused
 fn      mumblesession.Session.handle  ({self: Session})
 fn      mumblesession.Session.hangUp  ({self: Session})
-fn      mumblesession.Session.liveSession  ({self: Session})
+fn      mumblesession.Session.isOver  ({self: Session})
 fn      mumblesession.Session.receive  ({self: Session})
 fn      mumblesession.Session.turnAway  ({self: Session})
 fn      mumblesession.Session.verdict  ({self: Session, l: Login.Accepted | Login.Refused})
@@ -31,8 +32,13 @@ fn      mumblesession.relay  ({c: Conn.Authenticated})
 fn      mumblesession.removeUser  ({c: Conn.Authenticated})
 fn      mumblesession.reply  ({c: Conn.Authenticated})
 fn      mumblesession.sendText  ({c: Conn.Authenticated})
+fn      mumblesession.speak  ({c: Conn.Authenticated})
 fn      mumblesession.stats  ({c: Conn.Authenticated})
 fn      mumblesession.whenAuthenticated  ({c: Conn.Authenticated})
+fn      mumblevoice.readFields  ({}) -> Voice.Asked | Voice.Noise
+fn      mumblevoice.readVoice  ({}) -> Voice.Asked | Voice.Noise
+fn      mumblevoice.spokenBy  ({v: Voice.Asked, c: Conn.Authenticated}) -> Voice.Heard
+fn      mumblevoice.writeVoice  ({v: Voice.Heard})
 holds   mumblesession.Session.c  Conn
 row     mumblesession.admit  ReadOnly Authenticated ACL -> Entry.Unwritable
 row     mumblesession.admit  ReadOnly Authenticated Authenticate -> Entry.TurnAway
@@ -260,3 +266,6 @@ state   mumblelogin.Login.Refused  {session: int, kind: RejectType, reason: str}
 state   mumblesession.KickPermit.Denied  {}
 state   mumblesession.KickPermit.Granted  {target: int, by: int}
 state   mumblesession.KickPermit.Unchecked  {target: int}
+state   mumblevoice.Voice.Asked  {target: int, frame: u64, sound: Seq[u8], last: bool}
+state   mumblevoice.Voice.Heard  {sender: int, frame: u64, sound: Seq[u8], last: bool}
+state   mumblevoice.Voice.Noise  {}

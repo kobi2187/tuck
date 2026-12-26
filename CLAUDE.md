@@ -49,8 +49,10 @@ nim c -d:release --cc:clang --hints:off -o:tuck tuck.nim   # ...optimised: ~2 mi
 ./tests/run --bless                  # rewrite goldens
 ./tests/run --times:FILE             # every assertion's time; the 10 slowest always print
 ./tests/run --times:FILE             # every assertion's time; the 10 slowest always print
-./tests/run --jobs:N                 # pool bound; SERIAL by default (#31)
+./tests/run --jobs:N                 # pool bound (default: one per core). hostRuns runs its
+                                     # backends side by side: no fixed ports
 TUCK_REQUIRE_ODIN=1 ./tests/run      # fail rather than SKIP if Odin is absent
+./tests/run c_sanitizers             # C output under gcc's ASan and UBSan
 TUCK_CONCURRENCY=stackless ./tests/run  # every suite under stackless (#216);
                                      # only stackful-text assertions differ
 ```
@@ -260,7 +262,8 @@ compiler/          parser -> rewrite -> typecheck -> semantics -> lowering -> co
   tuckrt/          the Odin runtime
   tuckrt_d/        the D runtime (the Nim one is compiler/tuck_*.nim)
   tuckrt_c/        the C runtime (tuck_metal.c: a board's; tuck_sys.c: files and processes, tuck_store.c:
-                     slabs, pools, resources, tuck_task.c: tasks and
+                     slabs, pools, resources, tuck_gate.c: a library's lock and
+                     thread, on every backend, tuck_task.c: tasks and
                      actors, tuck_net.c: sockets, each linked if used; tuck_shim.h: for shims)
 std/               the standard library, in Tuck
 tests/suites/      one .nim per suite; harness.nim holds the assertions
@@ -268,6 +271,7 @@ tools/             cyc.nim (complexity), emit_examples.sh, svd2tuck/ (SVD -> reg
 platforms/android/envelope/  what `tuck droid new` renders (Gradle, Activity)
 tools/metal/       qemu-run.sh / host-run.sh / gdb-run.sh: what `tuck sim` drives
 boards/            Cortex-M startup, linker scripts, picolibc build (bare metal)
+tests/contract/    one program per part of std/, and the text every backend prints
 tests/metal/       the bare-metal programs, with their host shims
 docs/bare-metal/   the bare-metal vision, roadmap, design notes and review
 benches/           measurements, with SCORES.md as the ledger

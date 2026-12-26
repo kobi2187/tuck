@@ -46,7 +46,7 @@
 import os, strutils
 import ast, ast_ops, ast_query
 import resolution
-from twin_shape import ownsHeap
+import type_layout
 
 type
   Use* = enum
@@ -305,7 +305,7 @@ proc dumpUses*(res: Resolution, m: Module) =
   for d in m.allFnsAndTasks:
     if d == nil or d.fnBody == nil: continue
     for (read, path, use, _) in res.placeUsesOf(d.fnBody):
-      if not ownsHeap(m, res.typeFor(read)): continue
+      if not res.owning(m, res.typeFor(read)): continue
       let final = if res.isLastUse(read): " final" else: ""
       echo "USE ", d.name, " ", path, " ", ($use)[1 .. ^1].toLowerAscii,
            final, " ", read.span.line, ":", read.span.col

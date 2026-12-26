@@ -215,9 +215,6 @@ proc genCResourceTables*(ctx: var CCodegenCtx, d: Decl) =
   for k in d.resKinds:
     ctx.prog.usesStore = true
     let table = resourceTableName(k.name)
-    if bareBuild() and k.onFinish != rfNone:
-      cUnsupported("`on_finish: " & (if k.onFinish == rfFlush: "flush" else: "shutdown") &
-                   "`, a call of the operating system's, " & bareName())
     # Without an OS a cap is memory the image sets aside, not a first allocation.
     var room = ""
     if bareBuild() and k.cap > 0:
@@ -241,18 +238,16 @@ proc genCAcquire*(ctx: var CCodegenCtx, e: Expr): string =
     cString(acquireSite(e, ctx.moduleName)) & ", &" & r & ")")
   "(" & ctx.shapeFor(e).c & "){.status = " & ok & " ? TK_OK : TK_ABSENT, .value = " & r & "}"
 
-proc grownTablesAtUnload*(m: Module): string =
+proc grownTablesAtUnload*(ctx: CCodegenCtx): string =
   ## A kernel module gives back the tables that grew: one with a cap is static.
-  for d in m.decls:
-    if d != nil and d.kind == dkResources:
+  for m in ctx.prog.mods:
+    for d in m.decls(dkResources):
       for k in d.resKinds:
         if k.cap == 0: result.add "tk_resources_close(&" & resourceTableName(k.name) & "); "
 
 proc storesAtExit*(ctx: var CCodegenCtx, m: Module): string =
-  ## What the end of the program does to them: close the resources, the last
-  ## kind declared first, then report the slabs.
-  for d in m.decls:
-    if d != nil and d.kind == dkResources:
-      for i in countdown(d.resKinds.high, 0):
-        result.add "  tk_resources_close(&" & resourceTableName(d.resKinds[i].name) & ");\n"
+  ## What the end of the program does to them: close the resources, then report
+  ## the slabs.
+  for r in resourcesToClose(m, ctx.realModules):
+    result.add "  tk_resources_close(&" & resourceTableName(r.kind) & ");\n"
   result.add ctx.slabsAtExit(m)

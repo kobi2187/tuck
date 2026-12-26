@@ -27,8 +27,8 @@ type
 
 var concurrencyMode* = cmStackless
 var helperDecls*: HashSet[NodeId]
-  ## Under stackless: generic fns that may wait. Never frames (a frame type
-  ## would be generic); a call to one runs on a helper stack.
+  ## Under stackless: fns that may wait and have no frame, the generic ones
+  ## and the members of objects. A call to one runs on a helper stack.
 var pureActorDecls*: HashSet[NodeId]
   ## Under stackless: actors no handler or select arm of which can pause.
   ## With --actors:single each runs as a frame on main's scheduler.

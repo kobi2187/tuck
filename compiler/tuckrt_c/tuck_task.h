@@ -20,7 +20,9 @@
  * IN A LIBRARY (TUCK_LIB) any thread of the app's may call in. One lock is held
  * wherever Tuck code runs, so what is above stays true: it is given up only
  * where a thread waits and while it is in a fn of the app's. A thread of the
- * runtime's own runs the actors, the stacks and the timers between calls; a
+ * runtime's own runs the actors, the stacks and the timers between calls (with
+ * TUCK_THREADS each actor has its own thread, outside the lock, and hands its
+ * calls of the app's fns to that one: `tk_to_app`); a
  * caller that waits runs ready frames itself, and never a stack: one that moved
  * to another thread could keep the first one's `errno`.
  *
@@ -54,17 +56,17 @@ static inline tk_hop tk_return_from(tk_frame *f) {
   if (!f->embedded) tk_frame_free(f);
   return h;
 }
-static inline tk_hop tk_yield_to(tk_frame *f, tk_stage next) {
-  f->stage = next;
-  tk_ready(f);
-  return (tk_hop){0, 0};
-}
 static inline tk_hop tk_await(tk_frame *f, tk_slot *s, tk_stage next) {
   f->stage = next;
   if (s->done) return (tk_hop){next, f};
   s->waiter = f;
   return (tk_hop){0, 0};
 }
+#ifndef TK_TURN                     /* statements that may wait, in one turn */
+#define TK_TURN 16
+#endif
+void tk_turn(void);                /* before one, in code on a stack of its own */
+void tk_turn_ends(void);           /* before a call into foreign code */
 /* Run `body(f)`, which may wait, on a helper stack; then go on at `next`. */
 tk_hop tk_on_stack(tk_frame *f, tk_stage next, void (*body)(void *));
 
@@ -110,6 +112,15 @@ typedef struct tk_actor {           /* all zero is one not started yet */
   uint64_t answered_at;
   struct tk_actor *next;
 } tk_actor;
+/* A number of an actor's, which its thread may change at any time: the compiler
+ * reads it anew each time (#367). A loop that waits for one sends nothing
+ * meanwhile, so with TUCK_BATCH this looks at the deadline of what is kept. */
+#ifdef TUCK_BATCH
+void tk_peeked(void);
+#else
+#define tk_peeked() ((void)0)
+#endif
+#define tk_peek(x) (tk_peeked(), *(volatile __typeof__(x) *)&(x))
 void tk_ask_of(tk_actor *a, tk_ask *ask);
 /* Until `pred` holds: `a` tests it after each message. `wide`: it reads other
  * actors as well. */
@@ -144,8 +155,7 @@ void tk_lib_take_back(tk_held h);
 void tk_lib_start(void);           /* the runtime's own thread; the lock is held */
 #define TK_ENTER() tk_lib_take()
 #define TK_LEAVE() ((void)tk_lib_let_go())
-#define TK_TO_APP() tk_held tk_held_here = tk_lib_let_go()
-#define TK_FROM_APP() tk_lib_take_back(tk_held_here)
+void tk_to_app(void (*run)(void *), void *env);   /* `run` calls a fn of the app's */
 #endif
 
 #ifdef TUCK_METAL

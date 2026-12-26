@@ -214,9 +214,9 @@ Default for primitive integers: trapping in debug, wrapping in release.
 
 Unit types are distinct wrappers — same bits at runtime, different types at compile time. Arithmetic between different unit types is a compile error:
 
-distinct Milliseconds = u32
+distinct Milliseconds = u32 [trapping]
 
-distinct Microseconds = u32
+distinct Microseconds = u32 [trapping]
 
 fn delay({ms: Milliseconds}) -> void: ...
 

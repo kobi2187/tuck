@@ -1,0 +1,100 @@
+# The runtime contract, the network: every extern of `std/net` and the
+# scheduler, printed alike on every backend. A server and a client are two tasks
+# of one program, on the port the program is given.
+import console
+import net
+import scheduler
+import str
+import sys
+import time
+
+actor Talk:
+  ended: int = 0
+
+  on finished({n: int}):
+    ended += n
+
+fn why({e: u32}):
+  match e:
+    NetError.Refused: "Refused" echo
+    NetError.AddressInUse: "AddressInUse" echo
+    NetError.Closed: "Closed" echo
+    _: "another" echo
+
+fn hear({fd: int}) -> str [io]:
+  let got = {fd: fd, max: 64} recv
+  match got:
+    ok: return got.value.data
+    err: return "error"
+
+task serve({fd: int}) -> void [io]:
+  let peer = {fd: fd} accept
+  if peer.ok:
+    let p = peer.value.fd
+    let asked = {fd: p} hear
+    let sent = {fd: p, data: "re: " + asked} send
+    if sent.ok:
+      sent.value.sent echo
+    let over = {fd: p} hear
+    over.len echo
+    {fd: p} close
+  Talk send finished {n: 1}
+
+task ask({port: int}) -> void [io]:
+  let peer = {host: "127.0.0.1", port: port} connect
+  if peer.ok:
+    let p = peer.value.fd
+    let sent = {fd: p, data: "hello"} send
+    let heard = {fd: p} hear
+    if sent.ok:
+      heard echo
+    {fd: p} shutdown
+    {ms: 20} sleepMs
+    {fd: p} close
+  Talk send finished {n: 1}
+
+task wait({fd: int}) -> void [io]:
+  let nobody = {fd: fd} accept
+  nobody.ok echo
+
+task leave() -> void [io]:
+  {ms: 5} sleepMs
+  stop
+
+fn never() -> bool:
+  return false
+
+fn allEnded() -> bool:
+  return Talk.ended == 2
+
+fn main() -> int [io]:
+  let nobody = {host: "127.0.0.1", port: 1} connect
+  match nobody:
+    ok: "someone" echo
+    err: {e: nobody.err} why
+  let given = {index: 1} argAt
+  let port = {t: given.arg} parsePort
+  let door = {port: port} listen
+  if not door.ok:
+    return 1
+  let fd = door.value.fd
+  let twice = {port: port} listen
+  match twice:
+    ok: "twice" echo
+    err: {e: twice.err} why
+  {fd: fd} serve
+  {port: port} ask
+  {pred: :allEnded} runTasksUntil
+  {pred: :never} runTasksUntil      # nothing is left that could make it so
+  {fd: fd} wait
+  leave                             # or `wait` would keep the program
+  "done" echo
+  return 0
+
+fn parsePort({t: str}) -> int:
+  var n = 0
+  for i in 0 ..< t.len:
+    let b = {t: t, index: i} byteAt
+    let digit = b ^int
+    n = n * 10 + digit - 48
+  return n

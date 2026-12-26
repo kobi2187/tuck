@@ -26,7 +26,7 @@ end.
 ## The API
 
 ```tuck
-distinct Rune = i32
+distinct Rune = i32 [trapping]
 
 pending:
   fn runeCount({t: str}) -> int

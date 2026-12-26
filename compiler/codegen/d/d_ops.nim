@@ -4,7 +4,7 @@
 # casts.
 
 import std/[sets]
-import ../../[bounds_guard, ast, resolution, ast_query, codegen_common]
+import ../../[bounds_guard, ast, resolution, ast_query, codegen_common, type_layout]
 import ./d_ctx
 
 proc dBinOp(op: BinOp): string =
@@ -39,8 +39,8 @@ proc genDBracket*(ctx: var DCodegenCtx, e: Expr): string =
     # convert to one implicitly.
     let ix = proc (i: string): string = (if metalBuild: "cast(size_t)(" & i & ")" else: i)
     if e.kind == exkBracket:
-      return "(" & ctx.genDExpr(e.brReceiver) & ").ptr[" & ix(ctx.genDExpr(e.brArgs[0])) & "]"
-    return "(" & ctx.genDExpr(e.brTarget.brReceiver) & ").ptr[" &
+      return ctx.genDOperand(e.brReceiver) & ".ptr[" & ix(ctx.genDExpr(e.brArgs[0])) & "]"
+    return ctx.genDOperand(e.brTarget.brReceiver) & ".ptr[" &
            ix(ctx.genDExpr(e.brTarget.brArgs[0])) & "] = " & ctx.genDExpr(e.brValue)
   if ctx.res.hasCall(e): ctx.genDExpr(ctx.res.call(e)) else: ""
 
@@ -55,9 +55,8 @@ proc genDSatWide(ctx: var DCodegenCtx, e: Expr): string =
 
 proc isFloatArith(ctx: var DCodegenCtx, e: Expr): bool =
   ## `+ - * /f` on floats.
-  let t = ctx.res.typeFor(e)
-  e.binOp in {boAdd, boSub, boMul, boDivFloat} and t != nil and
-    t.kind == tkNamed and t.name in ["f32", "f64", "float"]
+  e.binOp in {boAdd, boSub, boMul, boDivFloat} and
+    ctx.res.isFloat(ctx.module, ctx.res.typeFor(e))
 
 proc dFloatOperand(ctx: var DCodegenCtx, e: Expr): string =
   ## An operand of float arithmetic; a literal goes through `rt.tuckFlt`, so
@@ -78,8 +77,8 @@ proc genDBinary*(ctx: var DCodegenCtx, e: Expr): string =
   let satBase = ctx.res.satStoreBase(e)
   if satBase != "":
     # spec 4.1: a chain stored into a `[saturating]` type, clamped once.
-    return "rt.tuckSatI!(" & ctx.dType(Type(kind: tkNamed, name: satBase)) &
-           ")(" & ctx.genDSatWide(e) & ")"
+    return "rt.tuckClamp!(" & ctx.dType(Type(kind: tkNamed, name: satBase)) &
+           ")(" & ctx.genDSatWide(e) & ", " & quoteTypeName(satBase) & ")"
   if e.binOp in {boRangeIncl, boRangeExcl}:
     return dUnsupported("a range outside a for loop")
   if e.binOp in {boAdd, boSub, boMul}:
@@ -114,5 +113,13 @@ proc genDUnary*(ctx: var DCodegenCtx, e: Expr): string =
     "member reached the expression emitter"
 
 proc genDCast*(ctx: var DCodegenCtx, e: Expr): string =
-  ## `x ~u16` / `x ^u32`: a D `cast`, parenthesised so it composes.
-  "cast(" & ctx.dType(e.castType) & ")(" & ctx.genDExpr(e.castOperand) & ")"
+  ## A numeric conversion, as `lowering_conversions` decided it: a D `cast`,
+  ## which keeps the low bits, or a helper that looks first. A declared type is
+  ## an alias in D, so the helpers' answer is one already.
+  let v = ctx.genDExpr(e.castOperand)
+  let helper = case e.castHow
+               of chKeep, chLowBits: return "cast(" & ctx.dType(e.castType) & ")(" & v & ")"
+               of chTrap: "rt.tuckFit!("
+               of chClamp: "rt.tuckClamp!("
+               of chByType: "rt.tuckLow!("
+  helper & ctx.dType(e.castType) & ")(" & v & ", " & quoteTypeName(e.castTo) & ")"

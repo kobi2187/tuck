@@ -1,5 +1,5 @@
 # Task that RUNS and RETURNS — spec §9.2. A task is an async coroutine: [io]
-# calls are implicit yield points (the effect marker IS the async annotation —
+# calls are where it may pause (the effect marker IS the async annotation —
 # no async/await keyword). Calling a task schedules it; binding its result
 # awaits completion. It looks exactly like a synchronous call.
 

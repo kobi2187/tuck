@@ -6,7 +6,7 @@
 import std/[options, sets, strutils, tables]
 import ../../[ast, ast_query, call_args, codegen_common, lowering, record_shape,
               resolution, twin_calls, twin_shape]
-import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops,
+import ./c_ctx, ./c_types, ./c_helpers, ./c_text, ./c_instances, ./c_literals, ./c_ops,
        ./c_registry, ./c_hardware, ./c_frames, ./c_actors
 
 proc callArgs*(ctx: CCodegenCtx, e: Expr): seq[Expr] =
@@ -23,7 +23,7 @@ proc validated*(ctx: var CCodegenCtx, typeName: string, s: Shape, value: string)
 
 proc genVariant*(ctx: var CCodegenCtx, typeName, variant: string, payload: Expr): string =
   ## `{payload} Sum.Variant`, or "" when `typeName` is no sum with that variant.
-  let d = ctx.prog.typeDecls.getOrDefault(typeName)
+  let d = ctx.res.typeDecls.getOrDefault(typeName)
   if d == nil or d.kind != dkType: return ""
   let s = ctx.shapeOf(Type(kind: tkNamed, name: typeName))
   if s.kind notin {skEnum, skSum}: return ""
@@ -40,19 +40,10 @@ proc asVariantCall(ctx: var CCodegenCtx, e: Expr): string =
   let payload = if e.args.len == 1 and e.args[0].kind == exkStruct: e.args[0] else: nil
   ctx.genVariant(c.receiver.name, c.fieldName, payload)
 
-proc genSaturating(s: Shape, arg: string, signed: bool): string =
-  ## Constructing a `[saturating]` type clamps, tested on a wider value: from
-  ## an int64 for every type but the two that are as wide.
-  let wide = if signed: "(int64_t)(" & arg & ")" else: "tk_sat_wide(" & arg & ")"
-  case s.key
-  of "i64": wide
-  of "u64": (if signed: "tk_sat_low(" & arg & ")" else: arg)
-  else: "tk_" & s.key & "_S(" & wide & ")"
-
 proc namedType(ctx: var CCodegenCtx, e: Expr): Type =
   ## The type a callee names, nil when it names none.
   if e.callee.kind != exkVar or e.callee.name in ctx.locals: return nil
-  let d = ctx.prog.typeDecls.getOrDefault(e.callee.name)
+  let d = ctx.res.typeDecls.getOrDefault(e.callee.name)
   if d == nil:
     if primOf(e.callee.name) == "": return nil
   elif d.kind == dkType and d.generics.len > 0: return ctx.res.typeFor(e)
@@ -60,14 +51,12 @@ proc namedType(ctx: var CCodegenCtx, e: Expr): Type =
   Type(kind: tkNamed, name: e.callee.name)
 
 proc converted(ctx: var CCodegenCtx, e: Expr, s: Shape): string =
-  ## `{value: n} T`: the one value, as a `T`.
+  ## `{value: x} T`: the one value, as a `T` declared over no number (those are
+  ## an `exkCast`, lowering_conversions).
   let args = ctx.callArgs(e)
   if args.len != 1: cUnsupported("the conversion to '" & e.callee.name & "'", e)
   let v = ctx.genCExpr(args[0])
-  let d = ctx.prog.typeDecls.getOrDefault(e.callee.name)
-  if d != nil and declSaturatingType(d) != nil: 
-    genSaturating(s, v, ctx.shapeFor(args[0]).signed or args[0].kind == exkLit)
-  elif s.kind in {skInt, skFloat, skBool, skRaw, skEnum}: "((" & s.c & ")" & v & ")"
+  if s.kind in {skInt, skFloat, skBool, skRaw, skEnum}: "((" & s.c & ")" & v & ")"
   else: v
 
 proc asConversion(ctx: var CCodegenCtx, e: Expr): string =
@@ -260,7 +249,9 @@ proc callParts(ctx: var CCodegenCtx, e: Expr, f: FnEntry): CallParts =
 
 proc genFnCall(ctx: var CCodegenCtx, e: Expr, f: FnEntry): string =
   let c = ctx.callParts(e, f)
-  ctx.requestFn(f, c.binds, c.providers, c.twin) & "(" & c.texts.join(", ") & ")"
+  result = ctx.requestFn(f, c.binds, c.providers, c.twin) & "(" & c.texts.join(", ") & ")"
+  let invRet = foreignInvariant(ctx.module, f.d)
+  if invRet != "": result = ctx.validated(invRet, ctx.shapeOf(f.d.fnReturnType), result)
 
 proc genNewFrame*(ctx: var CCodegenCtx, e: Expr, at, slot, dest: string): string =
   ## The frame of a call of a task, or of a fn that can pause: built at `at`
@@ -312,7 +303,8 @@ proc asIntrinsic(ctx: var CCodegenCtx, e: Expr, name: string): string =
   ## A callee the emitter itself answers for, or "".
   case name
   of "tuckAt", "tuckSetAt", "tuckArrayAt", "tuckArraySetAt": ctx.genIndexCall(e, name)
-  of "sizeof", "alignof": ctx.genSizeOf(e, name)
+  of "tuckTurn": "tk_turn()"
+  of "tuckTurnEnds": "tk_turn_ends()"
   else:
     if name notin ctx.providers: ""
     else: ctx.providers[name] & "(" & ctx.genOperands(ctx.callArgs(e), @[]).join(", ") & ")"
@@ -329,14 +321,18 @@ proc genCCall*(ctx: var CCodegenCtx, e: Expr): string =
   if result != "": return
   let name = calleeName(e)
   result = ctx.asVariantCall(e)
-  if result == "": result = ctx.asIntrinsic(e, name)
+  if result != "": return
+  case callForm(ctx.res, ctx.module, e)
+  of cfEcho: return ctx.genEcho(e)
+  of cfSizeOf, cfAlignOf: return ctx.genSizeOf(e, name)
+  of cfOffsetOf: cUnsupported("offsetof", e)
+  of cfRuntime, cfFn: result = ctx.asIntrinsic(e, name)
   if result != "": return
   if name notin ctx.locals or memberCallee(ctx.res, ctx.module, e) != "":
     let f = ctx.calleeOf(e)
     if f.d != nil: return ctx.genFnCall(e, f)
   result = ctx.asConversion(e)
   if result != "": return
-  if name == "echo": return ctx.genEcho(e)
   result = ctx.asRaise(e, name)
   if result != "": return
   if not ctx.isValueCallee(e, name): cUnsupported("the call of '" & name & "'", e)

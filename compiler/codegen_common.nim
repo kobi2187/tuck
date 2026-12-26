@@ -29,9 +29,26 @@ import parser_stringify   # an invariant message prints the predicate as written
 import call_args
 export call_args
 import name_prefix
+import run_target
+export run_target.metalBuild, run_target.kernelBuild, run_target.bareBuild
 export twin_shape
 
 const TagField* = "tuckTag"
+  ## The discriminator an actor's message envelope and a registry's event type
+  ## carry. NOT `kind`: those two are the only generated types that flatten
+  ## user payload fields in beside a field of codegen's own, so a handler
+  ## taking `{kind: NalKind}` — the ordinary name for tagged data — emitted
+  ## `kind` twice and every backend refused it while `tuck ch` said OK.
+  ##
+  ## Moving Tuck's own name is the fix rather than reserving the user's:
+  ## nothing in Tuck source ever reads this field, so it is internal, and the
+  ## author keeps the name they wrote. A sum type is unaffected and keeps
+  ## `kind` — its payloads are namespaced per variant, so they never sit
+  ## beside the tag.
+  ##
+  ## `tuckTag` is not collision-PROOF (an author may still write a field of
+  ## that name), so `failIfHostKeyword` refuses it at the declaration, the
+  ## same way it refuses a host keyword.
 
 const DefaultEventQueue* = 8
   ## The `[stream]` queue of an event no `bind` sizes (raised from normal
@@ -53,33 +70,6 @@ proc tagTuckLine*(code: string, line: int): string =
 proc tuckSourceTrailer*(path: string): string =
   ## The last line of a generated file under --debug-lines: its Tuck source.
   if not debugLineTags or path == "": "" else: "\n// @tuck-source " & path & "\n"
-
-var metalBuild* = false
-var kernelBuild* = false
-  ## A module for an operating system's kernel (`--target:linux-kmod`), on the
-  ## C backend: no system layer below it, as on a board, but the host's words,
-  ## and a program that is loaded and unloaded rather than run.
-proc bareBuild*(): bool = metalBuild or kernelBuild
-  ## Nothing below the program but the platform's own few calls.
-  ## A board build (`--board:NAME`, bare-metal roadmap Phase 8): the Odin and D
-  ## emitters write a `tuck_main` the board's startup calls instead of a hosted
-  ## `main`, and the driver copies the metal runtime beside the program. Nim
-  ## needs no flag: its emitted text says `when defined(freestanding)`.
-  ## The discriminator an actor's message envelope and a registry's event type
-  ## carry. NOT `kind`: those two are the only generated types that flatten
-  ## user payload fields in beside a field of codegen's own, so a handler
-  ## taking `{kind: NalKind}` — the ordinary name for tagged data — emitted
-  ## `kind` twice and every backend refused it while `tuck ch` said OK.
-  ##
-  ## Moving Tuck's own name is the fix rather than reserving the user's:
-  ## nothing in Tuck source ever reads this field, so it is internal, and the
-  ## author keeps the name they wrote. A sum type is unaffected and keeps
-  ## `kind` — its payloads are namespaced per variant, so they never sit
-  ## beside the tag.
-  ##
-  ## `tuckTag` is not collision-PROOF (an author may still write a field of
-  ## that name), so `failIfHostKeyword` refuses it at the declaration, the
-  ## same way it refuses a host keyword.
 
 proc assignInvariantOwner*(res: Resolution, e: Expr): string =
   ## The TYPE NAME whose invariants an assignment must re-check, or "" when
@@ -129,7 +119,7 @@ type
 proc sumFieldRead*(res: Resolution, m: Module, e: Expr,
                    narrowed = ""): SumFieldRead =
   ## `c.link` on a payload sum: the checker recorded which variants `c` can be
-  ## in here (resolution.payloadOwners). One is read directly, several through
+  ## in here (resolution.payloadOwnersOf). One is read directly, several through
   ## the accessor. A node a pass built has no record: the arm's variant
   ## (`narrowed`) decides, else the first to declare the name.
   let sum = payloadSumTypeName(m, res.typeFor(e.receiver))
@@ -357,12 +347,9 @@ proc slabLabel*(d: Decl): string =
 proc arenaOfSlab*(m: Module, real: ModuleMap, slab: Decl): Decl =
   ## The arena `slab` is the slab of for one element type, or nil.
   if slab == nil or slab.slabArena == "": return nil
-  for d in m.decls(dkArena):
-    if writtenName(d) == slab.slabArena: return d
-  for _, other in real:
-    for d in other.decls(dkArena):
+  for _, asked in inScope(m, real):
+    for d in asked.decls(dkArena):
       if writtenName(d) == slab.slabArena: return d
-  nil
 
 proc slabsOfArena*(m: Module, arena: Decl): seq[Decl] =
   ## An arena's slabs, one per element type its `new`s name — the checker
@@ -543,23 +530,6 @@ proc actorMemberRt*(e: Expr): string =
      e.args[0].kind != exkActorRef: return ""
   ActorMembers.getOrDefault(e.callee.name)
 
-proc bareName*(): string = (if kernelBuild: "in a kernel module" else: "on a board")
-  ## Where a refusal says the program would run.
-
-proc onFinishProc*(f: ResourceOnFinish): string =
-  ## `rtOnFinishProc`, refused where there is no OS to ask (#319).
-  result = rtOnFinishProc(f)
-  if result != "" and bareBuild():
-    quit("tuck: `on_finish: " & (if f == rfFlush: "flush" else: "shutdown") &
-         "` calls the operating system, and there is none " & bareName() &
-         "; do it before `finish`", 1)
-
-proc failIfBarePing*(e: Expr, rt: string) =
-  ## A ping is timed, and a build without an OS has no clock of its own (#319).
-  if bareBuild() and rt in ["tuckPingUs", "tuckAlive"]:
-    quit("tuck: a ping (`.alive`, `.pingUs`) needs a clock, and there is none " &
-         bareName() & " (line " & $e.span.line & ")", 1)
-
 proc actorMemberReads*(e: Expr): string =
   ## The last arguments of a `waitUntil`: `, "Log"` for each other actor its
   ## predicate reads (actor_watch). String literals are one spelling on all
@@ -691,11 +661,11 @@ proc recordArgFields*(res: Resolution, m: Module, e: Expr): Option[seq[string]] 
 
 const RtIntrinsicNames* = [
   "tuckAt", "tuckSetAt", "tuckArrayAt", "tuckArraySetAt", "tuckConcat",
-  "tuckSat", "tuckSatI", "tuckArith", "tuckOverflowTrap",
+  "tuckFit", "tuckClamp", "tuckLow", "tuckArith", "tuckOverflowTrap",
   "tuckSeqBounds", "tuckSeqCopy", "tuckSpawn", "tuckSetArgs",
 ]
   ## Runtime helpers the compiler INTRODUCES — a `xs[i]` lowers to `tuckAt`,
-  ## a `[saturating]` construction to `tuckSat`. They carry the reserved
+  ## a `[saturating]` construction to `tuckClamp`. They carry the reserved
   ## `tuck` prefix so a user fn cannot collide with them... which is true of
   ## every backend except the one that matters most.
   ##
@@ -709,6 +679,45 @@ const RtIntrinsicNames* = [
 proc nimRtCallee*(name: string): string =
   ## A runtime intrinsic, spelled so Nim cannot fold a user fn into it.
   if name in RtIntrinsicNames: "tuck_rt." & name else: name
+
+const RtSelfByRef* = ["alloc", "reset", "enqueue", "dequeue", "hasRoom",
+                      "initMailbox", "tuckArraySetAt"]
+  ## Runtime fns that change their first argument. `tuckArraySetAt` is one
+  ## where `[N]T` is a value (Odin): a store in a copy would be lost.
+
+const RtByValue = ["at", "setAt", "takeOut", "swap", "tuckAt", "tuckSetAt", "tuckPutAt",
+                   "tuckArrayAt", "toStr", "tuckConcat", "errCode", "push", "joinStr",
+                   "fromBytes", "bitAnd", "bitOr", "bitXor", "bitNot",
+                   "shiftLeft", "shiftRight", "tuckReportUnhandled", "tuckTurn",
+                   "tuckTurnEnds"]
+  ## ...and those that take every argument as it is.
+
+type CallForm* = enum
+  ## What a call IS, where it is not simply a call of the program's own fn.
+  cfFn        ## a fn, a member, a task, a value holding a fn, an extern
+  cfEcho      ## the debug print
+  cfSizeOf    ## `sizeof(T)`
+  cfAlignOf   ## `alignof(T)`
+  cfOffsetOf  ## `offsetof(T, f)`, for which only Nim has code
+  cfRuntime   ## a fn of the runtime's: `rt.` on Odin and D, whichever of
+              ## std's modules declares it
+
+proc callForm*(res: Resolution, m: Module, e: Expr): CallForm =
+  ## Decided once, from the callee and its declaration. Each backend compared
+  ## the text it had printed with a list of its own, so a C function of the
+  ## user's called `push` was the runtime's on two of them (#355).
+  let name = case e.callee.kind
+             of exkVar: e.callee.name
+             of exkQualified: e.callee.qualName
+             else: return cfFn
+  if memberCallee(res, m, e) != "" or isForeign(calleeDecl(res, m, e)): return cfFn
+  case name
+  of "echo": cfEcho
+  of "sizeof": cfSizeOf
+  of "alignof": cfAlignOf
+  of "offsetof": cfOffsetOf
+  else:
+    if name in RtSelfByRef or name in RtByValue: cfRuntime else: cfFn
 
 proc isResultCarrierType*(t: Type): bool =
   ## Is this type ALREADY a `!T`/`?T`/`!?T` — the carrier itself, rather than
@@ -866,13 +875,6 @@ type ProviderNeed* = object
                                    # names them: `Keyed[K]` maps the group's
                                    # own K to the fn's K
 
-proc findGroup(m: Module, real: ModuleMap, name: string): Decl =
-  result = m.findDecl(dkGroup, name)
-  if result != nil: return
-  for _, other in real:
-    result = other.findDecl(dkGroup, name)
-    if result != nil: return
-
 proc paramNamed(f: Decl, typeParam: string): int =
   ## The index of a parameter of `f` whose type is exactly `typeParam`, or -1.
   for k, p in f.fnParams:
@@ -908,10 +910,10 @@ proc boundGroup(home: Module, real: ModuleMap, bound: Type): Decl =
   ## parameter given), or nil.
   if bound == nil: return nil
   if bound.kind == tkNamed:
-    result = findGroup(home, real, bound.name)
+    result = declAnywhere(home, real, bound.name, dkGroup)
     if result != nil and result.groupGenerics.len != 0: result = nil
   elif bound.kind == tkApp and bound.base != nil and bound.base.kind == tkNamed:
-    result = findGroup(home, real, bound.base.name)
+    result = declAnywhere(home, real, bound.base.name, dkGroup)
     if result != nil and (result.groupGenerics.len != bound.args.len or
                           hasGenericProvider(home, real, result)):
       result = nil
@@ -962,9 +964,8 @@ proc providerNeeds*(home: Module, real: ModuleMap, f: Decl): seq[ProviderNeed] =
 
 proc fnHome*(m: Module, real: ModuleMap, name: string): Option[Module] =
   ## The module declaring the fn `name`: this one, else another of the program.
-  if m.declaresFn(name): return some(m)
-  for _, other in real:
-    if other.declaresFn(name): return some(other)
+  for _, asked in inScope(m, real, name):
+    if asked.declaresFn(name): return some(asked)
 
 proc providerFor*(m: Module, real: ModuleMap, need: ProviderNeed,
                   selfType: string): tuple[module: ModuleId, name: string] =
@@ -975,9 +976,8 @@ proc providerFor*(m: Module, real: ModuleMap, need: ProviderNeed,
       if d.name == need.req and d.fnParams.len > 0 and d.fnParams[0].typ != nil and
          d.fnParams[0].typ.kind == tkNamed and d.fnParams[0].typ.name == selfType:
         return true
-  if fits(m): return (NoModule, need.req)
-  for id, other in real:
-    if other.id != m.id and fits(other): return (id, need.req)
+  for id, asked in inScope(m, real, need.req):
+    if fits(asked): return (id, need.req)
 
 type OverflowPlan* = object
   ## How `+ - *` on a value of one type behaves when the result does not fit
@@ -1001,20 +1001,12 @@ proc overflowAttr(d: Decl): string =
     of "saturating": return "Sat"
     else: discard
 
-proc typeDeclNamed(m: Module, real: ModuleMap, name: string): Decl =
-  ## The `type`/`distinct` declaration called `name`, here or in an import.
-  result = m.findDecl(dkType, name)
-  if result != nil: return
-  for _, other in real:
-    result = other.findDecl(dkType, name)
-    if result != nil: return
-
 proc overflowPlan*(m: Module, real: ModuleMap, t: Type): OverflowPlan =
   ## The overflow plan for arithmetic whose result has type `t`.
   if t == nil or t.kind != tkNamed: return
   if t.name in IntegerNames:
     return OverflowPlan(active: true, policy: "Trap", base: t.name)
-  let d = typeDeclNamed(m, real, t.name)
+  let d = declAnywhere(m, real, t.name, dkType)
   if d == nil or d.typeBody == nil or d.typeBody.kind != tkNamed: return
   let base = d.typeBody.name
   if base notin IntegerNames: return
@@ -1311,7 +1303,7 @@ proc tagEnumName(d: Decl): string =
   d.name
 
 proc enumTagDecl*(m: Module, tag: string): Decl =
-  ## The declared sum that owns a variant tag, or nil (an inline sum). When two
+  ## The declared sum that owns a variant tag, or nil. When two
   ## sums share the tag, the hinted one wins (issue #102); otherwise the first
   ## declared.
   if tagOwnerHint != "":
@@ -1324,7 +1316,7 @@ proc enumTagDecl*(m: Module, tag: string): Decl =
 proc enumTagOwner*(m: Module, tag: string): string =
   ## The declared enum (or its Kind enum) that owns a variant tag, if any.
   ## A payload sum's tags live on its `<Name>Kind` enum, so that is the owner.
-  ## Empty when no declared sum has the tag (an inline sum).
+  ## Empty when no declared sum has the tag.
   let d = enumTagDecl(m, tag)
   if d == nil: "" else: d.tagEnumName
 
@@ -1366,3 +1358,10 @@ proc labelledLoop*(jumps: var Table[pointer, string], labels: var int, body: Exp
       inc labels
       result = "tuckLoop" & $labels & ": "
     jumps[key] = "break " & result[0 .. ^3]
+
+proc edgeNames*(fields: seq[FieldDef]): string =
+  ## The fields that hold the one child of a recursive type, `" l r "`; "" when
+  ## none does. Nim and D keep such a child in a list of one, and the text of a
+  ## value (`toStr`) has to tell it from a list.
+  for f in fields:
+    if isEdge(f.typ): result.add (if result == "": " " else: "") & f.name & " "

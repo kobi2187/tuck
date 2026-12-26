@@ -49,18 +49,18 @@ type Period:
 
 # --- plain-int helpers (all calendar math runs in int) --------------------------
 fn yearOf({d: Date}) -> int:
-  return {value: d.year} int
+  return d.year ^int
 
 fn monthOf({d: Date}) -> int:
-  return {value: d.month} int
+  return d.month ^int
 
 fn dayOf({d: Date}) -> int:
-  return {value: d.day} int
+  return d.day ^int
 
 fn mkDate({year: int, month: int, day: int}) -> Date:
-  let y = {value: year} i32
-  let m = {value: month} u8
-  let d = {value: day} u8
+  let y = year ~i32
+  let m = month ~u8
+  let d = day ~u8
   return {year: y, month: m, day: d} Date
 
 # Floor division and modulo: the ones calendars want for negative values.
@@ -150,9 +150,9 @@ fn addPeriod({d: Date, p: Period}) -> Date:
   let y = {d: d} yearOf
   let m = {d: d} monthOf
   let dd = {d: d} dayOf
-  let py = {value: p.years} int
-  let pm = {value: p.months} int
-  let pd = {value: p.days} int
+  let py = p.years ^int
+  let pm = p.months ^int
+  let pd = p.days ^int
   let total = y * 12 + (m - 1) + py * 12 + pm
   let ny = {a: total, b: 12} floorDiv
   let nm = {a: total, b: 12} floorMod + 1
@@ -168,9 +168,9 @@ fn atTime({d: Date, t: TimeOfDay}) -> DateTime:
 
 # --- Unix milliseconds, UTC and fixed offsets ---------------------------------------
 fn secondsOfDay({t: TimeOfDay}) -> int:
-  let h = {value: t.hour} int
-  let m = {value: t.minute} int
-  let s = {value: t.second} int
+  let h = t.hour ^int
+  let m = t.minute ^int
+  let s = t.second ^int
   return h * 3600 + m * 60 + s
 
 # Milliseconds since 1970-01-01T00:00:00Z for a wall-clock reading `offsetSec`
@@ -178,7 +178,7 @@ fn secondsOfDay({t: TimeOfDay}) -> int:
 fn toUnixMs({moment: DateTime, offsetSec: int}) -> int:
   let days = {d: moment.date} toDays
   let secs = {t: moment.time} secondsOfDay
-  let nanoMs = {value: moment.time.nano} int /i 1000000
+  let nanoMs = moment.time.nano ~int /i 1000000
   return (days * 86400 + secs - offsetSec) * 1000 + nanoMs
 
 fn fromUnixMs({atMs: int}) -> DateTime:
@@ -187,10 +187,10 @@ fn fromUnixMs({atMs: int}) -> DateTime:
   let secs = rest /i 1000
   let ms = rest % 1000
   let d = {days: days} civilFromDays
-  let h = {value: secs /i 3600} u8
-  let mi = {value: (secs % 3600) /i 60} u8
-  let s = {value: secs % 60} u8
-  let nano = {value: ms * 1000000} u32
+  let h = (secs /i 3600) ~u8
+  let mi = ((secs % 3600) /i 60) ~u8
+  let s = (secs % 60) ~u8
+  let nano = (ms * 1000000) ~u32
   let t = {hour: h, minute: mi, second: s, nano: nano} TimeOfDay
   return {date: d, time: t} DateTime
 
@@ -215,9 +215,9 @@ fn parseDate({t: str}) -> Date?:
     return none
   if not d.ok:
     return none
-  let yi = {value: y.value} int
-  let mi = {value: m.value} int
-  let di = {value: d.value} int
+  let yi = y.value ~int
+  let mi = m.value ~int
+  let di = d.value ~int
   if mi < 1 or mi > 12:
     return none
   let len = {year: yi, month: mi} daysInMonth

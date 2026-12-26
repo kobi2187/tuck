@@ -6,7 +6,7 @@
 # extern not listed here is refused by name.
 import std/[sets, strutils, tables]
 import ../../[ast, codegen_common, name_prefix]
-import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_ops, ./c_lib
+import ./c_ctx, ./c_types, ./c_helpers, ./c_text, ./c_instances, ./c_literals, ./c_ops, ./c_lib
 
 const Direct = {
   # str
@@ -28,7 +28,8 @@ const Direct = {
   "runCommand": "tk_run_command", "fdClose": "tk_fd_close",
   "watchSignal": "tk_watch_signal", "raiseSignal": "tk_raise_signal",
   # scheduler, net
-  "runTasksUntil": "tk_run_until", "stop": "tk_stop", "close": "tk_net_close"}.toTable
+  "runTasksUntil": "tk_run_until", "stop": "tk_stop", "close": "tk_net_close",
+  "shutdown": "tk_net_shutdown"}.toTable
   ## The externs whose types are the runtime fn's.
 
 const OneField = {
@@ -77,12 +78,9 @@ const InSys = toHashSet([
   "nextSignal", "raiseSignal", "openSource"])
   ## Those of tuck_sys.c, which is linked for them alone.
 
-const InNet = toHashSet(["listen", "accept", "connect", "recv", "send", "close"])
+const InNet = toHashSet(["listen", "accept", "connect", "recv", "send", "close",
+                      "shutdown"])
 const InTask = toHashSet(["runTasksUntil", "stop"])
-
-const Hosted = InSys + InNet + toHashSet(["readLine", "argCount", "argAt", "getEnv", "nowMs",
-                                         "monoNs", "sleepMs", "osSeed", "osName"])
-  ## What a board has nothing to answer with.
 
 type ExternBody = object
   ## What a body is written from.
@@ -174,10 +172,6 @@ proc externText(ctx: var CCodegenCtx, name: string, b: ExternBody): string =
            of "hashKey": ctx.hashKeyText(b.shapes[0], b.ps[0])
            else: ""
 
-proc refuseOnBoard(f: FnEntry, name: string) =
-  if bareBuild() and name in Hosted:
-    cUnsupported("the extern '" & f.d.name.writtenSpelling & "' " & bareName())
-
 proc noteUse(ctx: var CCodegenCtx, name: string) =
   ## The runtime files `name` is in.
   if name in InSys: ctx.prog.usesSys = true
@@ -195,7 +189,6 @@ proc genCExtern*(ctx: var CCodegenCtx, f: FnEntry, cname: string) =
     ctx.prog.helpers.add "static " & ctx.signature(f, cname, false) & " {\n" &
       ctx.hostBody(host, ps) & "}\n"
     return
-  refuseOnBoard(f, name)
   ctx.noteUse(name)
   var b = ExternBody(ret: ctx.shapeOf(f.d.fnReturnType))
   for p in f.d.fnParams:

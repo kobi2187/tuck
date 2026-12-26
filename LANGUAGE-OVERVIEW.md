@@ -294,8 +294,11 @@ type Door:                              # payloadless
   | Open
   | Locked
 
-type Color = {Red, Green, Blue}         # inline
+type Color = {Red, Green, Blue}         # on one line
 ```
+
+An enum always has a name: `state: {Red, Green}` is refused (TK-PA20, ruled
+2026-12-25). Declare the type and write `state: Color`.
 
 Construction:
 
@@ -1117,13 +1120,51 @@ something different, but the emitted D does not carry it.
 
 > `[wrapping]` and `[trapping]` are run on every backend by `tests/suites/overflow.nim`.
 
+### Converting between numeric types
+
+No numeric type becomes another by itself; the source says where, and whether
+the value can suffer (`tests/suites/numeric_cast.nim`):
+
+```tuck
+let small = n ~u16      # ~ : may lose (narrower, a sign crossing, float to integer)
+let wide = small ^u32   # ^ : cannot lose
+```
+
+The compiler refuses the wrong sigil (`TK-TY40`), and a constant that does not
+fit (`TK-TY41`). `tuck ch --report-narrowing` lists every `~`.
+
+Calling the type converts only a value the compiler knows, which has to fit:
+`5 u8`, `{value: Limit} u8`. For a variable it says nothing about loss, so
+`{value: n} u8` is refused (`TK-TY57`, ruled 2026-12-25). A type *declared* over
+a number is always built by a call, `{value: n} Milliseconds`.
+
+What a value that does not fit becomes, the same on every backend:
+
+| Into | An integer | A float |
+|---|---|---|
+| `~T`, a plain integer type | its low bits: `300 -> 44` | the program stops |
+| a `[wrapping]` type | its low bits | the program stops |
+| a `[saturating]` type | the nearest value: `300 -> 255`, `-7 -> 0` | the nearest value; NaN stops |
+| a `[trapping]` type | the program stops | the program stops |
+
+A float drops its fraction first: `-2.7 ~int` is -2.
+
+**`int` is the target's word**: 64 bits on a host, where `int` and `i64` are one
+type and need no conversion; 32 on a board, where they are two (ruled
+2026-12-25, #322). There `w ~int` and `n ^i64` are required, and a range's bound
+may not be an `i64`. A host build accepts both forms, so one source serves both:
+`~` may be written wherever either kind of target can lose.
+
 ### distinct and units
 
 ```tuck
-distinct Milliseconds = u32
+distinct Milliseconds = u32 [trapping]
 fn ms(value: u32) -> Milliseconds:
   value Milliseconds
 ```
+
+A `distinct` integer names its overflow rule, `[trapping]`, `[wrapping]` or
+`[saturating]` (`TK-TY56`, ruled 2026-12-25); text, floats and handles need none.
 
 `5.ms` is **not compiler magic** — `ms` is an ordinary fn and `5.ms` is postfix
 application (`examples/23:1`). The type system does the rest:
@@ -1147,6 +1188,28 @@ The shortest digits that read back as the same value; a whole number keeps
 else `1e+16`, `1.2e-05`; `nan`, `inf`, `-0.0`. An `f32` gets the shortest
 digits that read back as that `f32` (`0.1`, not `0.10000000149011612`).
 Ruled 2026-10-22 (A67, `tests/suites/known_bugs.nim`).
+
+### The text of a value made of parts
+
+`toStr` and `echo` print a list, a record or a sum the way Tuck writes it, the
+same on every backend and on a board (ruled 2026-12-25, #365,
+`tests/contract/contract_text.tuck`):
+
+| Value | Text |
+|---|---|
+| a list or an array | `[1.0, 2.5]` |
+| a record or an object | `{name: "Ann", age: 3} Person` |
+| a record with no name | `{x: 1, y: "q"}` |
+| a variant | `Shape.Dot`, `{r: 2} Shape.Circle` |
+| an option | its value, or `none` |
+| an interface's value | the object it holds |
+
+Inside another value a `str` is in quotes, with its escapes, and an enum's tag
+has its type's name (`Color.Red`); alone, they print bare (`Ann`, `Red`). A
+`distinct` number prints as the number. Tuck has no literal for these, so they
+are marked: an error `<err 7>`, a reference `<ref 0.1>` (its cell, and which
+tenancy of it), a fn `<fn>`, a host's address `<raw>`. A `!void` that succeeded
+is `ok`.
 
 ## 8. Invariants
 
@@ -1279,6 +1342,28 @@ own handlers, `on select` arms and member fns (`{n: n} addIt`, or bare
 `finishIt`); it may return a value. It runs on the actor's thread, so a call
 from anywhere else is refused (`TK-AC04`), and a `send` cannot name one
 (`TK-AC05`). An `on` handler is only ever sent, never called (`TK-AC03`).
+
+**A handler that would wait starts a task instead** (#339). The actor goes on
+with its next message while the task waits for a socket or a timer, and the task
+reports back with a `send`. It runs on the actor's thread, between messages, so
+the two never touch a field at once; the program ends when it has finished, like
+any other task.
+
+```tuck
+task pushOut({fd: int, data: str}) -> void [io: net]:
+  let sent = {fd: fd, data: data} send
+  Hub send wrote {ok0: sent.ok}
+
+actor Hub [queue: 64]:
+  failed: int = 0
+
+  on heard({fd: int, data: str}):
+    {fd: fd, data: data} pushOut       # does not wait
+
+  on wrote({ok0: bool}):
+    if not ok0:
+      failed += 1
+```
 
 **Every field has an initialiser or is `T?`** (`TK-TY35`, ruled 2026-09-28,
 #85). A field is what the singleton starts with, before any message arrives;
@@ -1434,8 +1519,8 @@ false while it runs and true after, on all three backends
 
 ```tuck
 task compute({base: int}) -> {r: int} [io]:
-  let a = {n: base} stepIo      # [io] -> yield point
-  let b = {n: base} stepIo      # [io] -> yield point
+  let a = {n: base} stepIo      # [io] -> may pause here
+  let b = {n: base} stepIo      # [io] -> may pause here
   return {r: a.v + b.v}
 
 fn main() -> int:
@@ -1449,6 +1534,12 @@ From `examples/28:1`:
 > effect marker IS the async annotation, no async/await keyword. Calling a task
 > schedules it; **binding its result awaits completion.** It looks exactly like
 > a synchronous call.
+
+**A call pauses the task only when it cannot finish now:** nothing has arrived on
+the socket, the sleep is longer than 0, the mailbox is full. Otherwise the task
+runs straight on. After 16 such calls in a row that did not wait, the task goes to
+the back of the queue once, so the others are not starved. Do not count on two
+tasks taking turns call by call. Spec §9.2 has the whole rule.
 
 **Fire-and-forget vs awaited is decided by binding:**
 
@@ -2242,7 +2333,7 @@ native form: Nim `defer:`, Odin `defer { }`, D `scope(exit)`.
 loop:                # infinite
 for n > 0:           # while-style
 for i in 0 .. 3:     # inclusive
-for i in 0 ..< 3:    # exclusive
+for i in 0 ..< 3:    # exclusive; both ends are read once, before the loop
 for idx, item in xs: # indexed
 ```
 
@@ -2280,7 +2371,6 @@ Listed because their absence is easy to assume away:
 | Not a thing | Use instead |
 |---|---|
 | `?` propagation operator | `err r.err` |
-| `~T` lossy conversion | named as a future ruling only (`examples/40:12`) |
 | bare `/` | `/i` or `/f` |
 | `async` / `await` keywords | `[io]` IS the annotation |
 | `[no_alloc]`, `[may_block]` semantics | parse and propagate; no checker meaning |

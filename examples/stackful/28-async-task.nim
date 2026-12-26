@@ -8,9 +8,7 @@ proc tuckˑfnˑstepIo*(n: int): tuple[v: int] =
   return (v: n)
 
 proc tuckˑtaskˑcompute*(base: int): tuple[r: int] =
-  tuckYield()
   var tuckˑvˑa = tuckˑfnˑstepIo(base)
-  tuckYield()
   var tuckˑvˑb = tuckˑfnˑstepIo(base)
   return (r: tuckArith(tuckˑvˑa.v, tuckˑvˑb.v, ovAdd, ovTrap, "int"))
 

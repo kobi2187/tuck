@@ -82,6 +82,8 @@ proc genDPayloadSum*(ctx: var DCodegenCtx, d: Decl, body: Type): string =
     res.add("struct " & d.name & "_" & v.name & " {\n")
     for f in v.fields:
       res.add("    " & ctx.dType(f.typ) & " " & f.name & ";\n")
+    let edges = edgeNames(v.fields)
+    if edges != "": res.add("    enum tuckEdges = \"" & edges & "\";\n")
     res.add("}\n\n")
   res.add("struct " & d.name & " {\n")
   res.add("    " & d.name & "Kind kind;\n")
@@ -147,7 +149,7 @@ proc genDValidate*(ctx: var DCodegenCtx, d: Decl): string =
   ## is written to the ruling rather than inheriting the bug.
   ##
   ## The predicate's bare names are the type's fields; the checker recorded
-  ## them (Resolution.ownerFields), so they print as `self.<name>`.
+  ## them (resolution.isOwnerField), so they print as `self.<name>`.
   var checks: seq[string]
   for member in d.typeMembers:
     if member != nil and member.kind == dkExpr:
@@ -175,7 +177,7 @@ proc genDObjectDecl*(ctx: var DCodegenCtx, d: Decl): string =
   if d.hoistedTo == "":
     result = "struct " & d.name & " {\n"
     for f in d.objFields:
-      result.add("    " & ctx.dFieldType(d.name, f) & " " & f.name & ";\n")
+      result.add("    " & ctx.dType(f.typ) & " " & f.name & ";\n")
     result.add("}\n\n")
   for mem in d.objMembers:
     if mem == nil: continue
@@ -197,7 +199,7 @@ proc genDGenericRecord(ctx: var DCodegenCtx, d: Decl, body: Type): string =
     return dUnsupported("generic type " & d.name)
   var res = "struct " & d.name & "(" & d.generics.join(", ") & ") {\n"
   for f in body.fields:
-    res.add("    " & ctx.dFieldType(d.name, f) & " " & f.name & ";\n")
+    res.add("    " & ctx.dType(f.typ) & " " & f.name & ";\n")
   res.add("}\n")
   res
 
@@ -217,7 +219,7 @@ proc genDTypeDecl*(ctx: var DCodegenCtx, d: Decl): string =
     # A named record is a plain D struct — the value type Tuck means.
     var res = "struct " & d.name & " {\n"
     for f in body.fields:
-      res.add("    " & ctx.dFieldType(d.name, f) & " " & f.name & ";\n")
+      res.add("    " & ctx.dType(f.typ) & " " & f.name & ";\n")
     res.add("}\n")
     res.add(ctx.genDValidate(d))
     for member in d.typeMembers:

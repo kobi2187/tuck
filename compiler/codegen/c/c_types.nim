@@ -5,7 +5,8 @@
 # `shapeOf` gives a closed type its C layout, writing the typedef the first
 # time; everything a value can have done to it (c_helpers) walks that layout.
 import std/[tables, sets, strutils, hashes]
-import ../../[ast, ast_query, ast_ops, resolution, codegen_common, lowering, record_shape]
+import ../../[ast, ast_query, ast_ops, resolution, codegen_common, lowering, record_shape,
+              type_layout, typecheck_util]
 import ./c_ctx
 
 type
@@ -99,10 +100,6 @@ proc arrayCount(ctx: var CCodegenCtx, t: Type): string =
     cUnsupported("an Array sized by '" & t.name & "'")
   d.constVal.litValue
 
-proc isRefType(ctx: CCodegenCtx, name: string): bool =
-  ## A reference type the checker made for a slab, a pool or a resource kind.
-  slabOfRefType(name) != nil or poolOfHandleType(name) != nil or name in ctx.prog.refTypes
-
 proc canonNamed(ctx: var CCodegenCtx, t: Type): Type =
   if t.name in ctx.subst: return ctx.subst[t.name]
   if t.name.startsWith(NamedTypeParamPrefix):
@@ -111,8 +108,8 @@ proc canonNamed(ctx: var CCodegenCtx, t: Type): Type =
   let prim = primOf(t.name)
   if prim != "": return named(prim)
   if t.name == PendingName: return named("void")
-  let d = ctx.prog.typeDecls.getOrDefault(t.name)
-  if d == nil: return if ctx.isRefType(t.name): named(RefType) else: t
+  let d = ctx.res.typeDecls.getOrDefault(t.name)
+  if d == nil: return if ctx.res.isRefType(t.name): named(RefType) else: t
   if d.kind == dkFnSig:
     var ps: seq[Type]
     for p in d.sigParams: ps.add p.typ
@@ -152,7 +149,7 @@ proc canon*(ctx: var CCodegenCtx, t: Type): Type =
     Type(kind: tkRecord, fields: fs)
   of tkEffect: ctx.canon(t.inner)
   of tkRename: ctx.canon(t.underlying)
-  of tkSum: t           # an inline sum: its tags are its identity
+  of tkSum: t           # met as its body: its tags are its identity
   of tkTuple, tkUnion: t
 
 proc isClosed*(t: Type): bool =
@@ -272,61 +269,23 @@ proc ifaceShape(ctx: var CCodegenCtx, s: Shape, d: Decl) =
       member: cName(sat.name), payload: ctx.shapeOf(named(sat.name)))
   ctx.writeTagged(s)
 
-proc declShape(ctx: var CCodegenCtx, s: Shape, d: Decl, args: seq[Type]) =
-  ## A declared type's layout, its fields closed over ITS parameters.
-  let outer = ctx.subst
-  ctx.subst.clear()
-  if d.kind == dkType:
-    for i, g in d.generics: ctx.subst[g] = args[i]
-  defer: ctx.subst = outer
-  s.decl = d
-  case d.kind
-  of dkObject:
-    s.kind = skRecord
-    ctx.withFields(s, composedFields(ctx.module, d))
-  of dkInterface: ctx.ifaceShape(s, d)
-  else:
-    if d.typeBody == nil: cUnsupported("the type '" & d.name & "'")
-    case d.typeBody.kind
-    of tkRecord:
-      s.kind = skRecord
-      ctx.withFields(s, d.typeBody.fields)
-    of tkSum:
-      if sumHasPayload(d.typeBody): ctx.sumShape(s, d.typeBody.variants)
-      else: ctx.enumShape(s, d.typeBody.variants)
-    of tkNamed, tkApp, tkTuple, tkFunc, tkUnion, tkEffect, tkRename:
-      cUnsupported("the type '" & d.name & "'")
+proc intShape(s: Shape, name: string) =
+  s.kind = skInt
+  (s.c, s.signed) = cInts[name]
 
-proc isOpaque(ctx: CCodegenCtx, d: Decl): bool =
-  ## A C handle: a type an `extern` block names and gives no fields.
-  d.name in ctx.prog.externTypes and d.typeBody != nil and
-    d.typeBody.kind == tkRecord and d.typeBody.fields.len == 0
+proc carrierShape(ctx: var CCodegenCtx, s: Shape, elem: Type) =
+  s.kind = skCarrier
+  s.elem = if elem.isVoid: nil else: elem
+  let value = if s.elem == nil: "" else: " " & ctx.shapeOf(s.elem).c & " value;"
+  ctx.prog.types.add "typedef struct { uint8_t status; uint32_t err;" & value &
+    " } " & s.c & ";\n"
 
-proc namedShape(ctx: var CCodegenCtx, s: Shape, t: Type) =
-  let known = cInts.getOrDefault(t.name, ("", false))
-  if known[0] != "":
-    s.kind = skInt; s.c = known[0]; s.signed = known[1]
-    return
-  case t.name
-  of "f32": s.kind = skFloat; s.c = "float"
-  of "f64": s.kind = skFloat; s.c = "double"
-  of "bool": s.kind = skBool; s.c = "bool"
-  of "str": s.kind = skStr; s.c = "tk_str"
-  of "void": s.kind = skVoid; s.c = "void"
-  of "Buf": s.kind = skRaw; s.c = "uint8_t *"
-  of "cstring": s.kind = skRaw; s.c = "const char *"
-  of RefType:
-    ctx.prog.usesStore = true
-    s.kind = skRecord; s.c = RefType
-    for name in ["slot", "gen"]:
-      s.fields.add ShapeField(name: name, c: name, typ: named("u32"))
-  else:
-    let d = ctx.prog.typeDecls.getOrDefault(t.name)
-    if d == nil: cUnsupported("the type '" & t.name & "'")
-    if ctx.isOpaque(d):
-      s.kind = skRaw
-      ctx.prog.types.add "typedef struct " & s.c & "Obj *" & s.c & ";\n"
-    else: ctx.declShape(s, d, @[])
+proc arrayShape(ctx: var CCodegenCtx, s: Shape, l: Layout) =
+  s.kind = skArray
+  s.count = parseInt(l.count.name.replace("_", ""))
+  s.elem = l.elem
+  ctx.prog.types.add "typedef struct { " & ctx.shapeOf(s.elem).c & " a[" &
+    $max(s.count, 1) & "]; } " & s.c & ";\n"
 
 proc fnShape(ctx: var CCodegenCtx, s: Shape, t: Type) =
   s.kind = skFn
@@ -335,29 +294,48 @@ proc fnShape(ctx: var CCodegenCtx, s: Shape, t: Type) =
   ctx.prog.types.add "typedef " & ctx.shapeOf(t.result).c & " (*" & s.c & ")(" &
     (if ps.len == 0: "void" else: ps.join(", ")) & ");\n"
 
-proc appShape(ctx: var CCodegenCtx, s: Shape, t: Type) =
-  case t.base.name
-  of "Seq":
-    s.kind = skSeq; s.c = "tk_seq"; s.elem = t.args[0]
-  of EdgeName:             # untyped: the element holds one of these itself
-    s.kind = skEdge; s.c = "void *"; s.elem = t.args[0]
-  of "!?":
-    s.kind = skCarrier
-    s.elem = if t.args[0].isVoid: nil else: t.args[0]
-    let value = if s.elem == nil: "" else: " " & ctx.shapeOf(s.elem).c & " value;"
-    ctx.prog.types.add "typedef struct { uint8_t status; uint32_t err;" & value &
-      " } " & s.c & ";\n"
-  of "Array":
-    s.kind = skArray
-    s.count = parseInt(t.args[0].name.replace("_", ""))
-    s.elem = t.args[1]
-    ctx.prog.types.add "typedef struct { " & ctx.shapeOf(s.elem).c & " a[" &
-      $max(s.count, 1) & "]; } " & s.c & ";\n"
-  else:
-    let d = ctx.prog.typeDecls.getOrDefault(t.base.name)
-    if d == nil or d.kind != dkType or d.generics.len != t.args.len:
-      cUnsupported("the type application " & t.base.name & "[...]")
-    ctx.declShape(s, d, t.args)
+proc rawShape(ctx: var CCodegenCtx, s: Shape, name: string) =
+  ## An address: two builtins', or a handle an `extern` block names.
+  s.kind = skRaw
+  case name
+  of "Buf": s.c = "uint8_t *"
+  of "cstring": s.c = "const char *"
+  else: ctx.prog.types.add "typedef struct " & s.c & "Obj *" & s.c & ";\n"
+
+proc refShape(ctx: var CCodegenCtx, s: Shape) =
+  ctx.prog.usesStore = true
+  s.kind = skRecord; s.c = RefType
+  for name in ["slot", "gen"]:
+    s.fields.add ShapeField(name: name, c: name, typ: named("u32"))
+
+proc fillShape(ctx: var CCodegenCtx, s: Shape, t: Type) =
+  ## `s` as C spells what `t` is made of (type_layout). `t` is closed, so its
+  ## fields are: no parameter of this instance's is meant by a name in them.
+  let l = ctx.res.layoutOf(ctx.module, t)
+  let outer = ctx.subst
+  ctx.subst.clear()
+  defer: ctx.subst = outer
+  s.decl = l.decl
+  case l.kind
+  of lyOpen: cUnsupported("the type '" & typeName(t) & "'")
+  of lyVoid: s.kind = skVoid; s.c = "void"
+  of lyInt: s.intShape(l.name)
+  of lyFloat: s.kind = skFloat; s.c = if l.name == "f32": "float" else: "double"
+  of lyBool: s.kind = skBool; s.c = "bool"
+  of lyStr: s.kind = skStr; s.c = "tk_str"
+  of lyRaw: ctx.rawShape(s, l.name)
+  of lyRef: ctx.refShape(s)
+  of lyFn: ctx.fnShape(s, t)
+  of lySeq: s.kind = skSeq; s.c = "tk_seq"; s.elem = l.elem
+  of lyEdge: s.kind = skEdge; s.c = "void *"; s.elem = l.elem  # an element holds one itself
+  of lyCarrier: ctx.carrierShape(s, l.elem)
+  of lyArray: ctx.arrayShape(s, l)
+  of lyRecord: s.kind = skRecord; ctx.withFields(s, l.fields)
+  of lyEnum: ctx.enumShape(s, l.variants)
+  of lySum:
+    if l.decl == nil: cUnsupported("a sum type with no name")
+    ctx.sumShape(s, l.variants)
+  of lyIface: ctx.ifaceShape(s, l.decl)
 
 proc shapeOf*(ctx: var CCodegenCtx, t: Type): Shape =
   ## The C layout of `t` (closed here if it is not yet).
@@ -369,18 +347,8 @@ proc shapeOf*(ctx: var CCodegenCtx, t: Type): Shape =
   shapes[key] = result      # before its fields: a type may hold a Seq of itself
   if t == nil:
     result.kind = skVoid; result.c = "void"
-    return
-  case t.kind
-  of tkNamed: ctx.namedShape(result, t)
-  of tkApp: ctx.appShape(result, t)
-  of tkFunc: ctx.fnShape(result, t)
-  of tkRecord:
-    result.kind = skRecord
-    ctx.withFields(result, t.fields)
-  of tkSum:
-    if sumHasPayload(t): cUnsupported("an inline sum type with a payload")
-    ctx.enumShape(result, t.variants)
-  of tkTuple, tkUnion, tkEffect, tkRename: cUnsupported("a " & $t.kind)
+  elif t.kind == tkNamed and t.name == RefType: ctx.refShape(result)
+  else: ctx.fillShape(result, t)
 
 proc cType*(ctx: var CCodegenCtx, t: Type): string = ctx.shapeOf(t).c
 
@@ -432,7 +400,7 @@ proc constructed(ctx: var CCodegenCtx, e: Expr): Type =
   ## checker stamp the record's shape instead. nil for any other call.
   if e.callee == nil or e.callee.kind != exkVar or e.args.len != 1 or
      e.args[0].kind != exkStruct: return nil
-  let d = ctx.prog.typeDecls.getOrDefault(e.callee.name)
+  let d = ctx.res.typeDecls.getOrDefault(e.callee.name)
   if d != nil and (d.kind == dkObject or d.kind == dkType and d.generics.len == 0):
     result = ctx.canon(named(d.name))
 

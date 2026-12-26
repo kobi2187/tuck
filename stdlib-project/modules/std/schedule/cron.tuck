@@ -37,7 +37,7 @@ fn numberIn({t: str, lo: int, hi: int}) -> int:
   let r = {t: t} parseInt
   if not r.ok:
     return 0 - 1
-  let v = {value: r.value} int
+  let v = r.value ~int
   if v < lo or v > hi:
     return 0 - 1
   return v
@@ -132,10 +132,10 @@ fn cronWeekday({d: Date}) -> int:
     Sun: return 0
 
 fn dayMatches({c: Cron, d: Date}) -> bool:
-  let mo = {value: d.month} int
+  let mo = d.month ^int
   if not c.months[mo]:
     return false
-  let dom = {value: d.day} int
+  let dom = d.day ^int
   let wd = {d: d} cronWeekday
   let byDay = c.days[dom]
   let byWeekday = c.weekdays[wd]
@@ -151,8 +151,8 @@ fn matches({c: Cron, atMs: int}) -> bool:
   let dt = {atMs: atMs} fromUnixMs
   if not {c: c, d: dt.date} dayMatches:
     return false
-  let h = {value: dt.time.hour} int
-  let mi = {value: dt.time.minute} int
+  let h = dt.time.hour ^int
+  let mi = dt.time.minute ^int
   return c.hours[h] and c.minutes[mi]
 
 # The first matching minute strictly after `afterMs`, or absent when none comes
@@ -162,8 +162,8 @@ fn nextAfter({c: Cron, afterMs: int}) -> int?:
   var steps = 0
   for steps < 1500000:
     let dt = {atMs: t} fromUnixMs
-    let h = {value: dt.time.hour} int
-    let mi = {value: dt.time.minute} int
+    let h = dt.time.hour ^int
+    let mi = dt.time.minute ^int
     if not {c: c, d: dt.date} dayMatches:
       t = (t /i 86400000 + 1) * 86400000
     else:
@@ -182,8 +182,8 @@ fn nextAfter({c: Cron, afterMs: int}) -> int?:
 # 2024-03-15 (a Friday) 10:30 UTC
 fn stamp({h: int, m: int}) -> int:
   let d = {year: 2024, month: 3, day: 15} mkDate
-  let hh = {value: h} u8
-  let mm = {value: m} u8
+  let hh = h ~u8
+  let mm = m ~u8
   let tod = {hour: hh, minute: mm, second: 0, nano: 0} TimeOfDay
   let dt = {date: d, time: tod} DateTime
   return {moment: dt, offsetSec: 0} toUnixMs

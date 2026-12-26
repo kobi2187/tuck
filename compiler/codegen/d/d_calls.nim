@@ -109,36 +109,6 @@ proc isRecordConstructionD(ctx: DCodegenCtx, e: Expr): bool =
     e.callee != nil and e.callee.kind == exkVar and
     ctx.index.isRecordType(e.callee.name)
 
-proc genDSaturatingCtor(ctx: var DCodegenCtx, satT: Type,
-                        calleeStr, arg: string): string =
-  ## spec 4.1: constructing a `[saturating]` type CLAMPS instead of
-  ## wrapping. The guard runs on a wider intermediate, so the value is
-  ## tested against the type's real bounds rather than after it has already
-  ## wrapped — mirrors both other backends.
-  let satBase = ctx.dType(satT)
-  let unsigned = satBase.startsWith("u")
-  let widen = if unsigned: "ulong" else: "long"
-  let satFn = if unsigned: "rt.tuckSat" else: "rt.tuckSatI"
-  calleeStr & "(" & satFn & "!(" & satBase & ")(cast(" & widen & ")(" &
-    arg & ")))"
-
-proc asParenBuiltinD(ctx: var DCodegenCtx, e: Expr, calleeStr: string): string =
-  ## `sizeof`/`alignof`/`offsetof` parse as ordinary calls
-  ## (parser_expr.ParenBuiltins), the identical call syntax as C and as
-  ## Tuck's own source — which is also valid Nim, so that backend's
-  ## emission is right by coincidence. D spells the first two as a POSTFIX
-  ## property (`T.sizeof`), not a call; Odin's own real spelling
-  ## (`size_of(T)`) differs too, unfixed there for the same reason — no
-  ## example has reached the line yet. `offsetof` has no example to verify
-  ## against and no clean 1:1 postfix form for an arbitrary field, so it
-  ## stays unsupported rather than guessed. "" when `calleeStr` names none
-  ## of these, so the caller falls through to a plain call.
-  if calleeStr in ["sizeof", "alignof"] and e.args.len == 1:
-    return ctx.genDExpr(e.args[0]) & "." & calleeStr
-  if calleeStr == "offsetof":
-    return dUnsupported("offsetof (no D translation verified yet)")
-  ""
-
 proc genDCombinator*(ctx: var DCodegenCtx, e: Expr): string =
   ## A record combinator (`bake`/`with`/`alias`/`merge`), rendered from the
   ## shape `record_shape` decides for it.
@@ -148,8 +118,6 @@ proc asCombinatorCallD(ctx: var DCodegenCtx, e: Expr,
                        calleeStr: string): string =
   ## The compile-time combinators; any that declines returns "" and the call
   ## proceeds as a plain one. Same order as the Odin backend.
-  let builtin = ctx.asParenBuiltinD(e, calleeStr)
-  if builtin != "": return builtin
   if ctx.isRecordConstructionD(e): return ctx.genDRecordCtor(e)
   return ctx.explodeRecordArg(e, calleeStr, genDExpr)
 
@@ -209,48 +177,9 @@ proc asDSumVariantCall(ctx: var DCodegenCtx, e: Expr): string =
                 else: nil
   ctx.dSumVariantCtor(e.callee.receiver.name, e.callee.fieldName, payload)
 
-const RtByPointer = ["alloc", "reset", "enqueue",
-                     "dequeue", "hasRoom", "initMailbox", "tuckArraySetAt"]
-  ## Runtime intrinsics that MUTATE their receiver, so it goes in by
-  ## reference. D takes `ref`, so the call site passes the value as-is —
-  ## unlike Odin, which needs an explicit `&`.
-
-const RtByValue = ["at", "setAt", "takeOut", "swap", "tuckAt", "tuckSetAt", "tuckArrayAt",
-                   "toStr", "tuckConcat", "errCode", "push", "joinStr",
-                   "fromBytes", "bitAnd", "bitOr", "bitXor", "bitNot",
-                   "shiftLeft", "shiftRight",
-                   "tuckSat", "tuckSatI", "tuckReportUnhandled"]
-  ## Runtime intrinsics taking their arguments as-is. Both lists qualify
-  ## explicitly: D has no cross-module scope merge, so `rt.` is required.
-
-proc genDRtCall(calleeStr: string, args: seq[string]): string =
-  ## A runtime intrinsic, or "" when the name is not one.
-  if calleeStr in RtByPointer or calleeStr in RtByValue:
-    return "rt." & calleeStr & "(" & args.join(", ") & ")"
-  ""
-
 proc taskRetTypeD*(ctx: var DCodegenCtx, task: Decl): string =
   ## The D type a task hands back, for the result slot.
   if task != nil: ctx.dType(task.fnReturnType) else: "void"
-
-proc asDPrimConversion(ctx: var DCodegenCtx, e: Expr,
-                       calleeStr: string): string =
-  ## `{value: n} u64` — a PRIMITIVE conversion. It names a Tuck type, and D's
-  ## name for it is a different word: `u64(n)` reached dmd as an undefined
-  ## identifier because D spells it `ulong`. The same table dType uses answers
-  ## it. Odin needed no equivalent: its own primitive names ARE Tuck's.
-  let prim = dPrimName(calleeStr)
-  if prim == "" or prim == calleeStr and prim != "int": return ""
-  let arg = ctx.genDCallArgs(e).join(", ")
-  # NARROWING needs a cast, not a type constructor: `ubyte(x)` where x is a
-  # ulong is "cannot implicitly convert expression of type ulong to ubyte" —
-  # D's `T(x)` only performs the conversions it would do implicitly. Tuck's
-  # conversion call is explicit BY CONSTRUCTION (the author wrote the type
-  # name), so `cast` is what it means. Numeric and bool only: `str` is in the
-  # same table but converting to it is `toStr`, never a reinterpretation.
-  if prim in DCastablePrims:
-    return "cast(" & prim & ")(" & arg & ")"
-  prim & "(" & arg & ")"
 
 proc dActorPkg*(ctx: DCodegenCtx, actor: string): string =
   ## "<alias>." when another module declares the actor, else "" (R11, A32 —
@@ -265,7 +194,6 @@ proc genDActorMember(ctx: var DCodegenCtx, e: Expr): string =
   ## Twin of the Nim and Odin versions.
   let rt = actorMemberRt(e)
   if rt == "": return ""
-  failIfBarePing(e, rt)
   # No `&` here: a `:fnRef` already emits D's address-of, and adding one gave
   # `&&tuck_done`.
   "rt." & rt & "(" & ctx.dActorPkg(e.args[0].refName) &
@@ -356,12 +284,6 @@ proc genDCall*(ctx: var DCodegenCtx, e: Expr): string =
   let variant = ctx.asDSumVariantCall(e)
   if variant != "": return variant
   var calleeStr = ctx.resolveDCallee(e)
-  # A PRIMITIVE conversion — `{value: n} u64` — names a Tuck type, and D's
-  # name for it is a different word: `u64(n)` reached dmd as an undefined
-  # identifier because D spells it `ulong`. The same table dType uses answers
-  # it. Odin needed no equivalent: its own primitive names ARE Tuck's.
-  let conv = ctx.asDPrimConversion(e, calleeStr)
-  if conv != "": return conv
   # Calling a task in STATEMENT position schedules it and moves on —
   # fire-and-forget (spec §9.2). A result-BOUND call is handled in
   # genDAssign, which needs the target to build the slot.
@@ -372,17 +294,17 @@ proc genDCall*(ctx: var DCodegenCtx, e: Expr): string =
   let combinator = ctx.asCombinatorCallD(e, calleeStr)
   if combinator != "": return combinator
   let args = ctx.genDCallArgs(e)
-  if calleeStr == "echo":
-    # `echo` is the builtin debug print; writeln is D's identical construct.
-    return "writeln(" & args.join(", ") & ")"
-  # By the name as declared: calleeStr carries an imported type's package (M10).
-  let satName = declaredCalleeName(e, calleeStr)
-  let satT = ctx.index.saturatingType(satName)
-  if satT != nil and args.len == 1:
-    # An imported saturating type is named through its module (R11, A35).
-    return ctx.genDSaturatingCtor(satT, ctx.importedTypeQualifierD(satName), args[0])
-  let rt = genDRtCall(calleeStr, args)
-  if rt != "": return rt
+  let callee = calleeDecl(ctx.res, ctx.module, e)
+  let invRet = foreignInvariant(ctx.module, callee)
+  if invRet != "":
+    return ctx.validatorNameD(invRet) & "(" & calleeStr & "(" & args.join(", ") & "))"
+  case callForm(ctx.res, ctx.module, e)
+  of cfEcho: return "rt.tuckEcho(" & args.join(", ") & ")"
+  of cfSizeOf: return args.join(", ") & ".sizeof"      # D's are properties
+  of cfAlignOf: return args.join(", ") & ".alignof"
+  of cfOffsetOf: return dUnsupported("offsetof (no D translation verified yet)")
+  of cfRuntime: return "rt." & calleeStr[calleeStr.rfind('.') + 1 .. ^1] & "(" & args.join(", ") & ")"
+  of cfFn: discard
   # A type param mentioned by no parameter cannot be deduced from the call, so
   # D gets the template arguments spelled out: `tuck_firstOf!(Row, long)(r)`.
   # Recorded by the checker only where that is the case — see

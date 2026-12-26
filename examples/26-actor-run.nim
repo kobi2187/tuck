@@ -39,7 +39,7 @@ proc registerActortuckˑactorˑCounter*() =
   tuckˑactorˑCounterSlot = tuckStartActorFrame(draintuckˑactorˑCounter)
 
 proc tuckˑfnˑsumReady*(): bool =
-  return (tuckˑactorˑCounterSingleton.total == 55)
+  return (tuckPeek(tuckˑactorˑCounterSingleton.total) == 55)
 
 proc tuckˑfnˑmain*(): int =
   for tuckˑvˑi in (1 .. 10):
@@ -47,5 +47,5 @@ proc tuckˑfnˑmain*(): int =
       sendWaiting(tuckˑactorˑCounterSingleton.mailbox, tuckˑactorˑCounterMsg(tuckTag: msgAdd, n: tuckˑvˑi), tuckˑactorˑCounterSlot, "Counter")
       tuckNotifySend(tuckˑactorˑCounterSlot)
   tuckWaitOn(tuckˑactorˑCounterSlot, tuckˑfnˑsumReady)
-  return tuckˑactorˑCounterSingleton.total
+  return tuckPeek(tuckˑactorˑCounterSingleton.total)
 

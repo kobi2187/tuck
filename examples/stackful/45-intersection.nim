@@ -217,10 +217,11 @@ proc tuckˑfnˑpoll*(d: Detector): tuckˑtypeˑDemand =
     return tuckˑtypeˑDemand.quiet)
 
 proc tuckˑfnˑsettled*(): bool =
-  return (tuckˑactorˑSignalsSingleton.cycles > 2)
+  return (tuckPeek(tuckˑactorˑSignalsSingleton.cycles) > 2)
 
 proc tuckˑfnˑreport*(d: Detector): void =
   var tuckˑvˑdemand = tuckˑfnˑpoll(d)
+  tuckTurn()
   sendWaiting(tuckˑactorˑSignalsSingleton.mailbox, tuckˑactorˑSignalsMsg(tuckTag: msgSense, demand: tuckˑvˑdemand, preempt: false), tuckˑactorˑSignalsSlot, "Signals")
   tuckNotifySend(tuckˑactorˑSignalsSlot)
   return
@@ -229,6 +230,7 @@ proc tuckˑfnˑdrive*(): void =
   var tuckˑvˑloops = tuckˑobjectˑLoopDetector(lane: 1)
   var tuckˑvˑcamera = tuckˑobjectˑCameraDetector(confidence: 91'u8)
   tuckˑfnˑreport(Detector(tag: Detector_is_tuckˑobjectˑCameraDetector, tuckˑobjectˑCameraDetectorVal: tuckˑvˑcamera))
+  tuckTurn()
   sendWaiting(tuckˑactorˑSignalsSingleton.mailbox, tuckˑactorˑSignalsMsg(tuckTag: msgSense, demand: tuckˑtypeˑDemand.quiet, preempt: false), tuckˑactorˑSignalsSlot, "Signals")
   tuckNotifySend(tuckˑactorˑSignalsSlot)
   tuckˑfnˑreport(Detector(tag: Detector_is_tuckˑobjectˑLoopDetector, tuckˑobjectˑLoopDetectorVal: tuckˑvˑloops))
@@ -241,6 +243,7 @@ proc tuckˑfnˑmain*(): int =
     if true:
       return 9
   tuckˑfnˑdrive()
+  tuckTurn()
   tuckWaitOn(tuckˑactorˑSignalsSlot, tuckˑfnˑsettled)
-  return tuckˑfnˑphaseIndex(tuckˑactorˑSignalsSingleton.phase)
+  return tuckˑfnˑphaseIndex(tuckPeek(tuckˑactorˑSignalsSingleton.phase))
 

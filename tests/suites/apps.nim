@@ -399,6 +399,12 @@ const Cases: seq[AppCase] = @[
   # hostile, and everything each is sent
   ("mumble-server", "murmur", "", "",
    staticRead("../../stdlib-project/apps/mumble-server/murmur.out"), 0),
+  # ...and the whole server, over sockets and TLS, with clients of its own
+  ("mumble-server", "doorcheck", "", "",
+   staticRead("../../stdlib-project/apps/mumble-server/doorcheck.out"), 0),
+  # its 27 messages against the bytes Google's Protocol Buffers wrote for them
+  ("mumble-server", "wirecheck", "", "",
+   staticRead("../../stdlib-project/apps/mumble-server/wirecheck.out"), 0),
 ]
 
 type Backend = tuple[label, flag, suffix: string]
@@ -409,7 +415,7 @@ proc backends(): seq[Backend] =
   result.add ("C", "--c", "_c")
 
 proc buildDir(t: T, c: AppCase, b: Backend): string =
-  t.curDir / (c.dir & "-" & b.label)
+  t.curDir / (c.dir & "-" & c.file & "-" & b.label)
 
 proc run*(t: var T) =
   ## Registers one build per program and backend, and one run per case.
@@ -443,7 +449,7 @@ proc run*(t: var T) =
                                      proc (d: string) = discard, dir, verb = vRun))
   if t.phase == pCollect: return
   for (c, b, build, idx) in runs:
-    let title = c.dir & " " & c.args & " on " & b.label
+    let title = c.dir & "/" & c.file & " " & c.args & " on " & b.label
     if t.skippedCmd(idx): t.skip title; continue
     if b.label == "C" and CNotYet in t.resultOf(build)[1]:
       t.skip title & " (not supported yet)"; continue

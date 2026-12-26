@@ -57,7 +57,7 @@ fn peek({pat: str, pos: int}) -> int:
   if pos >= {t: pat} byteCount:
     return -1
   let b = {t: pat, index: pos} byteAt
-  return {value: b} int
+  return b ^int
 
 fn isDigit({c: int}) -> bool:
   return c >= 48 and c <= 57
@@ -531,7 +531,7 @@ fn execute({re: Regex, subject: str, start: int, whole: bool, budget: int}) -> R
         if pos >= n:
           break
         let b = {t: subject, index: pos} byteAt
-        let c = {value: b} int
+        let c = b ^int
         if not {a: ins.x, b: c, caseless: re.caseless} sameChar:
           break
         pc = pc + 1
@@ -545,7 +545,7 @@ fn execute({re: Regex, subject: str, start: int, whole: bool, budget: int}) -> R
         if pos >= n:
           break
         let b = {t: subject, index: pos} byteAt
-        let c = {value: b} int
+        let c = b ^int
         if not {ins: ins, c: c, caseless: re.caseless} classHas:
           break
         pc = pc + 1

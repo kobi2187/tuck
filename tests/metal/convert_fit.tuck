@@ -1,0 +1,23 @@
+# A number that does not fit its new type, on a board: the low bits, the
+# nearest value, or a stop (lowering_conversions, #353).
+distinct Wrap = u8 [wrapping]
+distinct Clamp = u8 [saturating]
+distinct Duty = u8 [trapping]
+
+fn given({n: int}) -> int:
+  return n
+
+fn main() -> int:
+  let big = {n: 300} given
+  let neg = {n: -7} given
+  let f: f32 = 300.7
+  var n = 0
+  if {value: big} Wrap ^int == 44 and big ~u8 == 44:
+    n += 1
+  if {value: big} Clamp ^int == 255 and {value: neg} Clamp ^int == 0:
+    n += 2
+  if {value: f} Clamp ^int == 255 and f ~int == 300:
+    n += 4
+  if {value: big ^i64 - 100} Duty ^int == 200:
+    n += 8
+  return n

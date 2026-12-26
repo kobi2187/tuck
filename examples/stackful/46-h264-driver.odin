@@ -236,12 +236,13 @@ tuckˑfnˑVideo_DecodeError :: proc (code: u8) {
 }
 
 tuckˑfnˑfeed :: proc (nal: tuckˑtypeˑNalKind, midFrame: bool) {
+  rt.tuckTurn()
   sendNal_tuckˑactorˑPipeline(&tuckˑactorˑPipelineSingleton, nal, midFrame)
   return
 }
 
 tuckˑfnˑdrained :: proc () -> bool {
-  return (rt.tuckArith(tuckˑactorˑPipelineSingleton.decoded, tuckˑactorˑPipelineSingleton.dropped, .Add, .Trap, "int") >= 5)
+  return (rt.tuckArith(rt.tuckPeek(tuckˑactorˑPipelineSingleton.decoded), rt.tuckPeek(tuckˑactorˑPipelineSingleton.dropped), .Add, .Trap, "int") >= 5)
 }
 
 tuckˑfnˑconfig :: proc () {
@@ -264,8 +265,9 @@ tuckˑfnˑmain :: proc () -> int {
   tuckˑvˑf := __validated_tuckˑtypeˑFrame(tuckˑtypeˑFrame{width = 1920, height = 1080, bytes = 4096})
   _ = tuckˑvˑf
   tuckˑfnˑstream()
+  rt.tuckTurn()
   rt.tuckWaitOn(tuckˑactorˑPipelineSlot, tuckˑfnˑdrained)
-  return rt.tuckArith(rt.tuckArith(tuckˑactorˑPipelineSingleton.decoded, 10, .Mul, .Trap, "int"), tuckˑactorˑPipelineSingleton.dropped, .Add, .Trap, "int")
+  return rt.tuckArith(rt.tuckArith(rt.tuckPeek(tuckˑactorˑPipelineSingleton.decoded), 10, .Mul, .Trap, "int"), rt.tuckPeek(tuckˑactorˑPipelineSingleton.dropped), .Add, .Trap, "int")
 }
 
 main :: proc() {
