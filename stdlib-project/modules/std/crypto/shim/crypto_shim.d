@@ -19,6 +19,10 @@ private extern (C) nothrow @nogc
     int RAND_bytes(ubyte* buf, int n);
     int CRYPTO_memcmp(const(void)* a, const(void)* b, size_t n);
     void* EVP_chacha20_poly1305();
+    void* EVP_aes_128_ecb();
+    int EVP_CIPHER_CTX_set_padding(void* c, int pad);
+    int EVP_CipherInit_ex(void* c, const(void)* cipher, void* impl, const(void)* key, const(void)* iv, int enc);
+    int EVP_CipherUpdate(void* c, void* out_, int* outl, const(void)* inp, int inl);
     void* EVP_CIPHER_CTX_new();
     void EVP_CIPHER_CTX_free(void* c);
     int EVP_CIPHER_CTX_ctrl(void* c, int cmd, int arg, void* p);
@@ -139,4 +143,18 @@ ubyte[] cryptoOpen(ubyte[] key, ubyte[] nonce, ubyte[] aad, ubyte[] sealed)
     if (EVP_DecryptFinal_ex(ctx, fin.ptr, &n) != 1) return fail();
     plain[0] = 1;
     return plain[0 .. total + 1];
+}
+
+/// Each 16-byte block of `data` by itself, under AES-128. Empty on a bad size.
+ubyte[] cryptoAes(ubyte[] key, ubyte[] data, bool undo)
+{
+    if (key.length != 16 || data.length == 0 || data.length % 16 != 0) return [];
+    auto ctx = EVP_CIPHER_CTX_new();
+    scope (exit) EVP_CIPHER_CTX_free(ctx);
+    auto outp = new ubyte[data.length];
+    int n;
+    if (EVP_CipherInit_ex(ctx, EVP_aes_128_ecb(), null, at(key), null, undo ? 0 : 1) != 1
+        || EVP_CIPHER_CTX_set_padding(ctx, 0) != 1
+        || EVP_CipherUpdate(ctx, outp.ptr, &n, at(data), cast(int) data.length) != 1) return [];
+    return outp;
 }

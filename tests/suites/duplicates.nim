@@ -81,6 +81,46 @@ fn main() -> int:
 
   # --- members ---------------------------------------------------------------
 
+  # `x.open` could mean either (#370). Another type's member, or an import's fn,
+  # may have the name: A414 in known_bugs.
+  t.src """
+object Bad:
+  open: int
+  fn open({self: Self}) -> int:
+    return 1
+fn main() -> int:
+  return 0
+"""
+  t.badCheck "an object's field and its own member with the same name", "its own member"
+
+  t.src """
+fn port() -> int:
+  return 1
+type S:
+  port: int
+fn main() -> int:
+  return 0
+"""
+  t.badCheck "a field named like a plain fn of its module", "same name as a declared fn"
+
+  # A call in a record's field is still judged by what it calls.
+  t.src """
+import lib
+type S:
+  loud: int
+fn noisy({n: int}) -> int [io: console]:
+  let s = {loud: n.loud} S
+  return s.loud
+fn main() -> int [io]:
+  return {n: 1} noisy
+"""
+  t.addFile "lib.tuck", """
+fn loud({n: int}) -> int [io: console]:
+  n echo
+  return n
+"""
+  t.badCheck "an effectful call in a field of its own name", "declares effects"
+
   t.src """
 type T:
   x: int

@@ -1,0 +1,129 @@
+# sys.net (module `datagram`) — UDP: single packets, each of them whole or lost.
+#
+# There is no connection. A packet says where it came from, and that is an
+# address to answer, not a proof of who sent it: anyone can write any address on
+# one. Nothing here orders packets, sends them again or notices a lost one; for
+# the numbers that takes, see `replay` in std.crypto.
+#
+#   let s = {port: 64738} openUdp
+#   let p = {s: s.value, max: 1024} receive           # waits, as `recv` does
+#   {s: s.value, dest: p.value.sender, data: answer} sendPacket
+#
+# Bytes, not `str`: a packet is binary until its reader says otherwise.
+import net
+import seq
+import str
+import encoding
+import scheduler
+
+errors [policy: strict]
+
+public:
+  Address Packet UdpSocket openUdp receive sendPacket closeUdp isAt main
+
+type Address:
+  host: str               # dotted, as in 127.0.0.1
+  port: int
+
+type Packet:
+  sender: Address
+  data: Seq[u8]
+
+type UdpSocket:
+  fd: int
+
+fn isAt({a: Address, b: Address}) -> bool:
+  return a.port == b.port and a.host == b.host
+
+# Port 0 takes a free one.
+fn openUdp({port: int}) -> !UdpSocket [io: net, error: NetError]:
+  let s = {port: port} bindUdp
+  if not s.ok:
+    err s.err
+  return {fd: s.value.fd} UdpSocket
+
+# Waits for a packet. What is longer than `max` bytes is cut.
+fn receive({s: UdpSocket, max: int}) -> !Packet [io: net, error: NetError]:
+  let got = {fd: s.fd, max: max} recvFrom
+  if not got.ok:
+    err got.err
+  let sender = {host: got.value.host, port: got.value.port} Address
+  let data = {t: got.value.data} bytesOf
+  return {sender: sender, data: data} Packet
+
+# Never waits: whether the system took it. One it has no room for is lost, as it
+# may be on its way.
+fn sendPacket({s: UdpSocket, dest: Address, data: Seq[u8]}) -> bool [io: net]:
+  let bytes = {bytes: data} fromBytes
+  let sent = {fd: s.fd, host: dest.host, port: dest.port, data: bytes} sendTo
+  if not sent.ok:
+    return false
+  return sent.value.sent == data.len
+
+fn closeUdp({s: UdpSocket}) -> void [io: net]:
+  {fd: s.fd} close
+
+# --- checks ------------------------------------------------------------------------
+
+actor Told:
+  done: bool = false
+  code: int = 0
+
+  on ends({rc: int}):
+    done = true
+    code = rc
+
+fn isDone() -> bool:
+  return Told.done
+
+const FirstPort = 48738           # ...of a hundred: another program may have some
+
+type Bound:
+  s: UdpSocket
+  port: int
+
+fn openSomewhere() -> Bound? [io: net]:
+  for port in FirstPort ..< FirstPort + 100:
+    let s = {port: port} openUdp
+    if s.ok:
+      return {s: s.value, port: port} Bound
+  return none
+
+fn talk({a: Bound, b: UdpSocket}) -> int [io: net]:
+  let home = {host: "127.0.0.1", port: a.port} Address
+  let zero: Seq[u8] = [0, 255, 0]
+  if not {s: b, dest: home, data: zero} sendPacket:
+    return 2
+  let asked = {s: a.s, max: 16} receive
+  if not asked.ok:
+    return 3
+  if asked.value.data.len != 3 or asked.value.data[1] != 255:
+    return 4
+  if not {s: a.s, dest: asked.value.sender, data: zero} sendPacket:
+    return 5
+  let answer = {s: b, max: 2} receive
+  if not answer.ok:
+    return 6
+  if answer.value.data.len != 2 or not {a: answer.value.sender, b: home} isAt:
+    return 7
+  let nowhere = {host: "no.such.name", port: 9} Address
+  if {s: b, dest: nowhere, data: zero} sendPacket:
+    return 8
+  return 0
+
+task talks({a: Bound, b: UdpSocket}) -> void [io: net]:
+  let rc = {a: a, b: b} talk
+  Told send ends {rc: rc}
+
+fn main() -> int [io]:
+  let a = openSomewhere
+  let b = {port: 0} openUdp
+  if not a.ok:
+    return 1
+  if not b.ok:
+    return 1
+  {a: a.value, b: b.value} talks
+  {pred: :isDone} runTasksUntil
+  {s: a.value.s} closeUdp
+  {s: b.value} closeUdp
+  return Told.code

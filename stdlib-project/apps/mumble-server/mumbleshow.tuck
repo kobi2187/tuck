@@ -5,6 +5,7 @@
 import str
 import seq
 import mumblemsg
+import mumbleacl
 
 fn flag({on0: bool}) -> str:
   if on0:
@@ -16,15 +17,133 @@ fn idText({id: int?}) -> str:
     return id.value.toStr
   return "-"
 
-fn nameText({name: str?}) -> str:
-  if name.ok:
-    return name.value
-  return "-"
+# Which parts it has: the key and the counts are nobody's business.
+fn partText({name: str, bytes: Seq[u8]?}) -> str:
+  if bytes.ok:
+    return " " + name
+  return ""
 
-fn flagText({value: bool?}) -> str:
+# " NAME VALUE", or nothing for what is not said.
+fn flagPart({name: str, value: bool?}) -> str:
   if value.ok:
-    return value.value.flag
-  return "-"
+    return " " + name + " " + value.value.flag
+  return ""
+
+fn idPart({name: str, value: int?}) -> str:
+  if value.ok:
+    return " " + name + " " + value.value.toStr
+  return ""
+
+fn idsText({ids: Seq[int]}) -> str:
+  var t = ""
+  for id in ids:
+    t += " " + id.toStr
+  return t
+
+fn idsPart({name: str, ids: Seq[int]}) -> str:
+  if ids.len == 0:
+    return ""
+  return " " + name + ({ids: ids} idsText)
+
+fn namePart({name: str?}) -> str:
+  if name.ok:
+    return " " + name.value
+  return ""
+
+fn userText({p: UserPatch}) -> str:
+  let who = ({id: p.session} idText) + ({name: p.name} namePart) + ({name: "account", value: p.userId} idPart)
+  let voice = ({name: "mute", value: p.mute} flagPart) + ({name: "deaf", value: p.deaf} flagPart) + ({name: "suppress", value: p.suppress} flagPart)
+  let own = ({name: "self-mute", value: p.selfMute} flagPart) + ({name: "self-deaf", value: p.selfDeaf} flagPart)
+  return who + ({name: "in", value: p.channel} idPart) + voice + own + ({name: "by", value: p.actorId} idPart)
+
+fn channelText({p: ChannelPatch}) -> str:
+  let what = ({id: p.channel} idText) + ({name: p.name} namePart) + ({name: "under", value: p.parent} idPart)
+  let links = ({name: "links", ids: p.links} idsPart) + ({name: "link", ids: p.linksAdd} idsPart) + ({name: "unlink", ids: p.linksRemove} idsPart)
+  let more = ({name: "temporary", value: p.temporary} flagPart) + ({name: "enter", value: p.canEnter} flagPart)
+  return what + links + more
+
+fn nameOf({p: Perm}) -> str:
+  match p:
+    Write: return "Write"
+    Traverse: return "Traverse"
+    Enter: return "Enter"
+    Speak: return "Speak"
+    MuteDeafen: return "MuteDeafen"
+    Move: return "Move"
+    MakeChannel: return "MakeChannel"
+    LinkChannel: return "LinkChannel"
+    Whisper: return "Whisper"
+    TextMessage: return "TextMessage"
+    MakeTempChannel: return "MakeTempChannel"
+    Listen: return "Listen"
+    Kick: return "Kick"
+    Ban: return "Ban"
+    Register: return "Register"
+    SelfRegister: return "SelfRegister"
+    ResetUserContent: return "ResetUserContent"
+
+fn everyPerm() -> Seq[Perm]:
+  return [Perm.Write, Perm.Traverse, Perm.Enter, Perm.Speak, Perm.MuteDeafen, Perm.Move, Perm.MakeChannel, Perm.LinkChannel, Perm.Whisper, Perm.TextMessage, Perm.MakeTempChannel, Perm.Listen, Perm.Kick, Perm.Ban, Perm.Register, Perm.SelfRegister, Perm.ResetUserContent]
+
+fn permsText({bits: u64}) -> str:
+  let all = {bits: bits} Perms
+  if bits == 0:
+    return " nothing"
+  if all.has {p: Perm.Write} and all.has {p: Perm.Ban} and all.has {p: Perm.Speak}:
+    return " everything"
+  var t = ""
+  for p in everyPerm:
+    if all.has {p: p}:
+      t += " " + ({p: p} nameOf)
+  return t
+
+fn flushText({flush: bool}) -> str:
+  if flush:
+    return "; forget the others"
+  return ""
+
+fn denialText({d: Denial}) -> str:
+  match d.kind:
+    Words: return d.reason
+    Permission: return ({id: d.session} idText) + " lacks" + ({bits: d.permission} permsText) + " in " + ({id: d.channel} idText)
+    SuperUser: return "nobody touches the SuperUser"
+    ChannelName: return "no name for a channel here"
+    TextTooLong: return "message too long"
+    H9K: return "H9K"
+    TemporaryChannel: return "not in a temporary channel"
+    MissingCertificate: return "that takes a certificate"
+    UserName: return "no name for a user"
+    ChannelFull: return "the channel is full"
+    NestingLimit: return "channels too deep"
+    ChannelCountLimit: return "too many channels"
+    ChannelListenerLimit: return "too many listeners"
+    UserListenerLimit: return "listening to too many"
+
+fn ruleText({r: RuleLine}) -> str:
+  var where = "here and below"
+  if not r.below:
+    where = "here"
+  elif not r.here:
+    where = "below"
+  let whom = ({name: "account", value: r.userId} idPart) + ({name: r.crowd} namePart)
+  let from0 = if r.inherited: " (inherited)" else: ""
+  return "; " + where + whom + ":" + ({name: "+", bits: r.allow} someText) + ({name: "-", bits: r.deny} someText) + from0
+
+fn someText({name: str, bits: u64}) -> str:
+  if bits == 0:
+    return ""
+  return " " + name + ({bits: bits} permsText)
+
+fn groupText({g: GroupLine}) -> str:
+  return "; group " + g.name + ({name: "with", ids: g.add} idsPart) + ({name: "without", ids: g.remove} idsPart) + ({name: "and from above", ids: g.members} idsPart)
+
+fn rulesText({groups: Seq[GroupLine], rules: Seq[RuleLine]}) -> str:
+  var t = ""
+  for g in groups:
+    t += {g: g} groupText
+  for r in rules:
+    t += {r: r} ruleText
+  return t
 
 fn show({m: Msg}) -> str:
   match m:
@@ -33,12 +152,16 @@ fn show({m: Msg}) -> str:
     ServerSync: return "ServerSync " + m.session.toStr + ": " + m.welcome
     CodecVersion: return "CodecVersion"
     ServerConfig: return "ServerConfig: " + m.maxUsers.toStr + " users"
-    ChannelState: return "ChannelState " + ({id: m.channel} idText) + " " + ({name: m.name} nameText)
-    UserState: return "UserState " + ({id: m.session} idText) + " " + ({name: m.name} nameText) + " in " + ({id: m.channel} idText) + " mute " + ({value: m.selfMute} flagText)
+    ChannelState: return "ChannelState " + ({p: m.patch} channelText)
+    ChannelRemove: return "ChannelRemove " + m.channel.toStr
+    ACL: return "ACL of " + m.channel.toStr + ({groups: m.groups, rules: m.rules} rulesText)
+    PermissionQuery: return "PermissionQuery " + ({id: m.channel} idText) + ":" + ({bits: m.permissions} permsText) + ({flush: m.flush} flushText)
+    UserState: return "UserState " + ({p: m.patch} userText)
     UserRemove: return "UserRemove " + m.session.toStr + " by " + ({id: m.actorId} idText) + ": " + m.reason
     TextMessage: return "TextMessage from " + ({id: m.actorId} idText) + ": " + m.message
-    PermissionDenied: return "PermissionDenied: " + m.reason
+    PermissionDenied: return "PermissionDenied: " + ({d: m.why} denialText)
     Ping: return "Ping " + m.timestamp.toStr
+    CryptSetup: return "CryptSetup:" + ({name: "key", bytes: m.key} partText) + ({name: "client", bytes: m.clientNonce} partText) + ({name: "server", bytes: m.serverNonce} partText)
     QueryUsers: return "QueryUsers: " + m.names.len.toStr + " found"
     UserStats: return "UserStats " + ({id: m.session} idText)
     UDPTunnel: return "voice, " + m.packet.len.toStr + " bytes"

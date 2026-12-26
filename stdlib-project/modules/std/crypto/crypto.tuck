@@ -37,6 +37,7 @@ extern [impl: nim "./shim/crypto_shim", odin "./shim", d "./shim/crypto_shim", c
   fn cryptoRandom({n: int}) -> Seq[u8] [io: sys]
   fn cryptoSame({a: Seq[u8], b: Seq[u8]}) -> bool [pure]
   fn cryptoSeal({key: Seq[u8], nonce: Seq[u8], aad: Seq[u8], plain: Seq[u8]}) -> Seq[u8] [pure]
+  fn cryptoAes({key: Seq[u8], data: Seq[u8], undo: bool}) -> Seq[u8] [pure]
   fn cryptoOpen({key: Seq[u8], nonce: Seq[u8], aad: Seq[u8], boxed: Seq[u8]}) -> Seq[u8] [pure]
 
 const mask32: u64 = 4294967295
@@ -319,6 +320,16 @@ fn unseal({key: Seq[u8], nonce: Seq[u8], aad: Seq[u8], boxed: Seq[u8]}) -> Seq[u
 
 # --- self-check --------------------------------------------------------------
 
+# AES-128, each 16-byte block of `data` by itself. NOT a way to encrypt a
+# message: equal blocks stay equal, and nothing notices a change. It is the part
+# an old protocol's own cipher is made of; anything new uses `seal`. Empty when
+# the key is not 16 bytes or `data` is no whole number of blocks.
+fn encryptBlocks({key: Seq[u8], data: Seq[u8]}) -> Seq[u8]:
+  return {key: key, data: data, undo: false} cryptoAes
+
+fn decryptBlocks({key: Seq[u8], data: Seq[u8]}) -> Seq[u8]:
+  return {key: key, data: data, undo: true} cryptoAes
+
 fn hexBytes({t: str}) -> Seq[u8]:
   let r = {t: t} fromHex
   if r.ok:
@@ -425,7 +436,7 @@ fn checkOpen() -> int [io: sys]:
     return 52
   # a changed byte, the wrong associated data and the wrong key must all fail
   var bent = boxed
-  bent[0] = 0
+  bent[0] = if boxed[0] == 0: 1 else: 0       # the key is random: it may be 0 already
   let b1 = {key: key, nonce: nonce, aad: aad, boxed: bent} unseal
   if b1.ok:
     return 53
@@ -452,6 +463,22 @@ fn checkOpen() -> int [io: sys]:
     return 57
   return 0
 
+# FIPS 197, appendix C.1: the published AES-128 block, twice over.
+fn checkBlocks() -> int:
+  let key = {t: "000102030405060708090a0b0c0d0e0f"} hexBytes
+  let plain = {t: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"} hexBytes
+  let made = {key: key, data: plain} encryptBlocks
+  if {bytes: made} toHex != "69c4e0d86a7b0430d8cdb78070b4c55a69c4e0d86a7b0430d8cdb78070b4c55a":
+    return 60
+  let back = {key: key, data: made} decryptBlocks
+  if not {a: back, b: plain} sameSecret:
+    return 61
+  let half = {t: "0011"} hexBytes
+  let refused = {key: key, data: half} encryptBlocks
+  if refused.len != 0:
+    return 62
+  return 0
+
 fn main() -> int [io: sys]:
   var rc = checkHashes
   if rc != 0:
@@ -466,6 +493,9 @@ fn main() -> int [io: sys]:
   if rc != 0:
     return rc
   rc = checkSealRfc
+  if rc != 0:
+    return rc
+  rc = checkBlocks
   if rc != 0:
     return rc
   return checkOpen

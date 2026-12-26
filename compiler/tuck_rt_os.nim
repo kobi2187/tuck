@@ -201,7 +201,7 @@ proc makeDir*(path: string): TuckResult[tuple[]] =
     if e.errorCode == 13: fsErr[tuple[]](iosAccessDenied)
     else: fsErr[tuple[]](iosIoFailed)
 
-# --- std/net: TCP over the reactor ------------------------------------------
+# --- std/net: TCP and UDP over the reactor ------------------------------------------
 #
 # Sockets have real readiness, so every one of these SUSPENDS the calling task
 # through the reactor rather than blocking the process. None of them touch the
@@ -376,6 +376,55 @@ proc send*(fd: int, data: string): TuckResult[tuple[sent: int]] =
       else:
         return netErr[tuple[sent: int]](classifyErrno())
   tok((sent: sent))
+
+# UDP: single packets, each whole or lost.
+
+proc bindUdp*(port: int): TuckResult[tuple[fd: int]] =
+  ## A non-blocking UDP socket on all interfaces at `port`.
+  let sh = posix.socket(posix.AF_INET, posix.SOCK_DGRAM, 0)
+  if cint(sh) < 0: return netErr[tuple[fd: int]](classifyErrno())
+  var sa: posix.Sockaddr_in
+  sa.sin_family = posix.TSa_Family(posix.AF_INET)
+  sa.sin_port = posix.htons(uint16(port))
+  sa.sin_addr.s_addr = posix.INADDR_ANY
+  if posix.bindSocket(sh, cast[ptr posix.SockAddr](addr sa), posix.SockLen(sizeof(sa))) < 0:
+    let k = classifyErrno()
+    discard posix.close(cint(sh))
+    return netErr[tuple[fd: int]](k)
+  setNonBlocking(cint(sh))
+  tok((fd: int(cint(sh))))
+
+type Datagram = tuple[data: string, host: string, port: int]
+
+proc recvFrom*(fd: int, max: int): TuckResult[Datagram] =
+  ## Waits for one packet: up to `max` bytes of it, and where it came from.
+  while true:
+    var sa: posix.Sockaddr_in
+    var size = posix.SockLen(sizeof(sa))
+    let n = posix.recvfrom(posix.SocketHandle(fd), roomToRead(max(max, 1)), max(max, 0), MSG_DONTWAIT,
+                           cast[ptr posix.SockAddr](addr sa), addr size)
+    if n >= 0:
+      let data = if n > 0: arrived(n) else: ""
+      return tok((data: data, host: $posix.inet_ntoa(sa.sin_addr), port: int(posix.ntohs(sa.sin_port))))
+    let e = osLastError().int32
+    if e != posix.EAGAIN and e != posix.EWOULDBLOCK:
+      return netErr[Datagram](classifyErrno())
+    tuckAwaitRead(fd)
+
+proc sendTo*(fd: int, host: string, port: int, data: string): TuckResult[tuple[sent: int]] =
+  ## One packet, and never a wait: what the system has no room for is lost.
+  var sa: posix.Sockaddr_in
+  sa.sin_family = posix.TSa_Family(posix.AF_INET)
+  sa.sin_port = posix.htons(uint16(port))
+  sa.sin_addr.s_addr = posix.inet_addr(host)
+  if sa.sin_addr.s_addr == posix.InAddrScalar(0xFFFFFFFF'u32) and host != "255.255.255.255":
+    return netErr[tuple[sent: int]](nekUnreachable)
+  let n = posix.sendto(posix.SocketHandle(fd), cstring(data), data.len, MSG_DONTWAIT or posix.MSG_NOSIGNAL,
+                       cast[ptr posix.SockAddr](addr sa), posix.SockLen(sizeof(sa)))
+  if n >= 0: return tok((sent: n))
+  let e = osLastError().int32
+  if e == posix.EAGAIN or e == posix.EWOULDBLOCK: return tok((sent: 0))
+  netErr[tuple[sent: int]](classifyErrno())
 
 proc shutdown*(fd: int) =
   ## Ends the conversation both ways: whoever waits to read gets no data.

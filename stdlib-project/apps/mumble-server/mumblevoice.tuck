@@ -11,19 +11,25 @@ import protobuf
 import mumbleconn
 
 const AudioKind: u8 = 0         # the first byte of a packet
+const PingKind: u8 = 1          # ...or of a ping, by UDP only
 const MaxPacket = 1024          # bytes; no client makes a longer one
 const ToChannel = 0             # targets: everyone in the speaker's room...
-const ToMyself = 31             # ...or nobody else, to hear how one sounds
+const ToMyself = 31             # ...or nobody else, to hear how one sounds; between them, whispers
+
+type Manner:                   # how it reached the one who hears it
+  | Talk
+  | Shout
+  | Whisper
 
 type Voice:
   | Noise                       # no packet of ours
   | Asked({target: int, frame: u64, sound: Seq[u8], last: bool})
-  | Heard({sender: int, frame: u64, sound: Seq[u8], last: bool})
+  | Heard({sender: int, manner: Manner, frame: u64, sound: Seq[u8], last: bool})
   transitions:
     Asked -> Heard: spokenBy
 
-fn spokenBy({v: Voice.Asked, c: Conn.Authenticated}) -> Voice.Heard:
-  return {sender: c.session, frame: v.frame, sound: v.sound, last: v.last} Voice.Heard
+fn spokenBy({v: Voice.Asked, c: Conn.Authenticated, manner: Manner}) -> Voice.Heard:
+  return {sender: c.session, manner: manner, frame: v.frame, sound: v.sound, last: v.last} Voice.Heard
 
 fn readFields({r: ProtoReader}) -> Voice.Asked | Voice.Noise:
   let sound = r.blobAt {num: 5}
@@ -55,8 +61,17 @@ fn readVoice({packet: Seq[u8]}) -> Voice.Asked | Voice.Noise:
     return Voice.Noise
   return {r: r.value} readFields
 
+fn mannerNumber({c: Manner}) -> u64:
+  match c:
+    Talk: return 0
+    Shout: return 1
+    Whisper: return 2
+
 fn writeVoice({v: Voice.Heard}) -> Seq[u8]:
   var w = {bytes: [AudioKind]} ProtoWriter
+  if v.manner != Manner.Talk:
+    let manner = {c: v.manner} mannerNumber
+    w.number {num: 2, value: manner}
   w.number {num: 3, value: v.sender ~u64}
   w.number {num: 4, value: v.frame}
   w.blob {num: 5, value: v.sound}

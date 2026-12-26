@@ -392,6 +392,9 @@ int tk_net_accept(int64_t fd, int64_t *client);
 int tk_net_connect(tk_str host, int64_t port, int64_t *fd);
 int tk_net_recv(int64_t fd, int64_t max, tk_str *data);
 int tk_net_send(int64_t fd, tk_str data, int64_t *sent);
+int tk_net_bind_udp(int64_t port, int64_t *fd);
+int tk_net_recv_from(int64_t fd, int64_t max, tk_str *data, tk_str *host, int64_t *port);
+int tk_net_send_to(int64_t fd, tk_str host, int64_t port, tk_str data, int64_t *sent);
 void tk_net_shutdown(int64_t fd);
 void tk_net_close(int64_t fd);
 

@@ -111,6 +111,9 @@ proc stepStmts(res: Resolution, m: Module, chain: Expr,
       let target = Expr(span: step.span, kind: exkField,
                         receiver: res.freshCopy(into),
                         fieldName: stepMember(step))
+      # What the field holds, so a plain value into a `T?` is wrapped there.
+      let place = res.typeFor(step.target)
+      if place != nil: res.setType(target, place)
       let value = if isSingleFieldPayload(step.arg): soleFieldValue(step.arg)
                   else: step.arg
       result.add Expr(span: step.span, kind: exkAssign, target: target,

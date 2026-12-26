@@ -16,6 +16,7 @@ import tlspipe
 import protobuf
 import mumblemsg
 import mumblelogin
+import mumbleacl
 import mumblesession
 import mumbleserver
 import mumbleframe
@@ -23,6 +24,9 @@ import mumblewire
 import mumbledoor
 import mumblevoice
 import mumbleshow
+import mumblesecret
+import replay
+import datagram
 
 const FirstPort = 47638        # ...of a hundred: another program may have some
 
@@ -43,6 +47,10 @@ object Client:
   inbox: Inbox
   pings: u64
   cutOff: bool
+  door: Address           # where the server hears packets
+  udp: UdpSocket
+  flies: bool
+  secret: Secret?         # once the server has told it
 
   # What the pipe has for the socket, sent.
   fn flush({self: Self}) -> void [io: net]:
@@ -95,11 +103,61 @@ object Client:
     w.number {num: 3, value: 9}
     w.number {num: 4, value: 7}
     w.blob {num: 5, value: sound}
-    let m = {packet: w.bytes} Msg.UDPTunnel
-    self.tell {m: m}
+    self.pass {packet: w.bytes}
+
+  # Through TLS until we fly.
+  fn pass({self: Self, packet: Seq[u8]}) -> void [io: net]:
+    if self.flies:
+      self.fly {packet: packet}
+    else:
+      let m = {packet: packet} Msg.UDPTunnel
+      self.tell {m: m}
+
+  fn fly({self: Self, packet: Seq[u8]}) -> void [io: net]:
+    if not self.secret.ok:
+      return
+    var s = self.secret.value
+    let data = s.seal {packet: packet}
+    self.secret = s
+    {s: self.udp, dest: self.door, data: data} sendPacket discard
+
+  # Waits for a packet by UDP: what is in it, once opened.
+  fn nextPacket({self: Self}) -> Seq[u8]? [io: net]:
+    let p = {s: self.udp, max: MaxSealed} receive
+    if not p.ok:
+      return none
+    if not self.secret.ok:
+      return none
+    var s = self.secret.value
+    let d = {bytes: p.value.data} Datagram.Sealed
+    let got = s.unseal {d: d}
+    self.secret = s
+    match got:
+      Opened: return got.packet
+      _: return none
+
+  # A ping there and back: from now on voice comes and goes by UDP.
+  fn takeOff({self: Self}) -> void [io]:
+    let ping: Seq[u8] = [PingKind, 8, 1]
+    self.fly {packet: ping}
+    let back = self.nextPacket
+    var same = false
+    if back.ok:
+      same = back.value == ping
+    self.flies = same
+    {text: "  " + self.name + "'s ping came back by UDP: " + same.toStr} printLine
+
+  fn listenByUdp({self: Self}) -> void [io]:
+    let packet = self.nextPacket
+    if packet.ok:
+      let who = {packet: packet.value} speaker
+      {text: "  " + self.name + " hears by UDP the voice of " + who.toStr} printLine
 
   fn become({self: Self, mute: bool, deaf: bool}) -> void [io: net]:
-    let m = {session: none, name: none, channel: none, selfMute: mute, selfDeaf: deaf} Msg.UserState
+    var p = {session: none} userPatch
+    p.selfMute = mute
+    p.selfDeaf = deaf
+    let m = {patch: p} Msg.UserState
     self.tell {m: m}
 
   # Prints what came, and whether it was the answer to our last ping.
@@ -113,6 +171,15 @@ object Client:
         {text: "  " + self.name + " hears the voice of " + who.toStr} printLine
         return false
       Ping: return got.value.timestamp == self.pings
+      CryptSetup:
+        let m = got.value
+        if m.key.ok:
+          if m.clientNonce.ok:
+            if m.serverNonce.ok:
+              self.secret = {key: m.key.value, ours: m.clientNonce.value, theirs: m.serverNonce.value} makeSecret
+        let line = {m: m} show
+        {text: "  " + self.name + " hears " + line} printLine
+        return false
       _:
         let line = {m: got.value} show
         {text: "  " + self.name + " hears " + line} printLine
@@ -121,7 +188,7 @@ object Client:
   # Everything the server has said to us until now.
   fn listenIn({self: Self}) -> void [io]:
     self.pings += 1
-    let ping = {timestamp: self.pings} Msg.Ping
+    let ping = {timestamp: self.pings, good: 0, late: 0, lost: 0} Msg.Ping
     self.tell {m: ping}
     var all = false
     for not all and not self.cutOff:
@@ -137,6 +204,7 @@ object Client:
     self.flush
     self.tls.freeTls
     {fd: self.fd} close
+    {s: self.udp} closeUdp
 
 fn title({text: str}) -> void [io: console]:
   {text: text} printLine
@@ -145,21 +213,29 @@ fn enter({name: str, port: int, tls: int}) -> Client? [io: net]:
   let c = {host: "127.0.0.1", port: port} connect
   if not c.ok:
     return none
+  let udp = {port: 0} openUdp
+  if not udp.ok:
+    return none
   let pipe = {ctx: tls} openPipe
   let inbox = openInbox
-  var client = {name: name, fd: c.value.fd, tls: pipe, inbox: inbox, pings: 0, cutOff: false} Client
+  let door = {host: "127.0.0.1", port: port} Address
+  var client = {name: name, fd: c.value.fd, tls: pipe, inbox: inbox, pings: 0, cutOff: false, door: door, udp: udp.value, flies: false, secret: none} Client
   client.shake
   return client
 
 type Entrance:
   fd: int
+  udp: UdpSocket
   port: int
 
 fn freePort() -> Entrance? [io]:
   for port in FirstPort ..< FirstPort + 100:
     let l = {port: port} listen
     if l.ok:
-      return {fd: l.value.fd, port: port} Entrance
+      let u = {port: port} openUdp
+      if u.ok:
+        return {fd: l.value.fd, udp: u.value, port: port} Entrance
+      {fd: l.value.fd} close
   return none
 
 # The port it listens on.
@@ -172,11 +248,12 @@ fn openDoor() -> int? [io]:
   let entrance = freePort
   if not entrance.ok:
     return none
-  let alice = {id: 1, name: "alice", password: "wonder", admin: true} Account
-  let root = {id: 0, parent: none, name: "Root"} Channel
-  let den = {id: 1, parent: 0, name: "Den"} Channel
+  let alice = {id: 1, name: "alice", password: "wonder"} Account
+  let root = {admins: [1]} newRoot
+  let den = {id: 1, parent: 0, name: "Den"} newChannel
   let server = {accounts: [alice], channels: [root, den], maxUsers: 3} openServer
-  Door send opens {s: server, tls: tls}
+  Door send opens {s: server, tls: tls, voice: entrance.value.udp}
+  {s: entrance.value.udp} listens
   {lfd: entrance.value.fd} admits
   return entrance.value.port
 
@@ -221,11 +298,24 @@ task visit({a: Client, b: Client, port: int, tls: int}) -> int [io]:
   bob.listenIn
   alice.listenIn
 
+  {text: "bob pings by UDP, and speaks there; alice hears it through TLS"} title
+  bob.takeOff
+  bob.speak {target: ToChannel, sound: sound}
+  bob.speak {target: ToMyself, sound: sound}
+  bob.listenByUdp                 # his own: by now the server has passed on the first
+  alice.listenIn
+
+  {text: "alice pings too, and hears bob by UDP"} title
+  alice.takeOff
+  bob.speak {target: ToChannel, sound: sound}
+  alice.listenByUdp
+
   {text: "bob speaks, and alice is deaf"} title
   alice.become {mute: true, deaf: true}
   alice.listenIn
   bob.speak {target: ToChannel, sound: sound}
-  bob.listenIn
+  bob.speak {target: ToMyself, sound: sound}
+  bob.listenByUdp
   alice.listenIn
 
   {text: "alice speaks, but she is mute"} title
@@ -244,6 +334,18 @@ task visit({a: Client, b: Client, port: int, tls: int}) -> int [io]:
   mallory.login {user: "alice", password: "guess"}
   mallory.listenIn
   mallory.hangUp
+
+  {text: "bob may not mute alice, but he may go to the Den"} title
+  var mute = {session: 1} userPatch
+  mute.mute = true
+  let m1 = {patch: mute} Msg.UserState
+  bob.tell {m: m1}
+  var go = {session: none} userPatch
+  go.channel = 1
+  let m2 = {patch: go} Msg.UserState
+  bob.tell {m: m2}
+  bob.listenIn
+  alice.listenIn
 
   {text: "alice kicks bob"} title
   let kick = {session: 2, actorId: none, reason: "out", ban: false} Msg.UserRemove

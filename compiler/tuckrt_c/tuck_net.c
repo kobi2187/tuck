@@ -1,4 +1,4 @@
-/* The Tuck runtime for the C backend: std/net, TCP. Compiled only into a
+/* The Tuck runtime for the C backend: std/net. Compiled only into a
  * program that uses it.
  *
  * Every socket is non-blocking, and what is not ready is waited for through
@@ -30,6 +30,16 @@ static int give_up(int fd, int e) {
 static bool not_ready(void) { return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR; }
 static void non_blocking(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK); }
 
+/* A dotted address only: looking a name up would block. */
+static bool address(tk_str host, int64_t port, struct sockaddr_in *at) {
+  char name[INET_ADDRSTRLEN];
+  if (host.len >= (int64_t)sizeof name) return false;
+  memcpy(name, host.p ? host.p : "", (size_t)host.len);
+  name[host.len] = 0;
+  *at = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons((uint16_t)port)};
+  return inet_pton(AF_INET, name, &at->sin_addr) == 1;
+}
+
 int tk_net_listen(int64_t port, int64_t *out) {
   int fd = socket(AF_INET, SOCK_STREAM, 0), yes = 1;
   struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port)};
@@ -53,16 +63,11 @@ int tk_net_accept(int64_t fd, int64_t *out) {
     tk_wait(fd, false, -1);
   }
 }
-/* A dotted address only: looking a name up would block. */
 int tk_net_connect(tk_str host, int64_t port, int64_t *out) {
-  struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port)};
-  char name[64];
+  struct sockaddr_in at;
   int fd, e = 0;
   socklen_t n = sizeof e;
-  if (host.len >= (int64_t)sizeof name) return TK_NET_UNREACHABLE;
-  memcpy(name, host.p ? host.p : "", (size_t)host.len);
-  name[host.len] = 0;
-  if (inet_pton(AF_INET, name, &at.sin_addr) != 1) return TK_NET_UNREACHABLE;
+  if (!address(host, port, &at)) return TK_NET_UNREACHABLE;
   if ((fd = socket(AF_INET, SOCK_STREAM, 0)) < 0) return failed(errno);
   non_blocking(fd);
   if (connect(fd, (struct sockaddr *)&at, sizeof at) < 0) {
@@ -97,6 +102,47 @@ int tk_net_send(int64_t fd, tk_str data, int64_t *sent) {
     else if (not_ready()) tk_wait(fd, true, -1);
     else return failed(errno);
   }
+  return TK_NET_OK;
+}
+/* UDP: single packets, each whole or lost. */
+int tk_net_bind_udp(int64_t port, int64_t *out) {
+  int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port)};
+  if (fd < 0) return failed(errno);
+  if (bind(fd, (struct sockaddr *)&at, sizeof at) < 0) return give_up(fd, errno);
+  non_blocking(fd);
+  *out = fd;
+  return TK_NET_OK;
+}
+int tk_net_recv_from(int64_t fd, int64_t max, tk_str *out, tk_str *host, int64_t *port) {
+  struct sockaddr_in at;
+  char name[INET_ADDRSTRLEN];
+  ssize_t n = 0;
+  if (max < 0) max = 0;
+  char *buf = tk_alloc((size_t)max + 1);
+  for (;;) {
+    socklen_t size = sizeof at;
+    n = recvfrom((int)fd, buf, (size_t)max, MSG_DONTWAIT, (struct sockaddr *)&at, &size);
+    if (n >= 0 || !not_ready()) break;
+    tk_wait(fd, false, -1);
+  }
+  int e = errno;
+  if (n > 0) *out = tk_str_copy((tk_str){buf, n, 0});
+  tk_free(buf);
+  if (n < 0) return failed(e);
+  inet_ntop(AF_INET, &at.sin_addr, name, sizeof name);
+  *host = tk_str_copy((tk_str){name, (int64_t)strlen(name), 0});
+  *port = ntohs(at.sin_port);
+  return TK_NET_OK;
+}
+/* Never waits: a packet the system has no room for is lost. */
+int tk_net_send_to(int64_t fd, tk_str host, int64_t port, tk_str data, int64_t *sent) {
+  struct sockaddr_in at;
+  if (!address(host, port, &at)) return TK_NET_UNREACHABLE;
+  ssize_t n = sendto((int)fd, data.p ? data.p : "", (size_t)data.len, MSG_DONTWAIT | MSG_NOSIGNAL,
+                     (struct sockaddr *)&at, sizeof at);
+  if (n < 0 && !not_ready()) return failed(errno);
+  *sent = n < 0 ? 0 : n;
   return TK_NET_OK;
 }
 /* Ends the conversation both ways: whoever waits to read gets no data. */

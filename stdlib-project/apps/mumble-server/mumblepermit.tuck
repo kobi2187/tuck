@@ -1,0 +1,343 @@
+# mumblepermit — what a client asks for, and whether it may have it.
+#
+# After the checks in Mumble's src/murmur/Messages.cpp (commit 445b97d).
+# Copyright (C) The Mumble Developers; see LICENSE.mumble.
+#
+# There, each handler checks and then acts, and one that forgets to check still
+# acts. Here an `Act` is only a wish. It goes into a `Permit`, and `judge` alone
+# makes an approved one: of that same act, in the name of whoever is logged in.
+# The server carries out approved permits and nothing else.
+import str
+import seq
+import mumblemsg
+import mumbleconn
+import mumbleacl
+import mumblehouse
+
+const MaxText = 5000               # bytes in one text, or in a description
+const MaxName = 512                # bytes
+const MaxLevel = 10                # channels under channels
+const MaxChannels = 1000
+
+type Act:
+  | Remove({target: int, reason: str, ban: bool})        # somebody, from the server
+  | Change({target: int, patch: UserPatch})
+  | Tell({sessions: Seq[int], channels: Seq[int], trees: Seq[int], message: str})
+  | Make({parent: int, name: str, patch: ChannelPatch})  # a new channel
+  | Edit({channel: int, patch: ChannelPatch})
+  | Drop({channel: int})
+  | ReadRules({channel: int})
+  | SetRules({channel: int, inherits: bool, groups: Seq[GroupLine], rules: Seq[RuleLine]})
+
+type Permit:
+  identity: act
+  | Asked({act: Act})
+  | Approved({act: Act, by: int})
+  | Denied({why: Denial})
+  | Moot                           # there is nothing to do, or nobody to do it to
+  transitions:
+    Asked -> Approved: judge
+    Asked -> Denied
+    Asked -> Moot
+
+type Ruling:
+  | Fine
+  | Pointless
+  | No({why: Denial})
+
+fn judge({p: Permit.Asked, c: Conn.Authenticated, house: House}) -> Permit.Approved | Permit.Denied | Permit.Moot:
+  let me = house.member {session: c.session}
+  if not me.ok:
+    return Permit.Moot
+  let r = {act: p.act, me: me.value, house: house} ruling
+  match r:
+    Fine: return {act: p.act, by: c.session} Permit.Approved
+    Pointless: return Permit.Moot
+    No: return {why: r.why} Permit.Denied
+
+fn ruling({act: Act, me: Member, house: House}) -> Ruling:
+  match act:
+    Remove: return {house: house, me: me, target: act.target, ban: act.ban} onRemove
+    Change: return {house: house, me: me, target: act.target, p: act.patch} onChange
+    Tell: return {house: house, me: me, sessions: act.sessions, channels: act.channels, trees: act.trees, message: act.message} onTell
+    Make: return {house: house, me: me, parent: act.parent, name: act.name, p: act.patch} onMake
+    Edit: return {house: house, me: me, id: act.channel, p: act.patch} onEdit
+    Drop: return {house: house, me: me, id: act.channel} onDrop
+    ReadRules: return {house: house, me: me, id: act.channel} onRules
+    SetRules: return {house: house, me: me, id: act.channel} onRules
+
+# --- saying no ---------------------------------------------------------------------
+
+fn because({kind: DenyType}) -> Ruling:
+  let why = {kind: kind, permission: 0, channel: none, session: none, reason: "", name: ""} Denial
+  return {why: why} Ruling.No
+
+fn lacking({who: Member, need: Perms, channel: int}) -> Ruling:
+  let why = {kind: DenyType.Permission, permission: need.bits, channel: channel, session: who.session, reason: "", name: ""} Denial
+  return {why: why} Ruling.No
+
+# One of these rights is enough.
+fn needsAny({house: House, who: Member, need: Perms, channel: int}) -> Ruling:
+  let has = house.rightsOf {who: who, channel: channel}
+  if has.anyOf {other: need}:
+    return Ruling.Fine
+  return {who: who, need: need, channel: channel} lacking
+
+fn needs({house: House, who: Member, p: Perm, channel: int}) -> Ruling:
+  let need = {list: [p]} perms
+  return {house: house, who: who, need: need, channel: channel} needsAny
+
+# The first that is not fine.
+fn all({list: Seq[Ruling]}) -> Ruling:
+  for r in list:
+    match r:
+      Fine: discard
+      _: return r
+  return Ruling.Fine
+
+# --- people --------------------------------------------------------------------------
+
+fn onRemove({house: House, me: Member, target: int, ban: bool}) -> Ruling:
+  let who = house.member {session: target}
+  if not who.ok:
+    return Ruling.Pointless
+  var list: Seq[Perm] = [Perm.Ban]
+  if not ban:
+    list = [Perm.Kick, Perm.Ban]
+  let need = {list: list} perms
+  if who.value.userId == SuperUserId:
+    return {who: me, need: need, channel: 0} lacking
+  return {house: house, who: me, need: need, channel: 0} needsAny
+
+fn isGiven[T]({value: T?}) -> bool:
+  return value.ok
+
+fn onChange({house: House, me: Member, target: int, p: UserPatch}) -> Ruling:
+  let found = house.member {session: target}
+  if not found.ok:
+    return Ruling.Pointless
+  let who = found.value
+  if who.userId == SuperUserId and me.userId != SuperUserId:
+    return {kind: DenyType.SuperUser} because
+  if p.name.ok:
+    return {kind: DenyType.UserName} because
+  if who.session != me.session and ({value: p.selfMute} isGiven or {value: p.selfDeaf} isGiven):
+    return Ruling.Pointless
+  let goes = {house: house, me: me, who: who, channel: p.channel} onMove
+  let talks = {house: house, me: me, who: who, p: p} onSilence
+  let joins = {house: house, me: me, who: who, userId: p.userId} onRegister
+  return {list: [goes, talks, joins]} all
+
+# To take somebody along one needs `Move` where they are, and then either `Move`
+# where they go or they must be welcome there themselves.
+fn onMove({house: House, me: Member, who: Member, channel: int?}) -> Ruling:
+  if not channel.ok:
+    return Ruling.Fine
+  let goal = channel.value
+  if goal == who.channel or not house.hasChannel {id: goal}:
+    return Ruling.Pointless
+  var leaves = Ruling.Fine
+  if who.session != me.session:
+    leaves = {house: house, who: me, p: Perm.Move, channel: who.channel} needs
+  var enters = Ruling.Fine
+  if not house.may {who: me, p: Perm.Move, channel: goal}:
+    enters = {house: house, who: who, p: Perm.Enter, channel: goal} needs
+  var fits = Ruling.Fine
+  if house.isFull {who: me, channel: goal}:
+    fits = {kind: DenyType.ChannelFull} because
+  return {list: [leaves, enters, fits]} all
+
+# Whoever makes a channel to talk in for a while may not silence people there,
+# unless they may in the channel it is under.
+fn onSilence({house: House, me: Member, who: Member, p: UserPatch}) -> Ruling:
+  let some = {value: p.mute} isGiven or {value: p.deaf} isGiven or {value: p.suppress} isGiven
+  if not some:
+    return Ruling.Fine
+  if who.userId == SuperUserId:
+    return {kind: DenyType.SuperUser} because
+  if {f: p.suppress, other: false} flagOr:          # that is for the rules to say
+    let need = {list: [Perm.MuteDeafen]} perms
+    return {who: me, need: need, channel: who.channel} lacking
+  let there = {house: house, who: me, p: Perm.MuteDeafen, channel: who.channel} needs
+  var above = Ruling.Fine
+  let lasting = house.lasting {id: who.channel}
+  if not house.may {who: me, p: Perm.MuteDeafen, channel: lasting}:
+    above = {kind: DenyType.TemporaryChannel} because
+  return {list: [there, above]} all
+
+# An account goes with a certificate, and no client shows one yet.
+fn onRegister({house: House, me: Member, who: Member, userId: int?}) -> Ruling:
+  if not userId.ok:
+    return Ruling.Fine
+  let p = if who.session == me.session: Perm.SelfRegister else: Perm.Register
+  let need = {list: [p]} perms
+  if who.userId != GuestId:
+    return {who: me, need: need, channel: 0} lacking
+  let may = {house: house, who: me, need: need, channel: 0} needsAny
+  let shown = {kind: DenyType.MissingCertificate} because
+  return {list: [may, shown]} all
+
+fn onTell({house: House, me: Member, sessions: Seq[int], channels: Seq[int], trees: Seq[int], message: str}) -> Ruling:
+  if message == "":
+    return Ruling.Pointless
+  if {t: message} byteCount > MaxText:
+    return {kind: DenyType.TextTooLong} because
+  let some = {house: house, me: me, channels: channels} writesIn
+  let deep = {house: house, me: me, channels: trees} writesIn
+  var where: Seq[int] = []
+  for session in sessions:
+    let who = house.member {session: session}
+    if who.ok:
+      where = {items: where, value: who.value.channel} push
+  let near = {house: house, me: me, channels: where} writesIn
+  return {list: [some, deep, near]} all
+
+fn writesIn({house: House, me: Member, channels: Seq[int]}) -> Ruling:
+  for id in channels:
+    if not house.hasChannel {id: id}:
+      return Ruling.Pointless
+    let r = {house: house, who: me, p: Perm.TextMessage, channel: id} needs
+    match r:
+      Fine: discard
+      _: return r
+  return Ruling.Fine
+
+# --- channels ----------------------------------------------------------------------------
+
+# Letters and digits of any script, spaces and a few signs.
+fn isNameByte({b: u8}) -> bool:
+  let n = b ^int
+  if n >= 128 or (n >= 48 and n <= 57) or (n >= 65 and n <= 90) or (n >= 97 and n <= 125):
+    return true
+  let c = {bytes: [b]} fromBytes
+  return {s: " -=_#[]()@", ch: c} containsChar
+
+# Not one that a channel in the same place has already.
+fn onName({house: House, name: str, parent: int?}) -> Ruling:
+  let bad = {kind: DenyType.ChannelName} because
+  let size = {t: name} byteCount
+  if size == 0 or size > MaxName:
+    return bad
+  for i in 0 ..< size:
+    let b = {t: name, index: i} byteAt
+    if not {b: b} isNameByte:
+      return bad
+  if parent.ok:
+    for id in house.childrenOf {id: parent.value}:
+      let sibling = house.channel {id: id}
+      if sibling.ok:
+        if sibling.value.name == name:
+          return bad
+  return Ruling.Fine
+
+fn onText({text: str?}) -> Ruling:
+  if text.ok:
+    if {t: text.value} byteCount > MaxText:
+      return {kind: DenyType.TextTooLong} because
+  return Ruling.Fine
+
+fn onMake({house: House, me: Member, parent: int, name: str, p: ChannelPatch}) -> Ruling:
+  let above = house.channel {id: parent}
+  if not above.ok:
+    return Ruling.Pointless
+  let text = {text: p.description} onText
+  let named = {house: house, name: name, parent: parent} onName
+  var fits = Ruling.Fine
+  if house.level {id: parent} >= MaxLevel:
+    fits = {kind: DenyType.NestingLimit} because
+  elif house.channels.len >= MaxChannels:
+    fits = {kind: DenyType.ChannelCountLimit} because
+  let temporary = {f: p.temporary, other: false} flagOr
+  let need = if temporary: Perm.MakeTempChannel else: Perm.MakeChannel
+  let may = {house: house, who: me, p: need, channel: parent} needs
+  var known = Ruling.Fine
+  if me.userId == GuestId:                          # nobody could give it back to them
+    known = {kind: DenyType.MissingCertificate} because
+  elif above.value.temporary:
+    known = {kind: DenyType.TemporaryChannel} because
+  return {list: [text, named, fits, may, known]} all
+
+fn onEdit({house: House, me: Member, id: int, p: ChannelPatch}) -> Ruling:
+  let found = house.channel {id: id}
+  if not found.ok:
+    return Ruling.Pointless
+  let c = found.value
+  let text = {text: p.description} onText
+  let named = {house: house, me: me, c: c, p: p} onRename
+  let moved = {house: house, me: me, c: c, p: p} onMoveChannel
+  var written = Ruling.Fine
+  if {value: p.description} isGiven or {value: p.position} isGiven or {value: p.maxUsers} isGiven:
+    written = {house: house, who: me, p: Perm.Write, channel: id} needs
+  let linked = {house: house, me: me, c: c, p: p} onLink
+  return {list: [text, named, moved, written, linked]} all
+
+# The root keeps its name.
+fn onRename({house: House, me: Member, c: Channel, p: ChannelPatch}) -> Ruling:
+  let name = p.name
+  if not name.ok:
+    return Ruling.Fine
+  let place: int? = if p.parent.ok: p.parent else: c.parent
+  let free = {house: house, name: name.value, parent: place} onName
+  var may = {house: house, who: me, p: Perm.Write, channel: c.id} needs
+  if c.id == 0:
+    let need = {list: [Perm.Write]} perms
+    may = {who: me, need: need, channel: 0} lacking
+  return {list: [free, may]} all
+
+fn onMoveChannel({house: House, me: Member, c: Channel, p: ChannelPatch}) -> Ruling:
+  let goal = p.parent
+  if not goal.ok:
+    return Ruling.Fine
+  let above = house.channel {id: goal.value}
+  if not above.ok:
+    return Ruling.Pointless
+  if {parent: c.parent, id: goal.value} isParent:
+    return Ruling.Pointless
+  let below = house.tree {id: c.id}
+  if {ids: below, id: goal.value} contains:         # not under itself
+    return Ruling.Pointless
+  if above.value.temporary:
+    return {kind: DenyType.TemporaryChannel} because
+  if house.level {id: goal.value} + house.depth {id: c.id} >= MaxLevel:
+    return {kind: DenyType.NestingLimit} because
+  let may = {house: house, who: me, p: Perm.Write, channel: c.id} needs
+  let need = if c.temporary: Perm.MakeTempChannel else: Perm.MakeChannel
+  let there = {house: house, who: me, p: need, channel: goal.value} needs
+  let name: str? = if p.name.ok: p.name else: c.name
+  var free = Ruling.Fine
+  if name.ok:
+    free = {house: house, name: name.value, parent: goal.value} onName
+  return {list: [may, there, free]} all
+
+# To link takes the right at both ends, to unlink at one.
+fn onLink({house: House, me: Member, c: Channel, p: ChannelPatch}) -> Ruling:
+  if p.linksAdd.len + p.linksRemove.len == 0:
+    return Ruling.Fine
+  let here = {house: house, who: me, p: Perm.LinkChannel, channel: c.id} needs
+  var rulings: Seq[Ruling] = [here]
+  for id in p.linksRemove:
+    if not house.hasChannel {id: id}:
+      return Ruling.Pointless
+  for id in p.linksAdd:
+    if not house.hasChannel {id: id}:
+      return Ruling.Pointless
+    let there = {house: house, who: me, p: Perm.LinkChannel, channel: id} needs
+    rulings = {items: rulings, value: there} push
+  return {list: rulings} all
+
+fn onDrop({house: House, me: Member, id: int}) -> Ruling:
+  if not house.hasChannel {id: id}:
+    return Ruling.Pointless
+  if id == 0:
+    let need = {list: [Perm.Write]} perms
+    return {who: me, need: need, channel: 0} lacking
+  return {house: house, who: me, p: Perm.Write, channel: id} needs
+
+# Who may write in the root may change the rules of every channel, whatever they
+# say: else anybody who can make a channel could lock the admins out of it.
+fn onRules({house: House, me: Member, id: int}) -> Ruling:
+  if not house.hasChannel {id: id}:
+    return Ruling.Pointless
+  if house.may {who: me, p: Perm.Write, channel: 0}:
+    return Ruling.Fine
+  return {house: house, who: me, p: Perm.Write, channel: id} needs

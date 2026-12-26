@@ -91,29 +91,66 @@ fn texts({items: Seq[str]}) -> str:
     t = t + " " + one
   return "[" + t + " ]"
 
+fn userText({p: UserPatch}) -> str:
+  let who = {value: p.session} idText + " by " + {value: p.actorId} idText + " " + {value: p.name} nameText
+  let place = " account " + {value: p.userId} idText + " in " + {value: p.channel} idText
+  let voice = " mute " + {value: p.mute} yes + " deaf " + {value: p.deaf} yes + " suppress " + {value: p.suppress} yes
+  return who + place + voice + " self " + {value: p.selfMute} yes + " " + {value: p.selfDeaf} yes
+
+fn channelText({p: ChannelPatch}) -> str:
+  let what = {value: p.channel} idText + " under " + {value: p.parent} idText + " " + {value: p.name} nameText + " " + {value: p.description} nameText
+  let links = " links " + {items: p.links} list + " " + {items: p.linksAdd} list + " " + {items: p.linksRemove} list
+  let more = " temporary " + {value: p.temporary} yes + " at " + {value: p.position} idText + " max " + {value: p.maxUsers} idText
+  return what + links + more + " restricted " + {value: p.restricted} yes + " enter " + {value: p.canEnter} yes
+
+fn denialText({d: Denial}) -> str:
+  let where = {value: d.session} idText + " lacks " + d.permission.toStr + " in " + {value: d.channel} idText
+  let kind = {kind: d.kind} denialNumber
+  return where + " kind " + kind.toStr + " " + d.reason + " " + d.name
+
+fn groupsText({groups: Seq[GroupLine]}) -> str:
+  var t = ""
+  for g in groups:
+    t += "; group " + g.name + " " + {value: g.inherited} yes + " " + {value: g.inherits} yes + " " + {value: g.inheritable} yes
+    t += " " + {items: g.add} list + " " + {items: g.remove} list + " " + {items: g.members} list
+  return t
+
+fn rulesText({rules: Seq[RuleLine]}) -> str:
+  var t = ""
+  for r in rules:
+    t += "; rule " + {value: r.here} yes + " " + {value: r.below} yes + " " + {value: r.inherited} yes
+    t += " " + {value: r.userId} idText + " " + {value: r.crowd} nameText + " +" + r.allow.toStr + " -" + r.deny.toStr
+  return t
+
+fn aimsText({aims: Seq[Aim]}) -> str:
+  var t = ""
+  for a in aims:
+    t += "; to " + {items: a.sessions} list + " " + {value: a.channel} idText + " " + a.crowd + " " + {value: a.links} yes + " " + {value: a.children} yes
+  return t
+
 fn show({m: Msg}) -> str:
   match m:
     Version: return "Version " + m.number.toStr + " " + m.release
     UDPTunnel: return "UDPTunnel " + m.packet.len.toStr + " bytes"
     Authenticate: return "Authenticate " + m.username + " " + m.password + " " + {items: m.tokens} texts
-    Ping: return "Ping " + m.timestamp.toStr
+    Ping: return "Ping " + m.timestamp.toStr + " good " + m.good.toStr + " late " + m.late.toStr + " lost " + m.lost.toStr
     Reject: return "Reject " + ({kind: m.kind} rejectNumber).toStr + " " + m.reason
-    ServerSync: return "ServerSync " + m.session.toStr + " " + m.maxBandwidth.toStr + " " + m.welcome
+    ServerSync: return "ServerSync " + m.session.toStr + " " + m.maxBandwidth.toStr + " " + m.welcome + " may " + m.permissions.toStr
     ChannelRemove: return "ChannelRemove " + m.channel.toStr
-    ChannelState: return "ChannelState " + {value: m.channel} idText + " " + {value: m.parent} idText + " " + {value: m.name} nameText
+    ChannelState: return "ChannelState " + {p: m.patch} channelText
     UserRemove: return "UserRemove " + m.session.toStr + " " + {value: m.actorId} idText + " " + m.reason + " ban " + {value: m.ban} yes
-    UserState: return "UserState " + {value: m.session} idText + " " + {value: m.name} nameText + " " + {value: m.channel} idText + " mute " + {value: m.selfMute} yes + " deaf " + {value: m.selfDeaf} yes
+    UserState: return "UserState " + {p: m.patch} userText
     BanList: return "BanList " + {value: m.query} yes
     TextMessage: return "TextMessage " + {value: m.actorId} idText + " " + {items: m.sessions} list + " " + {items: m.channels} list + " " + {items: m.trees} list + " " + m.message
-    PermissionDenied: return "PermissionDenied " + {value: m.session} idText + " " + m.reason
-    ACL: return "ACL " + m.channel.toStr + " " + {value: m.query} yes
+    PermissionDenied: return "PermissionDenied " + {d: m.why} denialText
+    ACL: return "ACL " + m.channel.toStr + " " + {value: m.query} yes + " inherits " + {value: m.inherits} yes + {groups: m.groups} groupsText + {rules: m.rules} rulesText
     QueryUsers: return "QueryUsers " + {items: m.ids} list + " " + {items: m.names} texts
-    CryptSetup: return "CryptSetup " + {value: m.clientNonce} nonceText
+    CryptSetup: return "CryptSetup " + {value: m.key} nonceText + ", " + {value: m.clientNonce} nonceText + ", " + {value: m.serverNonce} nonceText
     ContextActionModify: return "ContextActionModify " + m.action
     ContextAction: return "ContextAction " + m.action
     UserList: return "UserList " + m.users.len.toStr + " users"
-    VoiceTarget: return "VoiceTarget " + m.id.toStr
-    PermissionQuery: return "PermissionQuery " + {value: m.channel} idText + " " + m.permissions.toStr
+    VoiceTarget: return "VoiceTarget " + m.id.toStr + {aims: m.aims} aimsText
+    PermissionQuery: return "PermissionQuery " + {value: m.channel} idText + " " + m.permissions.toStr + " flush " + {value: m.flush} yes
     CodecVersion: return "CodecVersion opus " + {value: m.opus} yes
     UserStats: return "UserStats " + {value: m.session} idText
     RequestBlob: return "RequestBlob " + {items: m.textures} list + " " + {items: m.comments} list + " " + {items: m.descriptions} list

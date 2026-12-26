@@ -59,6 +59,14 @@ survives in *none* of its three parts. That is the single largest security
 regression in the translation and belongs in one design conversation, not
 three module footnotes.
 
+## For protocols
+- **`encryptBlocks`/`decryptBlocks`** (`crypto`): AES-128 on single blocks. A
+  part to build a protocol's own mode from, never a cipher by itself.
+- **`ocb2`**: OCB2-AES128 as Mumble's voice packets use it. For old protocols
+  only; what is new uses `seal`.
+- **`replay`**: `ReplayWindow` says which numbered packets came already, and
+  counts the late and the lost. IPsec, DTLS, SRTP and Mumble need the same one.
+
 ## Notes
 - **Fifteen domain verbs stay fifteen domain verbs.** Round-4's own
   analysis said this module strains the closed vocabulary hardest and stays

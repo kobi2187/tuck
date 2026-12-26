@@ -1,4 +1,4 @@
-# std/net — TCP over the reactor. Implemented by tuck_rt.
+# std/net — TCP and UDP over the reactor. Implemented by tuck_rt.
 #
 # Every call here SUSPENDS the calling task rather than blocking the process:
 # sockets have real readiness, so they reach the reactor (epoll/kqueue) and do
@@ -39,6 +39,19 @@ extern:
   # End the conversation, both ways: a `recv` that waits here, or in another
   # task, answers no data. The fd is still held; whoever reads it closes it.
   fn shutdown({fd: int}) -> void [io: net]
+
+  # --- UDP: single packets, each whole or lost ---
+  #
+  # Bind a port for packets. `port` 0 takes a free one.
+  fn bindUdp({port: int}) -> !{fd: int} [io: net, error: NetError]
+
+  # Suspend until a packet arrives, then take it, with where it came from. What
+  # is longer than `max` bytes is cut.
+  fn recvFrom({fd: int, max: int}) -> !{data: str, host: str, port: int} [io: net, error: NetError]
+
+  # Send one packet, and never wait: when the system has no room for it now, it
+  # is lost, as it may be on its way, and `sent` is 0.
+  fn sendTo({fd: int, host: str, port: int, data: str}) -> !{sent: int} [io: net, error: NetError]
 
   # Release the fd. Safe to call on an already-failed socket. A task that waits
   # on the fd is not told: `shutdown` it first.

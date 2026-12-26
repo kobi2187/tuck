@@ -1,7 +1,47 @@
 # mumble-server — findings
 
 Stage 1 (2026-12-22) is the server's core without a network, stage 2 (2026-12-25) puts it behind
-sockets and TLS.
+sockets and TLS, stage 3 (2026-12-26) sends voice by UDP, and stage 4 (2026-12-26) has channels and
+permissions.
+
+## Stage 4: what permissions found
+
+Fixed, each pinned in `tests/suites/known_bugs.nim`:
+
+- **A417 (#377):** `p ..mute {true}` into a `bool?` field did not build.
+- **A418 (#378):** a fn could not be called beside a local of its name.
+- **A419 (#379):** a type whose module is not imported could be written, and the build failed.
+- **A420 (#381):** a one-line `if`, loop or `match` arm that is a call leaked what its arguments build.
+  The leak was in the test's own printing; ordinary programs are full of such lines.
+
+Open: **#380**, an `if` value with a `T?` in one branch and a `T` in the other builds only where the
+type is written.
+
+**What it was worth.** `Permit` puts all these checks in one place, and replaces the
+special permit to kick. Mistakes in a ruling itself the types do not see; the questions put to
+Mumble's own code do.
+
+**Friction.** A test of several optional fields has to go through a fn (`isGiven`), since `a.ok or
+b.ok` is refused wherever a value might be read. A state cannot stand in a payload, so an effect
+carries a `Permit` and the server matches it.
+
+## Stage 3: what voice by UDP found
+
+All fixed, each pinned in `tests/suites/known_bugs.nim`.
+
+- **A411 (#369):** a const that is a record or a list did not build on every backend.
+- **A412 (#371):** a `public:` list that names an object left its members private.
+- **A413 (#373):** an imported object with a member that asks for a state was refused in a module that
+  does not import the state's type.
+- **A414 (#370):** a field could not be named `tag`, `seal` or `at`, since some import has a fn or a
+  member of that name. Ruled since: only the same type's member, or a plain fn of the same module,
+  is in the way.
+- **A415 (#374):** `p ..at {at}` did not build when a local has the field's name.
+- **A416 (#372):** the fields of a value whose type is not imported were said not to exist. They still
+  need the import, and the message names it now.
+
+**What it was worth.** That a packet was opened, and that an address was proven, are types. A client's
+address can only be made by `meetAt`, which wants an opened packet, which only the cipher makes.
 
 ## Stage 2: what the network found
 

@@ -10,20 +10,19 @@ import mumblelogin
 type Conn:
   identity: link, session
   | Connected({link: int})
-  | Authenticating({link: int, session: int, name: str})
-  | Authenticated({link: int, session: int, name: str, userId: int, admin: bool, tokens: Seq[str]})
+  | Authenticating({link: int, session: int, name: str, tokens: Seq[str]})
+  | Authenticated({link: int, session: int, name: str, userId: int})
   | Rejected
   transitions:
     Connected -> Authenticating
     Authenticating -> Authenticated: finishAuth
-    Authenticated -> Authenticated: setTokens
     Connected -> Rejected
     Authenticating -> Rejected
     Authenticated -> Rejected
 
-fn beginAuth({c: Conn.Connected, name: str}) -> Conn.Authenticating:
+fn beginAuth({c: Conn.Connected, name: str, tokens: Seq[str]}) -> Conn.Authenticating:
   # A session id is never used again: links are not either.
-  return {link: c.link, session: c.link + 1, name: name} Conn.Authenticating
+  return {link: c.link, session: c.link + 1, name: name, tokens: tokens} Conn.Authenticating
 
 # The one way in. A verdict for another session, or on another name, lets nobody in.
 fn finishAuth({c: Conn.Authenticating, l: Login.Accepted | Login.Refused}) -> Conn.Authenticated | Conn.Rejected:
@@ -31,9 +30,5 @@ fn finishAuth({c: Conn.Authenticating, l: Login.Accepted | Login.Refused}) -> Co
     Accepted:
       if l.session != c.session or l.name != c.name:
         return Conn.Rejected
-      let noTokens: Seq[str] = []
-      return {link: c.link, session: c.session, name: c.name, userId: l.userId, admin: l.admin, tokens: noTokens} Conn.Authenticated
+      return {link: c.link, session: c.session, name: c.name, userId: l.userId} Conn.Authenticated
     _: return Conn.Rejected
-
-fn setTokens({c: Conn.Authenticated, tokens: Seq[str]}) -> Conn.Authenticated:
-  return {link: c.link, session: c.session, name: c.name, userId: c.userId, admin: c.admin, tokens: tokens} Conn.Authenticated

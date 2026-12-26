@@ -12,13 +12,12 @@ import mumblemsg
 type Account:
   id: int           # 0 is the SuperUser, as in Mumble
   name: str
-  password: str     # stage 1 compares text; Mumble stores a salted hash
-  admin: bool
+  password: str     # compared as text; Mumble stores a salted hash
 
 type Login:
   identity: session, name
   | Asked({session: int, name: str, password: str})
-  | Accepted({session: int, name: str, userId: int, admin: bool})
+  | Accepted({session: int, name: str, userId: int})
   | Refused({session: int, kind: RejectType, reason: str})
   transitions:
     Asked -> Accepted: check
@@ -45,9 +44,9 @@ fn check({l: Login.Asked, accounts: Seq[Account], full: bool, taken: bool}) -> L
       return {l: l, kind: RejectType.WrongUserPW, reason: "Wrong certificate or password for existing user"} refuse
     if full and a.id != 0:
       return {l: l, kind: RejectType.ServerFull, reason: "Server is full"} refuse
-    return {session: l.session, name: l.name, userId: a.id, admin: a.admin} Login.Accepted
+    return {session: l.session, name: l.name, userId: a.id} Login.Accepted
   if taken:
     return {l: l, kind: RejectType.UsernameInUse, reason: "Username already in use"} refuse
   if full:
     return {l: l, kind: RejectType.ServerFull, reason: "Server is full"} refuse
-  return {session: l.session, name: l.name, userId: 0 - 1, admin: false} Login.Accepted
+  return {session: l.session, name: l.name, userId: 0 - 1} Login.Accepted

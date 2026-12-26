@@ -56,6 +56,9 @@ it, a driver with shims on Nim, Odin and D.
 | `std.db` | `db` builder | `sqlite`: sqlite3 | in-memory database round trip |
 | `std.net-tls` | `tls` verdicts | `openssl`: X509 and TLS client | PEM parsing offline; a real handshake against a local `openssl s_server`, strict verify refuses the self-signed certificate |
 | `std.net-tls` | `tlspipe`: TLS with no socket, both ends (the Mumble server's) | OpenSSL over memory BIOs | a client and a server talk in one program; a stranger that speaks no TLS ends its own pipe only |
+| `sys.net` | `datagram`: UDP packets with their sender, as bytes | three externs in `std/net` | two sockets in one program; a packet with zeros in it, one that is cut, a name that is no address |
+| `std.crypto` | `ocb2`: OCB2-AES128, for old protocols | pure Tuck over OpenSSL's AES blocks (`encryptBlocks`) | the vectors of mumble-port-nim; a short proof, none, and another nonce |
+| `std.crypto` | `replay`: which numbered packets came already (IPsec, DTLS, SRTP, Mumble) | pure Tuck | late, repeated, skipped and far-behind packets |
 | `sys.audio` | arithmetic, ring, WAV sink | `alsa`: playback | ALSA's `null` PCM (accepts and discards), no sound card needed |
 | `sys.window` | headless window, scripted `replay` | `x11`: Xlib | a key injected into a real window under Xvfb is read back through `pump`; with no X server the check says so and passes |
 | `sys.ble` | filter, dedup, CSV replay | `hci`: BlueZ raw HCI socket | the report parser byte for byte against hand-built packets; live only to the "no adapter" path, because this machine has no Bluetooth adapter |

@@ -23,8 +23,10 @@ import crypto
 import encoding
 import tlspipe
 import mumblelogin
+import mumbleacl
 import mumbleserver
 import mumbledoor
+import datagram
 
 const Port = 64738
 const Years = 3650          # days the server's own certificate is good for
@@ -68,13 +70,14 @@ fn rootPassword() -> str [io]:
   return made
 
 fn rooms({names: str}) -> Seq[Channel]:
-  let root = {id: 0, parent: none, name: "Root"} Channel
+  let nobody: Seq[int] = []       # the SuperUser names the first admin
+  let root = {admins: nobody} newRoot
   var all: Seq[Channel] = [root]
   let listed = {t: names, at: ","} split
   for name in listed:
     let shown = {t: name} trim
     if shown != "":
-      let room = {id: all.len, parent: 0, name: shown} Channel
+      let room = {id: all.len, parent: 0, name: shown} newChannel
       all = {items: all, value: room} push
   return all
 
@@ -84,7 +87,7 @@ fn option({name: str, kind: ArgKind, help: str}) -> ArgSpec:
   return {name: name, shortName: "", kind: kind, help: help, required: false} spec
 
 fn command() -> Command:
-  let port = {name: "port", kind: ANumber, help: "the TCP port (64738)"} option
+  let port = {name: "port", kind: ANumber, help: "the port, for TCP and for UDP (64738)"} option
   let users = {name: "users", kind: ANumber, help: "how many may be logged in (100)"} option
   let welcome = {name: "welcome", kind: AText, help: "what a client is greeted with"} option
   let names = {name: "rooms", kind: AText, help: "rooms beside the Root, with commas"} option
@@ -110,14 +113,18 @@ fn serve({a: Args, tls: int}) -> int [io]:
   let l = {port: port} listen
   if not l.ok:
     return {text: "cannot listen on port " + port.toStr} problem
+  let voice = {port: port} openUdp
+  if not voice.ok:
+    return {text: "cannot listen for voice on UDP port " + port.toStr} problem
   let password = rootPassword
-  let root = {id: 0, name: "SuperUser", password: password, admin: true} Account
+  let root = {id: 0, name: "SuperUser", password: password} Account
   let names = {a: a, name: "rooms", other: ""} textOr
   let channels = {names: names} rooms
   let users = {a: a, name: "users", other: 100} numberOr
   var server = {accounts: [root], channels: channels, maxUsers: users} openServer
   server.welcome = {a: a, name: "welcome", other: server.welcome} textOr
-  Door send opens {s: server, tls: tls}
+  Door send opens {s: server, tls: tls, voice: voice.value}
+  {s: voice.value} listens
   {text: "murmurd listens on port " + port.toStr} printError
   {lfd: l.value.fd} admits      # and the program lives for as long as this does
   return 0

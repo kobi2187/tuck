@@ -39,10 +39,14 @@ Design notes from that file worth keeping visible:
 - **An empty `recv` means the peer closed cleanly** — "that is not an
   error, so callers check `.len == 0` rather than matching a variant."
 
+## UDP: the module `datagram`
+
+`openUdp`, `receive` (a `Packet`: its `sender` and its bytes), `sendPacket` and `closeUdp`, over
+`std/net`'s `bindUdp`/`recvFrom`/`sendTo`. `receive` waits as `recv` does; sending never waits, and
+says whether the system took the packet. IPv4 only.
+
 ## What the Nim design adds that isn't there yet
 
-- **UDP** — `openUdp`/`send`/`receive` with a `Packet` carrying its sender.
-  Entirely absent from the real module.
 - **Unix domain sockets** — `listenLocal`/`connectLocal`, which the Nim
   design deliberately routed to the *same* `Listener`/`TcpStream` types.
   That reasoning ("two more types earned nothing; the protocol-agnostic

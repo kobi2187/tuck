@@ -684,11 +684,12 @@ proc isImportedType(tc: TypeChecker, t: Type): bool =
   let d = tc.typeDeclsByName.getOrDefault(t.name)
   d != nil and d.origin != NoModule and d.hoistedTo == ""
 
-proc importedTypeHasField(tc: TypeChecker, t: Type, fields: seq[FieldDef],
+proc typeHasField(tc: TypeChecker, t: Type, fields: seq[FieldDef],
                           name: string): bool =
-  ## An imported type that really has this field: `x.name` reads the field even
-  ## when a fn of that name is in scope (#197).
-  if not tc.isImportedType(t): return false
+  ## A type that really has this field: `x.name` reads the field even when a fn
+  ## of that name is in scope (#197, #370). Only a plain fn of this module can
+  ## clash with it, and only with a type declared here.
+  if tc.fieldNamesOwnFn(name) and not tc.isImportedType(t): return false
   for f in fields:
     if f.name == name: return true
 
@@ -739,7 +740,7 @@ proc failIfNoLength(tc: TypeChecker, callee: Decl, given: Type, span: Span) =
     fail(dcTyNoField, "no field 'len' on type " & typeName(given), span)
 
 proc readsField(tc: var TypeChecker, recvT: Type, fields: seq[FieldDef], e: Expr): bool =
-  tc.importedTypeHasField(recvT, fields, e.fieldName) or tc.payloadHere(recvT, e)
+  tc.typeHasField(recvT, fields, e.fieldName) or tc.payloadHere(recvT, e)
 
 proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   ## Postfix application in a fn BODY: `5.ms`, `n.toStr`. `x doSth` and
@@ -771,9 +772,9 @@ proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   if recvT != nil and recvT.kind == tkNamed and tc.ifaceDecls.hasKey(recvT.name):
     return nil
   let recvFields = tc.fieldsOf(tc.resolve(recvT))
-  # A DECLARED type that really has this field: the receiver's type decides, so
-  # the field is read (#197). Only an IMPORTED type can reach here with a
-  # clash; one declared in this module was refused at its declaration.
+  # A type that really has this field: the receiver's type decides, so the
+  # field is read (#197, #370). What is left is an anonymous record's field
+  # that names a plain fn of this module.
   # So is a field of the variant it holds here: asVariantPayloadField says (#304).
   if tc.readsField(recvT, recvFields, e): return nil
   failIfFieldShadowsFn(recvFields, recvT, e)
@@ -829,7 +830,7 @@ proc asPlainField(tc: var TypeChecker, e: Expr, fields: seq[FieldDef],
   ## `x.field` — an ordinary field read off the receiver's type.
   for f in fields:
     if f.name != e.fieldName: continue
-    if tc.fnSigs.hasKey(e.fieldName) and not tc.recvImported:
+    if tc.fieldNamesOwnFn(e.fieldName) and not tc.recvImported:
       fail("Type Error: '" & e.fieldName & "' is both a field here and a " &
            "declared fn — rename one; fields and fns share the call " &
            "namespace", e.span)
@@ -947,7 +948,7 @@ proc asVariantPayloadField(tc: var TypeChecker, e: Expr, recvT: Type): Type =
     if has.len == 0: return nil
     result = has[0].typ
     notePayloadOwners(semLayer, e, sameTypeOwners(has))
-  if result != nil and tc.fnSigs.hasKey(e.fieldName) and not tc.recvImported:
+  if result != nil and tc.fieldNamesOwnFn(e.fieldName) and not tc.recvImported:
     fail("Type Error: '" & e.fieldName & "' is both a field here and a " &
          "declared fn — rename one; fields and fns share the call " &
          "namespace", e.span)
@@ -1837,6 +1838,65 @@ proc isOpenReceiver(t: Type): bool =
   if t.kind == tkNamed and t.name == "Self": return true
   isFlexible(t)
 
+var typeHomes*: Table[string, string]
+  ## Every type and object of the program, and the module that declares it. A
+  ## name two modules declare is `mod::Name` in the tree already.
+
+proc noteTypeHomes(mods: seq[tuple[name, path: string, m: Module]]) =
+  typeHomes.clear()
+  for (name, _, m) in mods:
+    for d in m.decls:
+      if d != nil and d.kind in {dkType, dkObject} and not isImportedCopy(d):
+        typeHomes[d.name] = name
+
+proc knowsType(tc: TypeChecker, name: string): bool =
+  tc.typeDecls.hasKey(name) or tc.typeDeclsByName.hasKey(name) or
+    tc.objDecls.hasKey(name)
+
+proc notImportedMessage(tc: TypeChecker, e: Expr, recvT: Type): Diag =
+  ## `s.p.x` where the type of `s.p` is declared in a module this one does not
+  ## import (ruled 2026-12-26, #372: the import is a line the author writes).
+  ## The program holds that module, or the value could not have come here.
+  if recvT == nil or recvT.kind != tkNamed or tc.knowsType(recvT.name): return
+  let home = typeHomes.getOrDefault(recvT.name)
+  if home == "": return
+  (dcTyNotImported, "`" & e.fieldName & "` is asked of a " & typeName(recvT) &
+   ", a type of module `" & home & "`, which is not imported here. Fix: " &
+   "`import " & home & "`")
+
+proc typeParamsOf(d: Decl): seq[string] =
+  ## The names `d` binds to types of its caller's, whatever a module calls its own.
+  case d.kind
+  of dkFn, dkTask: d.fnGenerics
+  of dkType: d.generics
+  of dkGroup: d.groupGenerics
+  of dkActor: d.actorGenerics
+  of dkFnSig: d.sigGenerics
+  else: @[]
+
+proc failIfSpellsForeign(tc: TypeChecker, written: Type, params: seq[string]) =
+  ## `Seq[Room]` where another module of the program declares `Room` and this
+  ## one does not import it.
+  if written == nil: return
+  if written.kind == tkNamed and written.name notin params and
+     not tc.knowsType(written.name):
+    let home = typeHomes.getOrDefault(written.name)
+    if home != "":
+      fail(dcTyNotImported, "`" & written.name & "` is a type of module `" &
+           home & "`, which is not imported here. Fix: `import " & home & "`",
+           written.span)
+  for inner in written.children: tc.failIfSpellsForeign(inner, params)
+
+proc failIfTypesNotImported(tc: TypeChecker, top: Decl, outer: seq[string] = @[]) =
+  ## The types a declaration spells, in its signature and its bodies (A419).
+  if top == nil: return
+  let params = outer & typeParamsOf(top)
+  for t in top.ownTypes: tc.failIfSpellsForeign(t, params)
+  for body in top.ownExprs:
+    for n in body.nodes:
+      for t in n.writtenTypes: tc.failIfSpellsForeign(t, params)
+  for d in top.childDecls: tc.failIfTypesNotImported(d, params)
+
 proc missingFieldMessage(e: Expr, recvT: Type, fields: seq[FieldDef]): Diag =
   ## A resolved receiver has a closed field surface. Variant payload fields
   ## are checked before this helper; everything else missing is a real error.
@@ -1873,7 +1933,8 @@ proc failUnresolvedFieldAccess(tc: TypeChecker, e: Expr, recvT: Type,
   ## the line and a vague message here is what the user is left with.
   ##
   ## Pick the diagnostic, then fail once.
-  let d = unresolvedFieldMessage(e, recvT, fields)
+  var d = tc.notImportedMessage(e, recvT)
+  if d.msg == "": d = unresolvedFieldMessage(e, recvT, fields)
   if d.msg.len > 0: fail(d.code, d.msg, e.span)
 
 proc syntacticFieldForm(tc: var TypeChecker, e: Expr): Type =
@@ -3141,7 +3202,7 @@ proc failIfMutatingLet(tc: var TypeChecker, e: Expr) =
 proc checkFieldSet(tc: var TypeChecker, step: ChainStep, f: FieldDef,
                    recvT: Type) =
   ## `..name {value}` — set a field to one bare value.
-  if tc.fnSigs.hasKey(f.name) and not tc.isImportedType(recvT):
+  if tc.fieldNamesOwnFn(f.name) and not tc.isImportedType(recvT):
     fail("Type Error: '" & f.name & "' is both a field here and a declared " &
          "fn — rename one; fields and fns share the call namespace", step.span)
   if not isBareValuePayload(step.arg):
@@ -3154,6 +3215,7 @@ proc checkFieldSet(tc: var TypeChecker, step: ChainStep, f: FieldDef,
   # hold, not against the marker saying it holds nothing yet. The same type
   # rides down to the value, so `..timeout {60}` is a u32 and not an int.
   let want = unwrapUninit(f.typ)
+  semLayer.setType(step.target, want)   # the place lowering stores into (A417)
   var vt: Type
   tc.withExpected(want): vt = tc.synthesize(valExpr)
   if not tc.compatible(vt, want):
@@ -5188,14 +5250,24 @@ proc noteRaiseContract(tc: TypeChecker, e: Expr) =
       if tc.seesHandler(h): each.add h.fnEffects
     semLayer.markSlotCall(e, jointContract(each))
 
+proc isCallableBinding(tc: TypeChecker, name: string): bool =
+  ## Is `name` a fnsig-typed BINDING here: `{} make` where `make: Thunk` is a
+  ## parameter? It shadows a declared fn of that name, as it does in the
+  ## emitted code: asked after the fn, the call was checked against one and
+  ## reached the other (A418).
+  if name == "": return false
+  let (found, b) = tc.lookup(name)
+  found and namesAFnSig(tc, tc.resolve(b.typ))
+
 proc synthCall(tc: var TypeChecker, e: Expr): Type =
-  ## What `{payload} name` means, in priority order: a group requirement on a
-  ## bounded type param, then a name (distinct / construction / declared fn),
+  ## What `{payload} name` means, in priority order: a slot in scope, a group
+  ## requirement on a bounded type param, then a name (distinct / construction / declared fn),
   ## then a callee that is not a bare name at all. Nothing claims it is an
   ## error. The record combinators are NOT here — they are exkCombinator
   ## nodes the parser already decided on.
   tc.noteRaiseContract(e)
   let calleeName = tc.calleeNameOf(e)
+  if tc.isCallableBinding(calleeName): return tc.asIndirectCall(e)
   tc.checkActorCall(e, calleeName)
   # Group dispatch BEFORE the ambiguity check: a requirement on a bounded type
   # param is meant to reach whichever provider matches the receiver, so two
@@ -5211,18 +5283,6 @@ proc synthCall(tc: var TypeChecker, e: Expr): Type =
   if result != nil: return
   if e.callee != nil and e.callee.kind != exkVar:
     return tc.asIndirectCall(e)
-  # A bare name that is a fnsig-typed BINDING, not a declared fn: `{} make`
-  # where `make: Thunk` is a parameter. asIndirectCall already validates a
-  # call through a fnsig slot and yields its return type — it was simply
-  # unreachable for a bare name, so calling a fn-typed parameter typed as
-  # Unknown. Nim and Odin infer a local from its initialiser and never
-  # noticed; D declares one and refused, "a declaration whose type the
-  # checker did not settle". The case that matters is an actor handler
-  # invoking a fn it was SENT.
-  if calleeName != "":
-    let (found, b) = tc.lookup(calleeName)
-    if found and namesAFnSig(tc, tc.resolve(b.typ)):
-      return tc.asIndirectCall(e)
   for a in e.args: discard tc.synthesize(a)
   let shown = if calleeName != "": calleeName else: "<expression>"
   fail(dcTyUndeclared, "'" & shown & "' is not a declared callable" &
@@ -5258,7 +5318,7 @@ proc checkFieldValue(tc: var TypeChecker, fieldName: string, val: Expr) =
   ## A record field's value must be a value: reject applying a fn that
   ## returns nothing or declares effects.
   let fn = appliedFnName(val)
-  if fn == "" or not tc.fnSigs.hasKey(fn): return
+  if fn == "" or not tc.fnSigs.hasKey(fn) or callIn(val) == nil: return
   if returnsNothing(tc.sigOf(fn)):
     fail("Type Error: '" & fn & "' returns nothing, so it cannot fill field '" &
          fieldName & "' — a record field needs a value", val.span)
@@ -5416,6 +5476,11 @@ proc failIfConstCollides(tc: TypeChecker, e: Expr, fnOwner: string) =
        " imports (" & owners.join(", ") & "), and nothing here says which. " &
        "Fix: qualify it, " & shown.join(" or "), e.span)
 
+proc typeOfConst(tc: var TypeChecker, d: Decl): Type =
+  ## The type a const states, by its name and not its fields, as for a `let`;
+  ## without one, what its literal reads as.
+  if d.constType != nil: d.constType else: tc.synthesize(d.constVal)
+
 proc synthBareVariant(tc: var TypeChecker, e: Expr): Type =
   ## A bare sum-type variant is a value of its sum type. `Light.Red` is the
   ## qualified form of the same thing, handled by the field-access path.
@@ -5455,7 +5520,7 @@ proc synthBareVariant(tc: var TypeChecker, e: Expr): Type =
   # type is what that literal synthesizes to here. Codegen already qualifies
   # the reference (`constOrigin`).
   let imported = constDeclFor(tc.module, e.name)
-  if imported != nil: return tc.synthesize(imported.constVal)
+  if imported != nil: return tc.typeOfConst(imported)
   tc.failIfConstCollides(e, "")
   # Every legitimate shape a bare Capitalized-or-lowercase name can be —
   # local, nullary call, sum variant, registry event, pending marker,
@@ -5532,9 +5597,9 @@ proc recordFieldHints(tc: var TypeChecker): Table[string, Type] =
 
 proc synthStructFields(tc: var TypeChecker, e: Expr): seq[FieldDef] =
   for f in e.fields:
-    tc.checkFieldValue(f.name, f.value)
-    result.add(FieldDef(name: f.name, typ: tc.synthFieldValue(f),
-                        span: f.value.span))
+    let typ = tc.synthFieldValue(f)
+    tc.checkFieldValue(f.name, f.value)     # once typed: is it a call at all?
+    result.add(FieldDef(name: f.name, typ: typ, span: f.value.span))
 
 proc synthStruct(tc: var TypeChecker, e: Expr): Type =
   ## A record literal types field by field.
@@ -7030,7 +7095,7 @@ proc asQualifiedValue(tc: var TypeChecker, e: Expr, key: string): Type =
   let c = semLayer.constsByModule.getOrDefault(target).getOrDefault(e.qualName)
   if c != nil and e.modulePath[0] in moduleImportNames(tc.module):
     resolveTo(semLayer, e, c)
-    return tc.synthesize(c.constVal)
+    return tc.typeOfConst(c)
   if tc.fnSigs.hasKey(key) and tc.sigOf(key).params.len == 0:
     let callee = Expr(span: e.span, kind: exkQualified, modulePath: e.modulePath,
                       qualModule: e.qualModule, qualName: e.qualName,
@@ -8177,11 +8242,11 @@ proc bindConsts*(tc: var TypeChecker, m: Module) =
   for d in m.decls:
     if d != nil and d.kind == dkConst:
       constCheck(tc, m, d.name, d.constVal, d.span)
-      let t = if d.constType != nil: tc.resolve(d.constType)
-              else: tc.synthesize(d.constVal)
-      if d.constType != nil: tc.check(d.constVal, t, "'" & d.name & "'")
+      let t = tc.typeOfConst(d)
+      let root = tc.resolve(t)
+      if d.constType != nil: tc.check(d.constVal, root, "'" & d.name & "'")
       tc.bindName(d.name, t, false)
-      failIfConstOverflows(m, d, t)
+      failIfConstOverflows(m, d, root)
 
 proc failIfBadQualifiedType(m: Module, t: Type) =
   ## `mod::Name` must name a type that module declares and this one imports.
@@ -8270,7 +8335,10 @@ proc typecheckModule*(m: Module,
   # legal — `| Add {kids: Seq[Expr]}` is marked here and passes below.
   markRecursiveSums(tc.typeDeclsByName, m)
   checkRecursiveTypes(tc.typeDeclsByName, m)
-  for d in m.allDecls: tc.checkStatedSignature(d)
+  for top in m.decls:
+    if isImportedCopy(top): continue     # judged at home, where its types are known (#373)
+    tc.failIfTypesNotImported(top)
+    for d in top.allUnder: tc.checkStatedSignature(d)
   checkConformance(m)      # `satisfies I` means every I member is implemented
   tc.bindConsts(m)
   failIfBadQualifiedTypes(m)
@@ -8807,6 +8875,7 @@ proc checkProgramOnce(mods: seq[tuple[name, path: string, m: Module]],
   ifaceMatches = @[]
   let sigs = collectProgramSigs(mods)
   moduleScopes.clear()
+  noteTypeHomes(mods)
   for i in 0 ..< mods.len:
     let (name, path, m) = mods[i]
     let scope = importScopeFor(sigs, preSigs, name)

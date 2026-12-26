@@ -1,0 +1,181 @@
+# mumblerulebook — a channel's rules and groups as an ACL message, and back.
+#
+# After Server::msgACL in Mumble's src/murmur/Messages.cpp (commit 445b97d).
+# Copyright (C) The Mumble Developers; see LICENSE.mumble.
+#
+# A client is shown all that counts in a channel, what comes from above included
+# and marked so. What it sends back are the channel's own rules only.
+import seq
+import iter
+import bits
+import mumblemsg
+import mumblelogin
+import mumbleacl
+import mumblehouse
+
+# --- to a client -------------------------------------------------------------------
+
+fn lineOf({r: Rule, inherited: bool}) -> RuleLine:
+  var userId: int? = none
+  var crowd: str? = none
+  match r.whom:
+    User: userId = r.whom.id
+    People: crowd = r.whom.text
+  return {here: r.here, below: r.below, inherited: inherited, userId: userId, crowd: crowd, allow: r.allow.bits, deny: r.deny.bits} RuleLine
+
+# From the last channel on the path that starts afresh.
+fn ruleLines({channels: Seq[Channel], path: Seq[int]}) -> Seq[RuleLine]:
+  var lines: Seq[RuleLine] = []
+  for i, place in path:
+    let own = i == path.len - 1
+    if not own and not channels[place].inherits:
+      lines = []
+    for r in channels[place].rules:
+      if own or r.below:
+        let line = {r: r, inherited: not own} lineOf
+        lines = {items: lines, value: line} push
+  return lines
+
+# The names of the groups that can be seen at the end of the path.
+fn groupNames({channels: Seq[Channel], path: Seq[int]}) -> Seq[str]:
+  var names: Seq[str] = []
+  for i, place in path:
+    for g in channels[place].groups:
+      names = {names: names, name: g.name} withoutName
+      if g.inheritable or i == path.len - 1:
+        names = {items: names, value: g.name} push
+  return names
+
+fn withoutName({names: Seq[str], name: str}) -> Seq[str]:
+  var kept: Seq[str] = []
+  for known in names:
+    if known != name:
+      kept = {items: kept, value: known} push
+  return kept
+
+fn membersOf({groups: Seq[Group]}) -> Seq[int]:
+  var ids: Seq[int] = []
+  for g in groups:
+    for id in g.add:
+      if {groups: groups, userId: id} isMember and not {ids: ids, id: id} contains:
+        ids = {items: ids, value: id} push
+  return ids
+
+fn groupLine({channels: Seq[Channel], path: Seq[int], name: str}) -> GroupLine:
+  let above = {items: path, n: path.len - 1} take
+  let over = {channels: channels, path: above, name: name} groupsUp
+  let members = {groups: over} membersOf
+  var inherited = false
+  if over.len > 0:
+    inherited = over[0].inheritable
+  let own = {c: channels[path[path.len - 1]], name: name} groupAt
+  if own.ok:
+    let g = own.value
+    return {name: name, inherited: inherited, inherits: g.inherits, inheritable: g.inheritable, add: g.add, remove: g.remove, members: members} GroupLine
+  return {name: name, inherited: inherited, inherits: true, inheritable: true, add: [], remove: [], members: members} GroupLine
+
+fn describe({house: House, c: Channel}) -> Msg:
+  let path = {channels: house.channels, id: c.id} pathTo
+  let rules = {channels: house.channels, path: path} ruleLines
+  var groups: Seq[GroupLine] = []
+  for name in {channels: house.channels, path: path} groupNames:
+    let line = {channels: house.channels, path: path, name: name} groupLine
+    groups = {items: groups, value: line} push
+  return {channel: c.id, query: false, inherits: c.inherits, groups: groups, rules: rules} Msg.ACL
+
+# The accounts such a message names, for the client to show by name.
+fn accountsIn({groups: Seq[GroupLine], rules: Seq[RuleLine], accounts: Seq[Account]}) -> Msg:
+  var named: Seq[int] = []
+  for r in rules:
+    let id = r.userId
+    if id.ok:
+      named = {items: named, value: id.value} push
+  for g in groups:
+    named = {items: named, other: g.add} append
+    named = {items: named, other: g.remove} append
+    named = {items: named, other: g.members} append
+  var ids: Seq[int] = []
+  var names: Seq[str] = []
+  for a in accounts:
+    if {ids: named, id: a.id} contains:
+      ids = {items: ids, value: a.id} push
+      names = {items: names, value: a.name} push
+  return {ids: ids, names: names} Msg.QueryUsers
+
+# --- from a client ------------------------------------------------------------------
+
+fn knownOnly({house: House, ids: Seq[int]}) -> Seq[int]:
+  var kept: Seq[int] = []
+  for id in ids:
+    if house.hasAccount {id: id}:
+      kept = {items: kept, value: id} push
+  return kept
+
+fn groupsFrom({house: House, lines: Seq[GroupLine]}) -> Seq[Group]:
+  var groups: Seq[Group] = []
+  for line in lines:
+    let add = {house: house, ids: line.add} knownOnly
+    let remove = {house: house, ids: line.remove} knownOnly
+    let g = {name: line.name, inherits: line.inherits, inheritable: line.inheritable, add: add, remove: remove} Group
+    groups = {items: groups, value: g} push
+  return groups
+
+# Whom the line is about. `none`: no such account, or no such group here.
+fn whomFrom({house: House, line: RuleLine, names: Seq[str]}) -> Whom?:
+  let id = line.userId
+  if id.ok:
+    if house.hasAccount {id: id.value}:
+      return {id: id.value} Whom.User
+    return none
+  let crowd = line.crowd
+  if not crowd.ok:
+    return none
+  let whom = {text: crowd.value} readWhom
+  match whom:
+    User: return none
+    People:
+      match whom.crowd:
+        InGroup:
+          for name in names:
+            if name == whom.crowd.name:
+              return whom
+          return none
+        _: return whom
+
+fn rightsFrom({bits: u64}) -> Perms:
+  let known = {a: bits, b: Known} bitAnd
+  return {bits: known} Perms
+
+# The channel with these rules and groups in place of its own. A line about
+# nobody we know is left out.
+fn withRules({house: House, c: Channel, inherits: bool, groups: Seq[GroupLine], rules: Seq[RuleLine]}) -> Channel:
+  var changed = c
+  changed.inherits = inherits
+  changed.groups = {house: house, lines: groups} groupsFrom
+  changed.rules = []
+  var after = house
+  after.put {c: changed}
+  let path = {channels: after.channels, id: c.id} pathTo
+  let names = {channels: after.channels, path: path} groupNames
+  for line in rules:
+    let whom = {house: house, line: line, names: names} whomFrom
+    if whom.ok:
+      let allow = {bits: line.allow} rightsFrom
+      let deny = {bits: line.deny} rightsFrom
+      let r = {here: line.here, below: line.below, whom: whom.value, allow: allow, deny: deny} Rule
+      changed.rules = {items: changed.rules, value: r} push
+  return changed
+
+# For the one who made it, or who would otherwise have locked themselves out.
+fn ownersRule({userId: int}) -> Rule:
+  let whom = {id: userId} Whom.User
+  let allow = {list: [Perm.Write, Perm.Traverse]} perms
+  let nothing = {bits: 0} Perms
+  return {here: true, below: false, whom: whom, allow: allow, deny: nothing} Rule
+
+# Some rule keeps somebody out.
+fn isRestricted({c: Channel}) -> bool:
+  for r in c.rules:
+    if r.deny.has {p: Perm.Enter}:
+      return true
+  return false
