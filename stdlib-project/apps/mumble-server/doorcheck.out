@@ -1,5 +1,6 @@
 alice logs in
   alice hears Version of Tuck
+  alice hears CryptSetup: key client server
   alice hears CodecVersion
   alice hears ChannelState 0 Root
   alice hears ChannelState 1 Den
@@ -8,6 +9,7 @@ alice logs in
   alice hears ServerConfig: 3 users
 bob talks too early, then logs in as a guest
   bob hears Version of Tuck
+  bob hears CryptSetup: key client server
   bob hears CodecVersion
   bob hears ChannelState 0 Root
   bob hears ChannelState 1 Den
@@ -21,10 +23,18 @@ bob talks
 bob speaks, as session 9 he says; then only to himself
   bob hears the voice of 2
   alice hears the voice of 2
+bob pings by UDP, and speaks there; alice hears it through TLS
+  bob's ping came back by UDP: true
+  bob hears by UDP the voice of 2
+  alice hears the voice of 2
+alice pings too, and hears bob by UDP
+  alice's ping came back by UDP: true
+  alice hears by UDP the voice of 2
 bob speaks, and alice is deaf
   alice hears UserState 1 alice in 0 mute yes
-  bob hears UserState 1 alice in 0 mute yes
+  bob hears by UDP the voice of 2
 alice speaks, but she is mute
+  bob hears UserState 1 alice in 0 mute yes
 a stranger speaks HTTP
   the stranger is shown the door
 mallory guesses alice's password

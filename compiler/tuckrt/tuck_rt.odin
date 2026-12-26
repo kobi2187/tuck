@@ -830,6 +830,12 @@ NetData :: struct {
 	data: string,
 }
 
+NetPacket :: struct {
+	data: string,
+	host: string,
+	port: int,
+}
+
 NetSent :: struct {
 	sent: int,
 }
@@ -1429,6 +1435,56 @@ send :: proc(fd: int, data: string) -> TuckResult(NetSent) {
 		}
 	}
 	return tok(NetSent{sent = sent})
+}
+
+// UDP: single packets, each whole or lost.
+
+bindUdp :: proc(port: int) -> TuckResult(NetFd) {
+	fd, err := linux.socket(.INET, .DGRAM, {.NONBLOCK}, .UDP)
+	if err != .NONE do return terr(NetFd, netErrCode(classifyErrno(err)))
+	sa := linux.Sock_Addr_In{
+		sin_family = .INET,
+		sin_port   = u16be(u16(port)),
+	}
+	if berr := linux.bind(fd, &sa); berr != .NONE {
+		linux.close(fd)
+		return terr(NetFd, netErrCode(classifyErrno(berr)))
+	}
+	return tok(NetFd{fd = int(fd)})
+}
+
+// Waits for one packet: up to `max` bytes of it, and where it came from.
+recvFrom :: proc(fd: int, max: int) -> TuckResult(NetPacket) {
+	for {
+		buf := roomToRead(max > 0 ? max : 0)
+		sa: linux.Sock_Addr_In
+		n, err := linux.recvfrom(linux.Fd(fd), buf, {.DONTWAIT}, &sa)
+		if err == .NONE {
+			ip := sa.sin_addr
+			return tok(NetPacket{
+				data = strings.clone(string(buf[:n])),
+				host = fmt.aprintf("%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]),
+				port = int(sa.sin_port),
+			})
+		}
+		if err != .EAGAIN do return terr(NetPacket, netErrCode(classifyErrno(err)))
+		tuckAwaitRead(fd)
+	}
+}
+
+// One packet, and never a wait: what the system has no room for is lost.
+sendTo :: proc(fd: int, host: string, port: int, data: string) -> TuckResult(NetSent) {
+	ip, okIp := parseIPv4(host)
+	if !okIp do return terr(NetSent, netErrCode(.Unreachable))
+	sa := linux.Sock_Addr_In{
+		sin_family = .INET,
+		sin_port   = u16be(u16(port)),
+		sin_addr   = ip,
+	}
+	n, err := linux.sendto(linux.Fd(fd), transmute([]u8)data, {.DONTWAIT, .NOSIGNAL}, &sa)
+	if err == .EAGAIN do return tok(NetSent{sent = 0})
+	if err != .NONE do return terr(NetSent, netErrCode(classifyErrno(err)))
+	return tok(NetSent{sent = n})
 }
 
 // Ends the conversation both ways: whoever waits to read gets no data.

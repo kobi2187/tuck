@@ -24,7 +24,10 @@ const
            "  match p:\n    Granted:\n"
   Gone = "    self.hangUp {session: link + 1}\n"
   PutBack = "    self.sessions[link] = s\n"
-  Connect = "    let s = {link: link} openSession\n"
+  Connect = "    let s = {link: link, random: random} openSession\n"
+  Unseal = "        let got = self.secret.unseal {d: d}\n"
+  Meet = "            self.path = {p: self.path, d: got, sender: sender} meetAt\n"
+  Unopened = "    let nonce = {nonce: self.theirs, by: steps} moved\n"
   EndOfTable = "fn one({e: Effect})"
 
 const Attacks: seq[Attack] = @[
@@ -108,13 +111,13 @@ const Attacks: seq[Attack] = @[
    PutBack.replace("sessions[link]", "sessions[0]"), "TK-TR03",
    "    let same = link\n" & PutBack),
   ("a new session with another's login", "mumbleserver.tuck", Connect,
-   "    let old = self.sessions[0]\n    let s = {c: old.c, release: \"\"} Session\n",
+   "    let old = self.sessions[0]\n    let s = {c: old.c, release: \"\", secret: old.secret, path: old.path} Session\n",
    "TK-TR03",
-   "    let old = self.sessions[0]\n    var s = {link: link} openSession\n" &
+   "    let old = self.sessions[0]\n    var s = {link: link, random: random} openSession\n" &
    "    s.release = old.release\n"),
   ("a copy of a session added to the list", "mumbleserver.tuck", Connect,
    "    let s = self.sessions[0]\n", "TK-TR03",
-   "    let first = {link: link} openSession\n    let s = first\n"),
+   "    let first = {link: link, random: random} openSession\n    let s = first\n"),
   # Which connection, login or permit it is never changes (TK-TR04).
   ("a login that ends up on another connection", "mumbleconn.tuck",
    "return {link: c.link, session: c.session, name: c.name, userId: l.userId",
@@ -133,6 +136,19 @@ const Attacks: seq[Attack] = @[
   ("a permit granted for someone else", "mumblesession.tuck",
    "return {target: p.target, by: c.session}", "return {target: targetId, by: c.session}",
    "TK-TR04", "let who = p.target\n  return {target: who, by: c.session}"),
+  # Voice by UDP: anyone can send a packet, from any address.
+  ("a packet read before it is opened", "mumblesession.tuck", Unseal,
+   "        let early = d.packet\n" & Unseal, "TK-SC01",
+   "        let early = d.bytes.len\n" & Unseal),
+  ("a packet called opened by someone other than the cipher", "mumblesecret.tuck", Unopened,
+   Unopened & "    if steps > 100:\n      return {packet: d.bytes} Datagram.Opened\n", "TK-TR02",
+   Unopened & "    if steps > 100:\n      return Datagram.Foreign\n"),
+  ("voice sent to an address nothing was proven of", "mumblesession.tuck", Meet,
+   "            self.path = {address: sender} Path.Direct\n", "TK-TR02",
+   "            let there = sender\n" & Meet.replace("sender: sender", "sender: there")),
+  ("a client met by a packet that is not its own", "mumblesession.tuck", Meet,
+   Meet.replace("d: got", "d: d"), "TK-SC02",
+   "            let proof = got.packet.len\n" & Meet),
   ("a new message nobody decided on", "mumblemsg.tuck", "type Msg:\n",
    "type Msg:\n  | ServerRestart({by: int})\n", "ServerRestart",
    "# The control channel's messages.\ntype Msg:\n"),

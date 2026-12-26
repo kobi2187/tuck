@@ -346,12 +346,19 @@ proc mangleExpr(res: Resolution, e: Expr, names: MangleNames, locals: var HashSe
   # own — exkFor, exkAssign, exkMatch — is spelled out below instead, because
   # for those it matters WHICH children are visited and in what order.
   of exkField, exkStruct, exkList, exkFill, exkBracket, exkBracketAssign, exkCall,
-     exkCombinator, exkChain, exkBinary, exkUnary, exkCast, exkBlock, exkIf, exkWhile,
+     exkCombinator, exkBinary, exkUnary, exkCast, exkBlock, exkIf, exkWhile,
      exkReturn, exkRaise, exkDiscard, exkCritical, exkDefer, exkFinish, exkAcquire,
      exkOrdinal, exkValidate, exkIfaceCall, exkIfaceIs, exkLatestIs, exkIs, exkIfacePayload,
      exkWrapOk, exkAbsent, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset,
      exkAppend, exkCopy, exkDrop, exkReset, exkEmpty:
     for c in e.children: mangleExpr(res, c, names, locals, fields)
+  of exkChain:
+    # `..at {5}` that sets a field names that field, whatever fn or local is
+    # called `at` too; only a step that calls names a declaration (#370).
+    mangleExpr(res, e.base, names, locals, fields)
+    for s in e.steps:
+      if res.stepCall(s) != nil: mangleExpr(res, s.target, names, locals, fields)
+      mangleExpr(res, s.arg, names, locals, fields)
   of exkMatch: mangleMatch(res, e, names, locals, fields)
   of exkFor: mangleFor(res, e, names, locals, fields)
   of exkAssign: mangleAssign(res, e, names, locals, fields)

@@ -96,7 +96,7 @@ fn show({m: Msg}) -> str:
     Version: return "Version " + m.number.toStr + " " + m.release
     UDPTunnel: return "UDPTunnel " + m.packet.len.toStr + " bytes"
     Authenticate: return "Authenticate " + m.username + " " + m.password + " " + {items: m.tokens} texts
-    Ping: return "Ping " + m.timestamp.toStr
+    Ping: return "Ping " + m.timestamp.toStr + " good " + m.good.toStr + " late " + m.late.toStr + " lost " + m.lost.toStr
     Reject: return "Reject " + ({kind: m.kind} rejectNumber).toStr + " " + m.reason
     ServerSync: return "ServerSync " + m.session.toStr + " " + m.maxBandwidth.toStr + " " + m.welcome
     ChannelRemove: return "ChannelRemove " + m.channel.toStr
@@ -108,7 +108,7 @@ fn show({m: Msg}) -> str:
     PermissionDenied: return "PermissionDenied " + {value: m.session} idText + " " + m.reason
     ACL: return "ACL " + m.channel.toStr + " " + {value: m.query} yes
     QueryUsers: return "QueryUsers " + {items: m.ids} list + " " + {items: m.names} texts
-    CryptSetup: return "CryptSetup " + {value: m.clientNonce} nonceText
+    CryptSetup: return "CryptSetup " + {value: m.key} nonceText + ", " + {value: m.clientNonce} nonceText + ", " + {value: m.serverNonce} nonceText
     ContextActionModify: return "ContextActionModify " + m.action
     ContextAction: return "ContextAction " + m.action
     UserList: return "UserList " + m.users.len.toStr + " users"

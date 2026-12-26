@@ -6,7 +6,7 @@
 # other concern prints with.
 
 import std/[strutils, sets, tables]
-import ../../[ast, resolution, ast_query, codegen_common]
+import ../../[ast, resolution, ast_query, codegen_common, name_prefix]
 import ./d_ctx
 
 proc importDeclaring*(ctx: DCodegenCtx, name: string): ModuleId =
@@ -17,14 +17,28 @@ proc importDeclaring*(ctx: DCodegenCtx, name: string): ModuleId =
   if name in ctx.providerParams: return NoModule
   callableOrigin(ctx.module, ctx.realModules, name)
 
-proc genDQualified*(ctx: DCodegenCtx, e: Expr): string =
+const NumberNames = ["int", "i8", "i16", "i32", "i64",
+                     "u8", "u16", "u32", "u64", "usize", "f32", "f64"]
+
+proc readD(ctx: var DCodegenCtx, e: Expr, name, text: string): string =
+  ## `text`, the module-level value `name`. A const that is no single literal
+  ## is `immutable` through and through, lists inside it included, and no
+  ## place of its type takes it so. It is read as the type it has in Tuck;
+  ## that nothing writes to it is the checker's rule (#369).
+  let t = ctx.res.typeFor(e)
+  if not name.startsWith(prefixed("", nkConst)) or t == nil or
+     t.kind == tkNamed and (t.name in NumberNames or t.name in ["str", "bool", "char"]): return text
+  let stated = ctx.dDeclType(t)
+  if stated == "": text else: "(cast(" & stated & ") " & text & ")"
+
+proc genDQualified*(ctx: var DCodegenCtx, e: Expr): string =
   ## An imported module's fn is always `alias.name`. Local declarations win;
   ## only a name this module does not declare is searched for.
   let modName = if e.modulePath.len > 0: e.modulePath[0] else: ""
   if modName == "":
-    return ctx.pkgQualifierD(ctx.importDeclaring(e.qualName)) & e.qualName
+    return ctx.readD(e, e.qualName, ctx.pkgQualifierD(ctx.importDeclaring(e.qualName)) & e.qualName)
   if e.qualModule in ctx.realModules:
-    return ctx.pkgQualifierD(e.qualModule) & e.qualName
+    return ctx.readD(e, e.qualName, ctx.pkgQualifierD(e.qualModule) & e.qualName)
   # not an imported Tuck module: a foreign namespace, flattened by the
   # mangler into one name
   modName & "_" & e.qualName
@@ -160,8 +174,8 @@ proc genDVarName*(ctx: var DCodegenCtx, e: Expr): string =
     withTagHint(ctx.res.typeFor(e)): tag = ctx.qualifyEnumTag(e.name)
     if tag != "": return tag
     let co = constOrigin(ctx.module, ctx.realModules, e.name)
-    if co != NoModule: return ctx.pkgQualifierD(co) & e.name   # R11, A33
-  e.name
+    if co != NoModule: return ctx.readD(e, e.name, ctx.pkgQualifierD(co) & e.name)   # R11, A33
+  ctx.readD(e, e.name, e.name)
 
 proc genDCopy*(ctx: var DCodegenCtx, e: Expr): string =
   ## A value copied where a D slice would alias where a Tuck Seq copies
@@ -196,7 +210,6 @@ proc genDList*(ctx: var DCodegenCtx, e: Expr): string =
     ty = "!(" & t & ")"
     # Number literals carry their own D type (`5L` is long); cast each to the
     # element's, as the implicit conversion of a typed array literal did.
-    if elem.kind == tkNamed and elem.name in ["int", "i8", "i16", "i32", "i64",
-         "u8", "u16", "u32", "u64", "usize", "f32", "f64"]:
+    if elem.kind == tkNamed and elem.name in NumberNames:
       for i in 0 ..< parts.len: parts[i] = "cast(" & t & ")(" & parts[i] & ")"
   "rt.tuckSeqOf" & ty & "([" & parts.join(", ") & "])"

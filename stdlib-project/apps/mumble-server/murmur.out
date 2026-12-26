@@ -1,5 +1,6 @@
 alice logs in
   to alice: Version of Tuck
+  to alice: CryptSetup: key client server
   to alice: CodecVersion
   to alice: ChannelState 0 Root
   to alice: ChannelState 1 Den
@@ -8,6 +9,7 @@ alice logs in
   to alice: ServerConfig: 3 users
 bob logs in
   to bob: Version of Tuck
+  to bob: CryptSetup: key client server
   to bob: CodecVersion
   to bob: ChannelState 0 Root
   to bob: ChannelState 1 Den
@@ -16,6 +18,18 @@ bob logs in
   to bob: UserState 1 alice in 0 mute no
   to bob: ServerSync 2: Welcome to Tuck
   to bob: ServerConfig: 3 users
+alice speaks by UDP; bob has sent none, and hears her through TLS
+  to bob: voice, 10 bytes
+bob pings by UDP, and from then on hears her there
+  by UDP to 10.0.0.2, and bob opens it: 3 bytes
+  by UDP to 10.0.0.2, and bob opens it: 10 bytes
+alice's first packet again, from mallory: not a sound, and she stays where she is
+  (nothing)
+bob's UDP is cut off; he speaks through TLS, and hears so too
+  to bob: voice, 10 bytes
+  by UDP to 10.0.0.1, and alice opens it: 10 bytes
+bob has lost count, and asks where the server's is
+  to bob: CryptSetup: server
 mallory sends every message before logging in
   to mallory: Version of Tuck
 mallory tries alice's name, with a guess
@@ -24,6 +38,7 @@ mallory tries alice's name, with a guess
   (nothing)
 mallory comes back as a guest
   to guest: Version of Tuck
+  to guest: CryptSetup: key client server
   to guest: CodecVersion
   to guest: ChannelState 0 Root
   to guest: ChannelState 1 Den
@@ -63,6 +78,7 @@ alice again, from another device
   to alice's phone: Version of Tuck
   to alice: UserRemove 1 by 0: You connected to the server from another device
   to bob: UserRemove 1 by -: 
+  to alice's phone: CryptSetup: key client server
   to alice's phone: CodecVersion
   to alice's phone: ChannelState 0 Root
   to alice's phone: ChannelState 1 Den
@@ -80,4 +96,4 @@ bob sends every message; what stage 1 does not do is counted
   to bob: PermissionDenied: change another user
   to alice's phone: TextMessage from 2: let me in
   to bob: QueryUsers: 0 found
-not ported yet: 10
+not ported yet: 9

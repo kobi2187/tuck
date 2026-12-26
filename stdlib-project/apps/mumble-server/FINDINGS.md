@@ -1,7 +1,25 @@
 # mumble-server — findings
 
 Stage 1 (2026-12-22) is the server's core without a network, stage 2 (2026-12-25) puts it behind
-sockets and TLS.
+sockets and TLS, and stage 3 (2026-12-26) sends voice by UDP.
+
+## Stage 3: what voice by UDP found
+
+All fixed, each pinned in `tests/suites/known_bugs.nim`.
+
+- **A411 (#369):** a const that is a record or a list did not build on every backend.
+- **A412 (#371):** a `public:` list that names an object left its members private.
+- **A413 (#373):** an imported object with a member that asks for a state was refused in a module that
+  does not import the state's type.
+- **A414 (#370):** a field could not be named `tag`, `seal` or `at`, since some import has a fn or a
+  member of that name. Ruled since: only the same type's member, or a plain fn of the same module,
+  is in the way.
+- **A415 (#374):** `p ..at {at}` did not build when a local has the field's name.
+- **A416 (#372):** the fields of a value whose type is not imported were said not to exist. They still
+  need the import, and the message names it now.
+
+**What it was worth.** That a packet was opened, and that an address was proven, are types. A client's
+address can only be made by `meetAt`, which wants an opened packet, which only the cipher makes.
 
 ## Stage 2: what the network found
 

@@ -4,14 +4,17 @@
 # The Mumble Developers; see LICENSE.mumble.
 #
 # No network here: `connect` stands for an accepted socket, `deliver` for a
-# decoded message, `gone` for a socket that closed. What has to be written is
-# in `mail`, and the links to hang up on are in `dropped`: `mumbledoor` takes
-# both to the sockets, and `murmur` prints them.
+# decoded message, `receivePacket` for one by UDP, `gone` for a socket that closed.
+# What has to be written is in `mail`, the packets to send are in `packets`, and
+# the links to hang up on are in `dropped`: `mumbledoor` takes them to the sockets,
+# and `murmur` prints them.
 import str
 import seq
 import mumblemsg
 import mumblelogin
 import mumblesession
+import datagram
+import mumblesecret
 
 type Channel:
   id: int
@@ -21,6 +24,10 @@ type Channel:
 type Letter:
   link: int
   m: Msg
+
+type Flight:              # a packet on its way, sealed for whoever it is for
+  dest: Address
+  data: Seq[u8]
 
 const MaxBandwidth = 128000     # bits a second, one client's voice
 const Speaks: u64 = 281496451547136      # 1.5.0, as in `Msg.Version`
@@ -37,6 +44,7 @@ object Server:
   sessions: Seq[Session]       # by link
   members: Seq[Member]         # the clients that are logged in
   mail: Seq[Letter]
+  packets: Seq[Flight]
   dropped: Seq[int]            # links to hang up on, once their mail is sent
   notPorted: Seq[str]
 
@@ -59,11 +67,24 @@ object Server:
       if who.channel == channel and who.session != but:
         self.post {link: who.session - 1, m: m}
 
-  fn postVoice({self: Self, channel: int, but: int, m: Msg}) -> void:
+  # By UDP where that is known to work, else through TLS.
+  fn postPacket({self: Self, session: int, packet: Seq[u8]}) -> void:
+    var s = self.sessions[session - 1]
+    match s.path:
+      Direct:
+        let data = s.secret.seal {packet: packet}
+        let f = {dest: s.path.address, data: data} Flight
+        self.packets = {items: self.packets, value: f} push
+        self.sessions[session - 1] = s
+      Tunnel:
+        let m = {packet: packet} Msg.UDPTunnel
+        self.post {link: session - 1, m: m}
+
+  fn postVoice({self: Self, channel: int, but: int, packet: Seq[u8]}) -> void:
     for i in 0 ..< self.members.len:
       let who = self.members[i]
       if who.channel == channel and who.session != but and not who.selfDeaf:
-        self.post {link: who.session - 1, m: m}
+        self.postPacket {session: who.session, packet: packet}
 
   fn leave({self: Self, session: int}) -> void:
     var stay: Seq[Member] = []
@@ -104,6 +125,8 @@ object Server:
   fn join({self: Self, session: int, name: str, userId: int}) -> void:
     self.dropGhost {userId: userId, but: session}
     let link = session - 1
+    let secret = self.sessions[link].setup
+    self.post {link: link, m: secret}
     let codec = {opus: true} Msg.CodecVersion
     self.post {link: link, m: codec}
     for i in 0 ..< self.channels.len:
@@ -169,7 +192,8 @@ object Server:
       Send: self.postTo {session: e.dest, m: e.m}
       SendChannel: self.postChannel {channel: e.channel, but: e.but, m: e.m}
       SendAll: self.postAll {m: e.m}
-      Speak: self.postVoice {channel: e.channel, but: e.but, m: e.m}
+      Speak: self.postVoice {channel: e.channel, but: e.but, packet: e.packet}
+      Echo: self.postPacket {session: e.dest, packet: e.packet}
       Hello: self.post {link: link, m: e.m}
       Verify: self.verify {session: e.session, name: e.name, password: e.password}
       Join: self.join {session: e.session, name: e.name, userId: e.userId}
@@ -181,10 +205,10 @@ object Server:
     for i in 0 ..< effects.len:
       self.applyOne {link: link, e: effects[i]}
 
-  # A socket was accepted: its link.
-  fn connect({self: Self}) -> int:
+  # A socket was accepted: its link. Its secret is made of `random`.
+  fn connect({self: Self, random: Seq[u8]}) -> int:
     let link = self.sessions.len
-    let s = {link: link} openSession
+    let s = {link: link, random: random} openSession
     self.sessions = {items: self.sessions, value: s} push
     let hello = {number: Speaks, release: "Tuck"} Msg.Version
     self.post {link: link, m: hello}
@@ -201,6 +225,37 @@ object Server:
     if self.sessions[link].isOver:
       self.hangUp {session: link + 1}
 
+  # Whose packets come from this address, or 0.
+  fn sessionAt({self: Self, a: Address}) -> int:
+    for who in self.members:
+      let s = self.sessions[who.session - 1]
+      match s.path:
+        Direct:
+          if {a: s.path.address, b: a} isAt:
+            return who.session
+        Tunnel: discard
+    return 0
+
+  fn offer({self: Self, session: int, d: Datagram.Sealed, sender: Address}) -> bool:
+    var s = self.sessions[session - 1]
+    let then = s.receivePacket {d: d, sender: sender, members: self.members}
+    self.sessions[session - 1] = s
+    if not then.ok:
+      return false
+    self.apply {link: session - 1, effects: then.value}
+    return true
+
+  # A packet came by UDP. Whose it is only its cipher tells, and the client that
+  # was at this address last is asked first.
+  fn receivePacket({self: Self, sender: Address, data: Seq[u8]}) -> void:
+    let d = {bytes: data} Datagram.Sealed
+    let usual = self.sessionAt {a: sender}
+    if usual > 0 and self.offer {session: usual, d: d, sender: sender}:
+      return
+    for who in self.members:
+      if who.session != usual and self.offer {session: who.session, d: d, sender: sender}:
+        return
+
   # The socket closed.
   fn gone({self: Self, link: int}) -> void:
     self.depart {session: link + 1}
@@ -208,6 +263,11 @@ object Server:
   fn takeMail({self: Self}) -> Seq[Letter]:
     let out = self.mail
     self.mail = []
+    return out
+
+  fn takePackets({self: Self}) -> Seq[Flight]:
+    let out = self.packets
+    self.packets = []
     return out
 
   fn takeDropped({self: Self}) -> Seq[int]:
@@ -219,6 +279,7 @@ fn openServer({accounts: Seq[Account], channels: Seq[Channel], maxUsers: int}) -
   let sessions: Seq[Session] = []
   let members: Seq[Member] = []
   let mail: Seq[Letter] = []
+  let packets: Seq[Flight] = []
   let dropped: Seq[int] = []
   let notPorted: Seq[str] = []
-  return {mode: Mode.ReadWrite, maxUsers: maxUsers, welcome: "Welcome to Tuck", accounts: accounts, channels: channels, sessions: sessions, members: members, mail: mail, dropped: dropped, notPorted: notPorted} Server
+  return {mode: Mode.ReadWrite, maxUsers: maxUsers, welcome: "Welcome to Tuck", accounts: accounts, channels: channels, sessions: sessions, members: members, mail: mail, packets: packets, dropped: dropped, notPorted: notPorted} Server

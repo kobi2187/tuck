@@ -24,7 +24,7 @@ type Msg:
   | Version({number: u64, release: str})           # 1.5.0 is 0x0001_0005_0000_0000
   | UDPTunnel({packet: Seq[u8]})
   | Authenticate({username: str, password: str, tokens: Seq[str]})
-  | Ping({timestamp: u64})
+  | Ping({timestamp: u64, good: int, late: int, lost: int})   # of the packets by UDP
   | Reject({kind: RejectType, reason: str})
   | ServerSync({session: int, maxBandwidth: int, welcome: str})
   | ChannelRemove({channel: int})
@@ -36,7 +36,7 @@ type Msg:
   | PermissionDenied({session: int?, reason: str})
   | ACL({channel: int, query: bool})
   | QueryUsers({ids: Seq[int], names: Seq[str]})
-  | CryptSetup({clientNonce: Seq[u8]?})
+  | CryptSetup({key: Seq[u8]?, clientNonce: Seq[u8]?, serverNonce: Seq[u8]?})
   | ContextActionModify({action: str})
   | ContextAction({action: str})
   | UserList({users: Seq[Seq[u8]]})                # none: the client asks for them

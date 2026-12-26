@@ -403,6 +403,8 @@ const Cases: seq[AppCase] = @[
   ("mumble-server", "doorcheck", "", "",
    staticRead("../../stdlib-project/apps/mumble-server/doorcheck.out"), 0),
   # its 27 messages against the bytes Google's Protocol Buffers wrote for them
+  ("mumble-server", "cryptcheck", "", "",
+   staticRead("../../stdlib-project/apps/mumble-server/cryptcheck.out"), 0),
   ("mumble-server", "wirecheck", "", "",
    staticRead("../../stdlib-project/apps/mumble-server/wirecheck.out"), 0),
 ]

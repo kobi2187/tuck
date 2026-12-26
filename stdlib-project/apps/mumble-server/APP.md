@@ -11,6 +11,7 @@ tuck b murmurd.tuck --stdlib:stdlib-project && ./murmurd --rooms "Den,Music"
 tuck b doorcheck.tuck --stdlib:stdlib-project && ./doorcheck
 tuck b murmur.tuck --stdlib:stdlib-project && ./murmur
 tuck b wirecheck.tuck --stdlib:stdlib-project && ./wirecheck
+tuck b cryptcheck.tuck --stdlib:stdlib-project && ./cryptcheck
 tuck protocol murmur.tuck --stdlib:stdlib-project --check:murmur.protocol
 ```
 
@@ -19,7 +20,8 @@ tuck protocol murmur.tuck --stdlib:stdlib-project --check:murmur.protocol
 with clients of its own inside the program, over real sockets and TLS.
 
 The example client of [mumble-port-nim](https://github.com/kobi2187/mumble-port-nim), which shares no
-code with this, checks the certificate, logs in, speaks, and hears itself back.
+code with this, checks the certificate, logs in, speaks, and hears itself back by UDP: 50 of 50
+packets, from the server on each of the four backends.
 
 `murmur` drives the server's core with scripted clients: alice and bob, and mallory, who is hostile. It
 prints everything each one is sent. Each program's `.out` is its text, the same on Nim, Odin, D and C.
@@ -34,6 +36,7 @@ prints everything each one is sent. Each program's `.out` is its text, the same 
 | `mumblelogin` | a login: asked, accepted or refused; only `check` accepts one |
 | `mumbleconn` | `Conn`, the four states and the edges between them; only `finishAuth` lets anybody in |
 | `mumblesession` | `admit`, the table that says which message gets in; the handlers; the permit to kick |
+| `mumblesecret` | the secret a client and the server share, a packet opened with it, and where the client is |
 | `mumblevoice` | a packet of sound: where its sender wants it, and who the others hear |
 | `mumbleserver` | the clients together: roster, rooms, mail |
 | `mumblelink` | one client's socket: its secret, whole messages, and the rules of closing |
@@ -42,6 +45,7 @@ prints everything each one is sent. Each program's `.out` is its text, the same 
 | `mumbleshow` | a message as one line to read |
 | `murmur` | the scripted clients |
 | `doorcheck` | clients that come in through the door |
+| `cryptcheck` | two sides whose packets get lost, overtake each other, are repeated and forged |
 | `wirecheck` | the 27 messages against bytes that Google's Protocol Buffers wrote |
 | `murmur.protocol` | the manifest: every state, edge, table row and fn that takes a state |
 
@@ -60,6 +64,22 @@ socket <-- writes <-- Link.next <-- Link.tell <-- encode <-- Server.takeMail
 `next`, and the answer is a `Step`: write this, shut down, close, or rest. The `match` on it takes
 no `else`, so a new step cannot be forgotten. Its life runs along the edges of `Life`, which is
 why a file descriptor is closed once, and only after its reader and its writer are both done.
+
+Voice by UDP has one socket for everyone. One task more waits at it, and sending never waits.
+
+```
+UDP --> listens --> Door.landed --> Server.receivePacket --> Session.receivePacket
+UDP <-- sendPacket <-- Door <-- Server.takePackets
+```
+
+A packet does not say whose it is; only its cipher tells. The client that was at the address last is
+asked first, then every other one, so a stray packet costs one try per user. Where a client is, is
+known from its first packet that opens. Until then, and again after it speaks through TLS, it hears
+through TLS. A client's `Ping` is answered with how many of its packets came, which is how it finds
+out that UDP does not reach us.
+
+The parts that are not Mumble's own are in the library: `datagram` (UDP), `ocb2` (the cipher) and
+`replay` (which packets came already, as in IPsec, DTLS and SRTP).
 
 A client that is silent for 30 seconds is let go, and so is one that leaves a megabyte unread.
 
@@ -83,6 +103,10 @@ nearest honest edit beside it accepted.
 | turns a permit for one target on another | TK-TR02 |
 | puts one session, or its connection, in another's place | TK-TR03 |
 | gives a connection, a login or a permit another number on the way | TK-TR04 |
+| reads a packet before it is opened | TK-SC01 |
+| calls a packet opened without the cipher | TK-TR02 |
+| sends voice to an address that no packet proved | TK-TR02 |
+| takes a client to be where a stranger's packet came from | TK-SC02 |
 | adds a message and decides nothing about it | the tables and `match`es that miss it |
 
 It does **not** refuse a mistake inside `finishAuth` or `check` themselves.
@@ -98,19 +122,18 @@ was never looked at.
 
 ## What is left out so far
 
-Voice goes through TLS, as it does for any Mumble client that cannot use UDP; the server has no
-UDP yet. Whispers are counted and not sent, positions in a game are left out, and only the packets
-of clients from 1.5 on are read. Ten messages are routed and then only counted (`Effect.NotPorted`): channel edits, ACLs, bans,
-context actions, the user list, blobs, permission queries, the encryption setup and voice targets; a kick with a ban is counted too. Passwords are compared as text. Changing
+Whispers are counted and not sent, positions in a game are left out, and only the packets
+of clients from 1.5 on are read. The unencrypted ping of a client's server list gets no answer, and
+UDP is IPv4 only. Nine messages are routed and then only counted (`Effect.NotPorted`): channel edits, ACLs, bans,
+context actions, the user list, blobs, permission queries and voice targets; a kick with a ban is counted too. Passwords are compared as text. Changing
 another user's state is refused to everyone, admins included. A text to a whole tree of channels is
 counted, not sent.
 
-Where it differs from Mumble: a login is not followed by `CryptSetup` and
-`SuggestConfig`; a kick has to name its target, where Mumble reads a missing one as the sender; and a
+Where it differs from Mumble: a login is not followed by `SuggestConfig`; a kick has to name its target, where Mumble reads a missing one as the sender; and a
 session id is never used twice, where Mumble hands them out again. So the server keeps one small
 entry for every connection it ever had, about 1 KB.
 
-Next: voice by UDP, then channels and permissions.
+Next: channels and permissions.
 
 **What to port them from.** [mumble-port-nim](https://github.com/kobi2187/mumble-port-nim) (read at
 `201170c`) is a tested Nim port of libmumble, with test vectors: framing (`pack`), the messages

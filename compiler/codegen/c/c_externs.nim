@@ -66,7 +66,9 @@ const Filled = {
   "nextSignal": ("tk_next_signal", anOrAbsent),
   "listen": ("tk_net_listen", anOrNetError), "accept": ("tk_net_accept", anOrNetError),
   "connect": ("tk_net_connect", anOrNetError), "recv": ("tk_net_recv", anOrNetError),
-  "send": ("tk_net_send", anOrNetError)}.toTable
+  "send": ("tk_net_send", anOrNetError), "bindUdp": ("tk_net_bind_udp", anOrNetError),
+  "recvFrom": ("tk_net_recv_from", anOrNetError),
+  "sendTo": ("tk_net_send_to", anOrNetError)}.toTable
   ## Those that fill their results, a record's fields in order.
 
 const InSys = toHashSet([
@@ -79,7 +81,7 @@ const InSys = toHashSet([
   ## Those of tuck_sys.c, which is linked for them alone.
 
 const InNet = toHashSet(["listen", "accept", "connect", "recv", "send", "close",
-                      "shutdown"])
+                      "shutdown", "bindUdp", "recvFrom", "sendTo"])
 const InTask = toHashSet(["runTasksUntil", "stop"])
 
 type ExternBody = object

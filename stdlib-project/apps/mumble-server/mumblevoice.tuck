@@ -11,6 +11,7 @@ import protobuf
 import mumbleconn
 
 const AudioKind: u8 = 0         # the first byte of a packet
+const PingKind: u8 = 1          # ...or of a ping, by UDP only
 const MaxPacket = 1024          # bytes; no client makes a longer one
 const ToChannel = 0             # targets: everyone in the speaker's room...
 const ToMyself = 31             # ...or nobody else, to hear how one sounds

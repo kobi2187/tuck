@@ -19,6 +19,10 @@ foreign crypto {
 	RAND_bytes :: proc(buf: [^]u8, n: c.int) -> c.int ---
 	CRYPTO_memcmp :: proc(a, b: rawptr, n: c.size_t) -> c.int ---
 	EVP_chacha20_poly1305 :: proc() -> rawptr ---
+	EVP_aes_128_ecb :: proc() -> rawptr ---
+	EVP_CIPHER_CTX_set_padding :: proc(ctx: rawptr, pad: c.int) -> c.int ---
+	EVP_CipherInit_ex :: proc(ctx, cipher, impl: rawptr, key, iv: rawptr, enc: c.int) -> c.int ---
+	EVP_CipherUpdate :: proc(ctx: rawptr, out: rawptr, outl: ^c.int, inp: rawptr, inl: c.int) -> c.int ---
 	EVP_CIPHER_CTX_new :: proc() -> rawptr ---
 	EVP_CIPHER_CTX_free :: proc(ctx: rawptr) ---
 	EVP_CIPHER_CTX_ctrl :: proc(ctx: rawptr, cmd, arg: c.int, p: rawptr) -> c.int ---
@@ -175,4 +179,19 @@ cryptoOpen :: proc(key: [dynamic]u8, nonce: [dynamic]u8, aad: [dynamic]u8, seale
 	plain[0] = 1
 	resize(&plain, total + 1)
 	return plain
+}
+
+// Each 16-byte block of `data` by itself, under AES-128. Empty on a bad size.
+cryptoAes :: proc(key: [dynamic]u8, data: [dynamic]u8, undo: bool) -> [dynamic]u8 {
+	if len(key) != 16 || len(data) == 0 || len(data) % 16 != 0 do return make([dynamic]u8)
+	ctx := EVP_CIPHER_CTX_new()
+	defer EVP_CIPHER_CTX_free(ctx)
+	out := bytes(len(data))
+	n: c.int
+	if EVP_CipherInit_ex(ctx, EVP_aes_128_ecb(), nil, at(key), nil, undo ? 0 : 1) != 1 ||
+	   EVP_CIPHER_CTX_set_padding(ctx, 0) != 1 ||
+	   EVP_CipherUpdate(ctx, raw_data(out), &n, at(data), c.int(len(data))) != 1 {
+		clear(&out)
+	}
+	return out
 }

@@ -1,0 +1,124 @@
+# std.crypto (module `replay`) — which numbered packets came already.
+#
+# Packets get lost, overtake each other, and can be sent again by whoever saw
+# them go by. A receiver keeps the highest number it accepted and one bit for each
+# of the 64 up to it, as in IPsec (RFC 4303, 3.4.3), DTLS (RFC 6347, 4.1.2.6) and
+# SRTP (RFC 3711, 3.3.2).
+#
+# A packet is named by its distance from the highest: 1 is the next one, 0 the
+# highest again, -3 the third before it. So the number itself can be of any size,
+# and a protocol that sends only its low byte asks `stepsTo` for the distance.
+#
+#   var w = {reach: 30} replayWindow
+#   if w.isNew {steps: steps}:      # then prove the packet, and only then:
+#     w.accept {steps: steps}
+#
+# Accept a packet only after its proof: a forged number would push the real ones out.
+import bits
+
+public:
+  ReplayWindow replayWindow stepsTo main
+
+const Width = 64                  # the bits of `seen`
+const AllSeen: u64 = 18446744073709551615
+
+object ReplayWindow:
+  reach: int                      # how late a packet may come
+  seen: u64                       # bit i: the one i before the highest came
+  good: int                       # how many were accepted,
+  late: int                       # ...after a higher one,
+  lost: int                       # and how many are missing still
+
+  fn isNew({self: Self, steps: int}) -> bool:
+    if steps > 0:
+      return true
+    if steps <= 0 - self.reach:
+      return false
+    return not ({a: self.seen, i: 0 - steps} testBit)
+
+  # After its proof. A positive distance makes it the highest.
+  fn accept({self: Self, steps: int}) -> void:
+    self.good += 1
+    if steps > 0:
+      self.lost += steps - 1
+      self.moveUp {steps: steps}
+    else:
+      self.seen = {a: self.seen, i: 0 - steps} setBit
+      self.late += 1
+      if self.lost > 0:
+        self.lost -= 1            # it was counted when a higher one came
+
+  fn moveUp({self: Self, steps: int}) -> void:
+    var older: u64 = 0
+    if steps < Width:
+      older = {a: self.seen, by: steps} shiftLeft
+    self.seen = {a: older, b: 1} bitOr
+
+  # The numbers begin anew: nothing from before is accepted, and the counts stay.
+  fn restart({self: Self}) -> void:
+    self.seen = AllSeen
+
+fn lesserOf({a: int, b: int}) -> int:
+  if a < b:
+    return a
+  return b
+
+# Nothing from before now is accepted.
+fn replayWindow({reach: int}) -> ReplayWindow:
+  let far = {a: reach, b: Width} lesserOf
+  return {reach: far, seen: AllSeen, good: 0, late: 0, lost: 0} ReplayWindow
+
+# From the number that ends in byte `last` to the nearest that ends in `now`:
+# -128 to 127.
+fn stepsTo({last: u8, now: u8}) -> int:
+  return (now ^int - last ^int + 384) % 256 - 128
+
+# --- checks ------------------------------------------------------------------------
+
+object Ear:
+  w: ReplayWindow
+  highest: int
+
+  fn hears({self: Self, number: int}) -> bool:
+    let steps = number - self.highest
+    if not (self.w.isNew {steps: steps}):
+      return false
+    self.w.accept {steps: steps}
+    if steps > 0:
+      self.highest = number
+    return true
+
+fn checkOrder() -> int:
+  let w = {reach: 30} replayWindow
+  var ear = {w: w, highest: 100} Ear
+  if ear.hears {number: 100} or ear.hears {number: 99}:
+    return 1                      # from before we began
+  if not (ear.hears {number: 101}) or ear.hears {number: 101}:
+    return 2
+  if not (ear.hears {number: 105}) or not (ear.hears {number: 103}) or ear.hears {number: 103}:
+    return 3
+  if ear.w.good != 3 or ear.w.late != 1 or ear.w.lost != 2:
+    return 4
+  if not (ear.hears {number: 200}) or ear.hears {number: 170}:
+    return 5                      # 30 late: out of reach
+  if not (ear.hears {number: 171}) or ear.hears {number: 105}:
+    return 6
+  ear.w.restart
+  if ear.hears {number: 172} or not (ear.hears {number: 201}):
+    return 7
+  return 0
+
+fn checkSteps() -> int:
+  if {last: 250, now: 3} stepsTo != 9:
+    return 10
+  if {last: 3, now: 250} stepsTo != -9:
+    return 11
+  if {last: 7, now: 7} stepsTo != 0:
+    return 12
+  return 0
+
+fn main() -> int:
+  let rc = checkOrder
+  if rc != 0:
+    return rc
+  return checkSteps

@@ -19,6 +19,10 @@ proc PKCS5_PBKDF2_HMAC(pass: pointer, passlen: cint, salt: pointer, saltlen: cin
 proc RAND_bytes(buf: ptr uint8, n: cint): cint {.importc, cdecl.}
 proc CRYPTO_memcmp(a, b: pointer, n: csize_t): cint {.importc, cdecl.}
 proc EVP_chacha20_poly1305(): pointer {.importc, cdecl.}
+proc EVP_aes_128_ecb(): pointer {.importc, cdecl.}
+proc EVP_CIPHER_CTX_set_padding(c: pointer, pad: cint): cint {.importc, cdecl.}
+proc EVP_CipherInit_ex(c, cipher, impl: pointer, key, iv: pointer, enc: cint): cint {.importc, cdecl.}
+proc EVP_CipherUpdate(c: pointer, outp: pointer, outl: ptr cint, inp: pointer, inl: cint): cint {.importc, cdecl.}
 proc EVP_CIPHER_CTX_new(): pointer {.importc, cdecl.}
 proc EVP_CIPHER_CTX_free(c: pointer) {.importc, cdecl.}
 proc EVP_CIPHER_CTX_ctrl(c: pointer, cmd, arg: cint, p: pointer): cint {.importc, cdecl.}
@@ -121,3 +125,15 @@ proc cryptoOpen*(key, nonce, aad, sealed: seq[uint8]): seq[uint8] =
   plain[0] = 1
   plain.setLen total + 1
   plain
+
+proc cryptoAes*(key, data: seq[uint8], undo: bool): seq[uint8] =
+  ## Each 16-byte block of `data` by itself, under AES-128. Empty on a bad size.
+  if key.len != 16 or data.len == 0 or data.len mod 16 != 0: return @[]
+  let ctx = EVP_CIPHER_CTX_new()
+  defer: EVP_CIPHER_CTX_free(ctx)
+  var outp = newSeq[uint8](data.len)
+  var n: cint
+  if EVP_CipherInit_ex(ctx, EVP_aes_128_ecb(), nil, at(key), nil, cint(not undo)) != 1 or
+     EVP_CIPHER_CTX_set_padding(ctx, 0) != 1 or
+     EVP_CipherUpdate(ctx, addr outp[0], addr n, at(data), cint(data.len)) != 1: return @[]
+  outp

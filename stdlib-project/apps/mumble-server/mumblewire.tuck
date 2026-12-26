@@ -100,7 +100,10 @@ fn readAuthenticate({f: Incoming}) -> Msg:
 
 fn readPing({f: Incoming}) -> Msg:
   let timestamp = f.numberOr0 {num: 1}
-  return {timestamp: timestamp} Msg.Ping
+  let good = f.idAt {num: 2}
+  let late = f.idAt {num: 3}
+  let lost = f.idAt {num: 4}
+  return {timestamp: timestamp, good: good, late: late, lost: lost} Msg.Ping
 
 fn rejectOf({number: int}) -> RejectType:
   match number:
@@ -188,8 +191,10 @@ fn readQueryUsers({f: Incoming}) -> Msg:
   return {ids: ids, names: names} Msg.QueryUsers
 
 fn readCryptSetup({f: Incoming}) -> Msg:
+  let key = f.blobIf {num: 1}
   let clientNonce = f.blobIf {num: 2}
-  return {clientNonce: clientNonce} Msg.CryptSetup
+  let serverNonce = f.blobIf {num: 3}
+  return {key: key, clientNonce: clientNonce, serverNonce: serverNonce} Msg.CryptSetup
 
 fn readContextActionModify({f: Incoming}) -> Msg?:
   let action = f.textIf {num: 1}
@@ -351,6 +356,9 @@ fn encode({m: Msg}) -> Frame:
     Ping:
       kind = 3
       f.w.number {num: 1, value: m.timestamp}
+      f.id {num: 2, value: m.good}
+      f.id {num: 3, value: m.late}
+      f.id {num: 4, value: m.lost}
     Reject:
       kind = 4
       let why = {kind: m.kind} rejectNumber
@@ -408,7 +416,9 @@ fn encode({m: Msg}) -> Frame:
         f.text {num: 2, value: n}
     CryptSetup:
       kind = 15
+      f.blob {num: 1, value: m.key}
       f.blob {num: 2, value: m.clientNonce}
+      f.blob {num: 3, value: m.serverNonce}
     ContextActionModify:
       kind = 16
       f.text {num: 1, value: m.action}

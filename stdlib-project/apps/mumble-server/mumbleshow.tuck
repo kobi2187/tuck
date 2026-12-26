@@ -26,6 +26,12 @@ fn flagText({value: bool?}) -> str:
     return value.value.flag
   return "-"
 
+# Which parts it has: the key and the counts are nobody's business.
+fn partText({name: str, bytes: Seq[u8]?}) -> str:
+  if bytes.ok:
+    return " " + name
+  return ""
+
 fn show({m: Msg}) -> str:
   match m:
     Version: return "Version of " + m.release
@@ -39,6 +45,7 @@ fn show({m: Msg}) -> str:
     TextMessage: return "TextMessage from " + ({id: m.actorId} idText) + ": " + m.message
     PermissionDenied: return "PermissionDenied: " + m.reason
     Ping: return "Ping " + m.timestamp.toStr
+    CryptSetup: return "CryptSetup:" + ({name: "key", bytes: m.key} partText) + ({name: "client", bytes: m.clientNonce} partText) + ({name: "server", bytes: m.serverNonce} partText)
     QueryUsers: return "QueryUsers: " + m.names.len.toStr + " found"
     UserStats: return "UserStats " + ({id: m.session} idText)
     UDPTunnel: return "voice, " + m.packet.len.toStr + " bytes"

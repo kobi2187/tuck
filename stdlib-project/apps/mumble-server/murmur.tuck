@@ -1,6 +1,6 @@
 # murmur — scripted clients against the server core, no network.
 #
-# Prints what each client is sent. `mallory` is hostile: every message in the
+# Prints what each client is sent, by TLS and by UDP. `mallory` is hostile: every message in the
 # protocol before logging in, a stolen name, a forged sender, a kick without the
 # right, a login over a login, and messages after being removed.
 #
@@ -14,6 +14,10 @@ import mumblelogin
 import mumblesession
 import mumbleserver
 import mumbleshow
+import mumblevoice
+import protobuf
+import datagram
+import mumblesecret
 
 fn everyMessage() -> Seq[Msg]:
   let noTokens: Seq[str] = []
@@ -23,7 +27,7 @@ fn everyMessage() -> Seq[Msg]:
   let first: Seq[int] = [1]
   let m0 = {number: 0, release: "evil"} Msg.Version
   let m1 = {packet: bytes} Msg.UDPTunnel
-  let m3 = {timestamp: 666} Msg.Ping
+  let m3 = {timestamp: 666, good: 0, late: 0, lost: 0} Msg.Ping
   let m4 = {kind: RejectType.NoReason, reason: "x"} Msg.Reject
   let m5 = {session: 1, maxBandwidth: 1, welcome: "x"} Msg.ServerSync
   let m6 = {channel: 1} Msg.ChannelRemove
@@ -35,7 +39,7 @@ fn everyMessage() -> Seq[Msg]:
   let m12 = {session: 1, reason: "x"} Msg.PermissionDenied
   let m13 = {channel: 0, query: true} Msg.ACL
   let m14 = {ids: noIds, names: noTokens} Msg.QueryUsers
-  let m15 = {clientNonce: bytes} Msg.CryptSetup
+  let m15 = {key: none, clientNonce: bytes, serverNonce: none} Msg.CryptSetup
   let m16 = {action: "x"} Msg.ContextActionModify
   let m17 = {action: "x"} Msg.ContextAction
   let nobody: Seq[Seq[u8]] = []
@@ -50,10 +54,33 @@ fn everyMessage() -> Seq[Msg]:
   let m26 = {sender: 1, receivers: first, data: bytes, dataId: "x"} Msg.PluginDataTransmission
   return [m0, m1, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26]
 
+# In place of random bytes, so every run says the same: a secret for each link.
+fn numbered({link: int}) -> Seq[u8]:
+  var out: Seq[u8] = []
+  for i in 0 ..< SecretSize:
+    out = {items: out, value: (link * 16 + i) ~u8} push
+  return out
+
+# The client's half of it: its count is the one the server waits for.
+fn clientSecret({link: int}) -> Secret:
+  let random = {link: link} numbered
+  let s = {random: random} secretFrom
+  return {key: s.key, ours: s.theirs, theirs: s.ours} makeSecret
+
+fn homeAt({host: str}) -> Address:
+  return {host: host, port: 5000} Address
+
+# Three bytes of sound, for the room.
+fn sound() -> Seq[u8]:
+  var w = {bytes: [AudioKind]} ProtoWriter
+  w.blob {num: 5, value: [7, 8, 9]}
+  return w.bytes
+
 object Show:
   s: Server
   read: int
   names: Seq[str]
+  secrets: Seq[Secret]         # the clients'
 
   # Prints the letters since the last call.
   fn flush({self: Self}) -> void [io: console]:
@@ -61,16 +88,42 @@ object Show:
       let l = self.s.mail[i]
       let line = "  to " + self.names[l.link] + ": " + {m: l.m} show
       {text: line} printLine
-    if self.read == self.s.mail.len:
+    let flights = self.s.takePackets
+    for f in flights:
+      self.land {f: f}
+    if self.read == self.s.mail.len and flights.len == 0:
       {text: "  (nothing)"} printLine
     self.read = self.s.mail.len
+
+  # A packet arrives: only the client it was sealed for can open it.
+  fn land({self: Self, f: Flight}) -> void [io: console]:
+    let d = {bytes: f.data} Datagram.Sealed
+    for i in 0 ..< self.secrets.len:
+      var s = self.secrets[i]
+      let got = s.unseal {d: d}
+      self.secrets[i] = s
+      match got:
+        Opened: {text: "  by UDP to " + f.dest.host + ", and " + self.names[i] + " opens it: " + got.packet.len.toStr + " bytes"} printLine
+        _: discard
+
+  fn fly({self: Self, link: int, host: str, packet: Seq[u8]}) -> Seq[u8]:
+    var s = self.secrets[link]
+    let data = s.seal {packet: packet}
+    self.secrets[link] = s
+    let sender = {host: host} homeAt
+    self.s.receivePacket {sender: sender, data: data}
+    return data
 
   fn title({self: Self, text: str}) -> void [io: console]:
     {text: text} printLine
 
   fn arrive({self: Self, name: str}) -> int:
     self.names = {items: self.names, value: name} push
-    return self.s.connect
+    let link = self.secrets.len
+    let secret = {link: link} clientSecret
+    self.secrets = {items: self.secrets, value: secret} push
+    let random = {link: link} numbered
+    return self.s.connect {random: random}
 
   fn login({self: Self, link: int, name: str, password: str}) -> void:
     let noTokens: Seq[str] = []
@@ -120,7 +173,8 @@ fn main() -> int [io: console]:
   let channels = rooms
   let server = {accounts: accounts, channels: channels, maxUsers: 3} openServer
   let noNames: Seq[str] = []
-  var t = {s: server, read: 0, names: noNames} Show
+  let noSecrets: Seq[Secret] = []
+  var t = {s: server, read: 0, names: noNames, secrets: noSecrets} Show
 
   t.title {text: "alice logs in"}
   let alice = t.arrive {name: "alice"}
@@ -130,6 +184,34 @@ fn main() -> int [io: console]:
   t.title {text: "bob logs in"}
   let bob = t.arrive {name: "bob"}
   t.login {link: bob, name: "bob", password: "builder"}
+  t.flush
+
+  t.title {text: "alice speaks by UDP; bob has sent none, and hears her through TLS"}
+  let sound = sound
+  let first = t.fly {link: alice, host: "10.0.0.1", packet: sound}
+  t.flush
+
+  t.title {text: "bob pings by UDP, and from then on hears her there"}
+  let ping: Seq[u8] = [PingKind, 8, 1]
+  t.fly {link: bob, host: "10.0.0.2", packet: ping} discard
+  t.fly {link: alice, host: "10.0.0.1", packet: sound} discard
+  t.flush
+
+  t.title {text: "alice's first packet again, from mallory: not a sound, and she stays where she is"}
+  let away = {host: "66.6.6.6"} homeAt
+  t.s.receivePacket {sender: away, data: first}
+  t.s.receivePacket {sender: away, data: ping}
+  t.flush
+
+  t.title {text: "bob's UDP is cut off; he speaks through TLS, and hears so too"}
+  let tunnelled = {packet: sound} Msg.UDPTunnel
+  t.s.deliver {link: bob, m: tunnelled}
+  t.fly {link: alice, host: "10.0.0.1", packet: sound} discard
+  t.flush
+
+  t.title {text: "bob has lost count, and asks where the server's is"}
+  let lost = {key: none, clientNonce: none, serverNonce: none} Msg.CryptSetup
+  t.s.deliver {link: bob, m: lost}
   t.flush
 
   t.title {text: "mallory sends every message before logging in"}

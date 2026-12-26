@@ -29,6 +29,18 @@ void shutdown(long fd) {
     rt.shutdown(fd);
 }
 
+rt.TuckResult!(tuckˑmodˑshapes_42_net_echo.TRec_fd!(long)) bindUdp(long port) {
+    return rt.bindUdp!(rt.TuckResult!(tuckˑmodˑshapes_42_net_echo.TRec_fd!(long)))(port);
+}
+
+rt.TuckResult!(tuckˑmodˑshapes_42_net_echo.TRec_data_host_port!(string, string, long)) recvFrom(long fd, long max) {
+    return rt.recvFrom!(rt.TuckResult!(tuckˑmodˑshapes_42_net_echo.TRec_data_host_port!(string, string, long)))(fd, max);
+}
+
+rt.TuckResult!(tuckˑmodˑshapes_42_net_echo.TRec_sent!(long)) sendTo(long fd, string host, long port, string data) {
+    return rt.sendTo!(rt.TuckResult!(tuckˑmodˑshapes_42_net_echo.TRec_sent!(long)))(fd, host, port, data);
+}
+
 void close(long fd) {
     rt.close(fd);
 }

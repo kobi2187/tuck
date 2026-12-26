@@ -1,7 +1,7 @@
 Version 281496497618947 s1é
 UDPTunnel 18 bytes
 Authenticate s5é s6é [ s7é s8é ]
-Ping 9223372036854775820
+Ping 9223372036854775820 good 4026531853 late 4026531854 lost 4026531855
 Reject 8 s24é
 ServerSync 4026531865 4026531866 s27é
 ChannelRemove 4026531869
@@ -13,7 +13,7 @@ TextMessage 4026531932 [ 4026531933 4026531934 ] [ 4026531935 4026531936 ] [ 402
 PermissionDenied 4026531942 s103é
 ACL 4026531946 yes
 QueryUsers [ 4026531987 4026531988 ] [ s149é s150é ]
-CryptSetup 16 bytes
+CryptSetup 16 bytes, 16 bytes, 16 bytes
 ContextActionModify s154é
 ContextAction s160é
 UserList 2 users

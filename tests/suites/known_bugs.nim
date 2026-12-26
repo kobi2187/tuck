@@ -16298,6 +16298,353 @@ fn main() -> int [io]:
 """
   t.hostRuns "A410: the clock does not begin again after 18 seconds", 7
 
+  # A411 (#369): a const that is a record had its fields' type and not its name,
+  # which C, D and Odin each stumbled over; and on D no place took a const list.
+  # An imported const's stated type was not looked at.
+  t.src """
+import seq
+import shapes
+
+type Row:
+  name: str
+  nums: Seq[int]
+
+const First: Row = {name: "first", nums: [1, 2]} Row
+const Rows: Seq[Row] = [{name: "a", nums: [3]}, First]
+const Ns: Seq[int] = [1, 2, 3]
+
+fn total({b: Block}) -> u64:
+  return b.hi + b.lo
+
+fn size({r: Seq[int]}) -> int:
+  return r.len + r[1]
+
+fn main() -> int:
+  var s = Nothing
+  s.lo = 5
+  var all: Seq[Block] = [Nothing, shapes::Bare, s]
+  all[0] = Nothing
+  let a = {b: all[1]} total ~int         # 3
+  let b = {b: all[2]} total ~int         # 5
+  var r = First
+  r.nums[0] = 9
+  let c = {r: Ns} size                   # 5
+  let kept = Rows[1]
+  let small: u8 = Small                  # 200
+  if a == 3 and b == 5 and c == 5 and First.nums[0] == 1 and kept.nums[1] == 2 and small == 200:
+    return r.nums[0]
+  return 1
+"""
+  t.addFile "shapes.tuck", """
+public:
+  Block Nothing Small Bare
+
+type Block:
+  hi: u64
+  lo: u64
+
+const Nothing: Block = {hi: 0, lo: 0} Block
+const Small: u8 = 200
+const Bare = {hi: 1, lo: 2} Block
+"""
+  t.hostRuns "A411: a const that is a record or a list is one of its type", 9
+
+  # A412 (#371): a `public:` list that names an object is all it takes to use
+  # the object: its members were left private on Nim, Odin and D.
+  t.src """
+import box
+fn main() -> int:
+  var b = makeBox
+  b.bump {by: 4}
+  return b.shown
+"""
+  t.addFile "box.tuck", """
+public:
+  Box makeBox
+
+object Box:
+  n: int
+
+  fn bump({self: Self, by: int}) -> void:
+    self.n += by
+
+  fn shown({self: Self}) -> int:
+    return self.n
+
+fn hidden() -> int:
+  return 3
+
+fn makeBox() -> Box:
+  return {n: hidden} Box
+"""
+  t.hostRuns "A412: a public object's members come with it", 7
+
+  # A413 (#373): an imported object whose member asks for a state was judged
+  # again in the importer, which does not know the state's type.
+  t.src """
+import st2
+fn main() -> int:
+  var d = {sum: 1} Desk
+  d.both {n: 4}
+  return d.sum
+"""
+  t.addFile "st1.tuck", """
+type Note:
+  | Shut({n: int})
+  | Read({n: int})
+  transitions:
+    Shut -> Read: readIt
+fn readIt({d: Note.Shut}) -> Note.Read:
+  return {n: d.n} Note.Read
+"""
+  t.addFile "st2.tuck", """
+import st1
+object Desk:
+  sum: int
+  fn take({self: Self, d: Note.Shut}) -> void:
+    let r = {d: d} readIt
+    self.sum += r.n
+  fn both({self: Self, n: int}) -> void:
+    let d = {n: n} Note.Shut
+    self.take {d: d}
+"""
+  t.hostRuns "A413: a stated member is judged in its own module", 5
+
+  # A414 (#370, owner ruling 2026-12-26): a field may have the name of an import's
+  # fn, or of another type's member. `x.at` reads the field where the type of `x`
+  # has one, and calls where it has not. duplicates.nim has what stays refused.
+  t.src """
+import lib
+type Box:
+  tag: int
+  seal: int
+  at: int
+  size: int
+  loud: int
+fn total({b: Box}) -> int:
+  return b.tag + b.seal + b.at + b.size + b.loud
+fn main() -> int:
+  let b = {tag: 1, seal: 2, at: 3, size: 4, loud: 5} Box
+  var w = {n: 0} Writer
+  w.tag {by: 5}
+  let s = {key: 1} seal
+  let items: Seq[int] = [7, 8]
+  let x = {items: items, i: 1} at
+  return {b: b} total + w.n + s + x + size
+"""
+  t.addFile "lib.tuck", """
+import console
+object Writer:
+  n: int
+  fn tag({self: Self, by: int}) -> void:
+    self.n += by
+fn seal({key: int}) -> int:
+  return key + 1
+fn at({items: Seq[int], i: int}) -> int:
+  return items[i]
+fn size() -> int:
+  return 9
+fn loud({n: int}) -> int [io: console]:
+  n echo
+  return n
+"""
+  t.hostRuns "A414: a record's field may be named like an import's fn", 39
+
+  t.src """
+import lib
+type Shape:
+  | Dot({at: int, tag: int})
+  | Line({seal: int, loud: int})
+object Crate:
+  at: int
+  seal: int
+  fn grow({self: Self}) -> void:
+    self.at += 1
+    self.seal = self.at + self.seal
+actor Own:
+  at: int = 1
+  tag: int = 2
+  on go({seal: int}):
+    at += seal
+    tag = at
+fn area({s: Shape}) -> int:
+  match s:
+    Dot: return s.at + s.tag
+    Line: return s.seal + s.loud
+fn plus({at: int, seal: int}) -> int:
+  let tag = at + seal
+  return tag
+fn main() -> int:
+  let d = {at: 1, tag: 2} Shape.Dot
+  let l = {seal: 3, loud: 4} Shape.Line
+  var c = {at: 5, seal: 6} Crate
+  c.grow
+  return {s: d} area + {s: l} area + c.at + c.seal + {at: 1, seal: 2} plus
+"""
+  t.addFile "lib.tuck", """
+import console
+object Writer:
+  n: int
+  fn tag({self: Self, by: int}) -> void:
+    self.n += by
+fn seal({key: int}) -> int:
+  return key + 1
+fn at({items: Seq[int], i: int}) -> int:
+  return items[i]
+fn size() -> int:
+  return 9
+fn loud({n: int}) -> int [io: console]:
+  n echo
+  return n
+"""
+  t.hostRuns "A414: a variant's, an object's and an actor's too", 31
+
+  t.src """
+import lib
+import console
+import str
+type Inner:
+  at: int
+  loud: int
+type Outer:
+  inner: Inner
+  many: Seq[Inner]
+  maybe: Inner?
+object Pen:
+  used: int
+  fn mark({self: Self, by: int}) -> int:
+    self.used += by
+    return self.used
+  fn close({self: Self}) -> int:
+    self.used = 0
+    return 7
+type Page:
+  mark: int
+  close: int
+fn mark2({mark: int, close: int}) -> int:
+  return mark * 10 + close
+fn sumOf({o: Outer}) -> int:
+  var s = 0
+  for one in o.many:
+    s += one.at + one.loud
+  let m = o.maybe
+  if m.ok:
+    s += m.value.at
+  return s + o.inner.at + o.many[0].loud
+fn spread({at: int, loud: int}) -> int:
+  return at - loud
+fn main() -> int [io]:
+  var i = {at: 1, loud: 2} Inner
+  i ..at {5} ..loud {3}
+  i.at += 1
+  let o = {inner: i, many: [i, i], maybe: i} Outer
+  var p = {used: 1} Pen
+  var pg = {mark: 3, close: 4} Page
+  let k = p.mark {by: 2}
+  pg.mark = k
+  pg ..close {9}
+  let z = p.close
+  let r = i spread
+  let q = pg mark2
+  let back = {at: i.at, loud: i.loud} Inner
+  let anon = {at: 4, seal: 5}
+  let t = anon.at + anon.seal
+  let same = back == i
+  let items: Seq[int] = [3, 4]
+  let f = {items: items, i: i.at - 5} at
+  {text: ({o: o} sumOf).toStr + " " + k.toStr + " " + z.toStr + " " + r.toStr + " " + q.toStr + " " + t.toStr + " " + same.toStr + " " + f.toStr + " " + p.used.toStr} printLine
+  i echo
+  return 0
+"""
+  t.addFile "lib.tuck", """
+import console
+object Writer:
+  n: int
+  fn tag({self: Self, by: int}) -> void:
+    self.n += by
+fn seal({key: int}) -> int:
+  return key + 1
+fn at({items: Seq[int], i: int}) -> int:
+  return items[i]
+fn size() -> int:
+  return 9
+fn loud({n: int}) -> int [io: console]:
+  n echo
+  return n
+"""
+  t.hostRuns "A414: read, set, compared and spread, such a field is a field", 0, "33 3 7 3 39 9 true 4 0"
+
+  # A415 (#374): a step that sets a field was renamed like the local of its name.
+  t.src """
+type P:
+  at: int
+fn main() -> int:
+  var p = {at: 1} P
+  let at = 3
+  p ..at {at}
+  return p.at
+"""
+  t.hostRuns "A415: `p ..at {at}` sets the field from the local", 3
+
+  # A416 (#372, owner ruling 2026-12-26): a value whose type comes from a module
+  # not imported here gives up no field, and the message said it had none. It
+  # names the module to import. With two `Point`s, it names the right one.
+  t.src """
+import p3
+import p2
+fn main() -> int:
+  let s = shape
+  return s.p.x
+"""
+  for (file, text) in {"p1.tuck": """
+type Point:
+  x: int
+""", "p2.tuck": """
+type Point:
+  y: int
+fn far() -> int:
+  return 1
+""", "p3.tuck": """
+import p1
+type Shape:
+  p: Point
+fn shape() -> Shape:
+  let p = {x: 3} Point
+  return {p: p} Shape
+"""}: t.addFile file, text
+  t.badCheck "A416: a field of a type that is not imported", "TK-TY58.*`import p1`"
+
+  t.src """
+import outer
+fn main() -> int:
+  var s = shape
+  s.pen.move {by: 2}
+  return s.pen.used
+"""
+  t.addFile "inner.tuck", """
+type Point:
+  x: int
+  y: int
+
+object Pen:
+  at: Point
+  used: int
+
+  fn move({self: Self, by: int}) -> void:
+    self.used += by
+"""
+  t.addFile "outer.tuck", """
+import inner
+type Shape:
+  p: Point
+  pen: Pen
+fn shape() -> Shape:
+  let p = {x: 3, y: 4} Point
+  let pen = {at: p, used: 1} Pen
+  return {p: p, pen: pen} Shape
+"""
+  t.badCheck "A416: ...and a member of one", "TK-TY58.*`import inner`"
+
   # A406 (#363): a counted loop reads its range once, whatever the body does to
   # it. Odin worked the end out on every turn; Nim read a plain name again, past
   # the end the bounds guard had checked.

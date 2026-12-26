@@ -2644,21 +2644,26 @@ R accept(R)(long fd)
     }
 }
 
-/// Non-blocking connect: the syscall returns EINPROGRESS immediately and the fd
-/// becomes WRITABLE when the handshake finishes, so the task suspends on
-/// write-readiness. Only dotted-quad hosts: a hostname needs DNS, which blocks.
-R connect(R)(string host, long port)
+/// Only a dotted quad: a hostname needs DNS, which blocks.
+private bool netAddress(string host, long port, out inet.sockaddr_in sa)
 {
-    alias P = typeof(R.value);
     char[16] quad = 0;           // "255.255.255.255" and its end
-    if (host.length >= quad.length) return terr!P(netErrCode(NetErrKind.Unreachable));
+    if (host.length >= quad.length) return false;
     quad[0 .. host.length] = host[];
-    inet.sockaddr_in sa;
     sa.sin_family = cast(ushort) sock.AF_INET;
     sa.sin_port = arpa.htons(cast(ushort) port);
     sa.sin_addr.s_addr = arpa.inet_addr(quad.ptr);
-    if (sa.sin_addr.s_addr == uint.max && host != "255.255.255.255")
-        return terr!P(netErrCode(NetErrKind.Unreachable));
+    return sa.sin_addr.s_addr != uint.max || host == "255.255.255.255";
+}
+
+/// Non-blocking connect: the syscall returns EINPROGRESS immediately and the fd
+/// becomes WRITABLE when the handshake finishes, so the task suspends on
+/// write-readiness. Only dotted-quad hosts.
+R connect(R)(string host, long port)
+{
+    alias P = typeof(R.value);
+    inet.sockaddr_in sa;
+    if (!netAddress(host, port, sa)) return terr!P(netErrCode(NetErrKind.Unreachable));
     int fd = sock.socket(sock.AF_INET, sock.SOCK_STREAM, 0);
     if (fd < 0) return terr!P(netErrnoCode(errno_.errno));
     setNonBlocking(fd);
@@ -2743,6 +2748,69 @@ R send(R)(long fd, string data)
         }
     }
     return tok(tuckRec!(P, "sent")(cast(long) sent));
+}
+
+// UDP: single packets, each whole or lost.
+
+R bindUdp(R)(long port)
+{
+    alias P = typeof(R.value);
+    int fd = sock.socket(sock.AF_INET, sock.SOCK_DGRAM, 0);
+    if (fd < 0) return terr!P(netErrnoCode(errno_.errno));
+    inet.sockaddr_in sa;
+    sa.sin_family = cast(ushort) sock.AF_INET;
+    sa.sin_port = arpa.htons(cast(ushort) port);
+    sa.sin_addr.s_addr = inet.INADDR_ANY;
+    if (sock.bind(fd, cast(sock.sockaddr*) &sa, sa.sizeof) < 0)
+    {
+        auto e = errno_.errno;
+        posixClose(fd);
+        return terr!P(netErrnoCode(e));
+    }
+    setNonBlocking(fd);
+    return tok(tuckRec!(P, "fd")(cast(long) fd));
+}
+
+/// Waits for one packet: up to `max` bytes of it, and where it came from.
+R recvFrom(R)(long fd, long max)
+{
+    import core.stdc.string : strlen;
+    alias P = typeof(R.value);
+    for (;;)
+    {
+        auto buf = roomToRead(max > 0 ? cast(size_t) max : 0);
+        inet.sockaddr_in sa;
+        uint size = sa.sizeof;
+        auto n = sock.recvfrom(cast(int) fd, buf.ptr, buf.length, DontWait,
+                               cast(sock.sockaddr*) &sa, &size);
+        if (n >= 0)
+        {
+            auto host = arpa.inet_ntoa(sa.sin_addr);
+            P p;
+            p.data = buf[0 .. n].idup;
+            p.host = host[0 .. strlen(host)].idup;
+            p.port = arpa.ntohs(sa.sin_port);
+            return tok(p);
+        }
+        auto e = errno_.errno;
+        if (e != errno_.EAGAIN && e != errno_.EWOULDBLOCK)
+            return terr!P(netErrnoCode(e));
+        tuckAwaitRead(fd);
+    }
+}
+
+/// One packet, and never a wait: what the system has no room for is lost.
+R sendTo(R)(long fd, string host, long port, string data)
+{
+    alias P = typeof(R.value);
+    inet.sockaddr_in sa;
+    if (!netAddress(host, port, sa)) return terr!P(netErrCode(NetErrKind.Unreachable));
+    auto n = sock.sendto(cast(int) fd, data.ptr, data.length, DontWait | sock.MSG_NOSIGNAL,
+                         cast(sock.sockaddr*) &sa, sa.sizeof);
+    if (n >= 0) return tok(tuckRec!(P, "sent")(cast(long) n));
+    auto e = errno_.errno;
+    if (e == errno_.EAGAIN || e == errno_.EWOULDBLOCK) return tok(tuckRec!(P, "sent")(0L));
+    return terr!P(netErrnoCode(e));
 }
 
 /// Ends the conversation both ways: whoever waits to read gets no data.

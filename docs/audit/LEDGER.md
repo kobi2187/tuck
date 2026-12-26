@@ -226,6 +226,12 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | `echo` and `toStr` of a list, a record or a sum printed each host's own form, with Tuck's internal names on Odin and D, and C refused (#365) | A408 | the text is the value as Tuck writes it; `contract_text.tuck` on all four backends and a board |
 | a loop that waits for another actor's number never ended in a release build on Nim, Odin and D, and under `--actors:batch` on every backend when it had just sent (#367) | A409 | such a read is marked `othersWord` once and read anew by all four; `actor_mode` |
 | D's `monoNs` overflowed and began again from 0 every 18.4 s, so a loop that waited across it never ended (#368) | A410 | `convClockFreq`, as the runtime's own clock had; A410 in `known_bugs` |
+| A const that is a record had its fields' type and not its name, and an imported const's stated type was not read: C, D and Odin did not build it; no place on D took a const list (#369) | A411 | `typeOfConst` in the checker, `readD` in the D backend; A411 in `known_bugs` |
+| A `public:` list naming an object left its members private on Nim, Odin and D (#371) | A412 | `isExportedDecl` asks for the member's owner; A412 in `known_bugs` |
+| An imported object's member that asks for a state was judged in the importer, where the state's type is unknown (#373) | A413 | only a module's own declarations are judged; A413 in `known_bugs` |
+| A field could not have the name of an import's fn or of any object's member (#370, ruling 2026-12-26: only the same type's member, or a plain fn of the same module, clashes) | A414 | `fieldNamesOwnFn`; A414 in `known_bugs`, the refusals in `duplicates` |
+| `p ..at {at}`: a step that sets a field was renamed as the local or fn of its name (#374) | A415 | the mangler renames a step's target only when the step calls; A415 in `known_bugs` |
+| A field or member of a value whose type is not imported was said not to exist (#372; ruling 2026-12-26: the import stays the author's to write) | A416 | TK-TY58 names the module, from `typeHomes`; A416 in `known_bugs` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

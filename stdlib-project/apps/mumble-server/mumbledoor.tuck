@@ -6,7 +6,8 @@
 # One actor owns the server and every link, so nothing is shared and nothing is
 # locked. It never waits: for each client one task reads, and one more writes
 # while there is something to write. A client that is slow, silent or gone holds
-# up its own tasks and nobody else.
+# up its own tasks and nobody else. One task more reads the packets that come by
+# UDP; sending one never waits.
 import net
 import time
 import seq
@@ -17,6 +18,9 @@ import mumbleserver
 import mumbleframe
 import mumblewire
 import mumblelink
+import mumblesecret
+import crypto
+import datagram
 
 const Silence: u32 = 30000     # ms; a client that is there pings every few seconds
 
@@ -25,17 +29,23 @@ fn nobody() -> Server:
   let channels: Seq[Channel] = []
   return {accounts: accounts, channels: channels, maxUsers: 0} openServer
 
+fn noSocket() -> UdpSocket:
+  return {fd: -1} UdpSocket
+
 actor Door [queue: 256]:
   server: Server = nobody
   ctx: int = 0
+  udp: UdpSocket = noSocket
   links: Seq[Link] = []        # by the server's own number for it
 
-  on opens({s: Server, tls: int}):
+  on opens({s: Server, tls: int, voice: UdpSocket}):
     server = s
     ctx = tls
+    udp = voice
 
-  on arrived({fd: int}) [io: net]:
-    let link = server.connect
+  on arrived({fd: int}) [io: net, io: sys]:
+    let random = {n: SecretSize} randomBytes
+    let link = server.connect {random: random}
     let l = {fd: fd, ctx: ctx} openLink
     links = {items: links, value: l} push
     {link: link, fd: fd} reads
@@ -52,6 +62,10 @@ actor Door [queue: 256]:
     carryOut
     {link: link} attend
 
+  on landed({p: Packet}) [io: net]:
+    server.receivePacket {sender: p.sender, data: p.data}
+    carryOut
+
   on wrote({link: int}) [io: net]:
     links[link].writing = false
     {link: link} attend
@@ -66,6 +80,9 @@ actor Door [queue: 256]:
 
   # What the server decided reaches the sockets, mail before goodbyes.
   fn carryOut() -> void [io: net]:
+    let flights = server.takePackets
+    for f in flights:
+      {s: udp, dest: f.dest, data: f.data} sendPacket discard
     let mail = server.takeMail
     for letter in mail:
       var l = links[letter.link]
@@ -116,6 +133,13 @@ task reads({link: int, fd: int}) -> void [io: net]:
       break
     Door send heard {link: link, data: got.value.data}
   Door send left {link: link}
+
+# Every packet that comes by UDP. One too long to be ours is not cut to fit.
+task listens({s: UdpSocket}) -> void [io: net]:
+  for true:
+    let p = {s: s, max: MaxSealed + 1} receive
+    if p.ok:
+      Door send landed {p: p.value}
 
 # Every client that arrives, for as long as the program lives.
 task admits({lfd: int}) -> void [io: net]:

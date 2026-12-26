@@ -7,6 +7,11 @@ edge    mumbleconn.Conn  Connected -> Authenticating
 edge    mumbleconn.Conn  Connected -> Rejected
 edge    mumblelogin.Login  Asked -> Accepted: check
 edge    mumblelogin.Login  Asked -> Refused
+edge    mumblesecret.Datagram  Sealed -> Foreign
+edge    mumblesecret.Datagram  Sealed -> Opened: openWith
+edge    mumblesecret.Path  Direct -> Direct: meetAt
+edge    mumblesecret.Path  Direct -> Tunnel
+edge    mumblesecret.Path  Tunnel -> Direct: meetAt
 edge    mumblesession.KickPermit  Unchecked -> Denied
 edge    mumblesession.KickPermit  Unchecked -> Granted: checkKick
 edge    mumblevoice.Voice  Asked -> Heard: spokenBy
@@ -15,10 +20,42 @@ fn      mumbleconn.finishAuth  ({c: Conn.Authenticating, l: Login.Accepted | Log
 fn      mumbleconn.setTokens  ({c: Conn.Authenticated}) -> Conn.Authenticated
 fn      mumblelogin.check  ({l: Login.Asked}) -> Login.Accepted | Login.Refused
 fn      mumblelogin.refuse  ({l: Login.Asked}) -> Login.Refused
+fn      mumblesecret.Secret.unseal  ({d: Datagram.Sealed}) -> Datagram.Opened | Datagram.Foreign
+fn      mumblesecret.meetAt  ({p: Path, d: Datagram.Opened}) -> Path.Direct
+fn      mumblesecret.openWith  ({d: Datagram.Sealed}) -> Datagram.Opened | Datagram.Foreign
+fn      mumbleserver.Server.apply  ({self: Server})
+fn      mumbleserver.Server.applyOne  ({self: Server})
+fn      mumbleserver.Server.connect  ({self: Server})
+fn      mumbleserver.Server.deliver  ({self: Server})
+fn      mumbleserver.Server.depart  ({self: Server})
+fn      mumbleserver.Server.dropGhost  ({self: Server})
+fn      mumbleserver.Server.gone  ({self: Server})
+fn      mumbleserver.Server.hangUp  ({self: Server})
+fn      mumbleserver.Server.hasChannel  ({self: Server})
+fn      mumbleserver.Server.join  ({self: Server})
+fn      mumbleserver.Server.leave  ({self: Server})
+fn      mumbleserver.Server.move  ({self: Server})
+fn      mumbleserver.Server.nameTaken  ({self: Server})
+fn      mumbleserver.Server.offer  ({self: Server, d: Datagram.Sealed})
+fn      mumbleserver.Server.post  ({self: Server})
+fn      mumbleserver.Server.postAll  ({self: Server})
+fn      mumbleserver.Server.postChannel  ({self: Server})
+fn      mumbleserver.Server.postPacket  ({self: Server})
+fn      mumbleserver.Server.postTo  ({self: Server})
+fn      mumbleserver.Server.postVoice  ({self: Server})
+fn      mumbleserver.Server.receivePacket  ({self: Server})
+fn      mumbleserver.Server.sessionAt  ({self: Server})
+fn      mumbleserver.Server.takeDropped  ({self: Server})
+fn      mumbleserver.Server.takeMail  ({self: Server})
+fn      mumbleserver.Server.takePackets  ({self: Server})
+fn      mumbleserver.Server.verify  ({self: Server})
+fn      mumbleserver.openServer  ({}) -> Server
 fn      mumblesession.Session.handle  ({self: Session})
 fn      mumblesession.Session.hangUp  ({self: Session})
 fn      mumblesession.Session.isOver  ({self: Session})
 fn      mumblesession.Session.receive  ({self: Session})
+fn      mumblesession.Session.receivePacket  ({self: Session, d: Datagram.Sealed})
+fn      mumblesession.Session.setup  ({self: Session})
 fn      mumblesession.Session.turnAway  ({self: Session})
 fn      mumblesession.Session.verdict  ({self: Session, l: Login.Accepted | Login.Refused})
 fn      mumblesession.admit  ({c: Conn})
@@ -31,6 +68,7 @@ fn      mumblesession.queryUsers  ({c: Conn.Authenticated})
 fn      mumblesession.relay  ({c: Conn.Authenticated})
 fn      mumblesession.removeUser  ({c: Conn.Authenticated})
 fn      mumblesession.reply  ({c: Conn.Authenticated})
+fn      mumblesession.sendBack  ({c: Conn.Authenticated})
 fn      mumblesession.sendText  ({c: Conn.Authenticated})
 fn      mumblesession.speak  ({c: Conn.Authenticated})
 fn      mumblesession.stats  ({c: Conn.Authenticated})
@@ -39,7 +77,20 @@ fn      mumblevoice.readFields  ({}) -> Voice.Asked | Voice.Noise
 fn      mumblevoice.readVoice  ({}) -> Voice.Asked | Voice.Noise
 fn      mumblevoice.spokenBy  ({v: Voice.Asked, c: Conn.Authenticated}) -> Voice.Heard
 fn      mumblevoice.writeVoice  ({v: Voice.Heard})
+fn      murmur.Show.arrive  ({self: Show})
+fn      murmur.Show.everything  ({self: Show})
+fn      murmur.Show.flush  ({self: Show})
+fn      murmur.Show.fly  ({self: Show})
+fn      murmur.Show.kick  ({self: Show})
+fn      murmur.Show.land  ({self: Show})
+fn      murmur.Show.login  ({self: Show})
+fn      murmur.Show.say  ({self: Show})
+fn      murmur.Show.title  ({self: Show})
+fn      murmur.Show.whisper  ({self: Show})
+holds   mumbleserver.Server.sessions  Seq[Session]
 holds   mumblesession.Session.c  Conn
+holds   mumblesession.Session.path  Path
+holds   murmur.Show.s  Server
 row     mumblesession.admit  ReadOnly Authenticated ACL -> Entry.Unwritable
 row     mumblesession.admit  ReadOnly Authenticated Authenticate -> Entry.TurnAway
 row     mumblesession.admit  ReadOnly Authenticated BanList -> Entry.Unwritable
@@ -263,6 +314,11 @@ state   mumbleconn.Conn.Rejected  {}
 state   mumblelogin.Login.Accepted  {session: int, name: str, userId: int, admin: bool}
 state   mumblelogin.Login.Asked  {session: int, name: str, password: str}
 state   mumblelogin.Login.Refused  {session: int, kind: RejectType, reason: str}
+state   mumblesecret.Datagram.Foreign  {}
+state   mumblesecret.Datagram.Opened  {packet: Seq[u8]}
+state   mumblesecret.Datagram.Sealed  {bytes: Seq[u8]}
+state   mumblesecret.Path.Direct  {address: Address}
+state   mumblesecret.Path.Tunnel  {}
 state   mumblesession.KickPermit.Denied  {}
 state   mumblesession.KickPermit.Granted  {target: int, by: int}
 state   mumblesession.KickPermit.Unchecked  {target: int}

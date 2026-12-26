@@ -14,6 +14,9 @@ import mumblemsg
 import mumblelogin
 import mumbleconn
 import mumblevoice
+import datagram
+import replay
+import mumblesecret
 
 const MaxText = 5000            # bytes in one text message
 
@@ -86,7 +89,8 @@ type Effect:
   | Send({dest: int, m: Msg})                # to one session
   | SendChannel({channel: int, but: int, m: Msg})
   | SendAll({m: Msg})
-  | Speak({channel: int, but: int, m: Msg})  # to all in it who listen
+  | Speak({channel: int, but: int, packet: Seq[u8]})   # to all in it who listen
+  | Echo({dest: int, packet: Seq[u8]})       # to one, the way voice goes to it
   | Hello({m: Msg})                          # to this link, logged in or not
   | Verify({session: int, name: str, password: str})
   | Join({session: int, name: str, userId: int})
@@ -145,8 +149,12 @@ fn sendText({c: Conn.Authenticated, sessions: Seq[int], channels: Seq[int], tree
     out = {items: out, value: e} push
   return out
 
-# Voice, when it does not come by UDP. It goes where the packet asks, and says
-# who spoke whatever the packet says.
+fn sendBack({c: Conn.Authenticated, packet: Seq[u8]}) -> Seq[Effect]:
+  let e = {dest: c.session, packet: packet} Effect.Echo
+  return {e: e} one
+
+# Voice, whichever way it came. It goes where the packet asks, and says who spoke
+# whatever the packet says.
 fn speak({c: Conn.Authenticated, packet: Seq[u8], members: Seq[Member]}) -> Seq[Effect]:
   let nothing: Seq[Effect] = []
   let me = {members: members, session: c.session} memberOf
@@ -159,12 +167,11 @@ fn speak({c: Conn.Authenticated, packet: Seq[u8], members: Seq[Member]}) -> Seq[
     Asked:
       let heard = {v: v, c: c} spokenBy
       let bytes = {v: heard} writeVoice
-      let m = {packet: bytes} Msg.UDPTunnel
       if v.target == ToMyself:
-        return {c: c, m: m} reply
+        return {c: c, packet: bytes} sendBack
       if v.target != ToChannel:
         return {what: "a whisper"} later
-      let e = {channel: me.value.channel, but: c.session, m: m} Effect.Speak
+      let e = {channel: me.value.channel, but: c.session, packet: bytes} Effect.Speak
       return {e: e} one
     _: return nothing
 
@@ -246,9 +253,8 @@ fn whenAuthenticated({c: Conn.Authenticated, m: Msg, room: Room}) -> Seq[Effect]
     CodecVersion: return nothing
     ServerConfig: return nothing
     SuggestConfig: return nothing
-    Ping:
-      let pong = {timestamp: m.timestamp} Msg.Ping
-      return {c: c, m: pong} reply
+    Ping: return nothing            # the session answers these two itself
+    CryptSetup: return nothing
     TextMessage: return {c: c, sessions: m.sessions, channels: m.channels, trees: m.trees, message: m.message} sendText
     UserRemove: return {c: c, session: m.session, reason: m.reason, ban: m.ban, members: room.members} removeUser
     UserState: return {c: c, session: m.session, channel: m.channel, selfMute: m.selfMute, selfDeaf: m.selfDeaf} changeState
@@ -264,7 +270,6 @@ fn whenAuthenticated({c: Conn.Authenticated, m: Msg, room: Room}) -> Seq[Effect]
     ContextAction: return {what: "ContextAction"} later
     UserList: return {what: "UserList"} later
     RequestBlob: return {what: "RequestBlob"} later
-    CryptSetup: return {what: "CryptSetup"} later
     VoiceTarget: return {what: "VoiceTarget"} later
 
 # --- the session ------------------------------------------------------------
@@ -272,6 +277,8 @@ fn whenAuthenticated({c: Conn.Authenticated, m: Msg, room: Room}) -> Seq[Effect]
 object Session:
   c: Conn
   release: str
+  secret: Secret
+  path: Path                                 # where its voice goes
 
   fn handle({self: Self, m: Msg, room: Room}) -> Seq[Effect]:
     let nothing: Seq[Effect] = []
@@ -291,6 +298,19 @@ object Session:
           Authenticate:
             self.c = {c: self.c, tokens: m.tokens} setTokens
             return nothing
+          Ping:
+            let w = self.secret.window       # how its packets by UDP arrive
+            let pong = {timestamp: m.timestamp, good: w.good, late: w.late, lost: w.lost} Msg.Ping
+            return {c: self.c, m: pong} reply
+          CryptSetup:
+            if m.clientNonce.ok:
+              self.secret.restart {nonce: m.clientNonce.value}
+              return nothing
+            let again = {key: none, clientNonce: none, serverNonce: self.secret.ours} Msg.CryptSetup
+            return {c: self.c, m: again} reply
+          UDPTunnel:
+            self.path = Path.Tunnel          # it speaks through TLS: UDP does not reach it
+            return {c: self.c, packet: m.packet, members: room.members} speak
           _: return {c: self.c, m: m, room: room} whenAuthenticated
       Authenticating: return nothing
       Rejected: return nothing
@@ -314,6 +334,24 @@ object Session:
       TurnAway: return self.turnAway {kind: RejectType.NoNewConnections, reason: "The server is read-only"}
       Discard: return nothing
       Unwritable: return nothing
+
+  # What a client needs to open our packets, and we its.
+  fn setup({self: Self}) -> Msg:
+    return {key: self.secret.key, clientNonce: self.secret.theirs, serverNonce: self.secret.ours} Msg.CryptSetup
+
+  # A packet by UDP. `none`: it is not this client's.
+  fn receivePacket({self: Self, d: Datagram.Sealed, sender: Address, members: Seq[Member]}) -> Seq[Effect]?:
+    match self.c:
+      Authenticated:
+        let got = self.secret.unseal {d: d}
+        match got:
+          Opened:
+            self.path = {p: self.path, d: got, sender: sender} meetAt
+            if got.packet.len > 0 and got.packet[0] == PingKind:
+              return {c: self.c, packet: got.packet} sendBack
+            return {c: self.c, packet: got.packet, members: members} speak
+          _: return none
+      _: return none
 
   # The server's own verdict on a login: never a message, so no client sends one.
   fn verdict({self: Self, l: Login.Accepted | Login.Refused}) -> Seq[Effect]:
@@ -341,6 +379,7 @@ object Session:
       Rejected: return true
       _: return false
 
-fn openSession({link: int}) -> Session:
+fn openSession({link: int, random: Seq[u8]}) -> Session:
   let c = {link: link} Conn.Connected
-  return {c: c, release: ""} Session
+  let secret = {random: random} secretFrom
+  return {c: c, release: "", secret: secret, path: Path.Tunnel} Session

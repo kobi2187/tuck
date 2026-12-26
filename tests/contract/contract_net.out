@@ -3,4 +3,21 @@ AddressInUse
 9
 re: hello
 0
+AddressInUse
+whole
+127.0.0.1
+4
+back
+true
+cut s
+127.0.0.1
+4
+back
+true
+
+127.0.0.1
+4
+back
+true
+Unreachable
 done
