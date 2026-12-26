@@ -588,6 +588,23 @@ fn helper({n: int}) -> int:
   t.otherBackendLib(tuckFile, "--odin", t.curDir / "android-odin")
   t.otherBackendLib(tuckFile, "--dlang", t.curDir / "android-d")
 
+proc editorItems(t: var T) =
+  ## "Editor track", E0: what an editor reads from `tuck` is only the data.
+  t.src """
+pending:
+  fn later({n: int}) -> int
+
+fn main() -> int:
+  return 0
+"""
+  let name = "Editor E0: tuck timing --format:json prints only JSON"
+  t.cmdItem(name, @["sh", "-c", "./tuck timing " & quoteShell(t.curDir / "t.tuck") &
+                    " --format:json 2>/dev/null"], vCheck,
+    proc (rc: int, text: string): bool =
+      # A PENDING or SIZE report ahead of the object is what breaks a reader.
+      rc == 0 and text.strip.startsWith("{"))
+  t.featureMissing name
+
 proc run*(t: var T) =
   ## Registers every ROADMAP claim as an assertion of the built behaviour,
   ## marked `featureDone` (a guard) or `featureMissing` (expected to fail).
@@ -597,4 +614,5 @@ proc run*(t: var T) =
   t.registryItems()
   t.metalItems()
   t.androidItems()
+  t.editorItems()
   t.finish()
