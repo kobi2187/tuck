@@ -37,5 +37,5 @@ void tuck_pcmDrain(int64_t h) {
 void tuck_pcmClose(int64_t h) {
   if (!pcm_of(h)) return;
   snd_pcm_close(pcm_of(h));
-  pcms[h] = 0;
+  *pcms_at(h) = 0;
 }

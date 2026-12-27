@@ -37,7 +37,8 @@ static inline void tuck_tables_unlock(void) {}
 /* A table of `T`s: `NAME_add(v)` answers the handle, `NAME_at(h)` the entry,
  * or NULL for a handle that was never given. Any thread may ask: the table is
  * locked while it is looked at, and an entry stays where it was made, so what
- * `NAME_at` answers outlives the growing. One entry is one thread's at a time,
+ * `NAME_at` answers outlives the growing. An entry is changed through it too,
+ * `*NAME_at(h) = 0`, never by way of the table. One entry is one thread's at a time,
  * as the thing behind it is. */
 #define TUCK_TABLE(T, NAME)                                                    \
   static T **NAME;                                                             \
