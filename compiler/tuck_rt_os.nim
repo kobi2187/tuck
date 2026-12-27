@@ -394,6 +394,16 @@ proc bindUdp*(port: int): TuckResult[tuple[fd: int]] =
   setNonBlocking(cint(sh))
   tok((fd: int(cint(sh))))
 
+type Peer = tuple[host: string, port: int]
+
+proc peerOf*(fd: int): TuckResult[Peer] =
+  ## Who is at the other end of a connection.
+  var sa: posix.Sockaddr_in
+  var size = posix.SockLen(sizeof(sa))
+  if posix.getpeername(posix.SocketHandle(fd), cast[ptr posix.SockAddr](addr sa), addr size) < 0:
+    return netErr[Peer](classifyErrno())
+  tok((host: $posix.inet_ntoa(sa.sin_addr), port: int(posix.ntohs(sa.sin_port))))
+
 type Datagram = tuple[data: string, host: string, port: int]
 
 proc recvFrom*(fd: int, max: int): TuckResult[Datagram] =

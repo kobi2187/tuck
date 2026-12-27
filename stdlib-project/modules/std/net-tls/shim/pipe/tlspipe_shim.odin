@@ -40,6 +40,7 @@ foreign crypto {
 	X509_set_issuer_name :: proc(x: rawptr, n: rawptr) -> c.int ---
 	X509_set_pubkey :: proc(x: rawptr, k: rawptr) -> c.int ---
 	X509_sign :: proc(x: rawptr, k: rawptr, md: rawptr) -> c.int ---
+	i2d_X509 :: proc(x: rawptr, at: ^rawptr) -> c.int ---
 	ERR_clear_error :: proc() ---
 }
 
@@ -67,6 +68,12 @@ foreign ssl {
 	SSL_read :: proc(s: rawptr, buf: rawptr, n: c.int) -> c.int ---
 	SSL_write :: proc(s: rawptr, buf: rawptr, n: c.int) -> c.int ---
 	SSL_shutdown :: proc(s: rawptr) -> c.int ---
+	SSL_CTX_set_default_verify_paths :: proc(cx: rawptr) -> c.int ---
+	SSL_CTX_set_purpose :: proc(cx: rawptr, purpose: c.int) -> c.int ---
+	SSL_CTX_set_session_id_context :: proc(cx: rawptr, id: rawptr, len: c.uint) -> c.int ---
+	SSL_CTX_set_verify :: proc(cx: rawptr, mode: c.int, cb: rawptr) ---
+	SSL_get1_peer_certificate :: proc(s: rawptr) -> rawptr ---
+	SSL_get_verify_result :: proc(s: rawptr) -> c.long ---
 }
 
 @(private) Pipe :: struct {
@@ -183,6 +190,51 @@ tlsAnyClient :: proc() -> int {
 	if cx == nil do return -1
 	append(&gContexts, cx)
 	return len(gContexts) - 1
+}
+
+// A client that shows this certificate when it is asked for one.
+tlsClientAs :: proc(pem: string) -> int {
+	cx := newContext(TLS_client_method())
+	if cx == nil do return -1
+	if !useIdentity(cx, pem) {
+		SSL_CTX_free(cx)
+		return -1
+	}
+	append(&gContexts, cx)
+	return len(gContexts) - 1
+}
+
+@(private)
+letIn :: proc "c" (ok: c.int, store: rawptr) -> c.int { return 1 }
+
+// From now on a client is asked for a certificate, whoever signed it, and let in
+// without one too.
+askCertificate :: proc(ctx: int) {
+	if ctx < 0 || ctx >= len(gContexts) do return
+	cx := gContexts[ctx]
+	id := [4]u8{'t', 'u', 'c', 'k'}
+	SSL_CTX_set_default_verify_paths(cx)
+	SSL_CTX_set_purpose(cx, 7) // X509_PURPOSE_ANY
+	SSL_CTX_set_session_id_context(cx, &id[0], 4)
+	SSL_CTX_set_verify(cx, 1, rawptr(letIn)) // VERIFY_PEER
+}
+
+// The certificate the peer has shown, as DER; none when it has none.
+pipePeer :: proc(p: int) -> [dynamic]u8 {
+	x := pipeOf(p) == nil ? nil : SSL_get1_peer_certificate(pipeOf(p))
+	n := x == nil ? 0 : i2d_X509(x, nil)
+	out := make([dynamic]u8, max(n, 0))
+	if n > 0 {
+		at := rawptr(raw_data(out))
+		i2d_X509(x, &at)
+	}
+	X509_free(x)
+	return out
+}
+
+// Whether somebody whom this system trusts has signed it.
+pipeTrusted :: proc(p: int) -> bool {
+	return pipeOf(p) != nil && SSL_get_verify_result(pipeOf(p)) == 0
 }
 
 pipeOpen :: proc(ctx: int) -> int {

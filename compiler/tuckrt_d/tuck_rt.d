@@ -2771,6 +2771,22 @@ R bindUdp(R)(long port)
     return tok(tuckRec!(P, "fd")(cast(long) fd));
 }
 
+/// Who is at the other end of a connection.
+R peerOf(R)(long fd)
+{
+    import core.stdc.string : strlen;
+    alias P = typeof(R.value);
+    inet.sockaddr_in sa;
+    uint size = sa.sizeof;
+    if (sock.getpeername(cast(int) fd, cast(sock.sockaddr*) &sa, &size) < 0)
+        return terr!P(netErrnoCode(errno_.errno));
+    auto host = arpa.inet_ntoa(sa.sin_addr);
+    P p;
+    p.host = host[0 .. strlen(host)].idup;
+    p.port = arpa.ntohs(sa.sin_port);
+    return tok(p);
+}
+
 /// Waits for one packet: up to `max` bytes of it, and where it came from.
 R recvFrom(R)(long fd, long max)
 {

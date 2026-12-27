@@ -305,13 +305,30 @@ fn isMember({groups: Seq[Group], userId: int}) -> bool:
 
 # --- who may do what -----------------------------------------------------------------
 
+# What a client's certificate says of it. Every client makes its own; whoever
+# shows the same one again is the same.
+type Badge:
+  hash: str                        # SHA-1, as in all of Mumble
+  strong: bool                     # signed by somebody whom this system trusts
+
 # What the rules ask about somebody.
 type Visitor:
   userId: int
   channel: int                     # where they are
   tokens: Seq[str]
+  badge: Badge?
 
-fn holds({visitor: Visitor, token: str}) -> bool:
+fn isStrong({badge: Badge?}) -> bool:
+  if badge.ok:
+    return badge.value.strong
+  return false
+
+fn hashOf({badge: Badge?}) -> str:
+  if badge.ok:
+    return badge.value.hash
+  return ""
+
+fn knows({visitor: Visitor, token: str}) -> bool:
   for t in visitor.tokens:
     if {t: t} toLowerAscii == token:
       return true
@@ -335,11 +352,11 @@ fn isIn({visitor: Visitor, crowd: Crowd, channels: Seq[Channel], path: Seq[int],
     NoOne: return false
     Anyone: return true
     Registered: return visitor.userId >= 0
-    Verified: return false                          # no client shows a certificate yet
-    HasCertificate: return false
+    Verified: return {badge: visitor.badge} isStrong
+    HasCertificate: return {badge: visitor.badge} hashOf == crowd.hash
     Inside: return channels[path[at]].id == visitor.channel
     Outside: return channels[path[at]].id != visitor.channel
-    HasToken: return {visitor: visitor, token: crowd.token} holds
+    HasToken: return {visitor: visitor, token: crowd.token} knows
     Below: return {visitor: visitor, channels: channels, path: path, start: at + crowd.skip, least: crowd.least, most: crowd.most} isBelow
     InGroup:
       let upTo = {items: path, n: at + 1} take

@@ -32,6 +32,10 @@ task serve({fd: int}) -> void [io]:
   let peer = {fd: fd} accept
   if peer.ok:
     let p = peer.value.fd
+    let who = {fd: p} peerOf
+    match who:
+      ok: who.value.host echo
+      err: {e: who.err} why
     let asked = {fd: p} hear
     let sent = {fd: p, data: "re: " + asked} send
     if sent.ok:
@@ -39,6 +43,8 @@ task serve({fd: int}) -> void [io]:
     let over = {fd: p} hear
     over.len echo
     {fd: p} close
+    let gone = {fd: p} peerOf
+    gone.ok echo
   Talk send finished {n: 1}
 
 task ask({port: int}) -> void [io]:

@@ -95,7 +95,19 @@ fn userText({p: UserPatch}) -> str:
   let who = {value: p.session} idText + " by " + {value: p.actorId} idText + " " + {value: p.name} nameText
   let place = " account " + {value: p.userId} idText + " in " + {value: p.channel} idText
   let voice = " mute " + {value: p.mute} yes + " deaf " + {value: p.deaf} yes + " suppress " + {value: p.suppress} yes
-  return who + place + voice + " self " + {value: p.selfMute} yes + " " + {value: p.selfDeaf} yes
+  return who + place + voice + " self " + {value: p.selfMute} yes + " " + {value: p.selfDeaf} yes + " hash " + {value: p.hash} nameText
+
+fn usersText({users: Seq[UserLine]}) -> str:
+  var t = ""
+  for u in users:
+    t += "; " + u.id.toStr + " " + {value: u.name} nameText + " " + u.lastSeen + " " + {value: u.lastChannel} idText
+  return t
+
+fn bansText({bans: Seq[BanLine]}) -> str:
+  var t = ""
+  for b in bans:
+    t += "; " + b.address.len.toStr + " bytes /" + b.bits.toStr + " " + b.name + " " + b.hash + " " + b.reason + " " + {value: b.start} nameText + " " + b.duration.toStr
+  return t
 
 fn channelText({p: ChannelPatch}) -> str:
   let what = {value: p.channel} idText + " under " + {value: p.parent} idText + " " + {value: p.name} nameText + " " + {value: p.description} nameText
@@ -138,9 +150,9 @@ fn show({m: Msg}) -> str:
     ServerSync: return "ServerSync " + m.session.toStr + " " + m.maxBandwidth.toStr + " " + m.welcome + " may " + m.permissions.toStr
     ChannelRemove: return "ChannelRemove " + m.channel.toStr
     ChannelState: return "ChannelState " + {p: m.patch} channelText
-    UserRemove: return "UserRemove " + m.session.toStr + " " + {value: m.actorId} idText + " " + m.reason + " ban " + {value: m.ban} yes
+    UserRemove: return "UserRemove " + m.session.toStr + " " + {value: m.actorId} idText + " " + m.reason + " ban " + {value: m.ban} yes + " by certificate " + {value: m.byCertificate} yes + " by address " + {value: m.byAddress} yes
     UserState: return "UserState " + {p: m.patch} userText
-    BanList: return "BanList " + {value: m.query} yes
+    BanList: return "BanList " + {value: m.query} yes + {bans: m.bans} bansText
     TextMessage: return "TextMessage " + {value: m.actorId} idText + " " + {items: m.sessions} list + " " + {items: m.channels} list + " " + {items: m.trees} list + " " + m.message
     PermissionDenied: return "PermissionDenied " + {d: m.why} denialText
     ACL: return "ACL " + m.channel.toStr + " " + {value: m.query} yes + " inherits " + {value: m.inherits} yes + {groups: m.groups} groupsText + {rules: m.rules} rulesText
@@ -148,7 +160,7 @@ fn show({m: Msg}) -> str:
     CryptSetup: return "CryptSetup " + {value: m.key} nonceText + ", " + {value: m.clientNonce} nonceText + ", " + {value: m.serverNonce} nonceText
     ContextActionModify: return "ContextActionModify " + m.action
     ContextAction: return "ContextAction " + m.action
-    UserList: return "UserList " + m.users.len.toStr + " users"
+    UserList: return "UserList " + m.users.len.toStr + " users" + {users: m.users} usersText
     VoiceTarget: return "VoiceTarget " + m.id.toStr + {aims: m.aims} aimsText
     PermissionQuery: return "PermissionQuery " + {value: m.channel} idText + " " + m.permissions.toStr + " flush " + {value: m.flush} yes
     CodecVersion: return "CodecVersion opus " + {value: m.opus} yes

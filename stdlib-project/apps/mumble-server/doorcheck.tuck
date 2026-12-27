@@ -5,6 +5,9 @@
 # with a ping: the door answers in turn, so what comes back before the answer
 # is all that the server had to say so far.
 #
+# What the server writes down is in a file of its own in the current folder, read
+# at the end and removed.
+#
 # Part of the port of Mumble's server. Copyright (C) The Mumble Developers; see
 # LICENSE.mumble.
 import console
@@ -13,10 +16,15 @@ import seq
 import str
 import sys
 import tlspipe
+import crypto
 import protobuf
+import ipaddr
 import mumblemsg
 import mumblelogin
 import mumbleacl
+import mumbleban
+import mumblehouse
+import mumblestore
 import mumblesession
 import mumbleserver
 import mumbleframe
@@ -27,6 +35,9 @@ import mumbleshow
 import mumblesecret
 import replay
 import datagram
+import encoding
+import fs
+import time
 
 const FirstPort = 47638        # ...of a hundred: another program may have some
 
@@ -209,6 +220,12 @@ object Client:
 fn title({text: str}) -> void [io: console]:
   {text: text} printLine
 
+# A client's certificate of her own.
+fn asCarol() -> int [io]:
+  let made = {name: "carol", days: 1} newIdentity
+  let pem = {bytes: made} fromBytes
+  return {pem: pem} tlsClientAs
+
 fn enter({name: str, port: int, tls: int}) -> Client? [io: net]:
   let c = {host: "127.0.0.1", port: port} connect
   if not c.ok:
@@ -245,17 +262,50 @@ fn openDoor() -> int? [io]:
   let tls = {pem: pem} tlsServer
   if tls < 0:
     return none
+  {ctx: tls} askCertificate
   let entrance = freePort
   if not entrance.ok:
     return none
-  let alice = {id: 1, name: "alice", password: "wonder"} Account
+  var alice = {id: 1, name: "alice"} newAccount
+  let salt = {n: 16} randomBytes
+  alice.password = {text: "wonder", salt: salt} newPassword
   let root = {admins: [1]} newRoot
   let den = {id: 1, parent: 0, name: "Den"} newChannel
   let server = {accounts: [alice], channels: [root, den], maxUsers: 3} openServer
-  Door send opens {s: server, tls: tls, voice: entrance.value.udp}
+  let store = {port: entrance.value.port} storeOf
+  Door send opens {s: server, tls: tls, voice: entrance.value.udp, store: store}
   {s: entrance.value.udp} listens
   {lfd: entrance.value.fd} admits
   return entrance.value.port
+
+# Waits until the file holds as many accounts and bans.
+fn storeOf({port: int}) -> str:
+  return "doorcheck-" + port.toStr + ".store"
+
+fn written({port: int, accounts: int, bans: int}) -> House? [io]:
+  let store = {port: port} storeOf
+  for round in 0 ..< 500:
+    let got = {path: store} readFile
+    if got.ok:
+      let data = {t: got.value.content} encoding::bytesOf
+      let house = {data: data, maxUsers: 3} recall
+      if house.ok:
+        if house.value.accounts.len == accounts and house.value.bans.len == bans:
+          return house.value
+    {ms: 10} sleepMs
+  return none
+
+fn tellStore({port: int}) -> void [io]:
+  let house = {port: port, accounts: 2, bans: 1} written
+  if not house.ok:
+    {text: "  the store does not have it"} printLine
+    return
+  for a in house.value.accounts:
+    {text: "  account " + a.id.toStr + ", " + a.name + ", by certificate: " + (a.hash != "").toStr} printLine
+  for b in house.value.bans:
+    if b.range.ok:
+      let whom = {r: b.range.value} rangeText
+      {text: "  a ban on " + whom + ", by certificate: " + (b.hash != "").toStr + ": " + b.reason} printLine
 
 # A stranger that speaks no TLS: the server hangs up, and no one else notices.
 fn stranger({port: int}) -> void [io]:
@@ -348,12 +398,52 @@ task visit({a: Client, b: Client, port: int, tls: int}) -> int [io]:
   alice.listenIn
 
   {text: "alice kicks bob"} title
-  let kick = {session: 2, actorId: none, reason: "out", ban: false} Msg.UserRemove
+  let kick = {session: 2, actorId: none, reason: "out"} farewell
   alice.tell {m: kick}
   alice.listenIn
   bob.listenIn
   bob.hangUp
-  alice.hangUp
+
+  {text: "carol shows a certificate, and registers"} title
+  let hers = asCarol
+  let c1 = {name: "carol", port: port, tls: hers} enter
+  if not c1.ok:
+    return 4
+  var carol = c1.value
+  carol.login {user: "carol", password: ""}
+  carol.listenIn
+  var account = {session: none} userPatch
+  account.userId = 0
+  let m3 = {patch: account} Msg.UserState
+  carol.tell {m: m3}
+  carol.listenIn
+  alice.listenIn
+
+  {text: "she comes back by another name; the old connection goes"} title
+  let c2 = {name: "carol", port: port, tls: hers} enter
+  if not c2.ok:
+    return 5
+  var again = c2.value
+  again.login {user: "caroline", password: ""}
+  again.listenIn
+  carol.listenIn
+  carol.hangUp
+  alice.listenIn
+
+  {text: "alice bans her, by all she is known by; all of us come from there"} title
+  let ban = {session: 6, actorId: none, reason: "sorry", ban: true, byCertificate: none, byAddress: none} Msg.UserRemove
+  alice.tell {m: ban}
+  alice.listenIn
+  again.listenIn
+  again.hangUp
+  let c3 = {name: "dave", port: port, tls: tls} enter
+  if c3.ok:
+    var dave = c3.value
+    dave.listenIn
+    dave.hangUp
+
+  {text: "what is written down"} title
+  {port: port} tellStore                       # alice stays: nothing more is written
   return 0
 
 fn main() -> int [io]:
@@ -369,4 +459,8 @@ fn main() -> int [io]:
   if not bob.ok:
     return 2
   let rc = {a: alice.value, b: bob.value, port: port.value, tls: tls} visit
+  let store = {port: port.value} storeOf
+  let cleaned = {path: store} removeFile
+  if not cleaned.ok:
+    {text: "cannot remove " + store} printError
   {code: rc} exit                # the door would stay open for as long as we live

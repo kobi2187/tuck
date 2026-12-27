@@ -114,9 +114,23 @@ int tk_net_bind_udp(int64_t port, int64_t *out) {
   *out = fd;
   return TK_NET_OK;
 }
+/* An address as text, and its port. */
+static void written(const struct sockaddr_in *at, tk_str *host, int64_t *port) {
+  char name[INET_ADDRSTRLEN];
+  inet_ntop(AF_INET, &at->sin_addr, name, sizeof name);
+  *host = tk_str_copy((tk_str){name, (int64_t)strlen(name), 0});
+  *port = ntohs(at->sin_port);
+}
+/* Who is at the other end of a connection. */
+int tk_net_peer_of(int64_t fd, tk_str *host, int64_t *port) {
+  struct sockaddr_in at;
+  socklen_t size = sizeof at;
+  if (getpeername((int)fd, (struct sockaddr *)&at, &size) < 0) return failed(errno);
+  written(&at, host, port);
+  return TK_NET_OK;
+}
 int tk_net_recv_from(int64_t fd, int64_t max, tk_str *out, tk_str *host, int64_t *port) {
   struct sockaddr_in at;
-  char name[INET_ADDRSTRLEN];
   ssize_t n = 0;
   if (max < 0) max = 0;
   char *buf = tk_alloc((size_t)max + 1);
@@ -130,9 +144,7 @@ int tk_net_recv_from(int64_t fd, int64_t max, tk_str *out, tk_str *host, int64_t
   if (n > 0) *out = tk_str_copy((tk_str){buf, n, 0});
   tk_free(buf);
   if (n < 0) return failed(e);
-  inet_ntop(AF_INET, &at.sin_addr, name, sizeof name);
-  *host = tk_str_copy((tk_str){name, (int64_t)strlen(name), 0});
-  *port = ntohs(at.sin_port);
+  written(&at, host, port);
   return TK_NET_OK;
 }
 /* Never waits: a packet the system has no room for is lost. */

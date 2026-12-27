@@ -57,6 +57,7 @@ type UserPatch:
   suppress: bool?          # the channel's rules do not let them speak
   selfMute: bool?
   selfDeaf: bool?
+  hash: str?               # of their certificate; only the server says it
 
 # ...and about a channel.
 type ChannelPatch:
@@ -99,6 +100,22 @@ type Aim:
   links: bool
   children: bool
 
+# Somebody with an account, in the list of all who have one.
+type UserLine:
+  id: int
+  name: str?               # none, from a client: the account shall go
+  lastSeen: str            # as in 2023-11-14T22:13:20Z
+  lastChannel: int?
+
+type BanLine:
+  address: Seq[u8]         # sixteen bytes, of IPv4 too
+  bits: int                # how many of its first bits count
+  name: str                # who it was once meant for
+  hash: str                # of a certificate
+  reason: str
+  start: str?
+  duration: int            # seconds; 0: for good
+
 type Msg:
   | Version({number: u64, release: str})           # 1.5.0 is 0x0001_0005_0000_0000
   | UDPTunnel({packet: Seq[u8]})
@@ -108,9 +125,9 @@ type Msg:
   | ServerSync({session: int, maxBandwidth: int, welcome: str, permissions: u64})
   | ChannelRemove({channel: int})
   | ChannelState({patch: ChannelPatch})
-  | UserRemove({session: int, actorId: int?, reason: str, ban: bool})
+  | UserRemove({session: int, actorId: int?, reason: str, ban: bool, byCertificate: bool?, byAddress: bool?})
   | UserState({patch: UserPatch})
-  | BanList({query: bool})
+  | BanList({query: bool, bans: Seq[BanLine]})      # a query, or all there shall be
   | TextMessage({actorId: int?, sessions: Seq[int], channels: Seq[int], trees: Seq[int], message: str})
   | PermissionDenied({why: Denial})
   | ACL({channel: int, query: bool, inherits: bool, groups: Seq[GroupLine], rules: Seq[RuleLine]})
@@ -118,7 +135,7 @@ type Msg:
   | CryptSetup({key: Seq[u8]?, clientNonce: Seq[u8]?, serverNonce: Seq[u8]?})
   | ContextActionModify({action: str})
   | ContextAction({action: str})
-  | UserList({users: Seq[Seq[u8]]})                # none: the client asks for them
+  | UserList({users: Seq[UserLine]})               # none: the client asks for them
   | VoiceTarget({id: int, aims: Seq[Aim]})
   | PermissionQuery({channel: int?, permissions: u64, flush: bool})
   | CodecVersion({opus: bool})
@@ -128,8 +145,12 @@ type Msg:
   | SuggestConfig({pushToTalk: bool?})
   | PluginDataTransmission({sender: int?, receivers: Seq[int], data: Seq[u8], dataId: str})
 
+# Somebody leaves, or is made to.
+fn farewell({session: int, actorId: int?, reason: str}) -> Msg:
+  return {session: session, actorId: actorId, reason: reason, ban: false, byCertificate: none, byAddress: none} Msg.UserRemove
+
 fn userPatch({session: int?}) -> UserPatch:
-  return {session: session, actorId: none, name: none, userId: none, channel: none, mute: none, deaf: none, suppress: none, selfMute: none, selfDeaf: none} UserPatch
+  return {session: session, actorId: none, name: none, userId: none, channel: none, mute: none, deaf: none, suppress: none, selfMute: none, selfDeaf: none, hash: none} UserPatch
 
 fn channelPatch({channel: int?}) -> ChannelPatch:
   let nowhere: Seq[int] = []

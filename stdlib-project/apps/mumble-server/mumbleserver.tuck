@@ -18,8 +18,11 @@ import mumblehouse
 import mumblerulebook
 import mumblepermit
 import mumblesession
+import mumbleban
 import datagram
 import mumblesecret
+import clock
+import ipaddr
 
 type Letter:
   link: int
@@ -30,6 +33,7 @@ type Flight:              # a packet on its way, sealed for whoever it is for
   data: Seq[u8]
 
 const MaxBandwidth = 128000     # bits a second, one client's voice
+const NoAccount = 4294967295    # -1 in 32 bits: what Mumble says of a user who lost theirs
 const Speaks: u64 = 281496451547136      # 1.5.0, as in `Msg.Version`
 
 # --- how things are introduced -----------------------------------------------------
@@ -39,7 +43,7 @@ fn onlyTrue({f: bool}) -> bool?:
     return true
   return none
 
-fn account({who: Member}) -> int?:
+fn accountId({who: Member}) -> int?:
   if who.userId >= 0:
     return who.userId
   return none
@@ -48,13 +52,15 @@ fn account({who: Member}) -> int?:
 fn introduce({who: Member}) -> Msg:
   var p = {session: who.session} userPatch
   p.name = who.name
-  p.userId = {who: who} account
+  p.userId = {who: who} accountId
   p.channel = who.channel
   p.mute = {f: who.mute} onlyTrue
   p.deaf = {f: who.deaf} onlyTrue
   p.suppress = {f: who.suppress} onlyTrue
   p.selfMute = {f: who.selfMute} onlyTrue
   p.selfDeaf = {f: who.selfDeaf} onlyTrue
+  if who.badge.ok:
+    p.hash = who.badge.value.hash
   return {patch: p} Msg.UserState
 
 # A channel, to somebody who may enter it or not. Its links come later, when all
@@ -78,27 +84,6 @@ fn silenced({session: int, suppress: bool}) -> Msg:
   p.suppress = suppress
   return {patch: p} Msg.UserState
 
-fn textOr({t: str?, other: str}) -> str:
-  if t.ok:
-    return t.value
-  return other
-
-fn numberOr({n: int?, other: int}) -> int:
-  if n.ok:
-    return n.value
-  return other
-
-# All that is new about a channel, but for its links.
-fn edited({c: Channel, p: ChannelPatch}) -> Channel:
-  var e = c
-  if p.parent.ok:
-    e.parent = p.parent
-  e.name = {t: p.name, other: c.name} textOr
-  e.description = {t: p.description, other: c.description} textOr
-  e.position = {n: p.position, other: c.position} numberOr
-  e.maxUsers = {n: p.maxUsers, other: c.maxUsers} numberOr
-  return e
-
 # What others hear of a change: not what only the server can say.
 fn announced({p: ChannelPatch}) -> ChannelPatch:
   var news = p
@@ -110,6 +95,7 @@ fn announced({p: ChannelPatch}) -> ChannelPatch:
 
 object Server:
   house: House
+  moment: Timestamp            # what time it is, as far as we are told
   welcome: str
   sessions: Seq[Session]       # by link
   mail: Seq[Letter]
@@ -138,6 +124,15 @@ object Server:
       let r = self.house.rightsOf {who: who, channel: channel}
       let m = {channel: channel, permissions: r.bits, flush: flush} Msg.PermissionQuery
       self.postTo {session: who.session, m: m}
+
+  # ...there and in the channel above, as somebody enters.
+  fn postRightsAround({self: Self, who: Member, channel: int}) -> void:
+    self.postRights {who: who, channel: channel, flush: false}
+    let c = self.house.channel {id: channel}
+    if c.ok:
+      let above = c.value.parent
+      if above.ok:
+        self.postRights {who: who, channel: above.value, flush: false}
 
   # By UDP where that is known to work, else through TLS.
   fn postPacket({self: Self, session: int, packet: Seq[u8]}) -> void:
@@ -173,25 +168,21 @@ object Server:
     let was = self.house.member {session: session}
     self.hangUp {session: session}
     if was.ok:
+      self.house.notice {who: was.value, now: self.moment}
       self.postAll {m: bye}
       self.sweep {channel: was.value.channel}
 
   fn depart({self: Self, session: int}) -> void:
-    let bye = {session: session, actorId: none, reason: "", ban: false} Msg.UserRemove
+    let bye = {session: session, actorId: none, reason: ""} farewell
     self.departed {session: session, bye: bye}
 
-  # The same account from a second device: the first one is a ghost.
-  fn dropGhost({self: Self, userId: int, but: int}) -> void:
-    if userId < 0:
-      return
-    var ghost = 0
-    for who in self.house.members:
-      if who.userId == userId and who.session != but:
-        ghost = who.session
-    if ghost > 0:
-      let m = {session: ghost, actorId: 0, reason: "You connected to the server from another device", ban: false} Msg.UserRemove
-      self.post {link: ghost - 1, m: m}
-      self.depart {session: ghost}
+  # The same user from a second device: the first one is a ghost.
+  fn dropGhost({self: Self, who: Member}) -> void:
+    let ghost = self.house.twinOf {who: who}
+    if ghost.ok:
+      let m = {session: ghost.value.session, actorId: 0, reason: "You connected to the server from another device"} farewell
+      self.post {link: ghost.value.session - 1, m: m}
+      self.depart {session: ghost.value.session}
 
   # The channels, those above first, and then what is linked to what.
   fn showChannels({self: Self, who: Member}) -> void:
@@ -210,17 +201,23 @@ object Server:
 
   # What a client is told on arrival, in Mumble's order.
   fn join({self: Self, session: int, name: str, userId: int, tokens: Seq[str]}) -> void:
-    self.dropGhost {userId: userId, but: session}
     let link = session - 1
+    var me = self.newcomer {session: session, name: name, userId: userId, tokens: tokens}
+    let home = self.house.homeOf {who: me}
+    if not home.ok:
+      self.turnAway {session: session, reason: "You do not have permission to enter this server"}
+      return
+    me.channel = home.value
+    self.dropGhost {who: me}
     let secret = self.sessions[link].setup
     self.post {link: link, m: secret}
     let codec = {opus: true} Msg.CodecVersion
     self.post {link: link, m: codec}
-    var me = {session: session, name: name, userId: userId, tokens: tokens} newMember
-    me.suppress = not self.house.may {who: me, p: Perm.Speak, channel: 0}
+    me.suppress = not self.house.may {who: me, p: Perm.Speak, channel: me.channel}
     self.house.seat {who: me}
+    self.house.notice {who: me, now: self.moment}
     self.showChannels {who: me}
-    self.postRights {who: me, channel: 0, flush: false}
+    self.postRightsAround {who: me, channel: me.channel}
     let hello = {who: me} introduce
     self.postAll {m: hello}
     for who in self.house.members:
@@ -233,15 +230,30 @@ object Server:
     let limits = {maxUsers: self.house.maxUsers, messageLength: MaxText} Msg.ServerConfig
     self.post {link: link, m: limits}
 
-  fn nameTaken({self: Self, name: str}) -> bool:
-    for who in self.house.members:
-      if who.name == name:
-        return true
-    return false
+  fn newcomer({self: Self, session: int, name: str, userId: int, tokens: Seq[str]}) -> Member:
+    let address = self.sessions[session - 1].address
+    let badge = self.sessions[session - 1].badge
+    return {session: session, name: name, userId: userId, tokens: tokens, address: address, badge: badge} newMember
+
+  # Somebody else goes by that name. From the same address, or with the same
+  # certificate, it is the same user, who lost the connection.
+  fn isTaken({self: Self, session: int, name: str}) -> bool:
+    let me = self.newcomer {session: session, name: name, userId: GuestId, tokens: []}
+    let other = self.house.twinOf {who: me}
+    if not other.ok:
+      return false
+    return other.value.address != me.address and not {a: other.value, b: me} hasSameBadge
+
+  fn turnAway({self: Self, session: int, reason: str}) -> void:
+    var s = self.sessions[session - 1]
+    let then = s.turnAway {kind: RejectType.NoReason, reason: reason}
+    self.sessions[session - 1] = s
+    self.apply {link: session - 1, effects: then}
 
   fn verify({self: Self, session: int, name: str, password: str}) -> void:
-    let asked = {session: session, name: name, password: password} Login.Asked
-    let taken = self.nameTaken {name: name}
+    let badge = self.sessions[session - 1].badge
+    let asked = {session: session, name: name, password: password, badge: badge} Login.Asked
+    let taken = self.isTaken {session: session, name: name}
     let full = self.house.members.len >= self.house.maxUsers
     let l = {l: asked, accounts: self.house.accounts, full: full, taken: taken} check
     var s = self.sessions[session - 1]
@@ -305,12 +317,8 @@ object Server:
       news.suppress = suppress
       who.suppress = suppress
     self.house.seat {who: who}
-    self.postRights {who: who, channel: channel, flush: false}
-    let c = self.house.channel {id: channel}
-    if c.ok:
-      let above = c.value.parent
-      if above.ok:
-        self.postRights {who: who, channel: above.value, flush: false}
+    self.house.notice {who: who, now: self.moment}
+    self.postRightsAround {who: who, channel: channel}
     let m = {patch: news} Msg.UserState
     self.postAll {m: m}
     self.sweep {channel: was}
@@ -323,6 +331,10 @@ object Server:
     let nothing = {session: target} userPatch
     news.session = target
     news.actorId = none
+    news.hash = none                                # ours to say
+    news.userId = none
+    if p.userId.ok:
+      news.userId = self.house.enrol {who: found.value, now: self.moment}
     if news == nothing:
       return
     news.actorId = by
@@ -334,12 +346,33 @@ object Server:
     else:
       let m = {patch: news} Msg.UserState
       self.postAll {m: m}
+    if news.userId.ok:                              # the rules know them now
+      self.reviewOne {session: target}
 
-  fn remove({self: Self, target: int, by: int, reason: str, ban: bool}) -> void:
-    if ban:
-      self.notPorted = {items: self.notPorted, value: "UserRemove with ban"} push
-      return
-    let m = {session: target, actorId: by, reason: reason, ban: false} Msg.UserRemove
+  fn reviewOne({self: Self, session: int}) -> void:
+    let who = self.house.member {session: session}
+    if who.ok:
+      self.review {who: who.value}
+
+  fn exile({self: Self, who: Member, by: BanBy, reason: str}) -> void:
+    var b = {range: none, hash: "", name: who.name, reason: reason, start: self.moment, duration: 0} Ban
+    if by.address:
+      b.range = {a: who.address, bits: 128} rangeOf
+    if by.certificate:
+      b.hash = {badge: who.badge} hashOf
+    let bans = {items: self.house.bans, value: b} push
+    self.house.setBans {bans: bans}
+
+  fn remove({self: Self, target: int, by: int, reason: str, ban: BanBy?}) -> void:
+    var byAddress: bool? = none
+    var byCertificate: bool? = none
+    if ban.ok:
+      byAddress = ban.value.address
+      byCertificate = ban.value.certificate
+      let who = self.house.member {session: target}
+      if who.ok:
+        self.exile {who: who.value, by: ban.value, reason: reason}
+    let m = {session: target, actorId: by, reason: reason, ban: ban.ok, byCertificate: byCertificate, byAddress: byAddress} Msg.UserRemove
     self.postTo {session: target, m: m}
     self.departed {session: target, bye: m}
 
@@ -350,6 +383,36 @@ object Server:
     let m = {actorId: by, sessions: sessions, channels: channels, trees: trees, message: message} Msg.TextMessage
     for session in self.house.readers {me: me.value, sessions: sessions, channels: channels, trees: trees}:
       self.postTo {session: session, m: m}
+
+  # --- accounts and bans ---
+
+  fn rename({self: Self, id: int, name: str, by: int}) -> void:
+    if not self.house.rename {id: id, name: name}:
+      return
+    for who in self.house.members:
+      if who.userId == id:
+        var renamed = who
+        renamed.name = name
+        self.house.seat {who: renamed}
+        var news = {session: who.session} userPatch
+        news.actorId = by
+        news.name = name
+        let m = {patch: news} Msg.UserState
+        self.postAll {m: m}
+
+  # Whoever is here with that account stays, as a guest.
+  fn unregister({self: Self, id: int}) -> void:
+    self.house.strike {id: id}
+    for who in self.house.members:
+      if who.userId == id:
+        var guest = who
+        guest.userId = GuestId
+        self.house.seat {who: guest}
+        var news = {session: who.session} userPatch
+        news.userId = NoAccount
+        let m = {patch: news} Msg.UserState
+        self.postAll {m: m}
+        self.review {who: guest}
 
   # --- channels ---
 
@@ -363,12 +426,14 @@ object Server:
     let bare = {id: id, parent: parent, name: name} newChannel
     var c = {c: bare, p: p} edited
     c.temporary = {f: p.temporary, other: false} flagOr
-    let userId = me.value.userId
-    let admin = {name: "admin", inherits: true, inheritable: true, add: [userId], remove: []} Group
+    var admins: Seq[int] = []
+    if me.value.userId != GuestId:
+      admins = [me.value.userId]
+    let admin = {name: "admin", inherits: true, inheritable: true, add: admins, remove: []} Group
     c.groups = [admin]
     self.house.put {c: c}
     if not self.house.may {who: me.value, p: Perm.Write, channel: id}:
-      let r = {userId: userId} ownersRule
+      let r = {who: me.value} ownersRule
       c.rules = [r]
       self.house.put {c: c}
     var news = {p: p} announced
@@ -458,8 +523,8 @@ object Server:
       return
     var c = {house: self.house, c: found.value, inherits: inherits, groups: groups, rules: rules} withRules
     self.house.put {c: c}
-    if me.value.userId != GuestId and not self.house.may {who: me.value, p: Perm.Write, channel: id}:
-      let r = {userId: me.value.userId} ownersRule
+    if {who: me.value} isKnown and not self.house.may {who: me.value, p: Perm.Write, channel: id}:
+      let r = {who: me.value} ownersRule
       c.rules = {items: c.rules, value: r} push
       self.house.put {c: c}
     self.reviewAll
@@ -483,6 +548,17 @@ object Server:
           self.drop {id: act.channel, dest: above}
       ReadRules: self.showRules {session: p.by, id: act.channel}
       SetRules: self.setRules {by: p.by, id: act.channel, inherits: act.inherits, groups: act.groups, rules: act.rules}
+      ReadAccounts:
+        let m = {accounts: self.house.accounts} listAccounts
+        self.postTo {session: p.by, m: m}
+      Rename: self.rename {id: act.userId, name: act.name, by: p.by}
+      Unregister: self.unregister {id: act.userId}
+      ReadBans:
+        let m = {bans: self.house.bans} listBans
+        self.postTo {session: p.by, m: m}
+      SetBans:
+        let bans = {lines: act.bans, now: self.moment} bansOf
+        self.house.setBans {bans: bans}
 
   fn answer({self: Self, session: int, p: Permit}) -> void:
     match p:
@@ -509,14 +585,27 @@ object Server:
     for i in 0 ..< effects.len:
       self.applyOne {link: link, e: effects[i]}
 
-  # A socket was accepted: its link. Its secret is made of `random`.
-  fn connect({self: Self, random: Seq[u8]}) -> int:
+  # Somebody is at the door.
+  fn callFrom({self: Self, address: IpAddress}) -> Caller.Welcome | Caller.Banned:
+    self.house.dropExpired {now: self.moment}
+    let c = {address: address} Caller.Unknown
+    return {c: c, bans: self.house.bans, now: self.moment} vet
+
+  # ...and comes in: their link. Its secret is made of `random`.
+  fn connect({self: Self, caller: Caller.Welcome, random: Seq[u8]}) -> int:
     let link = self.sessions.len
-    let s = {link: link, random: random} openSession
+    let s = {link: link, address: caller.address, random: random} openSession
     self.sessions = {items: self.sessions, value: s} push
     let hello = {number: Speaks, release: "Tuck"} Msg.Version
     self.post {link: link, m: hello}
     return link
+
+  # They have shown a certificate. A banned one ends it without a word.
+  fn meet({self: Self, link: int, badge: Badge}) -> void:
+    if {bans: self.house.bans, badge: badge, now: self.moment} isBanned:
+      self.hangUp {session: link + 1}
+    else:
+      self.sessions[link].badge = badge
 
   # A message arrived on a link.
   fn deliver({self: Self, link: int, m: Msg}) -> void:
@@ -578,13 +667,10 @@ object Server:
     self.dropped = []
     return out
 
-fn openHouse({accounts: Seq[Account], channels: Seq[Channel], maxUsers: int}) -> House:
-  var next = 0
-  for c in channels:
-    if c.id >= next:
-      next = c.id + 1
-  return {mode: Mode.ReadWrite, maxUsers: maxUsers, accounts: accounts, channels: channels, members: [], nextChannel: next} House
-
 fn openServer({accounts: Seq[Account], channels: Seq[Channel], maxUsers: int}) -> Server:
   let house = {accounts: accounts, channels: channels, maxUsers: maxUsers} openHouse
-  return {house: house, welcome: "Welcome to Tuck", sessions: [], mail: [], packets: [], dropped: [], notPorted: []} Server
+  return {house: house} serverFor
+
+fn serverFor({house: House}) -> Server:
+  let old = {epochMs: 0} timestamp
+  return {house: house, moment: old, welcome: "Welcome to Tuck", sessions: [], mail: [], packets: [], dropped: [], notPorted: []} Server

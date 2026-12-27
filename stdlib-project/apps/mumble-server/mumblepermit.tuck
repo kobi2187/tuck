@@ -10,17 +10,19 @@
 import str
 import seq
 import mumblemsg
+import mumblelogin
 import mumbleconn
 import mumbleacl
+import mumbleban
 import mumblehouse
+import mumblerulebook
 
 const MaxText = 5000               # bytes in one text, or in a description
-const MaxName = 512                # bytes
 const MaxLevel = 10                # channels under channels
 const MaxChannels = 1000
 
 type Act:
-  | Remove({target: int, reason: str, ban: bool})        # somebody, from the server
+  | Remove({target: int, reason: str, ban: BanBy?})      # somebody, from the server
   | Change({target: int, patch: UserPatch})
   | Tell({sessions: Seq[int], channels: Seq[int], trees: Seq[int], message: str})
   | Make({parent: int, name: str, patch: ChannelPatch})  # a new channel
@@ -28,6 +30,11 @@ type Act:
   | Drop({channel: int})
   | ReadRules({channel: int})
   | SetRules({channel: int, inherits: bool, groups: Seq[GroupLine], rules: Seq[RuleLine]})
+  | ReadAccounts
+  | Rename({userId: int, name: str})                     # an account
+  | Unregister({userId: int})
+  | ReadBans
+  | SetBans({bans: Seq[BanLine]})                        # all there shall be
 
 type Permit:
   identity: act
@@ -65,6 +72,11 @@ fn ruling({act: Act, me: Member, house: House}) -> Ruling:
     Drop: return {house: house, me: me, id: act.channel} onDrop
     ReadRules: return {house: house, me: me, id: act.channel} onRules
     SetRules: return {house: house, me: me, id: act.channel} onRules
+    ReadAccounts: return {house: house, who: me, p: Perm.Register, channel: 0} needs
+    Rename: return {house: house, me: me, userId: act.userId, name: act.name} onRename
+    Unregister: return {house: house, me: me, userId: act.userId} onAccount
+    ReadBans: return {house: house, who: me, p: Perm.Ban, channel: 0} needs
+    SetBans: return {house: house, who: me, p: Perm.Ban, channel: 0} needs
 
 # --- saying no ---------------------------------------------------------------------
 
@@ -97,13 +109,17 @@ fn all({list: Seq[Ruling]}) -> Ruling:
 
 # --- people --------------------------------------------------------------------------
 
-fn onRemove({house: House, me: Member, target: int, ban: bool}) -> Ruling:
+# A ban by nothing at all is none, and nobody is kicked by it.
+fn onRemove({house: House, me: Member, target: int, ban: BanBy?}) -> Ruling:
   let who = house.member {session: target}
   if not who.ok:
     return Ruling.Pointless
-  var list: Seq[Perm] = [Perm.Ban]
-  if not ban:
-    list = [Perm.Kick, Perm.Ban]
+  var list: Seq[Perm] = [Perm.Kick, Perm.Ban]
+  if ban.ok:
+    list = [Perm.Ban]
+    let byCertificate = ban.value.certificate and {badge: who.value.badge} hashOf != ""
+    if not ban.value.address and not byCertificate:
+      return Ruling.Pointless
   let need = {list: list} perms
   if who.value.userId == SuperUserId:
     return {who: me, need: need, channel: 0} lacking
@@ -165,7 +181,7 @@ fn onSilence({house: House, me: Member, who: Member, p: UserPatch}) -> Ruling:
     above = {kind: DenyType.TemporaryChannel} because
   return {list: [there, above]} all
 
-# An account goes with a certificate, and no client shows one yet.
+# An account goes with a certificate: it is what they will be known by.
 fn onRegister({house: House, me: Member, who: Member, userId: int?}) -> Ruling:
   if not userId.ok:
     return Ruling.Fine
@@ -174,8 +190,30 @@ fn onRegister({house: House, me: Member, who: Member, userId: int?}) -> Ruling:
   if who.userId != GuestId:
     return {who: me, need: need, channel: 0} lacking
   let may = {house: house, who: me, need: need, channel: 0} needsAny
-  let shown = {kind: DenyType.MissingCertificate} because
+  let shown = {who: who} showsBadge
   return {list: [may, shown]} all
+
+fn showsBadge({who: Member}) -> Ruling:
+  if who.badge.ok:
+    return Ruling.Fine
+  let why = {kind: DenyType.MissingCertificate, permission: 0, channel: none, session: who.session, reason: "", name: ""} Denial
+  return {why: why} Ruling.No
+
+# The SuperUser's is not in the list, and stays as it is.
+fn onAccount({house: House, me: Member, userId: int}) -> Ruling:
+  if userId == SuperUserId or not house.hasAccount {id: userId}:
+    return Ruling.Pointless
+  return {house: house, who: me, p: Perm.Register, channel: 0} needs
+
+fn onRename({house: House, me: Member, userId: int, name: str}) -> Ruling:
+  let may = {house: house, me: me, userId: userId} onAccount
+  var named = Ruling.Fine
+  if not {name: name} isUserName:
+    let why = {kind: DenyType.UserName, permission: 0, channel: none, session: none, reason: "", name: name} Denial
+    named = {why: why} Ruling.No
+  elif not house.isFree {name: name, id: userId}:
+    named = Ruling.Pointless
+  return {list: [may, named]} all
 
 fn onTell({house: House, me: Member, sessions: Seq[int], channels: Seq[int], trees: Seq[int], message: str}) -> Ruling:
   if message == "":
@@ -204,24 +242,11 @@ fn writesIn({house: House, me: Member, channels: Seq[int]}) -> Ruling:
 
 # --- channels ----------------------------------------------------------------------------
 
-# Letters and digits of any script, spaces and a few signs.
-fn isNameByte({b: u8}) -> bool:
-  let n = b ^int
-  if n >= 128 or (n >= 48 and n <= 57) or (n >= 65 and n <= 90) or (n >= 97 and n <= 125):
-    return true
-  let c = {bytes: [b]} fromBytes
-  return {s: " -=_#[]()@", ch: c} containsChar
-
 # Not one that a channel in the same place has already.
 fn onName({house: House, name: str, parent: int?}) -> Ruling:
   let bad = {kind: DenyType.ChannelName} because
-  let size = {t: name} byteCount
-  if size == 0 or size > MaxName:
+  if not {name: name, signs: " -=_#[]{}()@|"} isMadeOf:
     return bad
-  for i in 0 ..< size:
-    let b = {t: name, index: i} byteAt
-    if not {b: b} isNameByte:
-      return bad
   if parent.ok:
     for id in house.childrenOf {id: parent.value}:
       let sibling = house.channel {id: id}
@@ -251,8 +276,8 @@ fn onMake({house: House, me: Member, parent: int, name: str, p: ChannelPatch}) -
   let need = if temporary: Perm.MakeTempChannel else: Perm.MakeChannel
   let may = {house: house, who: me, p: need, channel: parent} needs
   var known = Ruling.Fine
-  if me.userId == GuestId:                          # nobody could give it back to them
-    known = {kind: DenyType.MissingCertificate} because
+  if not {who: me} isKnown:                         # nobody could give it back to them
+    known = {who: me} showsBadge
   elif above.value.temporary:
     known = {kind: DenyType.TemporaryChannel} because
   return {list: [text, named, fits, may, known]} all
@@ -263,7 +288,7 @@ fn onEdit({house: House, me: Member, id: int, p: ChannelPatch}) -> Ruling:
     return Ruling.Pointless
   let c = found.value
   let text = {text: p.description} onText
-  let named = {house: house, me: me, c: c, p: p} onRename
+  let named = {house: house, me: me, c: c, p: p} onRenameChannel
   let moved = {house: house, me: me, c: c, p: p} onMoveChannel
   var written = Ruling.Fine
   if {value: p.description} isGiven or {value: p.position} isGiven or {value: p.maxUsers} isGiven:
@@ -272,7 +297,7 @@ fn onEdit({house: House, me: Member, id: int, p: ChannelPatch}) -> Ruling:
   return {list: [text, named, moved, written, linked]} all
 
 # The root keeps its name.
-fn onRename({house: House, me: Member, c: Channel, p: ChannelPatch}) -> Ruling:
+fn onRenameChannel({house: House, me: Member, c: Channel, p: ChannelPatch}) -> Ruling:
   let name = p.name
   if not name.ok:
     return Ruling.Fine

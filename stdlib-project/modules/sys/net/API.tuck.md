@@ -45,6 +45,16 @@ Design notes from that file worth keeping visible:
 `std/net`'s `bindUdp`/`recvFrom`/`sendTo`. `receive` waits as `recv` does; sending never waits, and
 says whether the system took the packet. IPv4 only.
 
+## Who is there: `peerOf`
+
+`peerOf {fd}` is `!{host: str, port: int}`: where a connected socket's other end is.
+
+## Addresses and ranges: the module `ipaddr`
+
+`parseIp` and `ipText`, `parseRange` ("10.0.0.0/8") and `rangeText`, and `{r, a} holds`. An address is
+sixteen bytes, and one of IPv4 is kept as `::ffff:a.b.c.d`, so both kinds are compared in one way. The
+text is RFC 5952's: one address, one spelling. An octet with a leading zero is refused.
+
 ## What the Nim design adds that isn't there yet
 
 - **Unix domain sockets** — `listenLocal`/`connectLocal`, which the Nim

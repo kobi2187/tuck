@@ -830,6 +830,11 @@ NetData :: struct {
 	data: string,
 }
 
+NetPeer :: struct {
+	host: string,
+	port: int,
+}
+
 NetPacket :: struct {
 	data: string,
 	host: string,
@@ -1453,6 +1458,20 @@ bindUdp :: proc(port: int) -> TuckResult(NetFd) {
 	return tok(NetFd{fd = int(fd)})
 }
 
+@(private)
+hostText :: proc(ip: [4]u8) -> string {
+	return fmt.aprintf("%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3])
+}
+
+// Who is at the other end of a connection.
+peerOf :: proc(fd: int) -> TuckResult(NetPeer) {
+	sa: linux.Sock_Addr_Any
+	if err := linux.getpeername(linux.Fd(fd), &sa); err != .NONE {
+		return terr(NetPeer, netErrCode(classifyErrno(err)))
+	}
+	return tok(NetPeer{host = hostText(sa.sin_addr), port = int(sa.sin_port)})
+}
+
 // Waits for one packet: up to `max` bytes of it, and where it came from.
 recvFrom :: proc(fd: int, max: int) -> TuckResult(NetPacket) {
 	for {
@@ -1460,10 +1479,9 @@ recvFrom :: proc(fd: int, max: int) -> TuckResult(NetPacket) {
 		sa: linux.Sock_Addr_In
 		n, err := linux.recvfrom(linux.Fd(fd), buf, {.DONTWAIT}, &sa)
 		if err == .NONE {
-			ip := sa.sin_addr
 			return tok(NetPacket{
 				data = strings.clone(string(buf[:n])),
-				host = fmt.aprintf("%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]),
+				host = hostText(sa.sin_addr),
 				port = int(sa.sin_port),
 			})
 		}

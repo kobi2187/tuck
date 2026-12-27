@@ -6,6 +6,7 @@ import str
 import seq
 import mumblemsg
 import mumbleacl
+import ipaddr
 
 fn flag({on0: bool}) -> str:
   if on0:
@@ -54,7 +55,47 @@ fn userText({p: UserPatch}) -> str:
   let who = ({id: p.session} idText) + ({name: p.name} namePart) + ({name: "account", value: p.userId} idPart)
   let voice = ({name: "mute", value: p.mute} flagPart) + ({name: "deaf", value: p.deaf} flagPart) + ({name: "suppress", value: p.suppress} flagPart)
   let own = ({name: "self-mute", value: p.selfMute} flagPart) + ({name: "self-deaf", value: p.selfDeaf} flagPart)
-  return who + ({name: "in", value: p.channel} idPart) + voice + own + ({name: "by", value: p.actorId} idPart)
+  return who + ({hash: p.hash} badgeText) + ({name: "in", value: p.channel} idPart) + voice + own + ({name: "by", value: p.actorId} idPart)
+
+# That it is there: which one is another every time.
+fn badgeText({hash: str?}) -> str:
+  if hash.ok:
+    return " with a certificate"
+  return ""
+
+# Somebody's place in the list of those who have an account.
+fn lineText({u: UserLine}) -> str:
+  return "; " + u.id.toStr + ({name: u.name} namePart) + " " + u.lastSeen + ({name: "in", value: u.lastChannel} idPart)
+
+fn accountsText({users: Seq[UserLine]}) -> str:
+  var t = ""
+  for u in users:
+    t += {u: u} lineText
+  return t
+
+fn banText({b: BanLine}) -> str:
+  var whom = ""
+  let base = {bytes: b.address} ipFrom
+  if base.ok:
+    let r = {a: base.value, bits: b.bits} rangeOf
+    if r.ok:
+      whom = " " + ({r: r.value} rangeText)
+  if b.hash != "":
+    whom += " by certificate"
+  let start = {name: b.start} namePart
+  let length = if b.duration == 0: " for good" else: " for " + b.duration.toStr + " s"
+  return "; " + b.name + whom + ": " + b.reason + start + length
+
+fn bansText({bans: Seq[BanLine]}) -> str:
+  var t = ""
+  for b in bans:
+    t += {b: b} banText
+  return t
+
+fn exileText({ban: bool, byAddress: bool?, byCertificate: bool?}) -> str:
+  if not ban:
+    return ""
+  return ", banned" + ({name: "by address", value: byAddress} flagPart) + ({name: "by certificate", value: byCertificate} flagPart)
 
 fn channelText({p: ChannelPatch}) -> str:
   let what = ({id: p.channel} idText) + ({name: p.name} namePart) + ({name: "under", value: p.parent} idPart)
@@ -157,7 +198,9 @@ fn show({m: Msg}) -> str:
     ACL: return "ACL of " + m.channel.toStr + ({groups: m.groups, rules: m.rules} rulesText)
     PermissionQuery: return "PermissionQuery " + ({id: m.channel} idText) + ":" + ({bits: m.permissions} permsText) + ({flush: m.flush} flushText)
     UserState: return "UserState " + ({p: m.patch} userText)
-    UserRemove: return "UserRemove " + m.session.toStr + " by " + ({id: m.actorId} idText) + ": " + m.reason
+    UserRemove: return "UserRemove " + m.session.toStr + " by " + ({id: m.actorId} idText) + ": " + m.reason + ({ban: m.ban, byAddress: m.byAddress, byCertificate: m.byCertificate} exileText)
+    BanList: return "BanList" + ({bans: m.bans} bansText)
+    UserList: return "UserList" + ({users: m.users} accountsText)
     TextMessage: return "TextMessage from " + ({id: m.actorId} idText) + ": " + m.message
     PermissionDenied: return "PermissionDenied: " + ({d: m.why} denialText)
     Ping: return "Ping " + m.timestamp.toStr

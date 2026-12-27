@@ -10,7 +10,9 @@
 #   c ID PARENT INHERITS                              a channel
 #   g CHANNEL NAME INHERITS INHERITABLE ADD REMOVE    a group
 #   r CHANNEL HERE BELOW USER =GROUP ALLOW DENY       a rule
-#   u USER CHANNEL TOKEN RIGHTS...                    the answers, channel by channel
+#   u USER CHANNEL TOKEN HASH RIGHTS...               the answers, channel by channel
+#
+# A `!` after a certificate's HASH: this system trusts who signed it.
 #
 # Part of the port of Mumble's server. Copyright (C) The Mumble Developers; see
 # LICENSE.mumble.
@@ -77,7 +79,14 @@ fn visitorIn({w: Seq[str]}) -> Visitor:
   var tokens: Seq[str] = []
   if w[3] != "-":
     tokens = [w[3]]
-  return {userId: userId, channel: channel, tokens: tokens} Visitor
+  let badge = {t: w[4]} badgeIn
+  return {userId: userId, channel: channel, tokens: tokens, badge: badge} Visitor
+
+fn badgeIn({t: str}) -> Badge?:
+  if t == "-":
+    return none
+  let parts = {t: t, at: "!"} split
+  return {hash: parts[0], strong: parts.len == 2} Badge
 
 object Check:
   channels: Seq[Channel]
@@ -108,7 +117,7 @@ object Check:
   fn compare({self: Self, w: Seq[str]}) -> void [io: console]:
     let v = {w: w} visitorIn
     for i in 0 ..< self.channels.len:
-      let want = {t: w[4 + i]} rightsIn
+      let want = {t: w[5 + i]} rightsIn
       let got = {channels: self.channels, visitor: v, channel: i} rights
       self.answers += 1
       if got.bits != want.bits:

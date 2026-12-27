@@ -16,8 +16,11 @@ import mumblelogin
 import mumbleconn
 import mumblevoice
 import mumbleacl
+import mumbleban
 import mumblehouse
 import mumblepermit
+import ipaddr
+import text
 import iter
 import datagram
 import replay
@@ -247,6 +250,37 @@ fn stats({c: Conn.Authenticated, session: int?, house: House}) -> Seq[Effect]:
   let m = {session: session.value} Msg.UserStats
   return {c: c, m: m} reply
 
+# A client from before 1.6 does not say by what, and means both.
+fn banBy({ban: bool, address: bool?, certificate: bool?}) -> BanBy?:
+  if not ban:
+    return none
+  let byAddress = {f: address, other: true} flagOr
+  let byCertificate = {f: certificate, other: true} flagOr
+  return {address: byAddress, certificate: byCertificate} BanBy
+
+# The list of accounts, or changes to it. Each line is judged for itself, but who
+# may change none is told so once.
+fn userList({c: Conn.Authenticated, users: Seq[UserLine], house: House}) -> Seq[Effect]:
+  if users.len == 0:
+    return {c: c, act: Act.ReadAccounts, house: house} ask
+  let me = house.member {session: c.session}
+  if not me.ok:
+    return []
+  if not house.may {who: me.value, p: Perm.Register, channel: 0}:
+    return {c: c, act: Act.ReadAccounts, house: house} ask
+  var out: Seq[Effect] = []
+  for u in users:
+    let act = {u: u} accountAct
+    let e = {c: c, act: act, house: house} ask
+    out = {items: out, other: e} append
+  return out
+
+fn accountAct({u: UserLine}) -> Act:
+  if u.name.ok:
+    let name = {t: u.name.value} trim
+    return {userId: u.id, name: name} Act.Rename
+  return {userId: u.id} Act.Unregister
+
 fn relay({c: Conn.Authenticated, receivers: Seq[int], data: Seq[u8], dataId: str}) -> Seq[Effect]:
   let m = {sender: c.session, receivers: receivers, data: data, dataId: dataId} Msg.PluginDataTransmission
   var out: Seq[Effect] = []
@@ -277,7 +311,8 @@ fn whenAuthenticated({c: Conn.Authenticated, m: Msg, house: House}) -> Seq[Effec
       let act = {sessions: m.sessions, channels: m.channels, trees: m.trees, message: m.message} Act.Tell
       return {c: c, act: act, house: house} ask
     UserRemove:
-      let act = {target: m.session, reason: m.reason, ban: m.ban} Act.Remove
+      let by = {ban: m.ban, address: m.byAddress, certificate: m.byCertificate} banBy
+      let act = {target: m.session, reason: m.reason, ban: by} Act.Remove
       return {c: c, act: act, house: house} ask
     UserState: return {c: c, p: m.patch, house: house} userState
     ChannelState: return {c: c, p: m.patch, house: house} channelState
@@ -289,15 +324,21 @@ fn whenAuthenticated({c: Conn.Authenticated, m: Msg, house: House}) -> Seq[Effec
     QueryUsers: return {c: c, ids: m.ids, accounts: house.accounts} queryUsers
     UserStats: return {c: c, session: m.session, house: house} stats
     PluginDataTransmission: return {c: c, receivers: m.receivers, data: m.data, dataId: m.dataId} relay
-    BanList: return {what: "BanList"} later
+    BanList:
+      if m.query:
+        return {c: c, act: Act.ReadBans, house: house} ask
+      let act = {bans: m.bans} Act.SetBans
+      return {c: c, act: act, house: house} ask
     ContextAction: return {what: "ContextAction"} later
-    UserList: return {what: "UserList"} later
+    UserList: return {c: c, users: m.users, house: house} userList
     RequestBlob: return {what: "RequestBlob"} later
 
 # --- the session ------------------------------------------------------------
 
 object Session:
   c: Conn
+  address: IpAddress
+  badge: Badge?                              # once it has shown a certificate
   release: str
   secret: Secret
   path: Path                                 # where its voice goes
@@ -309,10 +350,11 @@ object Session:
       Connected:
         match m:
           Authenticate:
-            self.c = {c: self.c, name: m.username, tokens: m.tokens} beginAuth
+            self.c = {c: self.c, tokens: m.tokens} beginAuth
+            let name = {t: m.username} trim
             match self.c:
               Authenticating:
-                let e = {session: self.c.session, name: m.username, password: m.password} Effect.Verify
+                let e = {session: self.c.session, name: name, password: m.password} Effect.Verify
                 return {e: e} one
               _: return nothing
           _: return nothing
@@ -422,7 +464,7 @@ object Session:
       Rejected: return true
       _: return false
 
-fn openSession({link: int, random: Seq[u8]}) -> Session:
+fn openSession({link: int, address: IpAddress, random: Seq[u8]}) -> Session:
   let c = {link: link} Conn.Connected
   let secret = {random: random} secretFrom
-  return {c: c, release: "", secret: secret, path: Path.Tunnel, whispers: []} Session
+  return {c: c, address: address, badge: none, release: "", secret: secret, path: Path.Tunnel, whispers: []} Session

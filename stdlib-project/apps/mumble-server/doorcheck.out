@@ -53,3 +53,42 @@ alice kicks bob
   alice hears UserRemove 2 by 1: out
   bob hears UserRemove 2 by 1: out
   bob is shown the door
+carol shows a certificate, and registers
+  carol hears Version of Tuck
+  carol hears CryptSetup: key client server
+  carol hears CodecVersion
+  carol hears ChannelState 0 Root enter yes
+  carol hears ChannelState 1 Den under 0 enter yes
+  carol hears PermissionQuery 0: Traverse Enter Speak Whisper TextMessage Listen SelfRegister
+  carol hears UserState 5 carol with a certificate in 0
+  carol hears UserState 1 alice account 1 in 0 self-mute yes self-deaf yes
+  carol hears ServerSync 5: Welcome to Tuck
+  carol hears ServerConfig: 3 users
+  carol hears UserState 5 account 2 by 5
+  carol hears PermissionQuery 0: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen SelfRegister; forget the others
+  alice hears UserState 5 carol with a certificate in 0
+  alice hears UserState 5 account 2 by 5
+she comes back by another name; the old connection goes
+  carol hears Version of Tuck
+  carol hears CryptSetup: key client server
+  carol hears CodecVersion
+  carol hears ChannelState 0 Root enter yes
+  carol hears ChannelState 1 Den under 0 enter yes
+  carol hears PermissionQuery 0: Traverse Enter Speak Whisper TextMessage MakeTempChannel Listen SelfRegister
+  carol hears UserState 6 carol account 2 with a certificate in 0
+  carol hears UserState 1 alice account 1 in 0 self-mute yes self-deaf yes
+  carol hears ServerSync 6: Welcome to Tuck
+  carol hears ServerConfig: 3 users
+  carol hears UserRemove 5 by 0: You connected to the server from another device
+  carol is shown the door
+  alice hears UserRemove 5 by -: 
+  alice hears UserState 6 carol account 2 with a certificate in 0
+alice bans her, by all she is known by; all of us come from there
+  alice hears UserRemove 6 by 1: sorry, banned by address yes by certificate yes
+  carol hears UserRemove 6 by 1: sorry, banned by address yes by certificate yes
+  carol is shown the door
+  dave is shown the door
+what is written down
+  account 1, alice, by certificate: false
+  account 2, carol, by certificate: true
+  a ban on 127.0.0.1, by certificate: true: sorry

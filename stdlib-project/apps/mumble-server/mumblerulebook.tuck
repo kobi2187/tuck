@@ -167,11 +167,22 @@ fn withRules({house: House, c: Channel, inherits: bool, groups: Seq[GroupLine], 
   return changed
 
 # For the one who made it, or who would otherwise have locked themselves out.
-fn ownersRule({userId: int}) -> Rule:
-  let whom = {id: userId} Whom.User
+# A guest is known by their certificate.
+fn ownersRule({who: Member}) -> Rule:
+  let whom = {who: who} asWhom
   let allow = {list: [Perm.Write, Perm.Traverse]} perms
   let nothing = {bits: 0} Perms
   return {here: true, below: false, whom: whom, allow: allow, deny: nothing} Rule
+
+fn asWhom({who: Member}) -> Whom:
+  if who.userId != GuestId:
+    return {id: who.userId} Whom.User
+  let hash = {badge: who.badge} hashOf
+  return {text: "$" + hash} readWhom
+
+# Somebody who can be known again, and so can own something.
+fn isKnown({who: Member}) -> bool:
+  return who.userId != GuestId or {badge: who.badge} hashOf != ""
 
 # Some rule keeps somebody out.
 fn isRestricted({c: Channel}) -> bool:

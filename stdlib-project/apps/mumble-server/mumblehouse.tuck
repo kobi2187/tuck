@@ -7,9 +7,12 @@
 # has one of its own to change.
 import seq
 import iter
+import clock
+import ipaddr
 import mumblemsg
 import mumblelogin
 import mumbleacl
+import mumbleban
 
 type Mode:
   | ReadWrite
@@ -21,14 +24,16 @@ type Member:
   userId: int
   channel: int
   tokens: Seq[str]
+  address: IpAddress       # where they come from
+  badge: Badge?
   mute: bool               # by somebody with the right to
   deaf: bool
   suppress: bool           # the channel's rules do not let them speak
   selfMute: bool
   selfDeaf: bool
 
-fn newMember({session: int, name: str, userId: int, tokens: Seq[str]}) -> Member:
-  return {session: session, name: name, userId: userId, channel: 0, tokens: tokens, mute: false, deaf: false, suppress: false, selfMute: false, selfDeaf: false} Member
+fn newMember({session: int, name: str, userId: int, tokens: Seq[str], address: IpAddress, badge: Badge?}) -> Member:
+  return {session: session, name: name, userId: userId, channel: 0, tokens: tokens, address: address, badge: badge, mute: false, deaf: false, suppress: false, selfMute: false, selfDeaf: false} Member
 
 fn isSilent({who: Member}) -> bool:
   return who.mute or who.suppress or who.selfMute
@@ -57,12 +62,41 @@ fn settled({p: UserPatch}) -> UserPatch:
 # All that is new, but for the channel.
 fn patched({who: Member, p: UserPatch}) -> Member:
   var m = who
+  m.userId = {n: p.userId, other: who.userId} numberOr
   m.mute = {f: p.mute, other: who.mute} flagOr
   m.deaf = {f: p.deaf, other: who.deaf} flagOr
   m.suppress = {f: p.suppress, other: who.suppress} flagOr
   m.selfMute = {f: p.selfMute, other: who.selfMute} flagOr
   m.selfDeaf = {f: p.selfDeaf, other: who.selfDeaf} flagOr
   return m
+
+fn textOr({t: str?, other: str}) -> str:
+  if t.ok:
+    return t.value
+  return other
+
+fn numberOr({n: int?, other: int}) -> int:
+  if n.ok:
+    return n.value
+  return other
+
+# All that is new about a channel, but for its links.
+fn edited({c: Channel, p: ChannelPatch}) -> Channel:
+  var e = c
+  if p.parent.ok:
+    e.parent = p.parent
+  e.name = {t: p.name, other: c.name} textOr
+  e.description = {t: p.description, other: c.description} textOr
+  e.position = {n: p.position, other: c.position} numberOr
+  e.maxUsers = {n: p.maxUsers, other: c.maxUsers} numberOr
+  return e
+
+fn hasSameBadge({a: Member, b: Member}) -> bool:
+  let hash = {badge: a.badge} hashOf
+  return hash != "" and {badge: b.badge} hashOf == hash
+
+fn visitorOf({who: Member}) -> Visitor:
+  return {userId: who.userId, channel: who.channel, tokens: who.tokens, badge: who.badge} Visitor
 
 fn isParent({parent: int?, id: int}) -> bool:
   if parent.ok:
@@ -74,8 +108,11 @@ object House:
   maxUsers: int
   accounts: Seq[Account]
   channels: Seq[Channel]
+  bans: Seq[Ban]
   members: Seq[Member]             # the clients that are logged in
-  nextChannel: int                 # an id is never used twice
+  nextChannel: int                 # an id is never used twice...
+  nextAccount: int                 # ...nor is this one
+  changes: int                     # to what lasts: accounts, channels and bans
 
   # --- who and where ---
 
@@ -99,11 +136,23 @@ object House:
     let at = {channels: self.channels, id: id} placeOf
     return at.ok
 
-  fn hasAccount({self: Self, id: int}) -> bool:
+  fn account({self: Self, id: int}) -> Account?:
     for i in 0 ..< self.accounts.len:
       if self.accounts[i].id == id:
-        return true
-    return false
+        return self.accounts[i]
+    return none
+
+  fn hasAccount({self: Self, id: int}) -> bool:
+    let found = self.account {id: id}
+    return found.ok
+
+  # Somebody else here with the same account, or by the same name.
+  fn twinOf({self: Self, who: Member}) -> Member?:
+    for other in self.members:
+      let sameUser = who.userId != GuestId and other.userId == who.userId
+      if other.session != who.session and (sameUser or {a: other.name, b: who.name} isSameName):
+        return other
+    return none
 
   fn occupants({self: Self, channel: int}) -> Seq[int]:
     var there: Seq[int] = []
@@ -170,7 +219,7 @@ object House:
   # --- what they may do ---
 
   fn rightsOf({self: Self, who: Member, channel: int}) -> Perms:
-    let v = {userId: who.userId, channel: who.channel, tokens: who.tokens} Visitor
+    let v = {who: who} visitorOf
     return {channels: self.channels, visitor: v, channel: channel} rights
 
   fn may({self: Self, who: Member, p: Perm, channel: int}) -> bool:
@@ -186,6 +235,19 @@ object House:
       return false
     let there = self.occupants {channel: channel}
     return there.len >= c.value.maxUsers
+
+  fn takes({self: Self, who: Member, channel: int}) -> bool:
+    return self.may {who: who, p: Perm.Enter, channel: channel} and not self.isFull {who: who, channel: channel}
+
+  # Where somebody comes in: where they were last, or else at the root.
+  fn homeOf({self: Self, who: Member}) -> int?:
+    let a = self.account {id: who.userId}
+    if a.ok:
+      if self.takes {who: who, channel: a.value.lastChannel}:
+        return a.value.lastChannel
+    if self.takes {who: who, channel: 0}:
+      return 0
+    return none
 
   # --- who hears it ---
 
@@ -214,7 +276,7 @@ object House:
     if crowd == "":
       return true
     let whom = {text: crowd} readWhom
-    let v = {userId: who.userId, channel: who.channel, tokens: who.tokens} Visitor
+    let v = {who: who} visitorOf
     let path = {channels: self.channels, id: channel} pathTo
     return {whom: whom, visitor: v, channels: self.channels, path: path, ruleAt: path.len - 1} isAbout
 
@@ -270,6 +332,8 @@ object House:
 
   # In the place of the one with its number, or as a new one.
   fn put({self: Self, c: Channel}) -> void:
+    if not c.temporary:
+      self.changes += 1
     let at = {channels: self.channels, id: c.id} placeOf
     if at.ok:
       self.channels[at.value] = c
@@ -292,6 +356,7 @@ object House:
 
   # A channel that is gone is linked to nobody.
   fn takeAway({self: Self, id: int}) -> void:
+    self.changes += 1
     var stay: Seq[Channel] = []
     for c in self.channels:
       if c.id != id:
@@ -324,9 +389,124 @@ object House:
       c.links = {ids: c.links, id: other} without
       self.put {c: c}
 
+  # --- accounts ---
+
+  fn keep({self: Self, a: Account}) -> void:
+    self.changes += 1
+    for i in 0 ..< self.accounts.len:
+      if self.accounts[i].id == a.id:
+        self.accounts[i] = a
+        return
+    self.accounts = {items: self.accounts, value: a} push
+
+  # Whether an account may go by this name.
+  fn isFree({self: Self, name: str, id: int}) -> bool:
+    let owner = {accounts: self.accounts, name: name} accountOf
+    if owner.ok:
+      return owner.value.id == id
+    return true
+
+  # An account for a guest, by the certificate they show. `none`: there is one of
+  # that name.
+  fn enrol({self: Self, who: Member, now: Timestamp}) -> int?:
+    let id = self.nextAccount
+    if not self.isFree {name: who.name, id: id}:
+      return none
+    self.nextAccount = id + 1
+    var a = {id: id, name: who.name} newAccount
+    a.hash = {badge: who.badge} hashOf
+    a.lastSeen = now
+    a.lastChannel = who.channel
+    self.keep {a: a}
+    return id
+
+  fn rename({self: Self, id: int, name: str}) -> bool:
+    let found = self.account {id: id}
+    if not found.ok:
+      return false
+    if not self.isFree {name: name, id: id}:
+      return false
+    var a = found.value
+    a.name = name
+    self.keep {a: a}
+    return true
+
+  # No rule and no group speaks of an account that is gone.
+  fn strike({self: Self, id: int}) -> void:
+    var stay: Seq[Account] = []
+    for a in self.accounts:
+      if a.id != id:
+        stay = {items: stay, value: a} push
+    self.accounts = stay
+    self.changes += 1
+    for c in self.channels:
+      let free = {c: c, id: id} withoutAccount
+      if free != c:
+        self.put {c: free}
+
+  # Somebody with an account was seen here, with this certificate or none.
+  fn notice({self: Self, who: Member, now: Timestamp}) -> void:
+    let found = self.account {id: who.userId}
+    if not found.ok:
+      return
+    var a = found.value
+    a.lastSeen = now
+    let c = self.channel {id: who.channel}
+    if c.ok:
+      if not c.value.temporary:
+        a.lastChannel = who.channel
+    let hash = {badge: who.badge} hashOf
+    if hash != "" and a.id != SuperUserId:          # who is known by the password alone
+      a.hash = hash
+    self.keep {a: a}
+
+  # --- bans ---
+
+  fn setBans({self: Self, bans: Seq[Ban]}) -> void:
+    self.bans = bans
+    self.changes += 1
+
+  fn dropExpired({self: Self, now: Timestamp}) -> void:
+    var stay: Seq[Ban] = []
+    for b in self.bans:
+      if not {b: b, now: now} isExpired:
+        stay = {items: stay, value: b} push
+    if stay.len < self.bans.len:
+      self.setBans {bans: stay}
+
+fn withoutAccount({c: Channel, id: int}) -> Channel:
+  var free = c
+  free.rules = []
+  for r in c.rules:
+    if not {r: r, id: id} isOnlyFor:
+      free.rules = {items: free.rules, value: r} push
+  free.groups = []
+  for g in c.groups:
+    var left = g
+    left.add = {ids: g.add, id: id} without
+    left.remove = {ids: g.remove, id: id} without
+    free.groups = {items: free.groups, value: left} push
+  return free
+
+fn isOnlyFor({r: Rule, id: int}) -> bool:
+  match r.whom:
+    User: return r.whom.id == id
+    People: return false
+
 fn without({ids: Seq[int], id: int}) -> Seq[int]:
   var kept: Seq[int] = []
   for known in ids:
     if known != id:
       kept = {items: kept, value: known} push
   return kept
+
+fn openHouse({accounts: Seq[Account], channels: Seq[Channel], maxUsers: int}) -> House:
+  var nextChannel = 0
+  for c in channels:
+    if c.id >= nextChannel:
+      nextChannel = c.id + 1
+  var nextAccount = 1
+  for a in accounts:
+    if a.id >= nextAccount:
+      nextAccount = a.id + 1
+  return {mode: Mode.ReadWrite, maxUsers: maxUsers, accounts: accounts, channels: channels, bans: [], members: [], nextChannel: nextChannel, nextAccount: nextAccount, changes: 0} House

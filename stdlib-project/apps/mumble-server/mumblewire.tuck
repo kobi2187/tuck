@@ -93,9 +93,6 @@ object Incoming:
   fn textsAt({self: Self, num: int}) -> Seq[str]:
     return self.r.textsAt {num: num}
 
-  fn blobsAt({self: Self, num: int}) -> Seq[Seq[u8]]:
-    return self.r.blobsAt {num: num}
-
   fn blobIf({self: Self, num: int}) -> Seq[u8]?:
     return self.r.blobAt {num: num}
 
@@ -185,7 +182,9 @@ fn readUserRemove({f: Incoming}) -> Msg?:
   let actorId = f.idIf {num: 2}
   let reason = f.textAt {num: 3}
   let ban = f.flagAt {num: 4}
-  return {session: session, actorId: actorId, reason: reason, ban: ban} Msg.UserRemove
+  let byCertificate = f.flagIf {num: 5}
+  let byAddress = f.flagIf {num: 6}
+  return {session: session, actorId: actorId, reason: reason, ban: ban, byCertificate: byCertificate, byAddress: byAddress} Msg.UserRemove
 
 fn readUserState({f: Incoming}) -> Msg:
   var p = {session: 0} userPatch
@@ -199,11 +198,26 @@ fn readUserState({f: Incoming}) -> Msg:
   p.suppress = f.flagIf {num: 8}
   p.selfMute = f.flagIf {num: 9}
   p.selfDeaf = f.flagIf {num: 10}
+  p.hash = f.textIf {num: 15}
   return {patch: p} Msg.UserState
 
+fn readBan({f: Incoming}) -> BanLine:
+  let address = f.blobAt {num: 1}
+  let bits = f.idAt {num: 2}
+  let name = f.textAt {num: 3}
+  let hash = f.textAt {num: 4}
+  let reason = f.textAt {num: 5}
+  let start = f.textIf {num: 6}
+  let duration = f.idAt {num: 7}
+  return {address: address, bits: bits, name: name, hash: hash, reason: reason, start: start, duration: duration} BanLine
+
 fn readBanList({f: Incoming}) -> Msg:
+  var bans: Seq[BanLine] = []
+  for part in f.partsAt {num: 1}:
+    let b = {f: part} readBan
+    bans = {items: bans, value: b} push
   let query = f.flagAt {num: 2}
-  return {query: query} Msg.BanList
+  return {query: query, bans: bans} Msg.BanList
 
 fn readTextMessage({f: Incoming}) -> Msg?:
   let message = f.textIf {num: 5}
@@ -302,8 +316,18 @@ fn readContextAction({f: Incoming}) -> Msg?:
     return none
   return {action: action.value} Msg.ContextAction
 
+fn readUserLine({f: Incoming}) -> UserLine:
+  let id = f.idAt {num: 1}
+  let name = f.textIf {num: 2}
+  let lastSeen = f.textAt {num: 3}
+  let lastChannel = f.idIf {num: 4}
+  return {id: id, name: name, lastSeen: lastSeen, lastChannel: lastChannel} UserLine
+
 fn readUserList({f: Incoming}) -> Msg:
-  let users = f.blobsAt {num: 1}
+  var users: Seq[UserLine] = []
+  for part in f.partsAt {num: 1}:
+    let u = {f: part} readUserLine
+    users = {items: users, value: u} push
   return {users: users} Msg.UserList
 
 fn readAim({f: Incoming}) -> Aim:
@@ -473,6 +497,7 @@ fn writeUserPatch({p: UserPatch}) -> Outgoing:
   f.flag {num: 8, value: p.suppress}
   f.flag {num: 9, value: p.selfMute}
   f.flag {num: 10, value: p.selfDeaf}
+  f.text {num: 15, value: p.hash}
   return f
 
 fn writeChannelPatch({p: ChannelPatch}) -> Outgoing:
@@ -527,6 +552,25 @@ fn writeRule({r: RuleLine}) -> Outgoing:
   f.w.number {num: 7, value: r.deny}
   return f
 
+fn writeBan({b: BanLine}) -> Outgoing:
+  var f = {w: newProto} Outgoing
+  f.blob {num: 1, value: b.address}
+  f.id {num: 2, value: b.bits}
+  f.text {num: 3, value: b.name}
+  f.text {num: 4, value: b.hash}
+  f.text {num: 5, value: b.reason}
+  f.text {num: 6, value: b.start}
+  f.id {num: 7, value: b.duration}
+  return f
+
+fn writeUserLine({u: UserLine}) -> Outgoing:
+  var f = {w: newProto} Outgoing
+  f.id {num: 1, value: u.id}
+  f.text {num: 2, value: u.name}
+  f.text {num: 3, value: u.lastSeen}
+  f.id {num: 4, value: u.lastChannel}
+  return f
+
 fn writeAim({a: Aim}) -> Outgoing:
   var f = {w: newProto} Outgoing
   f.ids {num: 1, value: a.sessions}
@@ -536,6 +580,20 @@ fn writeAim({a: Aim}) -> Outgoing:
   f.flag {num: 4, value: a.links}
   f.flag {num: 5, value: a.children}
   return f
+
+# A whole message inside another, as `mumblestore` keeps them.
+fn asPart({m: Msg}) -> Seq[u8]:
+  let f = {m: m} encode
+  return f.payload
+
+fn partsOf({f: Incoming, num: int, kind: int}) -> Seq[Msg]:
+  var all: Seq[Msg] = []
+  for b in f.r.blobsAt {num: num}:
+    let frame = {kind: kind, payload: b} Frame
+    let m = {frame: frame} decode
+    if m.ok:
+      all = {items: all, value: m.value} push
+  return all
 
 fn encode({m: Msg}) -> Frame:
   var f = {w: newProto} Outgoing
@@ -582,11 +640,16 @@ fn encode({m: Msg}) -> Frame:
       f.id {num: 2, value: m.actorId}
       f.text {num: 3, value: m.reason}
       f.flag {num: 4, value: m.ban}
+      f.flag {num: 5, value: m.byCertificate}
+      f.flag {num: 6, value: m.byAddress}
     UserState:
       kind = 9
       f = {p: m.patch} writeUserPatch
     BanList:
       kind = 10
+      for b in m.bans:
+        let part = {b: b} writeBan
+        f.w.blob {num: 1, value: part.w.bytes}
       f.flag {num: 2, value: m.query}
     TextMessage:
       kind = 11
@@ -628,7 +691,8 @@ fn encode({m: Msg}) -> Frame:
     UserList:
       kind = 18
       for u in m.users:
-        f.blob {num: 1, value: u}
+        let part = {u: u} writeUserLine
+        f.w.blob {num: 1, value: part.w.bytes}
     VoiceTarget:
       kind = 19
       f.id {num: 1, value: m.id}

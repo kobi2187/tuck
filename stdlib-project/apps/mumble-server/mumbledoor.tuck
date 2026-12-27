@@ -8,6 +8,10 @@
 # while there is something to write. A client that is slow, silent or gone holds
 # up its own tasks and nobody else. One task more reads the packets that come by
 # UDP; sending one never waits.
+#
+# What lasts is written to a file, whole, whenever it has changed: beside the old
+# one first, and then in its place. So there is always one that can be read. One
+# task writes at a time.
 import net
 import time
 import seq
@@ -22,6 +26,14 @@ import mumblelink
 import mumblesecret
 import crypto
 import datagram
+import clock
+import ipaddr
+import fs
+import console
+import str
+import mumbleban
+import mumblehouse
+import mumblestore
 
 const Silence: u32 = 30000     # ms; a client that is there pings every few seconds
 
@@ -38,32 +50,46 @@ actor Door [queue: 256]:
   ctx: int = 0
   udp: UdpSocket = noSocket
   links: Seq[Link] = []        # by the server's own number for it
+  file: str = ""               # what lasts goes there; "": nowhere
+  saving: bool = false
+  saved: int = 0               # the changes the file has, or is about to
 
-  on opens({s: Server, tls: int, voice: UdpSocket}):
+  on opens({s: Server, tls: int, voice: UdpSocket, store: str}) [io: fs]:
     server = s
     ctx = tls
     udp = voice
+    file = store
+    save
 
-  on arrived({fd: int}) [io: net, io: sys]:
-    let random = {n: SecretSize} randomBytes
-    let link = server.connect {random: random}
-    let l = {fd: fd, ctx: ctx} openLink
-    links = {items: links, value: l} push
-    {link: link, fd: fd} reads
+  on arrived({fd: int, address: IpAddress}) [io]:
+    server.moment = now
+    let caller = server.callFrom {address: address}
+    match caller:
+      Welcome:
+        let random = {n: SecretSize} randomBytes
+        let link = server.connect {caller: caller, random: random}
+        let l = {fd: fd, ctx: ctx} openLink
+        links = {items: links, value: l} push
+        {link: link, fd: fd} reads
+      _: {fd: fd} close
     carryOut
 
-  on heard({link: int, data: str}) [io: net]:
+  on heard({link: int, data: str}) [io]:
+    server.moment = now
     var l = links[link]
-    let frames = l.hear {data: data}
+    let heard = l.hear {data: data}
     links[link] = l
-    for f in frames:
+    let badge = heard.badge
+    if badge.ok:
+      server.meet {link: link, badge: badge.value}
+    for f in heard.frames:
       let m = {frame: f} decode
       if m.ok:
         server.deliver {link: link, m: m.value}
     carryOut
     {link: link} attend
 
-  on landed({p: Packet}) [io: net]:
+  on landed({p: Packet}) [io]:
     server.receivePacket {sender: p.sender, data: p.data}
     carryOut
 
@@ -71,7 +97,15 @@ actor Door [queue: 256]:
     links[link].writing = false
     {link: link} attend
 
-  on left({link: int}) [io: net]:
+  on kept({ok: bool}) [io]:
+    saving = false
+    if ok:
+      save
+    else:
+      {text: "murmurd: cannot write " + file + "; the next change tries again"} printError
+
+  on left({link: int}) [io]:
+    server.moment = now
     var l = links[link]
     l.leave
     links[link] = l
@@ -79,8 +113,18 @@ actor Door [queue: 256]:
     carryOut
     {link: link} attend
 
+  fn save() -> void [io: fs]:
+    let changes = server.house.changes
+    if file == "" or saving or changes == saved:
+      return
+    saving = true
+    saved = changes
+    let data = {house: server.house} remember
+    {file: file, data: data} saves
+
   # What the server decided reaches the sockets, mail before goodbyes.
-  fn carryOut() -> void [io: net]:
+  fn carryOut() -> void [io]:
+    save
     let flights = server.takePackets
     for f in flights:
       {s: udp, dest: f.dest, data: f.data} sendPacket discard
@@ -107,6 +151,16 @@ actor Door [queue: 256]:
       ShutDown: {fd: l.fd} shutdown
       Close: {fd: l.fd} close
       Rest: discard
+
+task saves({file: str, data: Seq[u8]}) -> void [io: fs]:
+  let content = {bytes: data} fromBytes
+  let next = file + ".new"
+  let written = {path: next, content: content} writeFile
+  var ok = false
+  if written.ok:
+    let moved = {path: next, to: file} renamePath
+    ok = moved.ok
+  Door send kept {ok: ok}
 
 task writes({link: int, fd: int, data: str}) -> void [io: net]:
   let sent = {fd: fd, data: data} send
@@ -142,9 +196,20 @@ task listens({s: UdpSocket}) -> void [io: net]:
     if p.ok:
       Door send landed {p: p.value}
 
-# Every client that arrives, for as long as the program lives.
+fn addressOf({fd: int}) -> IpAddress? [io: net]:
+  let peer = {fd: fd} peerOf
+  if not peer.ok:
+    return none
+  return {t: peer.value.host} parseIp
+
+# Every client that arrives, for as long as the program lives. One that has gone
+# already comes from nowhere.
 task admits({lfd: int}) -> void [io: net]:
   for true:
     let c = {fd: lfd} accept
     if c.ok:
-      Door send arrived {fd: c.value.fd}
+      let address = {fd: c.value.fd} addressOf
+      if address.ok:
+        Door send arrived {fd: c.value.fd, address: address.value}
+      else:
+        {fd: c.value.fd} close

@@ -73,7 +73,7 @@ const RuntimeNeeds* = block:
                  "listDir", "pathInfo", "renamePath", "removeFolder", "makeDir",
                  "openSource"],
       fcNetwork: @["listen", "accept", "connect", "recv", "send", "shutdown", "close",
-                   "bindUdp", "recvFrom", "sendTo"],
+                   "bindUdp", "recvFrom", "sendTo", "peerOf"],
       fcInput: @["readLine"],
       fcFloats: @["sqrt", "pow", "sin", "cos", "ln", "parseFloat"],
       fcProcesses: @["argCount", "argAt", "getEnv", "setEnv", "unsetEnv", "runCommand",

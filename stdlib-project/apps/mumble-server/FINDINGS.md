@@ -1,8 +1,28 @@
 # mumble-server — findings
 
 Stage 1 (2026-12-22) is the server's core without a network, stage 2 (2026-12-25) puts it behind
-sockets and TLS, stage 3 (2026-12-26) sends voice by UDP, and stage 4 (2026-12-26) has channels and
-permissions.
+sockets and TLS, stage 3 (2026-12-26) sends voice by UDP, stage 4 (2026-12-26) has channels and
+permissions, and stage 5 (2026-12-27) has accounts that last, certificates and bans.
+
+## Stage 5: what lasting found
+
+The compiler broke nowhere: the first stage of which that is true. What was found is in the library and
+in the port.
+
+- `parseIso` of `clock` stopped the program on a time like `12:-5:00`. A ban's start is such a text, and
+  a client sends it. The clock's own check now holds fifteen of them.
+- The first store lost every password: a reader asked a field of bytes whether it was a number. The
+  restart in `murmur` showed it at once, since alice could not log in, and the store written again was
+  not the same.
+- The first test of the door's vetting passed for nothing: it checked a program without a door. The
+  honest neighbour beside each careless edit did not show that; the expected refusal did.
+
+**What it was worth.** That every connection was held against the bans is the type of `connect`'s
+argument. That a store is complete is not a type; a digest and a test over every byte say so.
+
+**Friction.** A `match` over `Caller.Welcome | Caller.Banned` still wants an arm for `Unknown`, which
+cannot come. Two optional values cannot be compared, so whether two bans are about the same is asked of
+their texts.
 
 ## Stage 4: what permissions found
 
@@ -14,8 +34,8 @@ Fixed, each pinned in `tests/suites/known_bugs.nim`:
 - **A420 (#381):** a one-line `if`, loop or `match` arm that is a call leaked what its arguments build.
   The leak was in the test's own printing; ordinary programs are full of such lines.
 
-Open: **#380**, an `if` value with a `T?` in one branch and a `T` in the other builds only where the
-type is written.
+Ruled since: **#380**, an `if` value with a `T?` in one branch and a `T` in the other is refused unless
+the type is written.
 
 **What it was worth.** `Permit` puts all these checks in one place, and replaces the
 special permit to kick. Mistakes in a ruling itself the types do not see; the questions put to

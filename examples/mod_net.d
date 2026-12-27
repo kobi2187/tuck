@@ -13,6 +13,10 @@ rt.TuckResult!(tuckˑmodˑshapes_42_net_echo.TRec_fd!(long)) accept(long fd) {
     return rt.accept!(rt.TuckResult!(tuckˑmodˑshapes_42_net_echo.TRec_fd!(long)))(fd);
 }
 
+rt.TuckResult!(tuckˑmodˑshapes_42_net_echo.TRec_host_port!(string, long)) peerOf(long fd) {
+    return rt.peerOf!(rt.TuckResult!(tuckˑmodˑshapes_42_net_echo.TRec_host_port!(string, long)))(fd);
+}
+
 rt.TuckResult!(tuckˑmodˑshapes_42_net_echo.TRec_fd!(long)) connect(string host, long port) {
     return rt.connect!(rt.TuckResult!(tuckˑmodˑshapes_42_net_echo.TRec_fd!(long)))(host, port);
 }

@@ -22,9 +22,9 @@ const
   EndOfConn = "# The one way in. A verdict"
   Permits = "  let p = {p: asked, c: c, house: house} judge\n"
   EndOfPermits = "fn ruling({act: Act,"
-  Gone = "    self.hangUp {session: link + 1}\n"
+  Gone = "    if self.sessions[link].isOver:\n      self.hangUp {session: link + 1}\n"
   PutBack = "    self.sessions[link] = s\n"
-  Connect = "    let s = {link: link, random: random} openSession\n"
+  Connect = "    let s = {link: link, address: caller.address, random: random} openSession\n"
   Unseal = "        let got = self.secret.unseal {d: d}\n"
   Meet = "            self.path = {p: self.path, d: got, sender: sender} meetAt\n"
   Unopened = "    let nonce = {nonce: self.theirs, by: steps} moved\n"
@@ -115,7 +115,7 @@ const Attacks: seq[Attack] = @[
    "fn ask({c: Conn.Authenticated,", "fn ask({c: Conn,", "TK-SC02",
    "fn ask({c: Conn.Authenticated, "),
   ("a new kind of wish nobody rules on", "mumblepermit.tuck", "type Act:\n",
-   "type Act:\n  | Rename({channel: int, name: str})\n", "Rename",
+   "type Act:\n  | Crown({userId: int})\n", "Crown",
    "# What a client may wish for.\ntype Act:\n"),
   ("a voice sent on under another's name", "mumblesession.tuck",
    "  let heard = {v: v, c: c, manner: manner} spokenBy\n",
@@ -130,22 +130,36 @@ const Attacks: seq[Attack] = @[
    PutBack.replace("sessions[link]", "sessions[0]"), "TK-TR03",
    "    let same = link\n" & PutBack),
   ("a new session with another's login", "mumbleserver.tuck", Connect,
-   "    let old = self.sessions[0]\n    let s = {c: old.c, release: \"\", secret: old.secret, path: old.path, whispers: old.whispers} Session\n",
+   "    let old = self.sessions[0]\n    let s = {c: old.c, address: old.address, badge: old.badge, release: \"\", secret: old.secret, path: old.path, whispers: old.whispers} Session\n",
    "TK-TR03",
-   "    let old = self.sessions[0]\n    var s = {link: link, random: random} openSession\n" &
+   "    let old = self.sessions[0]\n    var s = {link: link, address: caller.address, random: random} openSession\n" &
    "    s.release = old.release\n"),
   ("a copy of a session added to the list", "mumbleserver.tuck", Connect,
    "    let s = self.sessions[0]\n", "TK-TR03",
-   "    let first = {link: link, random: random} openSession\n    let s = first\n"),
+   "    let first = {link: link, address: caller.address, random: random} openSession\n    let s = first\n"),
+  # Nobody comes in past the list of bans.
+  ("a connection for somebody nobody has vetted", "mumbledoor.tuck",
+   "    let caller = server.callFrom {address: address}\n",
+   "    let caller = {address: address} Caller.Unknown\n    server.connect {caller: caller, random: []} discard\n",
+   "TK-SC02",
+   "    let from0 = address\n    let caller = server.callFrom {address: from0}\n"),
+  ("a banned caller let in after all", "mumbleban.tuck", "# ...and once they",
+   "fn pardon({c: Caller.Banned}) -> Caller.Welcome:\n" &
+   "  return {address: c.address} Caller.Welcome\n\n# ...and once they", "TK-TR02",
+   "fn whyNot({c: Caller.Banned}) -> str:\n  return c.reason\n\n# ...and once they"),
+  ("one address vetted, and another let in", "mumbleban.tuck",
+   "  return {address: c.address} Caller.Welcome\n",
+   "  let home = {bytes: []} IpAddress\n  return {address: home} Caller.Welcome\n", "TK-TR04",
+   "  let same = c.address\n  return {address: same} Caller.Welcome\n"),
   # Which connection, login or permit it is never changes (TK-TR04).
   ("a login that ends up on another connection", "mumbleconn.tuck",
-   "return {link: c.link, session: c.session, name: c.name, userId: l.userId",
-   "return {link: l.session, session: c.session, name: c.name, userId: l.userId", "TK-TR04",
-   "let mine = c.link\n      return {link: mine, session: c.session, name: c.name, userId: l.userId"),
+   "return {link: c.link, session: c.session, name: l.name, userId: l.userId",
+   "return {link: l.session, session: c.session, name: l.name, userId: l.userId", "TK-TR04",
+   "let mine = c.link\n      return {link: mine, session: c.session, name: l.name, userId: l.userId"),
   ("a session number changed on the way", "mumbleconn.tuck",
-   "return {link: c.link, session: c.session, name: c.name, userId: l.userId",
-   "return {link: c.link, session: c.session + 1, name: c.name, userId: l.userId", "TK-TR04",
-   "let same = c.session\n      return {link: c.link, session: same, name: c.name, userId: l.userId"),
+   "return {link: c.link, session: c.session, name: l.name, userId: l.userId",
+   "return {link: c.link, session: c.session + 1, name: l.name, userId: l.userId", "TK-TR04",
+   "let same = c.session\n      return {link: c.link, session: same, name: l.name, userId: l.userId"),
   ("a connection told it is another", "mumblesession.tuck", HangUp,
    HangUp & "\n  fn relink({self: Self, to: int}) -> void:\n" &
    "    match self.c:\n      Connected: self.c.link = to\n      _: discard\n",
@@ -184,7 +198,9 @@ proc stage(a: Attack, text, dir: string) =
 
 proc checked(t: var T, a: Attack, text, dir: string): int =
   if t.phase != pReport: stage(a, text, dir)
-  t.needCmd(@["./tuck", "ch", dir / "murmur.tuck", "--stdlib:stdlib-project"])
+  # The scripted clients have no use for the door; the program does.
+  let program = if a.file == "mumbledoor.tuck": "murmurd.tuck" else: "murmur.tuck"
+  t.needCmd(@["./tuck", "ch", dir / program, "--stdlib:stdlib-project"])
 
 proc judge(t: var T, a: Attack, bad, good: int) =
   let refused = "refused: " & a.name
