@@ -14870,12 +14870,14 @@ fn size({s: str}) -> int:
   return s.len
 
 fn arg({c: bool, k: str}) -> int:
-  return {s: if c: k + "-" + k else: k} size
+  let s = if c: k + "-" + k else: k
+  return {s: s} size
 
 type Row = {name: str, n: int}
 
 fn field({c: bool, k: str}) -> Row:
-  return {name: if c: k + "-" + k else: k, n: 1} Row
+  let name = if c: k + "-" + k else: k
+  return {name: name, n: 1} Row
 
 fn opt({c: bool, k: str}) -> str?:
   let s: str? = if c: k + "-" + k else: k
@@ -15508,7 +15510,8 @@ fn inArm({m: Named}) -> int:
 fn main() -> int:
   let o = {total: 10} Out
   let c = true
-  let a = o.put {value: if c: 1 else: none}
+  let some: int? = if c: 1 else: none
+  let a = o.put {value: some}
   let n = o.put {value: none}
   let list: Seq[int?] = []
   let longer = list.push {value: 6}
@@ -16823,5 +16826,91 @@ fn main() -> int:
   t.quietly:
     t.odinTracked "A420: a one-line call frees what it was given", 7
   t.bugFixed "A420: a one-line call frees what it was given"
+
+  # A421 (#380): a `T?` beside a `T` passed the check and built nowhere. They
+  # are two types, so the author says which one is meant (ruled 2026-12-27).
+  const finds = """
+fn find({n: int}) -> int?:
+  if n > 5:
+    return none
+  return n
+
+fn count({v: int?}) -> int:
+  if v.ok:
+    return v.value
+  return 9
+
+"""
+  t.src finds & """
+fn pick({n: int}) -> int?:
+  let a = {n: n} find
+  let x = if n > 1: a else: 7
+  return x
+"""
+  t.quietly: t.badCheck "A421: `T?` then `T` in an `if` is refused", "TK-TY59.*\\?int and int"
+  t.bugFixed "A421: `T?` then `T` in an `if` is refused"
+
+  t.src finds & """
+fn pick({n: int}) -> int?:
+  let a = {n: n} find
+  let x = if n > 5: 7 else: a
+  return x
+"""
+  t.quietly: t.badCheck "A421: `T` then `T?` in an `if` is refused", "TK-TY59.*let x: \\?int"
+  t.bugFixed "A421: `T` then `T?` in an `if` is refused"
+
+  t.src finds & """
+fn pick({n: int}) -> int?:
+  let a = {n: n} find
+  let x = match n:
+    | 4 -> 7
+    | _ -> a
+  return x
+"""
+  t.quietly: t.badCheck "A421: `T?` beside `T` in a `match` is refused", "TK-TY59.*match"
+  t.bugFixed "A421: `T?` beside `T` in a `match` is refused"
+
+  t.src finds & """
+fn stated({n: int}) -> int?:
+  let a = {n: n} find
+  let x: int? = if n > 5: 7 else: a
+  return x
+
+fn returned({n: int}) -> int?:
+  let a = {n: n} find
+  return match n:
+    | 4 -> 7
+    | _ -> a
+
+fn main() -> int:
+  let a = {n: 6} find
+  let s = {n: 6} stated
+  let r = {n: 3} returned
+  return ({v: s} count) * 10 + ({v: r} count) + ({v: a} count)
+"""
+  t.quietly:
+    t.hostRuns "A421: where the type is written, both may stand", 82
+  t.bugFixed "A421: where the type is written, both may stand"
+
+  # A422: no `if` inside a payload, as no call is (ruled 2026-12-27).
+  for (what, use) in {"a call": "{v: if n > 1: 1 else: 7} count",
+                      "a construction": "{v: if n > 1: 1 else: 7} Slot",
+                      "a member's payload": "s.add {v: if n > 1: 1 else: 7}"}:
+    t.src finds & """
+type Slot = {v: int}
+
+object Sum:
+  n: int
+  fn add({self: Self, v: int}) -> int:
+    return self.n + v
+
+fn pick({n: int}) -> int:
+  let s = {n: 1} Sum
+  let x = """ & use & """
+
+  return n
+"""
+    t.quietly: t.badCheck "A422: an `if` in " & what & " is refused", "TK-PA21"
+    t.bugFixed "A422: an `if` in " & what & " is refused"
 
   t.finish()

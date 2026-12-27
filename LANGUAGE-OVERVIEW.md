@@ -481,6 +481,10 @@ construction is still a hole (`TK-TY16`) — `none` is how a construction says
 "absent" on purpose. A plain value goes into a `T?` field, argument or
 binding as it is (`{data: 1, next: 7} Node`) and is present there.
 
+An `if` or `match` with a `T?` in one branch and a `T` in another is `TK-TY59`:
+they are two types, and neither becomes the other on its own. Where the type is
+written, both may stand: `let x: int? = if c: found else: 7`.
+
 ### Handling
 
 ```tuck

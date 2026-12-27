@@ -236,6 +236,8 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | `{...} sound` beside a local of that name: the check took the fn, the emitted code the local; with a slot parameter it was the other way about (#378) | A418 | a slot in scope is asked first (`isCallableBinding`), and the mangler reads a callee the checker resolved in the fn namespace (`mangleCallee`); A418 in `known_bugs` |
 | A type of a module that is not imported could be spelled; the build failed (#379, by the ruling on #372) | A419 | TK-TY58 for every written type (`failIfTypesNotImported`); A419 in `known_bugs` |
 | A one-line `if`, loop or arm that is a call leaked what its arguments build (#381) | A420 | `isOneStatement`: one answer to what a branch may be without a block, for all rules that need a statement position; A420 in `known_bugs` |
+| An `if` or `match` with a `T?` in one branch and a `T` in another passed the check and built nowhere (#380) | A421 | Refused in both orders, TK-TY59, unless the place states a `T?`: neither type becomes the other on its own (ruled 2026-12-27). A421 in `known_bugs` |
+| An `if` as the value of a payload field | A422 | Refused, TK-PA21 (ruled 2026-12-27): bound to a `let` first, as TK-PA13 asks for a call; A422 in `known_bugs` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

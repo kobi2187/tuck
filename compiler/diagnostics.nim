@@ -84,6 +84,7 @@ type
                                           ## (`arena X:` + body), not a decl
     dcPaFloatType = "TK-PA19"           ## the type `float`: write f64 or f32
     dcPaUnnamedEnum = "TK-PA20"         ## `{A, B}` where a type is used, not declared
+    dcPaIfInPayload = "TK-PA21"         ## an `if` as the value of a payload field
 
     # --- TY: type ---------------------------------------------------------
     dcTyMismatch = "TK-TY01"            ## a value does not fit where it flows
@@ -165,6 +166,7 @@ type
     dcTyDistinctRule = "TK-TY56"        ## a distinct integer with no overflow rule
     dcTyConversionCall = "TK-TY57"      ## `{value: n} u8` for a value not known here
     dcTyNotImported = "TK-TY58"         ## a type, or its field or member, whose module is not imported
+    dcTyMixedWrapped = "TK-TY59"        ## an `if` or `match` that gives a `T?` in one branch, a `T` in another
 
     # --- CO / DE / ST / TR / CN / EF / PE / PO / SE / SM -------------------
     dcCoNotImplemented = "TK-CO01"      ## a `satisfies` member is missing
@@ -498,6 +500,12 @@ proc parseExplanation(d: DiagCode): string =
     "performance bug unwriteable: `xs = {items: xs, ...} push` appends IN " &
     "PLACE, but the same call nested inside a construction does not, and " &
     "alloc.string shipped quadratic for exactly that reason."
+  of dcPaIfInPayload:
+    "A payload field holds a VALUE — a literal, a name, a field read, an " &
+    "expression over those. A choice between two values is made in a `let` " &
+    "first, where it has a name: `let size = if big: 9 else: 1`, and then " &
+    "`{size: size} draw`. The payload then reads as the list of what goes " &
+    "in. It is the same rule as TK-PA13, which is about a call."
   of dcPaChainAfterPayloadCall:
     "`{payload} fnName` is a complete statement's worth of value on its " &
     "own — a call or a construction, nothing more may follow the same " &
@@ -718,6 +726,15 @@ proc parseExplanation(d: DiagCode): string =
     "`inner`. Such a value can be kept and passed on, but its fields and " &
     "members need the import, and so does writing the type's name. Fix: `import inner`, as the message says, or " &
     "a fn in `outer` that answers what you were going to look up."
+  of dcTyMixedWrapped:
+    "An `int?` and an `int` are different types: one of them may hold " &
+    "nothing. An `if` or a `match` that gives an `int?` in one branch and an " &
+    "`int` in another therefore has no one type, and the compiler does not " &
+    "change either of them on its own. Fix: say which one you mean, " &
+    "`let x: int? = if c: found else: 7`, or make both branches the same, " &
+    "for example by testing `found.ok` first and reading `found.value`. " &
+    "In the `return` of a fn that gives `int?` the type is written already, " &
+    "so both may stand."
   of dcTyRecordArm:
     "An arm of a `match` names a variant, a constant or a literal. A record " &
     "has fields to test instead, and a test of several is an `if` with `and`, " &

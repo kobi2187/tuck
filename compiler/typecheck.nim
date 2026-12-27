@@ -2672,6 +2672,18 @@ proc typesMeet(tc: TypeChecker, a, b: Type): bool =
   isFlexible(a) or isFlexible(b) or isNoValue(a) and isNoValue(b) or
     tc.compatible(a, b) or tc.compatible(b, a)
 
+proc failIfOneIsWrapped(tc: TypeChecker, what: string, a, b: Type, sp: Span) =
+  ## A `T?` beside a `T` (#380): two types, and neither becomes the other
+  ## unless the author wrote the type of the place the value goes to.
+  if isFlexible(a) or isFlexible(b) or isNoValue(a) or isNoValue(b): return
+  if isWrappedType(a) == isWrappedType(b) or isWrappedType(tc.expectedType):
+    return
+  let wrapped = typeName(if isWrappedType(a): a else: b)
+  fail(dcTyMixedWrapped, what & " give " & typeName(a) & " and " & typeName(b) &
+       ", which are different types, and nothing here says which one is " &
+       "meant. Fix: write the type, `let x: " & wrapped & " = ...`, or make " &
+       "both the same", sp)
+
 proc failBranchesDiffer(e: Expr, thenT, elseT: Type) =
   if isNoValue(thenT) == isNoValue(elseT):
     fail("Type Error: if branches produce different types: " &
@@ -2684,6 +2696,8 @@ proc branchType(tc: TypeChecker, e: Expr, thenT, elseT: Type): Type =
   if isNoValue(elseT) and raisesOut(e.thenBranch): return elseT
   if isNoValue(thenT) and raisesOut(e.elseBranch): return thenT
   if not tc.typesMeet(thenT, elseT): failBranchesDiffer(e, thenT, elseT)
+  if not raisesOut(e.thenBranch) and not raisesOut(e.elseBranch):
+    tc.failIfOneIsWrapped("the branches of this `if`", thenT, elseT, e.span)
   if isFlexible(thenT): elseT else: thenT
 
 proc synthIf(tc: var TypeChecker, e: Expr): Type =
@@ -2891,7 +2905,9 @@ proc synthArms(tc: var TypeChecker, e: Expr, subjT: Type, trackedVar,
       firstArm = false
       armHoles.add tc.holeState()
     if raisesOut(arm.body): raised = t
-    else: tc.unifyArmType(result, t, arm.span)
+    else:
+      tc.unifyArmType(result, t, arm.span)
+      tc.failIfOneIsWrapped("the arms of this `match`", result, t, arm.span)
   if raised != nil and not isNoValue(result):
     tc.unifyArmType(result, raised, e.span)
     result = raised              # a value or an error: whoever takes it handles both

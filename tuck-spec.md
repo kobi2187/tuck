@@ -1288,6 +1288,14 @@ construction is still a hole (TK-TY16): `none` is absence on purpose, an
 omission is not. A plain `T` goes into any `T?` place as it is and is present
 there.
 
+**A `T?` and a `T` are two types** (ruled 2026-12-27). An `if` or `match` that
+gives one in one branch and the other in another is refused in both orders,
+TK-TY59, unless the place it goes to states a `T?`: a stated binding type or a
+`return` in a `-> T?` fn.
+
+**No `if` inside a payload** (ruled 2026-12-27). `{v: if c: 1 else: 2} f` is
+TK-PA21: bind the choice to a `let` first, as TK-PA13 asks for a call.
+
 **`match r:` names the cases `ok`, `none` and `err`** (ruled 2026-12-24): those
 its type has, all of them or a final `_`. `ok:` reads `r.value`. It is the same
 as testing them with `if`, so a call that may replace `r` ends what an arm or

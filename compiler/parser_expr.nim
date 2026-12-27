@@ -155,6 +155,14 @@ proc failIfCallInPayload(p: Parser, value: Expr) =
                 "use the name here", bad.span.line, bad.span.col,
                 dcPaCallInPayload)
 
+proc failIfIfInPayload(p: Parser, value: Expr) =
+  ## `{v: if c: 1 else: 2} f` (ruled 2026-12-27): the choice goes to a `let`
+  ## first, as a call does. Directly the field's value, for the same reason.
+  if value == nil or value.kind != exkIf: return
+  p.reportError("an `if` inside a payload — bind it to a `let` first, then " &
+                "use the name here", value.span.line, value.span.col,
+                dcPaIfInPayload)
+
 proc failIfChainAfterPayloadCall(p: Parser, called: Expr) =
   ## `{x: expr} f.someField` — the sibling rule to failIfCallInPayload, in
   ## the opposite direction: not a call NESTED inside a payload, but a chain
@@ -197,6 +205,7 @@ proc parseStructLiteral(p: var Parser, sp: Span): Expr =
       discard p.advance()
       valExpr = p.parseExpr()
       p.failIfCallInPayload(valExpr)
+      p.failIfIfInPayload(valExpr)
     else:
       valExpr = Expr(span: sp, kind: exkVar, name: name)
     fields.add((name, valExpr))
