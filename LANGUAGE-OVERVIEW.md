@@ -489,7 +489,8 @@ A branch that is `err X` gives no value: it leaves the fn. So in
 `let x = if n < 0: err Bad.Neg else: n` the name is a plain `int`.
 
 `T!` is what a fn that can fail gives. A name can hold one that came from such a
-fn; `let x: int! = 5`, or an `int?` put there, is `TK-TY60`.
+fn; `let x: int! = 5` is `TK-TY60`. A `T?` never goes where a `T!` is wanted, nor
+a `T!` where a `T?` is: nothing there is no error, and an error is not nothing.
 
 ### Handling
 

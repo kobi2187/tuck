@@ -16974,7 +16974,6 @@ fn main() -> int [io]:
   # A424: a `T!` comes from a fn that can fail (ruled 2026-12-27).
   for (what, body) in {"a plain value": "let x: int! = 5",
                        "a plain branch": "let x: int! = if n < 0: err Bad.Neg else: n",
-                       "a `T?`": "let o: int? = n\n  let x: int! = o",
                        "a plain value, later": "var x: int! = {n: n} risky\n  x = 5"}:
     t.src fails & "fn t({n: int}) -> int! [io, error: Bad]:\n  " & body & "\n  return x\n"
     t.quietly: t.badCheck "A424: " & what & " is no `T!`", "TK-TY60"
@@ -16988,5 +16987,31 @@ fn main() -> int [io]:
 """
   t.quietly: t.hostRuns "A424: the result of a fn that can fail is one", 4
   t.bugFixed "A424: the result of a fn that can fail is one"
+
+  # A425: a `T?` and a `T!` do not stand in for each other (ruled 2026-12-27).
+  const slots = """
+type Slot:
+  v: int?
+
+fn check({r: int!}) -> int:
+  if r.ok:
+    return r.value
+  return 1
+
+"""
+  for (what, body) in {"bound as": "let x: int! = o\n  return x",
+                       "returned as": "return o",
+                       "given as": "let x = {r: o} check\n  return x"}:
+    t.src fails & slots & "fn t({o: int?}) -> int! [io, error: Bad]:\n  " & body & "\n"
+    t.quietly: t.badCheck "A425: a `T?` " & what & " a `T!` is refused", "not an error"
+    t.bugFixed "A425: a `T?` " & what & " a `T!` is refused"
+  for (what, body) in {"bound as": "let y: int? = r",
+                       "assigned to": "var y: int? = none\n  y = r",
+                       "a field that is": "let y = {v: r} Slot",
+                       "an item that is": "let y: Seq[int?] = [r]"}:
+    t.src fails & slots & "fn t({n: int}) -> int! [io, error: Bad]:\n" &
+          "  let r = {n: n} risky\n  " & body & "\n  return r\n"
+    t.quietly: t.badCheck "A425: a `T!` " & what & " a `T?` is refused", "error would be lost"
+    t.bugFixed "A425: a `T!` " & what & " a `T?` is refused"
 
   t.finish()

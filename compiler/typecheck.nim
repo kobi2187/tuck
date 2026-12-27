@@ -5750,7 +5750,7 @@ proc failIfItemMismatched(tc: TypeChecker, item: Expr, t, held: Type,
 proc asPresentItem(tc: var TypeChecker, item: Expr, t, elemWant: Type): Type =
   ## The type of a list's item: in a list of `S?`, a plain one is present in it.
   if elemWant == nil or not absenceIsDeclared(elemWant): return t
-  if not (isWrappedType(t) or tc.compatible(t, elemWant.args[0])): return t
+  if not tc.compatible(t, if isWrappedType(t): elemWant else: elemWant.args[0]): return t
   tc.markIfPlainIntoOptional(item, t, elemWant)
   elemWant
 
@@ -6342,9 +6342,9 @@ proc constructAsStated(tc: TypeChecker, e: Expr) =
   e.assignVal = tc.constructedAs(e.assignVal, e.declType)
 
 proc failIfCannotFail(tc: TypeChecker, v: Expr, place: Type) =
-  ## A `T!` says that a fn may fail, so only a `T!` goes into one that is
-  ## stored: a plain value did not come from a fn that can, and a `T?` that
-  ## holds nothing is no error (ruled 2026-12-27). Asked of each branch.
+  ## A `T!` says that a fn may fail, so a plain value, which did not come from
+  ## a fn that can, is not stored as one (ruled 2026-12-27). Asked of each
+  ## branch. (A `T?` is refused by `compatible`, here and everywhere.)
   if v == nil or not isWrapper(place) or place.base.name != "!": return
   case v.kind
   of exkIf:
@@ -6357,14 +6357,10 @@ proc failIfCannotFail(tc: TypeChecker, v: Expr, place: Type) =
   of exkRaise: return
   else: discard
   let t = semLayer.typeFor(v)
-  if isFlexible(t) or isWrapper(t) and t.base.name != "?": return
-  let inner = typeName(place.args[0])
-  let (why, fix) =
-    if isWrapper(t): ("a " & typeName(t) & " that holds nothing is not an error",
-                      "keep it a " & typeName(t))
-    else: ("a plain " & typeName(t) & " cannot have failed", "say " & inner)
+  if isFlexible(t) or isWrapper(t): return
   fail(dcTyCannotFail, "a " & typeName(place) & " is what a fn that can fail " &
-       "gives, and " & why & ". Fix: " & fix, v.span)
+       "gives, and a plain " & typeName(t) & " cannot have failed. Fix: say " &
+       typeName(place.args[0]), v.span)
 
 proc synthDeclAssign(tc: var TypeChecker, e: Expr) =
   ## A fresh binding. spec 4.4b: a tracked type starts at the RHS's set.

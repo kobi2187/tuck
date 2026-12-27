@@ -1298,8 +1298,12 @@ has the type of its other branches: `let x = if n < 0: err Bad.Neg else: n`
 makes `x` an `int`.
 
 **A `T!` comes from a fn that can fail** (ruled 2026-12-27). A binding that
-states one, or a variable that is one, takes only such a result: a plain `T` or
-a `T?` there is TK-TY60. In the fn itself `return 5` is the good result.
+states one, or a variable that is one, takes only such a result: a plain `T`
+there is TK-TY60. In the fn itself `return 5` is the good result.
+
+**A `T?` and a `T!` do not stand in for each other** (ruled 2026-12-27), in any
+place: nothing there is no error, and an error put where a `T?` is wanted would
+be lost. Check `.ok` first. Either may go where a `T?!` is wanted.
 
 **No `if` inside a payload** (ruled 2026-12-27). `{v: if c: 1 else: 2} f` is
 TK-PA21: bind the choice to a `let` first, as TK-PA13 asks for a call.

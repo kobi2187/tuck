@@ -34,6 +34,12 @@ proc compatible*(tc: TypeChecker, actual, expected: Type): bool
   ## Forward-declared: nominalCompatible/fnRefCompatible/recordCompatible/
   ## appCompatible below all call back into it before its own definition.
 
+proc mixesAbsenceAndError(actual, expected: Type): bool =
+  ## A `T?` where a `T!` is wanted, or the other way round: nothing there is no
+  ## error, and an error is not nothing there (ruled 2026-12-27).
+  isWrapper(actual) and isWrapper(expected) and
+    (actual.base.name, expected.base.name) in [("?", "!"), ("!", "?")]
+
 proc unwrapForCompare*(actual, expected: Type, a, e: var Type): bool =
   ## Wrapper discipline: a bare T may flow where !T is expected (auto-wrap on
   ## return), and !T matches !T — but a !T/?T value where bare T is expected is
@@ -45,6 +51,7 @@ proc unwrapForCompare*(actual, expected: Type, a, e: var Type): bool =
   if not isWrapper(a):
     e = unwrapEffect(e)
   elif isWrapper(e):
+    if mixesAbsenceAndError(a, e): return false
     a = unwrapEffect(a)
     e = unwrapEffect(e)
   elif not isFlexible(e):
@@ -196,7 +203,11 @@ proc howTheyDiffer*(tc: TypeChecker, got, want: Type): string =
   ## For a mismatch report: why one declared record is not the other, or how a
   ## number becomes another type, ready to follow "expects P but got Q". "" for
   ## other pairs.
-  if isNumeric(got) and isNumeric(want): howToConvert(got.name, want.name)
+  if mixesAbsenceAndError(got, want):
+    if got.base.name == "?": " — nothing there is not an error. Fix: check `.ok` " &
+                             "first, and `return err ...` where it is not"
+    else: " — the error would be lost. Fix: check `.ok` first"
+  elif isNumeric(got) and isNumeric(want): howToConvert(got.name, want.name)
   else: tc.howRecordsDiffer(got, want)
 
 proc recordsAreOne(tc: TypeChecker, a, e: Type): bool =

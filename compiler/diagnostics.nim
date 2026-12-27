@@ -167,7 +167,7 @@ type
     dcTyConversionCall = "TK-TY57"      ## `{value: n} u8` for a value not known here
     dcTyNotImported = "TK-TY58"         ## a type, or its field or member, whose module is not imported
     dcTyMixedWrapped = "TK-TY59"        ## an `if` or `match` that gives a `T?` in one branch, a `T` in another
-    dcTyCannotFail = "TK-TY60"          ## a plain value or a `T?` stored as a `T!`
+    dcTyCannotFail = "TK-TY60"          ## a plain value stored as a `T!`
 
     # --- CO / DE / ST / TR / CN / EF / PE / PO / SE / SM -------------------
     dcCoNotImplemented = "TK-CO01"      ## a `satisfies` member is missing
@@ -739,9 +739,8 @@ proc parseExplanation(d: DiagCode): string =
   of dcTyCannotFail:
     "`int!` is a fn's result: it says that the fn can fail, and with which " &
     "errors. A name can hold one that a fn gave, `let r: int! = {n: 4} f`, " &
-    "but `let x: int! = 5` has nothing that could have failed, and an `int?` " &
-    "that holds nothing is not an error. Fix: say `int` or `int?`. In a fn " &
-    "that gives `int!`, `return 5` is the good result and `return err X` the " &
+    "but `let x: int! = 5` has nothing that could have failed. Fix: say " &
+    "`int`. In a fn that gives `int!`, `return 5` is the good result and `return err X` the " &
     "error."
   of dcTyRecordArm:
     "An arm of a `match` names a variant, a constant or a literal. A record " &
