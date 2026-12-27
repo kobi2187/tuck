@@ -1252,4 +1252,34 @@ fn make({n: int}) -> Box:
   t.badCheck "A372: ...and a new name another import provides is refused",
              "'Color' is already a type of c"
 
+  # Several modules on one line, as a `public:` list names several names.
+  # `alpha` also exports `twice`, so the rename has to reach `beta` and no other.
+  t.src """
+import console alpha beta {twice -> double} gamma
+
+fn main() -> int [io: console]:
+  let a = {n: 1} twice
+  let b = {n: 10} double
+  let c = {n: 100} gamma::plusOne
+  {text: "all three"} printLine
+  return a + b + c
+"""
+  t.addFile "alpha.tuck", "fn twice({n: int}) -> int:\n  return n + 1\n"
+  t.addFile "beta.tuck", "fn twice({n: int}) -> int:\n  return n * 2\n"
+  t.addFile "gamma.tuck", "import alpha beta {twice -> double}\n\n" &
+    "fn plusOne({n: int}) -> int:\n  return {n: n} twice\n"
+  t.hostRuns "an import line names several modules, one of them renamed", 123, "all three"
+
+  t.src "# what this file is\n\nimport seq   # lists\n\n# and\nimport str\n\n" &
+        "fn main() -> int:\n  return 0\n"
+  t.okCheck "comments and blank lines may stand above imports and among them"
+
+  for (line, name, why) in [
+      ("import seq, str", "a comma between modules is refused, and why", "a space between them, and no comma"),
+      ("import seq nosuch", "each module on the line has to be there", "nosuch"),
+      ("import seq const X = 3", "nothing but modules stands on an import line", "`const` is a reserved word"),
+      ("import", "an import names a module", "Expected module name after 'import'")]:
+    t.src line & "\n\nfn main() -> int:\n  return 0\n"
+    t.badCheck name, why
+
   t.finish()

@@ -305,7 +305,9 @@ let tuckGrammar = peg("module", st: Stats):
   sigTail   <- ?retType * *attrs
 
   # --- declarations -------------------------------------------------------
-  importDecl<- "tkImport " * name * nl
+  # spec 2.3d: as many modules as the line names, and only above everything
+  # else (TK-PA22), so it is in `module` and not among the `known`.
+  importDecl<- "tkImport " * +(name * ?renames) * nl
   # spec 2.3c. STATED rather than `rawBlk`, which accepted whatever was
   # indented and so described nothing: `public: Box[T]` "agreed" because the
   # grammar never looked inside. Bare names, whitespace-separated, over as many
@@ -382,7 +384,7 @@ let tuckGrammar = peg("module", st: Stats):
   # spec 8.3: `when TARGET == "x":` + block
   whenDecl  <- "tkWhen " * *(!"tkColon " * !nl * tok) * "tkColon " * +nl * declBlk
 
-  known     <- importDecl | publicDecl | fnDecl | fnReqDecl | fnSigDecl | groupDecl |
+  known     <- publicDecl | fnDecl | fnReqDecl | fnSigDecl | groupDecl |
                ifaceDecl | typeDecl | objectDecl | constDecl | taskDecl |
                pendingDecl | distinctDecl | staticAssertDecl | decisionDecl |
                onDecl | whenDecl |
@@ -395,9 +397,11 @@ let tuckGrammar = peg("module", st: Stats):
   # block terminator unbalances every enclosing block — which showed up as
   # phantom "tkDedent" declarations and forced retries that corrupted the
   # coverage count. An unstated declaration is a LINE plus an opaque block.
-  unknown   <- +(!nl * !"tkDedent " * tok) * nl * ?rawBlk
+  unknown   <- !"tkImport " * +(!nl * !"tkDedent " * tok) * nl * ?rawBlk
 
   decl      <- *nl * (knownCounted | unknownCounted) * *nl
+  importCounted  <- >importDecl:
+    st.sites[capture[0].si] = "d:known"
   knownCounted   <- >known:
     st.sites[capture[0].si] = "d:known"
   unknownCounted <- >unknown:
@@ -408,7 +412,7 @@ let tuckGrammar = peg("module", st: Stats):
   # Stray dedents are skipped between TOP-LEVEL declarations only: a block
   # this grammar defers on leaves its terminators behind. `decl` itself must
   # not skip them, or a nested one eats the dedent that closes its own block.
-  module    <- *nl * *(decl * *("tkDedent " | nl)) * !1
+  module    <- *nl * *(importCounted * *nl) * *(decl * *("tkDedent " | nl)) * !1
 
 type Verdict* = enum
   ## What the spec-side grammar says about one file.

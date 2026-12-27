@@ -553,12 +553,12 @@ fn main() -> int:
 type A:
   a: u8
 """)
-  t.addFile("impl.tuck", """public:
+  t.addFile("impl.tuck", """import shape
+
+public:
   one
   reads
   Sensing
-
-import shape
 
 group Sensing:
   fn reads({self: Self}) -> int

@@ -174,7 +174,9 @@ fn main() -> int [io]:
   (TK-EF02).
 * **No `try`, no destructors, no stored pointers, no `ref`.** Handles to
   foreign resources are small integers kept in shim-owned tables.
-* **Imports are flat by file name** (`import seq`, not `import core.seq`).
+* **Imports are flat by file name** (`import seq`, not `import core.seq`), one
+  to a line or several: `import console env fs`, no commas.
+  They open the file, above every other declaration (TK-PA22).
   Two imports offering the same bare name is an **explicit error at the use**;
   qualify the call (`mod::fn`) or fix the definition. **Collisions are never
   resolved silently** (owner's standing rule). If the language cannot express

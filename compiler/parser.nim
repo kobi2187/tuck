@@ -86,6 +86,8 @@ proc parseObjectBodyLine(p: var Parser, fields: var seq[FieldDef],
   ## One line of an object or actor body: a pending hole, a member, an
   ## invariant block, a `satisfies` contract, or a field.
   if p.isPendingHole(): members.add(p.parsePendingHole())
+  elif p.current().kind == tkImport and p.peek().kind == tkIdent:
+    p.failImportPlace()
   elif p.isKeywordField(): discard p.expectName("Expected a field name")
   elif p.current().kind in MemberStarters: members.add(p.parseDecl())
   elif p.current().kind == tkAttr and p.current().value == "invariant":
@@ -297,7 +299,7 @@ proc parseDecl*(p: var Parser): Decl =
   of tkFn, tkOn:
     return p.parseFnDecl(sp)
 
-  of tkImport: return p.parseImportDecl(sp)
+  of tkImport: p.failImportPlace()   # the file's own are read by parseImports
   of tkPending: return p.parsePendingDecl(sp)
   of tkType: return p.parseTypeDecl(sp)
   of tkObject: return p.parseObjectDecl(sp)
@@ -316,6 +318,13 @@ proc parseDecl*(p: var Parser): Decl =
   of tkWhen: return p.parseWhenDecl(sp)
   else: return p.parseExprDecl(sp)
 
+proc parseImports(p: var Parser): seq[Decl] =
+  ## The imports a file opens with. Comments never reach the parser, so only
+  ## blank lines can stand among them; the first other word ends them.
+  while p.current().kind in {tkNewline, tkImport}:
+    if p.current().kind == tkNewline: discard p.advance()
+    else: result.add(p.parseImportLine())
+
 proc parseModule*(p: var Parser): Module =
   ## THE FIRST WORD DECIDES. A module's top level is declarations only, so an
   ## opening word that names no declaration is rejected right here — no
@@ -326,7 +335,7 @@ proc parseModule*(p: var Parser): Module =
   ## is shared: an arena body (parseArenaDecl) calls it for ordinary statements
   ## like `ScratchSpace.reset`, which are legal THERE and only illegal here.
   let sp = p.getSpan()
-  var decls: seq[Decl]
+  var decls = p.parseImports()
   while p.current().kind != tkEOF:
     if p.current().kind == tkNewline:
       discard p.advance()
