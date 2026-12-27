@@ -9,7 +9,7 @@ import std/strutils
 import ../harness
 
 const Types = """
-import seq
+import seq scheduler
 
 type Conn:
   | Open({link: int})
@@ -213,7 +213,7 @@ proc reading(t: var T) =
     "  var xs = all0\n  a.p = b.p\n  xs[0] = xs[1]\n  xs[1] = a\n  return xs\n"
 
 proc actor(fields, handler: string): string =
-  "import scheduler\n\nactor Desk:\n" & fields.indent(2) & "\n" & handler.indent(2) & "\n"
+  "actor Desk:\n" & fields.indent(2) & "\n" & handler.indent(2) & "\n"
 
 const Desk = "cur: Conn = {link: 0} Conn.Open\nold: Conn = {link: 0} Conn.Open"
 
@@ -231,7 +231,7 @@ proc actors(t: var T) =
     actor(Desk, Take) & uses("", "let c = {link: 1} Conn.Open\nDesk send Take {c: c}")
 
 proc modules(t: var T) =
-  const Lib = "import seq\n" & Types.replace("import seq\n", "") &
+  const Lib = Types &
     "fn swapIn({all0: Seq[Sess], s: Sess}) -> Seq[Sess]:\n" &
     "  var xs = all0\n  xs[0] = s\n  return xs\n"
   for (name, at, ok) in [("a helper in another module is followed", "1", false),
