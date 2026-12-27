@@ -1,0 +1,49 @@
+type Door:
+  | Open({since: int})
+  | Shut
+  | Locked({code: int})
+
+  transitions:
+    Open -> Shut: close
+    Shut -> Locked: lock
+    Locked -> Shut: unlock
+    Shut -> Open: open
+
+fn close({d: Door.Open}) -> Door:
+  return Door.Shut
+
+fn lock({d: Door.Shut, code: int}) -> Door:
+  return Door.Locked {code: code}
+
+fn unlock({d: Door.Locked}) -> Door:
+  return Door.Shut
+
+fn open({d: Door.Shut}) -> Door:
+  return Door.Open {since: 0}
+
+type Span:
+  lo: int
+  hi: int
+  invariant:
+    lo <= hi
+
+fn spanOf({a: u8}) -> Span:
+  return {lo: a ^int, hi: 300} Span
+
+fn narrow({a: u8}) -> Span:
+  return {lo: a ^int, hi: 3} Span
+
+pending:
+  fn ring({times: int}) -> int
+
+when TARGET == "phone":
+  fn colour() -> int:
+    return 1
+
+fn size({n: int}) -> int:
+  if n > 2:
+    return 1
+  return 0
+
+fn main() -> int:
+  return {n: 3} size

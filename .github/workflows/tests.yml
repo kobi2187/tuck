@@ -48,11 +48,12 @@ jobs:
 
       # LLVM 18 is Odin's code generator and linker. libpcre3 is the PCRE that
       # Nim's `re` loads at run time (the test harness and doc_snippets use
-      # it), not installed on the runner by default.
+      # it), not installed on the runner by default. lldb-18 is what the extension's
+      # debugger tests drive.
       - name: System packages
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q llvm-18-dev clang-18 libpcre3
+          sudo apt-get install -y -q llvm-18-dev clang-18 lldb-18 libpcre3
 
       - name: Cache the built toolchains
         uses: actions/cache@v4
@@ -162,6 +163,14 @@ jobs:
       - name: Every suite (Odin required)
         run: xvfb-run -a ./tests/run
 #         run: ./tests/run
+
+      # After the suites: they build the current tuck and tuck-lsp.
+      - name: VS Code extension
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npm test
+          xvfb-run -a npm run test:editor
 
       # Stackless is the default (#216); the stackful runtime stays a flag, and
       # every suite runs under it too, so neither mode can rot unseen. An

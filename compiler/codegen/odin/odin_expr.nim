@@ -72,6 +72,7 @@ proc odinExprDispatch(ctx: var OdinCodegenCtx, e: Expr): string =
   of exkDrop: ctx.genDrop(e)
   # The place is empty after a move (rule M): its drop frees nothing.
   of exkReset: ctx.genOdinAssignTarget(e.resetPlace) & " = {}"
+  of exkProbe: raiseAssert "codegen: a probe reached a backend that has none (tuck.nim refuses it)"
   of exkMatch: (if e.subject != nil: ctx.genMatchExpr(e) else: "")
   of exkReturn: ctx.genReturnStmt(e)
   of exkRaise: ctx.frameReturn(ctx.genRaise(e))

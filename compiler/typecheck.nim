@@ -7296,6 +7296,12 @@ proc synthesizeKind(tc: var TypeChecker, e: Expr): Type =
     # Built after the checker (ownership_nodes): a copy is its value's type.
     semLayer.typeFor(e.copied)
   of exkEmpty: e.emptyType    # built by cond_statements
+  of exkProbe:
+    let t = tc.synthesize(e.probeValue)
+    if e.probeKind == prAssert and not (t.kind == tkNamed and t.name == "bool"):
+      fail("Type Error: `" & e.probeText & "`, asked for by --assert, is " &
+           typeName(t) & ", not a bool", e.span)
+    tc.namedType("void", e.span)
   of exkDrop, exkReset:
     # Built after the checker (ownership_nodes, _write): a statement.
     tc.namedType("void", e.span)
@@ -8208,12 +8214,16 @@ proc collectStubs(decls: seq[Decl], acc: var seq[Decl]) =
       if not isImportedCopy(d): collectStubs(d.handlers, acc)
     else: discard
 
-proc pendingReport*(m: Module): seq[string] =
+proc pendingStubs*(m: Module): seq[tuple[signature: string, line: int]] =
   ## The compile-time TODO list: every debug build prints what is still unimplemented.
-  ## One line per stub in `m`, members of objects, blocks and actors included.
+  ## One entry per stub in `m`, members of objects, blocks and actors included.
   var stubs: seq[Decl]
   collectStubs(m.decls, stubs)
-  for d in stubs: result.add(sigStr(d) & "   line " & $d.span.line)
+  for d in stubs: result.add (sigStr(d), d.span.line)
+
+proc pendingReport*(m: Module): seq[string] =
+  ## `pendingStubs` as the lines a build prints.
+  for (signature, line) in pendingStubs(m): result.add(signature & "   line " & $line)
 
 proc unwrittenFns(m: Module): seq[Decl] =
   ## `m`'s stubs, less those `--mock` made of its externs.

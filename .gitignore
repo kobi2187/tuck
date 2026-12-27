@@ -94,3 +94,4 @@ stdlib-project/modules/**/mod_*/
 stdlib-project/modules/**/tuckrt/
 stdlib-project/modules/**/.nimcache/
 build/
+tuck-lsp

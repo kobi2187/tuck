@@ -375,7 +375,7 @@ proc lowerExpr(res: Resolution, e: Expr, m: Module) =
      exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef, exkSlabRef, exkArenaRef, exkMixinRef, exkCritical, exkDefer,
      exkFinish, exkAcquire, exkOrdinal, exkValidate, exkIfaceCall,
      exkIfaceIs, exkLatestIs, exkIs, exkIfacePayload, exkWrapOk, exkAbsent, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset,
-     exkAppend, exkCopy, exkDrop, exkReset, exkEmpty:
+     exkAppend, exkCopy, exkDrop, exkReset, exkProbe, exkEmpty:
     discard
 
   # flattenRegistryRaise runs BEFORE the recursive descent, not after: a

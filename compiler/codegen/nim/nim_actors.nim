@@ -74,7 +74,8 @@ proc genActorDispatch*(ctx: CodegenCtx, d: Decl, msgTypeName: string,
   ## to one of the actor's fields prints as `self.<name>`.
   var hctx = CodegenCtx(definedVars: initHashSet[string](), indent: 2,
                         realModules: ctx.realModules, module: ctx.module,
-                        moduleName: ctx.moduleName, res: ctx.res)
+                        moduleName: ctx.moduleName, res: ctx.res,
+                        lineInfo: ctx.lineInfo, srcPath: ctx.srcPath)
   # a block body self-indents; a single-expression arm body needs the arm indent
   proc armBody(e: Expr): string =
     ## One handler arm's body, indented to sit under its `of` branch.

@@ -1,0 +1,41 @@
+import seq
+
+type State:
+  | Idle
+  | Busy({left: int, who: str})
+
+type Mode:
+  | Off
+  | On
+
+type Pt:
+  x: int
+  y: int
+
+fn twice({n: int}) -> int:
+  let d = n * 2
+  return d
+
+fn half({n: int}) -> ?int:
+  if n % 2 == 1: return none
+  return n /i 2
+
+fn look({xs: Seq[int], who: str}) -> int:
+  var total = who.len
+  for x in xs:
+    total += x
+  return total
+
+fn main() -> int:
+  let xs = {items: [4, 5], value: 6} push
+  let names = ["ann", "bob"]
+  let s = {left: 3, who: "ann"} State.Busy
+  let mode = Mode.On
+  let none5 = {n: 5} half
+  var p = {x: 1, y: 2} Pt
+  p.y = {n: p.x} twice
+  let small = 200 ~u8
+  let n = {xs: xs, who: "me"} look
+  if none5.ok: return 1
+  let bad = xs[n]
+  return bad

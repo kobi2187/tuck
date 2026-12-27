@@ -66,7 +66,9 @@ lines). Use the outline (`nimoutline file.nim`, if installed) or
 ## 3. Set up, build, test
 
 Toolchains live in `~/toolchains` in these sessions (CI pins Nim `198eb026`, built from
-GitHub, Odin `b2354a04` on LLVM 18, dmd 2.112.0). If a command says `nim: not found`:
+GitHub, Odin `b2354a04` on LLVM 18, dmd 2.112.0), or are on PATH where
+`tools/dev-setup.sh` has run: it installs all of them on Ubuntu 24.04, with the board,
+kernel, Android and profiling tools. If a command says `nim: not found`:
 
 ```sh
 export PATH=/root/toolchains/nim/bin:/root/toolchains/odin:/root/toolchains/ldc2/bin:/root/toolchains/dmd2/linux/bin64:$PATH
@@ -87,6 +89,8 @@ Running the compiler:
 ./tuck b   f.tuck [--odin|--dlang|--c]   # emit and build a binary next to the file
 ./tuck p   f.tuck --ast      # the parse tree – first stop when a construct acts odd
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules
+                             # (a project's usual flags go in tuck.toml: docs/project-file.md)
+                             # (where a value went wrong: --track, --assert, --debug: docs/debugging.md)
 ```
 
 `tuck b` writes generated files **next to the source**. Build in a scratch

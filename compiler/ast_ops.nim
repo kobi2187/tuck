@@ -401,6 +401,7 @@ iterator childSlots*(e: Expr): var Expr =
     of exkCopy: yield e.copied
     of exkDrop: yield e.dropped
     of exkReset: yield e.resetPlace
+    of exkProbe: yield e.probeValue
     of exkEmpty: discard
 
 proc poolOperands*(e: Expr): seq[Expr] =

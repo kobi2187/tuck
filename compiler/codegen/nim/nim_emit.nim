@@ -148,6 +148,7 @@ proc emitNim*(m: Module, res: Resolution,
   # and one under a directory starting with a digit read it as a number.
   # Every Nim build from such a checkout failed. Nim takes a string literal.
   result.add("import \"" & rtImport & "\"\n")
+  if m.hasProbes: result.add("import \"" & rtImport[0 ..< rtImport.rfind('/')] & "/tuck_probe\"\n")
   result.add(genRtExport(m))
   result.add(genImplImports(m))
   result.add(genLinkFlags(m))

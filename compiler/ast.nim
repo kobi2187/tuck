@@ -417,6 +417,12 @@ type
     chByType     ## a type parameter's value: `chLowBits` for an integer,
                  ## `chTrap` for a float, known where it is instantiated
 
+  ProbeKind* = enum
+    ## What a debug build's probe does with the value it reads (probes).
+    prTrack     # record it when it changed
+    prPause     # ...and stop there
+    prAssert    # stop when the condition is not true
+
   ExprKind* = enum
     ## Every expression and statement node kind. Each backend's and the
     ## checker's dispatch names all of them, so a new kind stops the build until
@@ -574,6 +580,7 @@ type
     exkEmpty        # prepared only (cond_statements): the empty value of
                     # `emptyType`, which owns nothing. What a local starts as
                     # when the branches after it give it its value.
+    exkProbe        # a debug build's (probes): what a tracked name holds here
     exkReset        # prepared only (ownership_write): the place `resetPlace`
                     # is empty after a move on some paths (rule M), so its
                     # drop frees nothing. Printed where drops are.
@@ -845,6 +852,11 @@ type
       copyKind*: CopyKind
     of exkEmpty:
       emptyType*: Type
+    of exkProbe:
+      probeKind*: ProbeKind
+      probeText*: string           # `main.total`, or the condition as written
+      probeIsNew*: bool            # the write before it declared the name
+      probeValue*: Expr            # the variable, or the condition
     of exkReset:
       resetPlace*: Expr            # the place, or the part of one, emptied
     of exkDrop:

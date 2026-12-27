@@ -193,6 +193,9 @@ proc toString*(e: Expr): string =
   of exkReset:
     # Prepare-built: a place emptied after a move on some paths.
     return "reset(" & e.resetPlace.toString() & ")"
+  of exkProbe:
+    # Written by a debug build's `--track` and its kin.
+    return "probe(" & e.probeText & ")"
   of exkIfaceCall:
     # Lowering-built: one arm per satisfying object, shown by name.
     var sats: seq[string]

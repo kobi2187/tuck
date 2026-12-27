@@ -25,6 +25,7 @@ type
     name*: string
     params*: seq[tuple[name: string, typ: Type]]
     returns*: string
+    line*: int
 
   Value = object
     expr: string      ## what the call passes: a literal, or a `let` name
@@ -134,7 +135,7 @@ proc targetsOf*(m: Module, skip: HashSet[string]): seq[Target] =
   ## and a return type that carries an invariant. `skip` is the `--except` list.
   for d in m.decls:
     if not isTargetFn(m, d, skip): continue
-    var t = Target(name: d.name, returns: d.fnReturnType.name)
+    var t = Target(name: d.name, line: d.span.line, returns: d.fnReturnType.name)
     for p in d.fnParams: t.params.add (p.name, p.typ)
     result.add t
 

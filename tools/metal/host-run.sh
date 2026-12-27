@@ -43,7 +43,7 @@ have() {
 run_one() {
   local be="$1" flag="" bin=""
   case "$be" in
-    nim)  flag="";        bin="${BASE}" ;;
+    nim)  flag="--nim";   bin="${BASE}" ;;
     odin) flag="--odin";  bin="${BASE}_odin" ;;
     d)    flag="--dlang"; bin="${BASE}_d" ;;
     c)    flag="--c";     bin="${BASE}_c" ;;

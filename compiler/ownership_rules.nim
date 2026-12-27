@@ -188,6 +188,7 @@ proc kindUses(res: Resolution, e: Expr): seq[ChildUse] =
   of exkDrop: @[(e.dropped, uDrop)]
   # A reset writes the place it empties.
   of exkReset: @[(e.resetPlace, uWrite)]
+  of exkProbe: @[(e.probeValue, uBorrow)]
   of exkEmpty: @[]
 
 const ByOwnKind* = {exkCall, exkBracket, exkBracketAssign, exkSlabOp,

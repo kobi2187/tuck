@@ -21,6 +21,7 @@ type
   MockEntry* = object
     module*: string
     decl*: Decl
+    path*: string  ## the file declaring it
     own*: bool   ## declared under the entry file's directory, not the stdlib's
 
   Owned = tuple[module: string, decl: Decl]
@@ -137,13 +138,13 @@ proc mockSurface*(prog: seq[LoadedModule], entryPath, root: string): seq[MockEnt
       var path = ""
       for lm in prog:
         if lm.name == module: path = lm.path
-      result.add MockEntry(module: module, decl: d,
+      result.add MockEntry(module: module, decl: d, path: path,
                            own: absolutePath(path).startsWith(home & DirSep))
   result.sort(proc (a, b: MockEntry): int =
     result = cmp(a.module, b.module)
     if result == 0: result = cmp(a.decl.name, b.decl.name))
 
-proc signature(d: Decl): string =
+proc signature*(d: Decl): string =
   var params: seq[string]
   for p in d.fnParams: params.add p.name & ": " & typeName(p.typ)
   result = writtenName(d) &

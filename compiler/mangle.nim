@@ -377,7 +377,7 @@ proc mangleExpr(res: Resolution, e: Expr, names: MangleNames, locals: var HashSe
      exkReturn, exkRaise, exkDiscard, exkCritical, exkDefer, exkFinish, exkAcquire,
      exkOrdinal, exkValidate, exkIfaceCall, exkIfaceIs, exkLatestIs, exkIs, exkIfacePayload,
      exkWrapOk, exkAbsent, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset,
-     exkAppend, exkCopy, exkDrop, exkReset, exkEmpty:
+     exkAppend, exkCopy, exkDrop, exkReset, exkProbe, exkEmpty:
     for c in e.children: mangleExpr(res, c, names, locals, fields)
   of exkCall: mangleCall(res, e, names, locals, fields, res.namesFn(e))
   of exkChain: mangleChain(res, e, names, locals, fields)

@@ -87,4 +87,6 @@ proc genExprMatch*(ctx: var CodegenCtx, e: Expr): string =
     cases.add(ctx.processMatchArm(arm, subjectRecvStr, ind))
   if errMatch and not hasWild:
     cases.add(ind & "else: discard")
-  "(case " & subjectStr & "\n" & cases.join("\n") & ")"
+  # The `)` closes on the last arm's last line: `--debug-lines` ends a statement
+  # with a line of its own, and a `)` alone on the next is no Nim.
+  "(case " & subjectStr & "\n" & cases.join("\n").strip(leading = false, chars = {'\n'}) & ")"

@@ -60,7 +60,7 @@ echo "=== tuck check ==="
 BACKEND="${TUCK_BACKEND:-nim}"
 EXTRA=""
 case "$BACKEND" in
-  nim) ;;
+  nim) EXTRA="--nim" ;;
   odin) EXTRA="--odin" ;;
   d) EXTRA="--dlang" ;;
   c) EXTRA="--c" ;;

@@ -13,7 +13,8 @@ import typecheck_registry, typecheck_util
 
 type
   EventSite* = object
-    file*: string
+    file*: string        ## its name, as the report prints it
+    path*: string
     line*: int
     what*: string        ## the enclosing fn or task, or "actor X" for a handler
 
@@ -29,7 +30,7 @@ type
 
 proc siteOf(path: string, sp: Span, what: string): EventSite =
   ## Spans carry a line, not a file, so the module's path names the file.
-  EventSite(file: extractFilename(path), line: sp.line, what: what)
+  EventSite(file: extractFilename(path), path: path, line: sp.line, what: what)
 
 proc payloadText(v: VariantDef): string =
   ## The payload, then the delivery as the driver wrote it:

@@ -340,6 +340,20 @@ proc secs(t0: MonoTime): string =
   ## Seconds since `t0`, to one decimal, for the timing summary.
   &"{(getMonoTime() - t0).inMilliseconds.float / 1000.0:.1f}"
 
+proc buildServer(want: seq[string]) =
+  ## `tuck-lsp`, for the `lsp` suite: when it is asked for, and older than a
+  ## source. The compiler's sources are the server's too.
+  if want.len > 0 and "lsp" notin want: return
+  var stale = not fileExists("tuck-lsp") or
+              getLastModificationTime("tuck") > getLastModificationTime("tuck-lsp")
+  for f in walkDirRec("tools/lsp"):
+    if stale: break
+    stale = getLastModificationTime(f) > getLastModificationTime("tuck-lsp")
+  if not stale: return
+  if execCmd("nim c --hints:off --warnings:off -o:tuck-lsp.new tools/lsp/tuck_lsp.nim") != 0:
+    quit "FAIL: cannot build tuck-lsp", 1
+  moveFile("tuck-lsp.new", "tuck-lsp")
+
 proc tuckIsStale(): bool =
   ## Is ./tuck older than any source it is built from?
   ##
@@ -445,6 +459,7 @@ when isMainModule:
     if execCmd("nim c --hints:off --warnings:off -o:tuck.new tuck.nim") != 0:
       quit "FAIL: cannot build tuck", 1
     moveFile("tuck.new", "tuck")
+  if not quick: buildServer(want)
   let nimSecs = secs(ts1)
   echo &"  {nimSecs}s, tuck binary {getFileSize(\"tuck\") div 1024}K"
 

@@ -52,7 +52,7 @@ proc baseCycles(e: Expr): int =
   of exkStruct, exkList, exkFill, exkBracket, exkBracketAssign, exkChain,
      exkSend, exkAcquire, exkFinish, exkIfaceCall, exkRaise, exkSelect,
      exkPoolOp, exkSlabRef, exkSlabOp, exkArenaRef, exkArenaReset,
-     exkSlabCell, exkAppend, exkCopy, exkDrop, exkReset: 3
+     exkSlabCell, exkAppend, exkCopy, exkDrop, exkReset, exkProbe: 3
   of exkCall: CallOverhead
   # These four cost their condition/iterable plus a structural child walk;
   # the branches themselves are scored by scoreExpr, not here.
