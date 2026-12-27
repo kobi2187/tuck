@@ -5,6 +5,7 @@
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 #pragma comment(lib, "ssl")
 #pragma comment(lib, "crypto")
 
@@ -97,6 +98,37 @@ static int64_t context(const SSL_METHOD *m, tk_str pem, bool needs) {
 int64_t tuck_tlsServer(tk_str pem) { return context(TLS_server_method(), pem, true); }
 /* A client that checks no certificate: for a peer that is known already. */
 int64_t tuck_tlsAnyClient(void) { return context(TLS_client_method(), (tk_str){0}, false); }
+
+/* A client that shows this certificate when it is asked for one. */
+int64_t tuck_tlsClientAs(tk_str pem) { return context(TLS_client_method(), pem, true); }
+
+static int let_in(int ok, X509_STORE_CTX *c) { (void)ok; (void)c; return 1; }
+/* From now on a client is asked for a certificate, whoever signed it, and let in
+ * without one too. */
+void tuck_askCertificate(int64_t ctx) {
+  if (!contexts_at(ctx)) return;
+  SSL_CTX *c = *contexts_at(ctx);
+  SSL_CTX_set_default_verify_paths(c);
+  SSL_CTX_set_purpose(c, X509_PURPOSE_ANY);
+  SSL_CTX_set_session_id_context(c, (const unsigned char *)"tuck", 4);
+  SSL_CTX_set_verify(c, SSL_VERIFY_PEER, let_in);
+}
+/* The certificate the peer has shown, as DER; none when it has none. */
+tk_seq tuck_pipePeer(int64_t p) {
+  tk_seq r = {0, 0, 0};
+  X509 *x = pipe_of(p) ? SSL_get1_peer_certificate(pipe_of(p)) : 0;
+  if (!x) return r;
+  int n = i2d_X509(x, 0);
+  if (n > 0) {
+    tk_seq_room(&r, n, 1);
+    unsigned char *at = r.p;
+    r.len = i2d_X509(x, &at);
+  }
+  X509_free(x);
+  return r;
+}
+/* Whether somebody whom this system trusts has signed it. */
+bool tuck_pipeTrusted(int64_t p) { return pipe_of(p) && SSL_get_verify_result(pipe_of(p)) == X509_V_OK; }
 
 int64_t tuck_pipeOpen(int64_t ctx) {
   SSL *s = contexts_at(ctx) ? SSL_new(*contexts_at(ctx)) : 0;

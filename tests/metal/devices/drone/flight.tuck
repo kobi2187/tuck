@@ -213,6 +213,7 @@ fn dshotPulses({frame: int}) -> Seq[int]:
   var weight = 32768
   for i in 1 .. 16:
     let bit = (frame /i weight) % 2
-    out = {items: out, value: if bit == 1: dshotOne else: dshotZero} push
+    let pulse = if bit == 1: dshotOne else: dshotZero
+    out = {items: out, value: pulse} push
     weight = weight /i 2
   return {items: out, value: 0} push

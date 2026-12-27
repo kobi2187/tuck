@@ -11,9 +11,11 @@
 # The rebuild is CONDITIONAL because it is not free: ~1.2s, which against a
 # ~4.5s `--check` run is a 27% tax to pay on every inner-loop iteration. The
 # staleness test is an exact one — the runner is built from tests/runner.nim,
-# tests/harness.nim and tests/suites/*.nim, and nothing else — so "no source
-# is newer than the binary" means the binary is current, and skipping is safe
-# rather than optimistic.
+# tests/harness.nim, tests/suites/*.nim and the files those read as they are
+# compiled (`staticRead`: the apps' expected outputs, the boards' stress
+# programs), and nothing else — so "no source is newer than the binary" means
+# the binary is current, and skipping is safe rather than optimistic. A new
+# `staticRead` of another place adds that place to the list in `stale`.
 #
 # (`tuck` itself is NOT rebuilt here. The runner does that at stage 1 of every
 # run, so the compiler under test is always current.)
@@ -34,7 +36,8 @@ stale() {
   [ ! -x "$BIN" ] && return 0
   # -newer is a true mtime comparison, so an edit that does not change a file's
   # size or content still triggers — which is what you want from a safety net.
-  for src in tests/runner.nim tests/harness.nim tests/suites/*.nim; do
+  for src in tests/runner.nim tests/harness.nim tests/suites/*.nim \
+             stdlib-project/apps/*/*.out tests/metal/devices/stress/*.tuck; do
     [ "$src" -nt "$BIN" ] && return 0
   done
   return 1

@@ -10,6 +10,9 @@
 import seq
 import str
 import tlspipe
+import crypto
+import encoding
+import mumbleacl
 import mumbleframe
 
 const MaxWaiting = 1048576     # bytes a client may be behind before it is dropped
@@ -35,6 +38,16 @@ type Step:
   | ShutDown
   | Close
 
+# What a socket had for us.
+type Heard:
+  frames: Seq[Frame]
+  badge: Badge?          # once, when the handshake is done and they showed one
+
+fn badgeOf({c: Certificate}) -> Badge:
+  let digest = {kind: HashKind.Sha1, data: c.der} hash
+  let hash = {bytes: digest} toHex
+  return {hash: hash, strong: c.trusted} Badge
+
 object Link:
   fd: int
   life: Life
@@ -44,13 +57,25 @@ object Link:
   waiting: str            # bytes for the socket
   writing: bool           # some are on their way: the next wait for them
 
+  # The certificate, when these bytes are what proved it.
+  fn shown({self: Self, was: bool}) -> Badge? [io: net]:
+    if was:
+      return none
+    let c = self.tls.certificate
+    if not c.ok:
+      return none
+    return {c: c.value} badgeOf
+
   # The socket read `data`: the whole messages in it.
-  fn hear({self: Self, data: str}) -> Seq[Frame] [io: net]:
+  fn hear({self: Self, data: str}) -> Heard [io: net]:
+    let was = self.tls.isSealed
     let plain = self.tls.arrived {data: data}
     self.inbox.feed {data: plain}
     if self.tls.isOver or not self.inbox.sound:
       self.finish
-    return self.inbox.takeFrames
+    let badge = self.shown {was: was}
+    let frames = self.inbox.takeFrames
+    return {frames: frames, badge: badge} Heard
 
   fn tell({self: Self, f: Frame}) -> void:
     self.unsaid = {items: self.unsaid, value: f} push

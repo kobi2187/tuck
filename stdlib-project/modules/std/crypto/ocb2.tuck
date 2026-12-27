@@ -1,0 +1,276 @@
+# std.crypto (module `ocb2`) — OCB2 over AES-128: one pass that hides a text and
+# proves who wrote it. Mumble's voice packets are the reason it is here.
+#
+# FOR OLD PROTOCOLS ONLY. OCB2 is broken as a cipher for just anything (eprint
+# 2019/311); what is new uses `seal` in `crypto`. The two repairs Mumble made are
+# in: `disarmed` when sending, `isForged` when receiving.
+#
+# Each block is hidden under a mask, `delta`, which doubles from one block to the
+# next. The last block, whole or not, is hidden under a pad instead. A nonce must
+# never be used twice with one key.
+#
+# After CryptStateOCB2 in Mumble's src/crypto (commit d6a6f5e). Copyright (C) The
+# Mumble Developers, BSD licence; the notice is in apps/mumble-server.
+import bits
+import seq
+import iter
+import num
+import crypto
+import encoding
+
+errors [policy: strict]
+
+public:
+  BlockSize Boxed sealOcb2 openOcb2 main
+
+const BlockSize = 16
+const TopByte: u64 = 72057594037927936     # the lowest bit of a word's first byte
+
+type Block:
+  hi: u64
+  lo: u64
+
+type Boxed:
+  data: Seq[u8]           # as long as the text
+  proof: Seq[u8]          # 16 bytes; a protocol may send only the first of them
+
+const Nothing: Block = {hi: 0, lo: 0} Block
+
+# --- blocks ----------------------------------------------------------------------
+
+fn mixed({a: Block, b: Block}) -> Block:
+  let hi = {a: a.hi, b: b.hi} bitXor
+  let lo = {a: a.lo, b: b.lo} bitXor
+  return {hi: hi, lo: lo} Block
+
+# Times two, in the field of 2^128 elements.
+fn twice({b: Block}) -> Block:
+  let carried = {a: b.lo, by: 63} shiftRight
+  let raised = {a: b.hi, by: 1} shiftLeft
+  let hi = {a: raised, b: carried} bitOr
+  let low = {a: b.lo, by: 1} shiftLeft
+  if {a: b.hi, by: 63} shiftRight == 0:
+    return {hi: hi, lo: low} Block
+  let lo = {a: low, b: 135} bitXor
+  return {hi: hi, lo: lo} Block
+
+# Eight bytes; those past the end read as zero.
+fn wordAt({data: Seq[u8], start: int}) -> u64:
+  var word: u64 = 0
+  for i in start ..< start + 8:
+    word = {a: word, by: 8} shiftLeft
+    if i < data.len:
+      word = word + data[i] ^u64
+  return word
+
+fn blockAt({data: Seq[u8], index: int}) -> Block:
+  let start = index * BlockSize
+  let hi = {data: data, start: start} wordAt
+  let lo = {data: data, start: start + 8} wordAt
+  return {hi: hi, lo: lo} Block
+
+fn joined({blocks: Seq[Block]}) -> Seq[u8]:
+  var out: Seq[u8] = []
+  for b in blocks:
+    let hi = {value: b.hi, order: ByteOrder.Big} toBytes
+    let lo = {value: b.lo, order: ByteOrder.Big} toBytes
+    out = {items: out, other: hi} append
+    out = {items: out, other: lo} append
+  return out
+
+fn encryptOne({key: Seq[u8], b: Block}) -> Block:
+  let plain = {blocks: [b]} joined
+  let made = {key: key, data: plain} encryptBlocks
+  return {data: made, index: 0} blockAt
+
+# --- what sending and receiving share ------------------------------------------
+
+# How many blocks come before the last one.
+fn blocksBefore({size: int}) -> int:
+  if size == 0:
+    return 0
+  return (size - 1) /i BlockSize
+
+# The mask of each block, the last one's too.
+fn masks({key: Seq[u8], nonce: Seq[u8], num: int}) -> Seq[Block]:
+  let start = {data: nonce, index: 0} blockAt
+  var delta = {key: key, b: start} encryptOne
+  var out: Seq[Block] = []
+  for i in 0 ..< num:
+    delta = delta.twice
+    out = {items: out, value: delta} push
+  return out
+
+# What hides the last block, of `size` bytes.
+fn padInput({mask: Block, size: int}) -> Block:
+  let bits = {hi: 0, lo: (size * 8) ~u64} Block
+  return {a: mask, b: bits} mixed
+
+fn tagOf({key: Seq[u8], mask: Block, sum: Block}) -> Seq[u8]:
+  let double = mask.twice
+  let triple = {a: mask, b: double} mixed
+  let last = {a: triple, b: sum} mixed
+  let tag = {key: key, b: last} encryptOne
+  return {blocks: [tag]} joined
+
+# --- the two repairs -----------------------------------------------------------
+
+# A block of nearly all zeros could be turned into a forged packet later. One bit
+# of it is flipped, which nobody hears.
+fn disarmed({b: Block}) -> Block:
+  if b.hi == 0 and b.lo < 256:
+    return {hi: TopByte, lo: b.lo} Block
+  return b
+
+# ...and what a forger makes of one ends in the mask itself.
+fn isForged({last: Block, mask: Block}) -> bool:
+  let left = {a: last, b: mask} mixed
+  return left.hi == 0 and left.lo < 256
+
+# --- the cipher ------------------------------------------------------------------
+
+fn sealOcb2({key: Seq[u8], nonce: Seq[u8], plain: Seq[u8]}) -> Boxed:
+  let whole = {size: plain.len} blocksBefore
+  let deltas = {key: key, nonce: nonce, num: whole + 1} masks
+  var sum = Nothing
+  var hidden: Seq[Block] = []
+  for i in 0 ..< whole:
+    var b = {data: plain, index: i} blockAt
+    if i == whole - 1:
+      b = b.disarmed
+    sum = {a: sum, b: b} mixed
+    let under = {a: deltas[i], b: b} mixed
+    hidden = {items: hidden, value: under} push
+  let ask = {mask: deltas[whole], size: plain.len - whole * BlockSize} padInput
+  hidden = {items: hidden, value: ask} push
+
+  let inputs = {blocks: hidden} joined
+  let made = {key: key, data: inputs} encryptBlocks
+  var out: Seq[Block] = []
+  for i in 0 ..< whole:
+    let b = {data: made, index: i} blockAt
+    let over = {a: deltas[i], b: b} mixed
+    out = {items: out, value: over} push
+  let pad = {data: made, index: whole} blockAt
+  let tail = {data: plain, index: whole} blockAt
+  let last = {a: tail, b: pad} mixed
+  out = {items: out, value: last} push
+
+  let all = {blocks: out} joined
+  let data = {items: all, n: plain.len} take
+  # The tag covers the last block with the pad's own bytes where it is short.
+  let sent = {data: data, index: whole} blockAt
+  let covered = {a: sent, b: pad} mixed
+  sum = {a: sum, b: covered} mixed
+  let tag = {key: key, mask: deltas[whole], sum: sum} tagOf
+  return {data: data, proof: tag} Boxed
+
+# `none` when the tag is not this text's. It may be the first bytes of one.
+fn openOcb2({key: Seq[u8], nonce: Seq[u8], b: Boxed}) -> Seq[u8]?:
+  let whole = {size: b.data.len} blocksBefore
+  let deltas = {key: key, nonce: nonce, num: whole + 1} masks
+  var hidden: Seq[Block] = []
+  for i in 0 ..< whole:
+    let c = {data: b.data, index: i} blockAt
+    let under = {a: deltas[i], b: c} mixed
+    hidden = {items: hidden, value: under} push
+
+  let inputs = {blocks: hidden} joined
+  let made = {key: key, data: inputs} decryptBlocks
+  var sum = Nothing
+  var out: Seq[Block] = []
+  for i in 0 ..< whole:
+    let c = {data: made, index: i} blockAt
+    let plain = {a: deltas[i], b: c} mixed
+    sum = {a: sum, b: plain} mixed
+    out = {items: out, value: plain} push
+  let ask = {mask: deltas[whole], size: b.data.len - whole * BlockSize} padInput
+  let pad = {key: key, b: ask} encryptOne
+  let sent = {data: b.data, index: whole} blockAt
+  let last = {a: sent, b: pad} mixed
+  out = {items: out, value: last} push
+  sum = {a: sum, b: last} mixed
+
+  let full = {key: key, mask: deltas[whole], sum: sum} tagOf
+  let tag = {items: full, n: b.proof.len} take
+  if b.proof.len == 0 or not {a: tag, b: b.proof} sameSecret:
+    return none
+  if {last: last, mask: deltas[whole]} isForged:
+    return none
+  let all = {blocks: out} joined
+  return {items: all, n: b.data.len} take
+
+# --- the vectors of mumble-port-nim ---------------------------------------------
+
+type Vector:
+  key: str
+  nonce: str
+  plain: str
+  data: str
+  proof: str
+
+const Key = "000102030405060708090a0b0c0d0e0f"
+const Nonce = "101112131415161718191a1b1c1d1e1f"
+
+const Vectors: Seq[Vector] = [
+  {key: Key, nonce: Nonce, plain: "", data: "", proof: "fea52af2b7233ad00f78f6be08af38ae"},
+  {key: Key, nonce: Nonce, plain: "68656c6c6f206d756d626c65", data: "688ce5318646e1b3ff91043e", proof: "f8e8ed7327211974a8a8d98aac81acac"},
+  {key: Key, nonce: Nonce, plain: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f", data: "deeb51d3237e504922d5652f76b30de6fe8d76d5fd2487b654ec93495df9a0595827fa032b3a478609ed061d6f18f9ec", proof: "55279ddf17a633ff8cb3328be15128f3"},
+  {key: Key, nonce: Nonce, plain: "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", data: "e5b56eaf4fee8f1608645eb1c3db424d3f653ec10029ce7d80855048cb2baf45", proof: "a28311a0be79fbe3bdbe72cc0751c8f6"},
+  {key: "ffeeddccbbaa99887766554433221100", nonce: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", plain: "0102030405060708090a0b0c0d0e0f1011121314151617", data: "8722a826ff6f89fede1e68496c3bf1c69c9840cd8c90c3", proof: "fb0dd06506271f5ac01d5d3af34a6773"}
+]
+
+fn hexed({t: str}) -> Seq[u8]:
+  let r = {t: t} fromHex
+  if r.ok:
+    return r.value
+  return []
+
+fn checkVector({v: Vector}) -> bool:
+  let key = v.key.hexed
+  let nonce = v.nonce.hexed
+  let plain = v.plain.hexed
+  let made = {key: key, nonce: nonce, plain: plain} sealOcb2
+  if {bytes: made.data} toHex != v.data or {bytes: made.proof} toHex != v.proof:
+    return false
+  let back = {key: key, nonce: nonce, b: made} openOcb2
+  if not back.ok:
+    return false
+  return {a: back.value, b: plain} sameSecret
+
+# The first three bytes of a proof are enough to send; none is not.
+fn checkShortProof() -> bool:
+  let key = Key.hexed
+  let nonce = Nonce.hexed
+  let made = {key: key, nonce: nonce, plain: nonce} sealOcb2
+  let some = {items: made.proof, n: 3} take
+  let short = {data: made.data, proof: some} Boxed
+  let heard = {key: key, nonce: nonce, b: short} openOcb2
+  let bare = {data: made.data, proof: []} Boxed
+  let refused = {key: key, nonce: nonce, b: bare} openOcb2
+  let other = {key: key, nonce: key, b: made} openOcb2
+  return heard.ok and not refused.ok and not other.ok
+
+# A block that is all but zero goes out with one bit of it changed.
+fn checkRepair() -> bool:
+  let key = Key.hexed
+  let nonce = Nonce.hexed
+  var quiet: Seq[u8] = []
+  for i in 0 ..< 20:
+    quiet = {items: quiet, value: 0} push
+  let made = {key: key, nonce: nonce, plain: quiet} sealOcb2
+  let back = {key: key, nonce: nonce, b: made} openOcb2
+  if not back.ok:
+    return false
+  let heard = back.value
+  return heard[0] == 1 and heard[1] == 0 and heard[19] == 0
+
+fn main() -> int:
+  for i in 0 ..< Vectors.len:
+    if not {v: Vectors[i]} checkVector:
+      return i + 1
+  if not checkShortProof:
+    return 10
+  if not checkRepair:
+    return 11
+  return 0

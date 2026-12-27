@@ -110,3 +110,18 @@ tk_seq tuck_cryptoOpen(tk_seq key, tk_seq nonce, tk_seq aad, tk_seq boxed) {
   ((uint8_t *)out.p)[0] = 1;
   return out;
 }
+
+/* Each 16-byte block of `data` by itself, under AES-128. Empty on a bad size. */
+tk_seq tuck_cryptoAes(tk_seq key, tk_seq data, bool undo) {
+  EVP_CIPHER_CTX *c;
+  tk_seq out;
+  int n;
+  if (key.len != 16 || data.len == 0 || data.len % 16 != 0) return tuck_none;
+  c = EVP_CIPHER_CTX_new();
+  out = room(data.len);
+  if (EVP_CipherInit_ex(c, EVP_aes_128_ecb(), 0, key.p, 0, !undo) != 1 ||
+      EVP_CIPHER_CTX_set_padding(c, 0) != 1 ||
+      EVP_CipherUpdate(c, out.p, &n, data.p, (int)data.len) != 1) tk_seq_free(&out);
+  EVP_CIPHER_CTX_free(c);
+  return out;
+}

@@ -10,13 +10,13 @@ import std/[strutils, sets]
 import ../../[ast, concurrency, ast_query, codegen_common]
 import ./d_ctx, ./d_stages, ./d_expr, ./d_literals
 
-proc dVisibility*(ctx: DCodegenCtx, d: Decl): string =
+proc dVisibility*(ctx: DCodegenCtx, d: Decl, emitted: string): string =
   ## The `public:` block reaching the emitted artifact (spec 2.3c). D defaults
   ## to public at module scope, so a name the module does not export is marked
   ## `private` — invisible outside the emitted D module, not merely to the
   ## Tuck checker. "" for an exported name, and for every module with no
   ## public block, which exports everything.
-  if isExportedDecl(ctx.module, d): "" else: "private "
+  if isExportedDecl(ctx.module, d, emitted): "" else: "private "
 
 proc dCallConv*(ctx: var DCodegenCtx, d: Decl): string =
   ## `extern (C)` when this fn is used as a C CALLBACK — a D function
@@ -252,7 +252,7 @@ proc genDTwinWrapper(ctx: var DCodegenCtx, d: Decl, fnName, tmplStr, retStr,
   ## The one-line `f` of a threaded-container fn: `.dup` its moved parameter
   ## (or each of its Seq fields) and delegate to the twin `f_moved`, which
   ## holds the body.
-  result = ctx.dVisibility(d) & ctx.dCallConv(d) & retStr & " " & fnName &
+  result = ctx.dVisibility(d, fnName) & ctx.dCallConv(d) & retStr & " " & fnName &
            tmplStr & "(" & ctx.genDParams(d.fnParams, refSelf, d.fnGenerics.len > 0) & ") {\n"
   var argNames: seq[string]
   for p in d.fnParams: argNames.add(p.name)
@@ -361,7 +361,7 @@ proc genDFnDecl*(ctx: var DCodegenCtx, d: Decl, nameOverride = "",
   if d.fnDepth > 0: result = "int " & depthVar(d) & ";\n"
   if movedP != "":
     result.add ctx.genDTwinWrapper(d, fnName, tmplStr, retStr, movedP, refSelf)
-  result.add(ctx.dVisibility(d) & ctx.dCallConv(d) & retStr & " " & emitName & tmplStr & "(" &
+  result.add(ctx.dVisibility(d, emitName) & ctx.dCallConv(d) & retStr & " " & emitName & tmplStr & "(" &
              ctx.genDParams(d.fnParams, refSelf, d.fnGenerics.len > 0, d.refParams) & ") {\n")
   let savedMoved = ctx.movedParam
   ctx.movedParam = movedP

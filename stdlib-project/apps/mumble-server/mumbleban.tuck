@@ -1,0 +1,125 @@
+# mumbleban — who is kept out: by address, by certificate, for how long.
+#
+# After src/Ban.cpp, and the bans in src/murmur/Server.cpp and Messages.cpp, in
+# Mumble's source (commit 445b97d). Copyright (C) The Mumble Developers; see
+# LICENSE.mumble.
+#
+# A `Caller` is somebody at the door. The server connects a `Welcome` one only, and
+# only `vet` makes one, from the list of bans.
+import seq
+import str
+import clock
+import ipaddr
+import mumblemsg
+import mumbleacl
+
+type Ban:
+  range: IpRange?                  # none: wherever they come from
+  hash: str                        # "": whatever certificate they show
+  name: str                        # who it was; keeps nobody out
+  reason: str
+  start: Timestamp
+  duration: int                    # seconds; 0: for good
+
+# What to ban somebody by.
+type BanBy:
+  address: bool
+  certificate: bool
+
+fn isExpired({b: Ban, now: Timestamp}) -> bool:
+  if b.duration == 0:
+    return false
+  let gone = {later: now, earlier: b.start} since
+  return gone > (b.duration ~u64) * 1000
+
+fn isFrom({b: Ban, address: IpAddress}) -> bool:
+  if b.range.ok:
+    return {r: b.range.value, a: address} holds
+  return false
+
+# --- at the door ---------------------------------------------------------------------
+
+type Caller:
+  identity: address
+  | Unknown({address: IpAddress})
+  | Welcome({address: IpAddress})
+  | Banned({address: IpAddress, reason: str})
+  transitions:
+    Unknown -> Welcome: vet
+    Unknown -> Banned
+
+fn vet({c: Caller.Unknown, bans: Seq[Ban], now: Timestamp}) -> Caller.Welcome | Caller.Banned:
+  for b in bans:
+    if {b: b, address: c.address} isFrom and not {b: b, now: now} isExpired:
+      return {address: c.address, reason: b.reason} Caller.Banned
+  return {address: c.address} Caller.Welcome
+
+# ...and once they have shown their certificate.
+fn isBanned({bans: Seq[Ban], badge: Badge, now: Timestamp}) -> bool:
+  for b in bans:
+    if b.hash == badge.hash and not {b: b, now: now} isExpired:
+      return true
+  return false
+
+# --- as a message ----------------------------------------------------------------------
+
+fn lineFor({b: Ban}) -> BanLine:
+  var address: Seq[u8] = []
+  var bits = 0
+  if b.range.ok:
+    address = b.range.value.base.bytes
+    bits = b.range.value.bits
+  let start = {t: b.start} formatIso
+  return {address: address, bits: bits, name: b.name, hash: b.hash, reason: b.reason, start: start, duration: b.duration} BanLine
+
+fn listBans({bans: Seq[Ban]}) -> Msg:
+  var lines: Seq[BanLine] = []
+  for b in bans:
+    let line = {b: b} lineFor
+    lines = {items: lines, value: line} push
+  return {query: false, bans: lines} Msg.BanList
+
+# Fewer than eight bits are no range, but a slip that would keep the world out.
+fn rangeIn({line: BanLine}) -> IpRange?:
+  if line.bits < 8:
+    return none
+  let base = {bytes: line.address} ipFrom
+  if not base.ok:
+    return none
+  return {a: base.value, bits: line.bits} rangeOf
+
+fn startOf({line: BanLine, now: Timestamp}) -> Timestamp:
+  if line.start.ok:
+    let read = {t: line.start.value} parseIso
+    if read.ok:
+      return read.value
+  return now
+
+# `none`: it would keep nobody out.
+fn banOf({line: BanLine, now: Timestamp}) -> Ban?:
+  let range = {line: line} rangeIn
+  if line.hash == "":
+    if not range.ok:
+      return none
+  let start = {line: line, now: now} startOf
+  return {range: range, hash: line.hash, name: line.name, reason: line.reason, start: start, duration: line.duration} Ban
+
+# Whom it is about, as text.
+fn targetOf({b: Ban}) -> str:
+  if b.range.ok:
+    return b.hash + " " + {r: b.range.value} rangeText
+  return b.hash
+
+# One of each.
+fn bansOf({lines: Seq[BanLine], now: Timestamp}) -> Seq[Ban]:
+  var bans: Seq[Ban] = []
+  for line in lines:
+    let b = {line: line, now: now} banOf
+    if b.ok:
+      var known = false
+      for other in bans:
+        if {b: other} targetOf == {b: b.value} targetOf:
+          known = true
+      if not known:
+        bans = {items: bans, value: b.value} push
+  return bans

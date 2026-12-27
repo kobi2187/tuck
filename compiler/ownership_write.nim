@@ -207,8 +207,15 @@ proc writeCopies(w: var Writer, d: Decl) =
 # --- one-statement branches ------------------------------------------------------
 
 const ArmStatements = {exkReturn, exkRaise, exkAssign, exkBracketAssign, exkAppend,
-                       exkBreak, exkContinue}
+                       exkBreak, exkContinue, exkDiscard, exkSend}
   ## What a branch or arm may be without a block: one statement.
+
+proc isOneStatement(w: Writer, e: Expr): bool =
+  ## Is the branch, arm or loop body `e` a statement without a block? A call
+  ## that gives nothing is one too: `if late: {t: "a" + b} print` never freed
+  ## the text it built (A420).
+  e != nil and (e.kind in ArmStatements or
+                e.kind in {exkCall, exkField, exkIfaceCall} and w.res.isVoid(e))
 
 proc blockOf(e: Expr): Expr =
   ## A block of its own for the one statement `e`.
@@ -216,10 +223,10 @@ proc blockOf(e: Expr): Expr =
   fillIdsIn(result)
   markBuilt(result)
 
-proc asBlock(e: Expr): Expr =
+proc asBlock(w: Writer, e: Expr): Expr =
   ## A branch or arm that is one statement, given a block, so a rule can put a
   ## statement before or after it.
-  if e == nil or e.kind notin ArmStatements: e else: blockOf(e)
+  if w.isOneStatement(e): blockOf(e) else: e
 
 iterator armSlots(body: Expr): var Expr =
   ## Every branch and arm under `body`: a place a single statement can stand
@@ -257,8 +264,7 @@ proc holdReads(w: Writer, d: Decl) =
   ## (eval_order). A branch that is one statement gets a block only if needed.
   w.res.holdInConditions(w.m, d.fnBody)
   for slot in d.fnBody.armSlots:
-    if slot == nil or slot.kind notin ArmStatements and
-       not (slot.kind in {exkCall, exkField} and w.res.isVoid(slot)): continue
+    if not w.isOneStatement(slot): continue
     let held = w.res.heldAhead(w.m, slot)
     if held.len > 0:
       slot = blockOf(slot)
@@ -533,10 +539,10 @@ proc liftAll(w: var Writer, d: Decl) =
   if not w.dry:          # asking now would memoise the answers the marks below change
     w.ps = w.res.placesOf(w.m, d, w.memo)
   for slot in d.fnBody.armSlots:
-    if slot == nil or slot.kind notin ArmStatements: continue
+    if not w.isOneStatement(slot): continue
     let lifted = w.liftStatement(slot)
     if lifted.len > 0 and not w.dry:
-      slot = asBlock(slot)
+      slot = w.asBlock(slot)
       slot.stmts = lifted & slot.stmts
   var blocks: seq[Expr]
   for n in d.fnBody.nodes:
@@ -598,7 +604,7 @@ proc resetAfter(w: var Writer, d: Decl, read, reset: Expr): bool =
   ## that is that one statement gets a block of its own first.
   for slot in d.fnBody.armSlots:
     if slot != nil and slot.kind != exkBlock and w.res.contains(slot, read):
-      slot = asBlock(slot)
+      slot = w.asBlock(slot)
   let (b, i) = w.res.statementOf(d.fnBody, read)
   if b == nil: return false
   let s = b.stmts[i]

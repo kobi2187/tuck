@@ -62,6 +62,13 @@ private extern (C) nothrow @nogc
     int SSL_read(void* s, void* buf, int n);
     int SSL_write(void* s, void* buf, int n);
     int SSL_shutdown(void* s);
+    int SSL_CTX_set_default_verify_paths(void* c);
+    int SSL_CTX_set_purpose(void* c, int purpose);
+    int SSL_CTX_set_session_id_context(void* c, const(char)* id, uint len);
+    void SSL_CTX_set_verify(void* c, int mode, void* cb);
+    void* SSL_get1_peer_certificate(void* s);
+    c_long SSL_get_verify_result(void* s);
+    int i2d_X509(void* x, void** at);
     void ERR_clear_error();
 }
 
@@ -183,6 +190,54 @@ long tlsAnyClient()
     gContexts ~= c;
     return cast(long) gContexts.length - 1;
 }
+
+/// A client that shows this certificate when it is asked for one.
+long tlsClientAs(string pem)
+{
+    auto c = context(TLS_client_method());
+    if (c is null) return -1;
+    if (!useIdentity(c, pem))
+    {
+        SSL_CTX_free(c);
+        return -1;
+    }
+    gContexts ~= c;
+    return cast(long) gContexts.length - 1;
+}
+
+private extern (C) int letIn(int ok, void* store) nothrow @nogc { return 1; }
+
+/// From now on a client is asked for a certificate, whoever signed it, and let in
+/// without one too.
+void askCertificate(long ctx)
+{
+    if (ctx < 0 || ctx >= gContexts.length) return;
+    auto c = gContexts[cast(size_t) ctx];
+    SSL_CTX_set_default_verify_paths(c);
+    SSL_CTX_set_purpose(c, 7); // X509_PURPOSE_ANY
+    SSL_CTX_set_session_id_context(c, "tuck".ptr, 4);
+    SSL_CTX_set_verify(c, 1, cast(void*) &letIn); // VERIFY_PEER
+}
+
+/// The certificate the peer has shown, as DER; none when it has none.
+ubyte[] pipePeer(long p)
+{
+    auto x = pipeOf(p) is null ? null : SSL_get1_peer_certificate(pipeOf(p));
+    if (x is null) return [];
+    ubyte[] out_;
+    auto n = i2d_X509(x, null);
+    if (n > 0)
+    {
+        out_ = new ubyte[n];
+        void* at = out_.ptr;
+        i2d_X509(x, &at);
+    }
+    X509_free(x);
+    return out_;
+}
+
+/// Whether somebody whom this system trusts has signed it.
+bool pipeTrusted(long p) { return pipeOf(p) !is null && SSL_get_verify_result(pipeOf(p)) == 0; }
 
 long pipeOpen(long ctx)
 {

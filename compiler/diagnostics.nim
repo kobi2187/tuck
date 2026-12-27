@@ -84,6 +84,7 @@ type
                                           ## (`arena X:` + body), not a decl
     dcPaFloatType = "TK-PA19"           ## the type `float`: write f64 or f32
     dcPaUnnamedEnum = "TK-PA20"         ## `{A, B}` where a type is used, not declared
+    dcPaIfInPayload = "TK-PA21"         ## an `if` as the value of a payload field
 
     # --- TY: type ---------------------------------------------------------
     dcTyMismatch = "TK-TY01"            ## a value does not fit where it flows
@@ -164,6 +165,10 @@ type
     dcTyRecordArm = "TK-TY55"           ## `{a: 1}:` as an arm of a match
     dcTyDistinctRule = "TK-TY56"        ## a distinct integer with no overflow rule
     dcTyConversionCall = "TK-TY57"      ## `{value: n} u8` for a value not known here
+    dcTyNotImported = "TK-TY58"         ## a type, or its field or member, whose module is not imported
+    dcTyMixedWrapped = "TK-TY59"        ## an `if` or `match` that gives a `T?` in one branch, a `T` in another
+    dcTyCannotFail = "TK-TY60"          ## a plain value stored as a `T!`
+    dcTyErrStored = "TK-TY61"           ## `err X` bound, assigned or passed on
 
     # --- CO / DE / ST / TR / CN / EF / PE / PO / SE / SM -------------------
     dcCoNotImplemented = "TK-CO01"      ## a `satisfies` member is missing
@@ -497,6 +502,12 @@ proc parseExplanation(d: DiagCode): string =
     "performance bug unwriteable: `xs = {items: xs, ...} push` appends IN " &
     "PLACE, but the same call nested inside a construction does not, and " &
     "alloc.string shipped quadratic for exactly that reason."
+  of dcPaIfInPayload:
+    "A payload field holds a VALUE — a literal, a name, a field read, an " &
+    "expression over those. A choice between two values is made in a `let` " &
+    "first, where it has a name: `let size = if big: 9 else: 1`, and then " &
+    "`{size: size} draw`. The payload then reads as the list of what goes " &
+    "in. It is the same rule as TK-PA13, which is about a call."
   of dcPaChainAfterPayloadCall:
     "`{payload} fnName` is a complete statement's worth of value on its " &
     "own — a call or a construction, nothing more may follow the same " &
@@ -710,6 +721,35 @@ proc parseExplanation(d: DiagCode): string =
     "the compiler knows and checks: `5 u8`, `{value: Limit} u8`. Fix: write " &
     "the sigil the message names. A type declared over a number is still " &
     "called, `{value: n} Milliseconds`: its attribute says what it does."
+  of dcTyNotImported:
+    "A module uses the types it imports, and an import is a line its author " &
+    "wrote. A value can still arrive whose type comes from a module further " &
+    "on: `outer` hands out a `Shape`, and the `Point` in it is declared in " &
+    "`inner`. Such a value can be kept and passed on, but its fields and " &
+    "members need the import, and so does writing the type's name. Fix: `import inner`, as the message says, or " &
+    "a fn in `outer` that answers what you were going to look up."
+  of dcTyMixedWrapped:
+    "An `int?` and an `int` are different types: one of them may hold " &
+    "nothing. An `if` or a `match` that gives an `int?` in one branch and an " &
+    "`int` in another therefore has no one type, and the compiler does not " &
+    "change either of them on its own. Fix: say which one you mean, " &
+    "`let x: int? = if c: found else: 7`, or make both branches the same, " &
+    "for example by testing `found.ok` first and reading `found.value`. " &
+    "In the `return` of a fn that gives `int?` the type is written already, " &
+    "so both may stand."
+  of dcTyCannotFail:
+    "`int!` is a fn's result: it says that the fn can fail, and with which " &
+    "errors. A name can hold one that a fn gave, `let r: int! = {n: 4} f`, " &
+    "but `let x: int! = 5` has nothing that could have failed. Fix: say " &
+    "`int`. In a fn that gives `int!`, `return 5` is the good result and `return err X` the " &
+    "error."
+  of dcTyErrStored:
+    "`err X` ends the fn with that error, as `return err X` does. So it is " &
+    "not a value: `let r = err Bad.Neg` and `{r: err Bad.Neg} f` have nothing " &
+    "to store or to pass on. What a fn gave can be stored, its error " &
+    "included: `let r = {n: n} f`, then `r.ok` tells which it is. Fix: " &
+    "`return err Bad.Neg`. As a branch it stands: " &
+    "`let x = if n < 0: err Bad.Neg else: n`."
   of dcTyRecordArm:
     "An arm of a `match` names a variant, a constant or a literal. A record " &
     "has fields to test instead, and a test of several is an `if` with `and`, " &

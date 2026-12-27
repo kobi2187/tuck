@@ -1,0 +1,210 @@
+# mumblestore — what lasts: accounts, channels, rules and bans, as bytes and back.
+#
+# In the place of src/murmur/database in Mumble's source (commit 445b97d).
+# Copyright (C) The Mumble Developers; see LICENSE.mumble.
+#
+# There is no format of our own for a channel, its rules or the bans: they are kept
+# as the messages that tell a client of them. A channel stands before those under
+# it, so what is read back is a tree. A digest stands before it all: bytes that were
+# cut short or changed read as `none`, never as a house with less in it.
+import seq
+import iter
+import protobuf
+import crypto
+import clock
+import ipaddr
+import mumblemsg
+import mumblelogin
+import mumbleacl
+import mumbleban
+import mumblehouse
+import mumblerulebook
+import mumbleframe
+import mumblewire
+
+const Format = 1
+const DigestSize = 32
+
+fn digestOf({body: Seq[u8]}) -> Seq[u8]:
+  return {kind: HashKind.Sha256, data: body} hash
+
+# --- writing ------------------------------------------------------------------------
+
+fn writeAccount({a: Account}) -> Outgoing:
+  var f = {w: newProto} Outgoing
+  f.id {num: 1, value: a.id}
+  f.text {num: 2, value: a.name}
+  if a.password.ok:
+    let p = a.password.value
+    f.blob {num: 3, value: p.salt}
+    f.blob {num: 4, value: p.key}
+    f.id {num: 5, value: p.rounds}
+  f.text {num: 6, value: a.hash}
+  if a.lastSeen.ok:
+    let seen = {t: a.lastSeen.value} millis
+    f.w.number {num: 7, value: seen}
+  f.id {num: 8, value: a.lastChannel}
+  return f
+
+fn placeAsMsg({c: Channel}) -> Msg:
+  var p = {channel: c.id} channelPatch
+  p.parent = c.parent
+  p.name = c.name
+  p.description = c.description
+  p.links = c.links
+  p.position = c.position
+  p.maxUsers = c.maxUsers
+  return {patch: p} Msg.ChannelState
+
+# Its own rules only.
+fn rulesAsMsg({c: Channel}) -> Msg:
+  var groups: Seq[GroupLine] = []
+  for g in c.groups:
+    let line = {name: g.name, inherited: false, inherits: g.inherits, inheritable: g.inheritable, add: g.add, remove: g.remove, members: []} GroupLine
+    groups = {items: groups, value: line} push
+  var rules: Seq[RuleLine] = []
+  for r in c.rules:
+    let line = {r: r, inherited: false} lineOf
+    rules = {items: rules, value: line} push
+  return {channel: c.id, query: false, inherits: c.inherits, groups: groups, rules: rules} Msg.ACL
+
+fn remember({house: House}) -> Seq[u8]:
+  var f = {w: newProto} Outgoing
+  f.id {num: 1, value: Format}
+  f.id {num: 2, value: house.nextAccount}
+  f.id {num: 3, value: house.nextChannel}
+  for a in house.accounts:
+    let part = {a: a} writeAccount
+    f.w.blob {num: 4, value: part.w.bytes}
+  for id in house.tree {id: 0}:
+    let c = house.channel {id: id}
+    if c.ok:
+      if not c.value.temporary:
+        let placeMsg = {c: c.value} placeAsMsg
+        let place = {m: placeMsg} asPart
+        f.w.blob {num: 5, value: place}
+        let rulesMsg = {c: c.value} rulesAsMsg
+        let rules = {m: rulesMsg} asPart
+        f.w.blob {num: 6, value: rules}
+  let bansMsg = {bans: house.bans} listBans
+  let bans = {m: bansMsg} asPart
+  f.w.blob {num: 7, value: bans}
+  let digest = {body: f.w.bytes} digestOf
+  return {items: digest, other: f.w.bytes} append
+
+# --- reading ------------------------------------------------------------------------
+
+fn readPassword({f: Incoming}) -> Password?:
+  if not f.has {num: 5}:
+    return none
+  let salt = f.blobAt {num: 3}
+  let key = f.blobAt {num: 4}
+  let rounds = f.idAt {num: 5}
+  return {salt: salt, key: key, rounds: rounds} Password
+
+fn readAccount({f: Incoming}) -> Account:
+  let id = f.idAt {num: 1}
+  let name = f.textAt {num: 2}
+  var a = {id: id, name: name} newAccount
+  a.password = {f: f} readPassword
+  a.hash = f.textAt {num: 6}
+  if f.has {num: 7}:
+    let seen = f.numberOr0 {num: 7}
+    a.lastSeen = {epochMs: seen} timestamp
+  a.lastChannel = f.idAt {num: 8}
+  return a
+
+# Whether the channel was one that can stand here: the root first, and each other
+# one under a channel that is there already.
+fn readPlace({house: House, m: Msg}) -> Channel?:
+  match m:
+    ChannelState:
+      let p = m.patch
+      let id = {n: p.channel, other: 0} numberOr
+      if house.hasChannel {id: id}:
+        return none
+      if id != 0:
+        let above = {n: p.parent, other: id} numberOr
+        if not house.hasChannel {id: above}:
+          return none
+      elif house.channels.len > 0:
+        return none
+      let bare = {id: id, parent: p.parent, name: ""} newChannel
+      var c = {c: bare, p: p} edited
+      c.links = p.links
+      return c
+    _: return none
+
+fn readRules({house: House, m: Msg}) -> Channel?:
+  match m:
+    ACL:
+      let c = house.channel {id: m.channel}
+      if not c.ok:
+        return none
+      return {house: house, c: c.value, inherits: m.inherits, groups: m.groups, rules: m.rules} withRules
+    _: return none
+
+fn readBans({m: Msg}) -> Seq[Ban]?:
+  let old = {epochMs: 0} timestamp
+  match m:
+    BanList: return {lines: m.bans, now: old} bansOf
+    _: return none
+
+# Links to channels that did not last.
+fn withoutLoose({house: House}) -> House:
+  var h = house
+  for i in 0 ..< h.channels.len:
+    var links: Seq[int] = []
+    for id in h.channels[i].links:
+      if house.hasChannel {id: id}:
+        links = {items: links, value: id} push
+    h.channels[i].links = links
+  return h
+
+fn bodyOf({data: Seq[u8]}) -> Seq[u8]?:
+  if data.len < DigestSize:
+    return none
+  let digest = {data: data, start: 0, stop: DigestSize} cut
+  let body = {data: data, start: DigestSize, stop: data.len} cut
+  if {body: body} digestOf != digest:
+    return none
+  return body
+
+fn recall({data: Seq[u8], maxUsers: int}) -> House?:
+  let body = {data: data} bodyOf
+  if not body.ok:
+    return none
+  let r = {data: body.value} readProto
+  if not r.ok:
+    return none
+  let f = {r: r.value} Incoming
+  if f.idAt {num: 1} != Format:
+    return none
+  var house = {accounts: [], channels: [], maxUsers: maxUsers} openHouse
+  for part in f.partsAt {num: 4}:
+    let a = {f: part} readAccount
+    house.accounts = {items: house.accounts, value: a} push
+  let places = {f: f, num: 5, kind: 7} partsOf
+  for m in places:
+    let c = {house: house, m: m} readPlace
+    if not c.ok:
+      return none
+    house.channels = {items: house.channels, value: c.value} push
+  if house.channels.len == 0:
+    return none
+  let rules = {f: f, num: 6, kind: 13} partsOf
+  for m in rules:
+    let c = {house: house, m: m} readRules
+    if not c.ok:
+      return none
+    house.put {c: c.value}
+  let bans = {f: f, num: 7, kind: 10} partsOf
+  for m in bans:
+    let list = {m: m} readBans
+    if not list.ok:
+      return none
+    house.bans = list.value
+  house.nextAccount = f.idAt {num: 2}
+  house.nextChannel = f.idAt {num: 3}
+  house.changes = 0
+  return {house: house} withoutLoose

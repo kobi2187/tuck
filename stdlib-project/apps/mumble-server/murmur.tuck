@@ -1,8 +1,9 @@
 # murmur — scripted clients against the server core, no network.
 #
-# Prints what each client is sent. `mallory` is hostile: every message in the
+# Prints what each client is sent, by TLS and by UDP. `mallory` is hostile: every message in the
 # protocol before logging in, a stolen name, a forged sender, a kick without the
-# right, a login over a login, and messages after being removed.
+# right, a login over a login, and messages after being removed. The second play is
+# about what lasts: accounts, certificates and bans.
 #
 # Part of the port of Mumble's server. Copyright (C) The Mumble Developers; see
 # LICENSE.mumble.
@@ -11,9 +12,29 @@ import str
 import seq
 import mumblemsg
 import mumblelogin
+import mumbleacl
+import mumbleban
+import mumblehouse
+import mumblestore
+import ipaddr
+import clock
+import encoding
 import mumblesession
 import mumbleserver
 import mumbleshow
+import mumblevoice
+import protobuf
+import datagram
+import mumblesecret
+
+# Their links, in the order they come.
+const Alice = 0
+const Bob = 1
+const Mallory = 2
+const Guest = 3            # mallory again
+const Carol = 4
+const Phone = 5            # alice's
+const Dave = 6
 
 fn everyMessage() -> Seq[Msg]:
   let noTokens: Seq[str] = []
@@ -23,25 +44,29 @@ fn everyMessage() -> Seq[Msg]:
   let first: Seq[int] = [1]
   let m0 = {number: 0, release: "evil"} Msg.Version
   let m1 = {packet: bytes} Msg.UDPTunnel
-  let m3 = {timestamp: 666} Msg.Ping
+  let m3 = {timestamp: 666, good: 0, late: 0, lost: 0} Msg.Ping
   let m4 = {kind: RejectType.NoReason, reason: "x"} Msg.Reject
-  let m5 = {session: 1, maxBandwidth: 1, welcome: "x"} Msg.ServerSync
+  let m5 = {session: 1, maxBandwidth: 1, welcome: "x", permissions: 0} Msg.ServerSync
   let m6 = {channel: 1} Msg.ChannelRemove
-  let m7 = {channel: 1, parent: 0, name: "x"} Msg.ChannelState
-  let m8 = {session: 1, actorId: 1, reason: "x", ban: true} Msg.UserRemove
-  let m9 = {session: 1, name: "x", channel: 1, selfMute: true, selfDeaf: true} Msg.UserState
-  let m10 = {query: true} Msg.BanList
+  var room1 = {channel: 1} channelPatch
+  room1.name = "x"
+  let m7 = {patch: room1} Msg.ChannelState
+  let m8 = {session: 1, actorId: 1, reason: "x", ban: true, byCertificate: none, byAddress: none} Msg.UserRemove
+  var user1 = {session: 1} userPatch
+  user1.mute = true
+  let m9 = {patch: user1} Msg.UserState
+  let m10 = {query: true, bans: []} Msg.BanList
   let m11 = {actorId: 1, sessions: noIds, channels: room, trees: noIds, message: "let me in"} Msg.TextMessage
-  let m12 = {session: 1, reason: "x"} Msg.PermissionDenied
-  let m13 = {channel: 0, query: true} Msg.ACL
+  let why = {kind: DenyType.Words, permission: 0, channel: none, session: 1, reason: "x", name: ""} Denial
+  let m12 = {why: why} Msg.PermissionDenied
+  let m13 = {channel: 0, query: true, inherits: true, groups: [], rules: []} Msg.ACL
   let m14 = {ids: noIds, names: noTokens} Msg.QueryUsers
-  let m15 = {clientNonce: bytes} Msg.CryptSetup
+  let m15 = {key: none, clientNonce: bytes, serverNonce: none} Msg.CryptSetup
   let m16 = {action: "x"} Msg.ContextActionModify
   let m17 = {action: "x"} Msg.ContextAction
-  let nobody: Seq[Seq[u8]] = []
-  let m18 = {users: nobody} Msg.UserList
-  let m19 = {id: 1} Msg.VoiceTarget
-  let m20 = {channel: 0, permissions: 0} Msg.PermissionQuery
+  let m18 = {users: []} Msg.UserList
+  let m19 = {id: 1, aims: []} Msg.VoiceTarget
+  let m20 = {channel: 0, permissions: 0, flush: false} Msg.PermissionQuery
   let m21 = {opus: true} Msg.CodecVersion
   let m22 = {session: 1} Msg.UserStats
   let m23 = {textures: first, comments: noIds, descriptions: noIds} Msg.RequestBlob
@@ -50,10 +75,35 @@ fn everyMessage() -> Seq[Msg]:
   let m26 = {sender: 1, receivers: first, data: bytes, dataId: "x"} Msg.PluginDataTransmission
   return [m0, m1, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20, m21, m22, m23, m24, m25, m26]
 
+# In place of random bytes, so every run says the same: a secret for each link.
+fn numbered({link: int}) -> Seq[u8]:
+  var out: Seq[u8] = []
+  for i in 0 ..< SecretSize:
+    out = {items: out, value: (link * 16 + i) ~u8} push
+  return out
+
+# The client's half of it: its count is the one the server waits for.
+fn clientSecret({link: int}) -> Secret:
+  let random = {link: link} numbered
+  let s = {random: random} secretFrom
+  return {key: s.key, ours: s.theirs, theirs: s.ours} makeSecret
+
+fn homeAt({host: str}) -> Address:
+  return {host: host, port: 5000} Address
+
+# Three bytes of sound, for the room or for a whisper that was set up.
+fn sound({target: int}) -> Seq[u8]:
+  var w = {bytes: [AudioKind]} ProtoWriter
+  if target != ToChannel:
+    w.number {num: 1, value: target ~u64}
+  w.blob {num: 5, value: [7, 8, 9]}
+  return w.bytes
+
 object Show:
   s: Server
   read: int
   names: Seq[str]
+  secrets: Seq[Secret]         # the clients'
 
   # Prints the letters since the last call.
   fn flush({self: Self}) -> void [io: console]:
@@ -61,20 +111,74 @@ object Show:
       let l = self.s.mail[i]
       let line = "  to " + self.names[l.link] + ": " + {m: l.m} show
       {text: line} printLine
-    if self.read == self.s.mail.len:
+    let flights = self.s.takePackets
+    for f in flights:
+      self.land {f: f}
+    if self.read == self.s.mail.len and flights.len == 0:
       {text: "  (nothing)"} printLine
     self.read = self.s.mail.len
+
+  # A packet arrives: only the client it was sealed for can open it.
+  fn land({self: Self, f: Flight}) -> void [io: console]:
+    let d = {bytes: f.data} Datagram.Sealed
+    for i in 0 ..< self.secrets.len:
+      var s = self.secrets[i]
+      let got = s.unseal {d: d}
+      self.secrets[i] = s
+      match got:
+        Opened: {text: "  by UDP to " + f.dest.host + ", and " + self.names[i] + " opens it: " + got.packet.len.toStr + " bytes"} printLine
+        _: discard
+
+  fn fly({self: Self, link: int, host: str, packet: Seq[u8]}) -> Seq[u8]:
+    var s = self.secrets[link]
+    let data = s.seal {packet: packet}
+    self.secrets[link] = s
+    let sender = {host: host} homeAt
+    self.s.receivePacket {sender: sender, data: data}
+    return data
 
   fn title({self: Self, text: str}) -> void [io: console]:
     {text: text} printLine
 
+  # Their link, or -1 if they are turned away.
+  fn arriveFrom({self: Self, name: str, host: str}) -> int:
+    let address = {t: host} parseIp
+    if not address.ok:
+      return -1
+    let caller = self.s.callFrom {address: address.value}
+    match caller:
+      Welcome:
+        self.names = {items: self.names, value: name} push
+        let link = self.secrets.len
+        let secret = {link: link} clientSecret
+        self.secrets = {items: self.secrets, value: secret} push
+        let random = {link: link} numbered
+        return self.s.connect {caller: caller, random: random}
+      _: return -1
+
   fn arrive({self: Self, name: str}) -> int:
-    self.names = {items: self.names, value: name} push
-    return self.s.connect
+    return self.arriveFrom {name: name, host: "10.0.0.9"}
+
+  # Comes from there, shows a certificate (or "", none), and logs in. Their session.
+  fn enter({self: Self, name: str, host: str, hash: str, password: str}) -> int [io: console]:
+    let link = self.arriveFrom {name: name, host: host}
+    if link < 0:
+      {text: "  " + name + " is turned away at the door"} printLine
+      return 0
+    if hash != "":
+      let badge = {hash: hash, strong: false} Badge
+      self.s.meet {link: link, badge: badge}
+    self.login {link: link, name: name, password: password}
+    if self.s.dropped.len > 0:
+      {text: "  " + name + " is cut off"} printLine
+    self.s.takeDropped discard
+    return link + 1
 
   fn login({self: Self, link: int, name: str, password: str}) -> void:
-    let noTokens: Seq[str] = []
-    let m = {username: name, password: password, tokens: noTokens} Msg.Authenticate
+    self.logins {link: link, name: name, password: password, tokens: []}
+
+  fn logins({self: Self, link: int, name: str, password: str, tokens: Seq[str]}) -> void:
+    let m = {username: name, password: password, tokens: tokens} Msg.Authenticate
     self.s.deliver {link: link, m: m}
 
   # To a channel, claiming to be session 1.
@@ -89,7 +193,38 @@ object Show:
     self.s.deliver {link: link, m: m}
 
   fn kick({self: Self, link: int, session: int}) -> void:
-    let m = {session: session, actorId: 1, reason: "out", ban: false} Msg.UserRemove
+    let m = {session: session, actorId: 1, reason: "out"} farewell
+    self.s.deliver {link: link, m: m}
+
+  # By address, certificate or both; what is not said counts as a yes.
+  fn ban({self: Self, link: int, session: int, reason: str, byAddress: bool?, byCertificate: bool?}) -> void:
+    let m = {session: session, actorId: none, reason: reason, ban: true, byCertificate: byCertificate, byAddress: byAddress} Msg.UserRemove
+    self.s.deliver {link: link, m: m}
+
+  fn askUsers({self: Self, link: int, users: Seq[UserLine]}) -> void:
+    let m = {users: users} Msg.UserList
+    self.s.deliver {link: link, m: m}
+
+  fn askBans({self: Self, link: int}) -> void:
+    let m = {query: true, bans: []} Msg.BanList
+    self.s.deliver {link: link, m: m}
+
+  fn register({self: Self, link: int, session: int}) -> void:
+    var p = {session: session} userPatch
+    p.userId = 0
+    self.alter {link: link, p: p}
+
+  fn alter({self: Self, link: int, p: UserPatch}) -> void:
+    let m = {patch: p} Msg.UserState
+    self.s.deliver {link: link, m: m}
+
+  fn go({self: Self, link: int, session: int, channel: int}) -> void:
+    var p = {session: session} userPatch
+    p.channel = channel
+    self.alter {link: link, p: p}
+
+  fn build({self: Self, link: int, p: ChannelPatch}) -> void:
+    let m = {patch: p} Msg.ChannelState
     self.s.deliver {link: link, m: m}
 
   fn everything({self: Self, link: int}) -> void:
@@ -97,117 +232,499 @@ object Show:
     for i in 0 ..< all.len:
       self.s.deliver {link: link, m: all[i]}
 
-fn people() -> Seq[Account]:
-  var a: Seq[Account] = []
-  let root = {id: 0, name: "SuperUser", password: "root", admin: true} Account
-  a = {items: a, value: root} push
-  let alice = {id: 1, name: "alice", password: "wonder", admin: true} Account
-  a = {items: a, value: alice} push
-  let bob = {id: 2, name: "bob", password: "builder", admin: false} Account
-  a = {items: a, value: bob} push
+  # --- the first play, in seven acts ---
+
+  # Two of them log in.
+  fn comeIn({self: Self}) -> void [io: console]:
+    self.title {text: "alice logs in"}
+    self.arrive {name: "alice"} discard
+    self.login {link: Alice, name: "alice", password: "wonder"}
+    self.flush
+
+    self.title {text: "bob logs in"}
+    self.arrive {name: "bob"} discard
+    self.login {link: Bob, name: "bob", password: "builder"}
+    self.flush
+
+  # Voice, by the way that works.
+  fn speakByUdp({self: Self}) -> void [io: console]:
+    self.title {text: "alice speaks by UDP; bob has sent none, and hears her through TLS"}
+    let sound = {target: ToChannel} sound
+    let first = self.fly {link: Alice, host: "10.0.0.1", packet: sound}
+    self.flush
+
+    self.title {text: "bob pings by UDP, and from then on hears her there"}
+    let ping: Seq[u8] = [PingKind, 8, 1]
+    self.fly {link: Bob, host: "10.0.0.2", packet: ping} discard
+    self.fly {link: Alice, host: "10.0.0.1", packet: sound} discard
+    self.flush
+
+    self.title {text: "alice's first packet again, from mallory: not a sound, and she stays where she is"}
+    let away = {host: "66.6.6.6"} homeAt
+    self.s.receivePacket {sender: away, data: first}
+    self.s.receivePacket {sender: away, data: ping}
+    self.flush
+
+    self.title {text: "bob's UDP is cut off; he speaks through TLS, and hears so too"}
+    let tunnelled = {packet: sound} Msg.UDPTunnel
+    self.s.deliver {link: Bob, m: tunnelled}
+    self.fly {link: Alice, host: "10.0.0.1", packet: sound} discard
+    self.flush
+
+    self.title {text: "bob has lost count, and asks where the server's is"}
+    let lost = {key: none, clientNonce: none, serverNonce: none} Msg.CryptSetup
+    self.s.deliver {link: Bob, m: lost}
+    self.flush
+
+  # Mallory, before a login and with a guest's rights.
+  fn attack({self: Self}) -> void [io: console]:
+    self.title {text: "mallory sends every message before logging in"}
+    self.arrive {name: "mallory"} discard
+    self.everything {link: Mallory}
+    self.flush
+
+    self.title {text: "mallory tries alice's name, with a guess"}
+    self.login {link: Mallory, name: "alice", password: "guess"}
+    self.flush
+
+    self.title {text: "...and the refused connection is dead, right password or not"}
+    self.login {link: Mallory, name: "alice", password: "wonder"}
+    self.everything {link: Mallory}
+    self.flush
+
+    self.title {text: "mallory comes back as a guest"}
+    self.arrive {name: "guest"} discard
+    self.login {link: Guest, name: "mallory", password: ""}
+    self.flush
+
+    self.title {text: "a guest's text says who sent it, whatever it claims"}
+    self.say {link: Guest, channel: 0, text: "hi, alice here"}
+    self.flush
+
+    self.title {text: "a guest may not kick"}
+    self.kick {link: Guest, session: 1}
+    self.flush
+
+    self.title {text: "nor change bob's state"}
+    var mute = {session: 2} userPatch
+    mute.mute = true
+    self.alter {link: Guest, p: mute}
+    self.go {link: Guest, session: 2, channel: 1}
+    self.flush
+
+    self.title {text: "a second login on a live connection only sets tokens"}
+    self.login {link: Guest, name: "SuperUser", password: "root"}
+    self.kick {link: Guest, session: 1}
+    self.flush
+
+  # Channels, silence, links and whispers.
+  fn talk({self: Self}) -> void [io: console]:
+    let sound = {target: ToChannel} sound
+    self.title {text: "bob goes to the Den; the Root's talk stays there"}
+    self.go {link: Bob, session: 2, channel: 1}
+    self.say {link: Alice, channel: 0, text: "who is left?"}
+    self.flush
+
+    self.title {text: "bob mutes himself, and that is all that changes"}
+    var own = {session: none} userPatch
+    own.selfMute = true
+    self.alter {link: Bob, p: own}
+    self.flush
+
+    self.title {text: "...and he is heard again; the Root is linked to the Den, and voices carry"}
+    own.selfMute = false
+    self.alter {link: Bob, p: own}
+    var bridge = {channel: 0} channelPatch
+    bridge.linksAdd = [1]
+    self.build {link: Alice, p: bridge}
+    self.fly {link: Alice, host: "10.0.0.1", packet: sound} discard
+    self.flush
+
+    self.title {text: "a guest cannot link, and nobody can by a channel that is not there"}
+    bridge.linksAdd = [3]
+    self.build {link: Guest, p: bridge}
+    bridge.linksAdd = [77]
+    self.build {link: Alice, p: bridge}
+    self.flush
+
+    self.title {text: "the link is cut; alice whispers to bob alone, and then shouts into the Den"}
+    bridge.linksAdd = []
+    bridge.linksRemove = [1]
+    self.build {link: Alice, p: bridge}
+    let toBob = {sessions: [2], channel: none, crowd: "", links: false, children: false} Aim
+    let w1 = {id: 1, aims: [toBob]} Msg.VoiceTarget
+    self.s.deliver {link: Alice, m: w1}
+    let toDen = {sessions: [], channel: 1, crowd: "", links: false, children: false} Aim
+    let w2 = {id: 2, aims: [toDen]} Msg.VoiceTarget
+    self.s.deliver {link: Alice, m: w2}
+    let first1 = {target: 1} sound
+    self.fly {link: Alice, host: "10.0.0.1", packet: first1} discard
+    let second2 = {target: 2} sound
+    self.fly {link: Alice, host: "10.0.0.1", packet: second2} discard
+    let third3 = {target: 3} sound
+    self.fly {link: Alice, host: "10.0.0.1", packet: third3} discard
+    self.flush
+
+  # What a channel's rules let in and let speak.
+  fn obeyRules({self: Self}) -> void [io: console]:
+    let sound = {target: ToChannel} sound
+    self.title {text: "the Vault is shut"}
+    self.go {link: Bob, session: 2, channel: 2}
+    self.flush
+
+    self.title {text: "...until bob says the word"}
+    self.logins {link: Bob, name: "", password: "", tokens: ["sesame"]}
+    self.go {link: Bob, session: 2, channel: 2}
+    self.flush
+
+    self.title {text: "on the Stage he is not heard, until alice lets him speak"}
+    self.go {link: Alice, session: 1, channel: 3}
+    self.go {link: Bob, session: 2, channel: 3}
+    self.fly {link: Bob, host: "10.0.0.2", packet: sound} discard
+    self.flush
+    var please = {session: 2} userPatch
+    please.suppress = false
+    self.alter {link: Alice, p: please}
+    self.fly {link: Bob, host: "10.0.0.2", packet: sound} discard
+    self.flush
+
+    self.title {text: "alice deafens bob, and so mutes him; he cannot undo that"}
+    var hush = {session: 2} userPatch
+    hush.deaf = true
+    self.alter {link: Alice, p: hush}
+    hush.deaf = false
+    hush.mute = false
+    self.alter {link: Bob, p: hush}
+    self.alter {link: Alice, p: hush}
+    self.flush
+
+  # Channels made, filled, moved and taken away.
+  fn buildChannels({self: Self}) -> void [io: console]:
+    var mute = {session: 2} userPatch
+    mute.mute = true
+    self.title {text: "bob makes a channel for a while; a guest may not, nor may bob make one to stay"}
+    var nook = {channel: none} channelPatch
+    nook.parent = 0
+    nook.name = "Nook"
+    self.build {link: Bob, p: nook}
+    nook.temporary = true
+    self.build {link: Guest, p: nook}
+    self.build {link: Bob, p: nook}
+    self.flush
+
+    self.title {text: "...where he may do as he likes, but not silence people; it goes when he does"}
+    self.go {link: Alice, session: 1, channel: 4}
+    self.alter {link: Bob, p: mute}
+    mute.session = 1
+    self.alter {link: Bob, p: mute}
+    self.go {link: Alice, session: 1, channel: 0}
+    self.go {link: Bob, session: 2, channel: 1}
+    self.flush
+
+    self.title {text: "alice makes an Attic in the Den, and only one of that name"}
+    var attic = {channel: none} channelPatch
+    attic.parent = 1
+    attic.name = "Attic"
+    attic.maxUsers = 1
+    self.build {link: Alice, p: attic}
+    self.build {link: Alice, p: attic}
+    attic.name = "At\ntic"
+    self.build {link: Alice, p: attic}
+    self.flush
+
+    self.title {text: "there is room for one"}
+    self.go {link: Bob, session: 2, channel: 5}
+    self.go {link: Guest, session: 4, channel: 5}
+    self.flush
+
+    self.title {text: "the Den cannot go under its own Attic, nor can bob move the Attic"}
+    var moved = {channel: 1} channelPatch
+    moved.parent = 5
+    self.build {link: Alice, p: moved}
+    moved.channel = 5
+    moved.parent = 0
+    self.build {link: Bob, p: moved}
+    self.flush
+
+    self.title {text: "the rules of the Den are not bob's to read; alice writes that only she may enter"}
+    let read = {channel: 1, query: true, inherits: true, groups: [], rules: []} Msg.ACL
+    self.s.deliver {link: Bob, m: read}
+    let nobodyIn = {list: [Perm.Enter]} perms
+    let keep = {here: true, below: true, inherited: false, userId: none, crowd: "all", allow: 0, deny: nobodyIn.bits} RuleLine
+    let ghost = {here: true, below: true, inherited: false, userId: 99, crowd: none, allow: nobodyIn.bits, deny: 0} RuleLine
+    let write = {channel: 1, query: false, inherits: true, groups: [], rules: [keep, ghost]} Msg.ACL
+    self.s.deliver {link: Guest, m: write}
+    self.s.deliver {link: Alice, m: write}
+    self.flush
+    self.s.deliver {link: Alice, m: read}
+    self.flush
+
+    self.title {text: "alice takes the Den away, and all in it go up"}
+    let gone = {channel: 1} Msg.ChannelRemove
+    self.s.deliver {link: Guest, m: gone}
+    self.s.deliver {link: Alice, m: gone}
+    self.flush
+
+    self.title {text: "alice writes to the whole tree"}
+    let all0 = {actorId: none, sessions: [], channels: [], trees: [0], message: "good night"} Msg.TextMessage
+    self.s.deliver {link: Alice, m: all0}
+    self.flush
+
+  # A full server, a kick, a second device, and the last word.
+  fn part({self: Self}) -> void [io: console]:
+    self.title {text: "the server is full"}
+    self.arrive {name: "carol"} discard
+    self.login {link: Carol, name: "carol", password: ""}
+    self.flush
+
+    self.title {text: "alice kicks mallory, who says one more thing"}
+    self.kick {link: Alice, session: 4}
+    self.say {link: Guest, channel: 0, text: "still here"}
+    self.everything {link: Guest}
+    self.flush
+
+    self.title {text: "alice again, from another device"}
+    self.arrive {name: "alice's phone"} discard
+    self.login {link: Phone, name: "alice", password: "wonder"}
+    self.flush
+
+    self.title {text: "read-only: talk goes on, a new login does not"}
+    self.s.house.mode = Mode.ReadOnly
+    self.whisper {link: Phone, session: 2, text: "just you"}
+    self.kick {link: Phone, session: 2}
+    self.arrive {name: "dave"} discard
+    self.login {link: Dave, name: "dave", password: ""}
+    self.flush
+
+    self.title {text: "bob sends every message; what is not ported yet is counted"}
+    self.s.house.mode = Mode.ReadWrite
+    self.everything {link: Bob}
+    self.flush
+
+  # --- the second play: what lasts ---
+
+  fn tick({self: Self, seconds: int}) -> void:
+    let ms = (seconds * 1000) ~u64
+    self.s.moment = {t: self.s.moment, epochMs: ms} plusMs
+
+  # An account goes with a certificate.
+  fn belong({self: Self}) -> void [io: console]:
+    self.title {text: "alice, ann and zed come in; ann shows a certificate, zed has none"}
+    let alice = self.enter {name: "alice", host: "10.0.0.1", hash: "", password: "wonder"}
+    let ann = self.enter {name: "ann", host: "10.0.0.2", hash: "a11", password: ""}
+    let zed = self.enter {name: "zed", host: "10.0.0.3", hash: "", password: ""}
+    self.flush
+
+    self.title {text: "zed cannot be registered, by himself or by alice; ann registers"}
+    self.register {link: zed - 1, session: zed}
+    self.register {link: alice - 1, session: zed}
+    self.register {link: ann - 1, session: ann}
+    self.register {link: ann - 1, session: ann}
+    self.flush
+
+    self.title {text: "ann goes to the Den, and her connection is lost; an hour later zed tries her name"}
+    self.go {link: ann - 1, session: ann, channel: 1}
+    self.s.gone {link: ann - 1}
+    self.tick {seconds: 3600}
+    self.enter {name: "Ann", host: "10.0.0.3", hash: "2ed", password: ""} discard
+    self.flush
+
+    self.title {text: "she is back by another name; her certificate says who she is, and she is where she was"}
+    let again = self.enter {name: "annie", host: "10.0.0.7", hash: "a11", password: ""}
+    self.flush
+
+    self.title {text: "nobody is ALICE or the SuperUser by certificate"}
+    self.enter {name: "ALICE", host: "10.0.0.7", hash: "a11", password: ""} discard
+    self.enter {name: "SuperUser", host: "10.0.0.7", hash: "a11", password: ""} discard
+    self.flush
+
+    self.title {text: "zed's name is taken; but from his own address it is he, and the old zed goes"}
+    self.enter {name: "Zed", host: "10.0.0.8", hash: "", password: ""} discard
+    self.enter {name: "Zed", host: "10.0.0.3", hash: "", password: ""} discard
+    self.flush
+
+    self.title {text: "who has an account? ann may not ask"}
+    self.askUsers {link: again - 1, users: []}
+    self.askUsers {link: alice - 1, users: []}
+    self.flush
+
+    self.title {text: "alice renames ann, but not to a name that is taken or is none"}
+    self.renames {link: alice - 1, names: ["BOB", " ", "anna"]}
+    self.flush
+
+    self.title {text: "ann's account is taken from her; she stays, as a guest"}
+    let away = {id: 3, name: none, lastSeen: "", lastChannel: none} UserLine
+    self.askUsers {link: again - 1, users: [away, away]}
+    self.askUsers {link: alice - 1, users: [away, away]}
+    self.askUsers {link: alice - 1, users: []}
+    self.flush
+
+    self.title {text: "she registers again, and no number is used twice"}
+    self.register {link: again - 1, session: again}
+    self.flush
+
+  # The account of ann, by each of these.
+  fn renames({self: Self, link: int, names: Seq[str]}) -> void:
+    var users: Seq[UserLine] = []
+    for name in names:
+      let u = {id: 3, name: name, lastSeen: "", lastChannel: none} UserLine
+      users = {items: users, value: u} push
+    self.askUsers {link: link, users: users}
+
+  # A certificate, an address, a range, and time.
+  fn banish({self: Self}) -> void [io: console]:
+    let alice = 1
+    self.title {text: "mallory comes with a certificate; a ban by nothing does nothing"}
+    let one = self.enter {name: "mallory", host: "66.6.6.6", hash: "bad", password: ""}
+    self.ban {link: one - 1, session: alice, reason: "ha", byAddress: true, byCertificate: true}
+    self.ban {link: alice - 1, session: one, reason: "no", byAddress: false, byCertificate: false}
+    self.flush
+
+    self.title {text: "banned by certificate, mallory comes from elsewhere, and then with another"}
+    self.ban {link: alice - 1, session: one, reason: "enough", byAddress: false, byCertificate: true}
+    self.enter {name: "mallory", host: "66.6.6.7", hash: "bad", password: ""} discard
+    let two = self.enter {name: "mallory", host: "66.6.6.6", hash: "bad2", password: ""}
+    self.flush
+
+    self.title {text: "banned by address too"}
+    self.ban {link: alice - 1, session: two, reason: "I said enough", byAddress: none, byCertificate: none}
+    self.enter {name: "mallory", host: "66.6.6.6", hash: "", password: ""} discard
+    let three = self.enter {name: "mallory", host: "66.6.6.7", hash: "", password: ""}
+    self.askBans {link: three - 1}
+    self.askBans {link: alice - 1}
+    self.flush
+
+    self.title {text: "in their place alice bans the whole range, for a minute; whoever is in stays"}
+    let range = {t: "66.6.0.0/16"} parseRange
+    if range.ok:
+      let line = {address: range.value.base.bytes, bits: range.value.bits, name: "them all", hash: "", reason: "a break", start: none, duration: 60} BanLine
+      let nothing = {address: [], bits: 0, name: "", hash: "", reason: "", start: none, duration: 0} BanLine
+      let m = {query: false, bans: [line, nothing, line]} Msg.BanList
+      self.s.deliver {link: three - 1, m: m}
+      self.s.deliver {link: alice - 1, m: m}
+    self.askBans {link: alice - 1}
+    self.enter {name: "eve", host: "66.6.200.1", hash: "", password: ""} discard
+    self.tick {seconds: 61}
+    self.enter {name: "eve", host: "66.6.200.1", hash: "", password: ""} discard
+    self.askBans {link: alice - 1}
+    self.flush
+
+  # The server is started anew with what it had written down.
+  fn restart({self: Self}) -> void [io: console]:
+    let alice = 1
+    self.title {text: "a Cellar, a ban, a channel for a while; and then the server is started again"}
+    var cellar = {channel: none} channelPatch
+    cellar.parent = 1
+    cellar.name = "Cellar"
+    cellar.linksAdd = [0]
+    self.build {link: alice - 1, p: cellar}
+    var nook = {channel: none} channelPatch
+    nook.parent = 0
+    nook.name = "Nook"
+    nook.temporary = true
+    self.build {link: alice - 1, p: nook}
+    let last = self.enter {name: "pest", host: "66.6.6.8", hash: "", password: ""}
+    self.ban {link: alice - 1, session: last, reason: "bye", byAddress: none, byCertificate: none}
+    self.flush
+
+    let data = {house: self.s.house} remember
+    let house = {data: data, maxUsers: 9} recall
+    if not house.ok:
+      {text: "  what was written cannot be read"} printLine
+      return
+    let again = {house: house.value} remember
+    {text: "  written again, it is the same: " + (again == data).toStr} printLine
+    let broken = {data: data} harm
+    {text: "  read, though harmed: " + broken.toStr} printLine
+    let moment = self.s.moment
+    self.s = {house: house.value} serverFor
+    self.s.moment = moment
+    self.read = 0
+    self.names = []
+    self.secrets = []
+
+    self.title {text: "alice and ann are who they were, and the ban holds"}
+    self.enter {name: "alice", host: "10.0.0.1", hash: "", password: "wonder"} discard
+    self.enter {name: "whoever", host: "10.0.0.2", hash: "a11", password: ""} discard
+    self.enter {name: "pest", host: "66.6.6.8", hash: "", password: ""} discard
+    self.askUsers {link: alice - 1, users: []}
+    self.askBans {link: alice - 1}
+    self.flush
+
+# How many of its bytes can be lost or changed with nobody noticing.
+fn harm({data: Seq[u8]}) -> int:
+  var missed = 0
+  var start: Seq[u8] = []
+  for i in 0 ..< data.len:
+    var bad = data
+    bad[i] = 255 - bad[i]
+    let a = {data: bad, maxUsers: 9} recall
+    if a.ok:
+      missed += 1
+    let b = {data: start, maxUsers: 9} recall
+    if b.ok:
+      missed += 1
+    start = {items: start, value: data[i]} push
+  return missed
+
+# Their salts are in place of random bytes, too.
+fn known({id: int, name: str, password: str}) -> Account:
+  let salt = {link: id} numbered
+  var a = {id: id, name: name} newAccount
+  a.password = {text: password, salt: salt} newPassword
   return a
 
-fn rooms() -> Seq[Channel]:
-  var c: Seq[Channel] = []
-  let root = {id: 0, parent: none, name: "Root"} Channel
-  c = {items: c, value: root} push
-  let den = {id: 1, parent: 0, name: "Den"} Channel
-  c = {items: c, value: den} push
-  return c
+fn people() -> Seq[Account]:
+  let root = {id: 0, name: "SuperUser", password: "root"} known
+  let alice = {id: 1, name: "alice", password: "wonder"} known
+  let bob = {id: 2, name: "bob", password: "builder"} known
+  return [root, alice, bob]
 
-fn main() -> int [io: console]:
+# To everybody: these rights not, and the others as before.
+fn forbid({c: Channel, list: Seq[Perm]}) -> Channel:
+  let whom = {text: "all"} readWhom
+  let nothing = {bits: 0} Perms
+  let deny = {list: list} perms
+  let r = {here: true, below: true, whom: whom, allow: nothing, deny: deny} Rule
+  var closed = c
+  closed.rules = {items: c.rules, value: r} push
+  return closed
+
+# The Vault opens to those who know the word, and on the Stage the audience is quiet.
+fn rooms() -> Seq[Channel]:
+  let root = {admins: [1]} newRoot
+  let den = {id: 1, parent: 0, name: "Den"} newChannel
+  let vault = {id: 2, parent: 0, name: "Vault"} newChannel
+  var shut = {c: vault, list: [Perm.Enter]} forbid
+  let whom = {text: "#sesame"} readWhom
+  let enter = {list: [Perm.Enter]} perms
+  let nothing = {bits: 0} Perms
+  let word = {here: true, below: true, whom: whom, allow: enter, deny: nothing} Rule
+  shut.rules = {items: shut.rules, value: word} push
+  let stage = {id: 3, parent: 0, name: "Stage"} newChannel
+  let quiet = {c: stage, list: [Perm.Speak]} forbid
+  return [root, den, shut, quiet]
+
+fn stage({maxUsers: int}) -> Show:
   let accounts = people
   let channels = rooms
-  let server = {accounts: accounts, channels: channels, maxUsers: 3} openServer
-  let noNames: Seq[str] = []
-  var t = {s: server, read: 0, names: noNames} Show
+  var server = {accounts: accounts, channels: channels, maxUsers: maxUsers} openServer
+  server.moment = {epochMs: 1700000000000} timestamp
+  return {s: server, read: 0, names: [], secrets: []} Show
 
-  t.title {text: "alice logs in"}
-  let alice = t.arrive {name: "alice"}
-  t.login {link: alice, name: "alice", password: "wonder"}
-  t.flush
-
-  t.title {text: "bob logs in"}
-  let bob = t.arrive {name: "bob"}
-  t.login {link: bob, name: "bob", password: "builder"}
-  t.flush
-
-  t.title {text: "mallory sends every message before logging in"}
-  let mallory = t.arrive {name: "mallory"}
-  t.everything {link: mallory}
-  t.flush
-
-  t.title {text: "mallory tries alice's name, with a guess"}
-  t.login {link: mallory, name: "alice", password: "guess"}
-  t.flush
-
-  t.title {text: "...and the refused connection is dead, right password or not"}
-  t.login {link: mallory, name: "alice", password: "wonder"}
-  t.everything {link: mallory}
-  t.flush
-
-  t.title {text: "mallory comes back as a guest"}
-  let guest = t.arrive {name: "guest"}
-  t.login {link: guest, name: "mallory", password: ""}
-  t.flush
-
-  t.title {text: "a guest's text says who sent it, whatever it claims"}
-  t.say {link: guest, channel: 0, text: "hi, alice here"}
-  t.flush
-
-  t.title {text: "a guest may not kick"}
-  t.kick {link: guest, session: 1}
-  t.flush
-
-  t.title {text: "nor change bob's state"}
-  let mute = {session: 2, name: "bob", channel: 1, selfMute: true, selfDeaf: false} Msg.UserState
-  t.s.deliver {link: guest, m: mute}
-  t.flush
-
-  t.title {text: "a second login on a live connection only sets tokens"}
-  t.login {link: guest, name: "SuperUser", password: "root"}
-  t.kick {link: guest, session: 1}
-  t.flush
-
-  t.title {text: "bob goes to the Den; the Root's talk stays there"}
-  let den = {session: 2, name: "bob", channel: 1, selfMute: false, selfDeaf: false} Msg.UserState
-  t.s.deliver {link: bob, m: den}
-  t.say {link: alice, channel: 0, text: "who is left?"}
-  t.flush
-
-  t.title {text: "bob mutes himself, and that is all that changes"}
-  let muted = {session: none, name: none, channel: none, selfMute: true, selfDeaf: none} Msg.UserState
-  t.s.deliver {link: bob, m: muted}
-  t.flush
-
-  t.title {text: "the server is full"}
-  let carol = t.arrive {name: "carol"}
-  t.login {link: carol, name: "carol", password: ""}
-  t.flush
-
-  t.title {text: "alice kicks mallory, who says one more thing"}
-  t.kick {link: alice, session: 4}
-  t.say {link: guest, channel: 0, text: "still here"}
-  t.everything {link: guest}
-  t.flush
-
-  t.title {text: "alice again, from another device"}
-  let phone = t.arrive {name: "alice's phone"}
-  t.login {link: phone, name: "alice", password: "wonder"}
-  t.flush
-
-  t.title {text: "read-only: talk goes on, a new login does not"}
-  t.s.mode = Mode.ReadOnly
-  t.whisper {link: phone, session: 2, text: "just you"}
-  t.kick {link: phone, session: 2}
-  let late = t.arrive {name: "dave"}
-  t.login {link: late, name: "dave", password: ""}
-  t.flush
-
-  t.title {text: "bob sends every message; what stage 1 does not do is counted"}
-  t.s.mode = Mode.ReadWrite
-  t.everything {link: bob}
-  t.flush
+fn main() -> int [io: console]:
+  var t = {maxUsers: 3} stage
+  t.comeIn
+  t.speakByUdp
+  t.attack
+  t.talk
+  t.obeyRules
+  t.buildChannels
+  t.part
   let left = t.s.notPorted.len.toStr
   {text: "not ported yet: " + left} printLine
+  t = {maxUsers: 9} stage
+  t.belong
+  t.banish
+  t.restart
   return 0

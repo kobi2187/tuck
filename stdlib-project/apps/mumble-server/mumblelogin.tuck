@@ -1,53 +1,159 @@
-# mumblelogin — who may log in: names, passwords, and the verdict on them.
+# mumblelogin — accounts, and who may log in: names, passwords, certificates.
 #
-# After Server::msgAuthenticate in Mumble's src/murmur/Messages.cpp (commit
-# d6a6f5e). Copyright (C) The Mumble Developers; see LICENSE.mumble.
+# After Server::msgAuthenticate and Server::authenticate in Mumble's src/murmur
+# (commit 445b97d). Copyright (C) The Mumble Developers; see LICENSE.mumble.
 #
 # A `Login` is a claim until `check` has looked at it. Only `check` makes an
 # `Accepted` one, so no other code can say that a password was right.
 import str
 import seq
+import text
+import encoding
+import crypto
+import clock
 import mumblemsg
+import mumbleacl
+
+const MaxName = 512                # bytes
+const Rounds = 20000               # some 10 ms, which is what Mumble spends
+const KeySize = 32
+
+# A password is not kept, only what comes of it.
+type Password:
+  salt: Seq[u8]
+  key: Seq[u8]
+  rounds: int                      # it was made with
 
 type Account:
-  id: int           # 0 is the SuperUser, as in Mumble
+  id: int                          # 0 is the SuperUser, as in Mumble
   name: str
-  password: str     # stage 1 compares text; Mumble stores a salted hash
-  admin: bool
+  password: Password?
+  hash: str                        # of the certificate that opens it, or ""
+  lastSeen: Timestamp?
+  lastChannel: int
+
+fn newAccount({id: int, name: str}) -> Account:
+  return {id: id, name: name, password: none, hash: "", lastSeen: none, lastChannel: 0} Account
+
+fn keyOf({text: str, salt: Seq[u8], rounds: int}) -> Seq[u8]:
+  let pass = {t: text} bytesOf
+  return {pass: pass, salt: salt, iterations: rounds, length: KeySize} keyFromPassphrase
+
+# `salt`: random bytes, for this password alone.
+fn newPassword({text: str, salt: Seq[u8]}) -> Password:
+  let key = {text: text, salt: salt, rounds: Rounds} keyOf
+  return {salt: salt, key: key, rounds: Rounds} Password
+
+fn isRight({p: Password, text: str}) -> bool:
+  let key = {text: text, salt: p.salt, rounds: p.rounds} keyOf
+  return {a: key, b: p.key} sameSecret
+
+# --- names --------------------------------------------------------------------------
+
+# Letters and digits of any script, and these signs.
+fn isMadeOf({name: str, signs: str}) -> bool:
+  let size = {t: name} byteCount
+  if size == 0 or size > MaxName:
+    return false
+  for i in 0 ..< size:
+    let b = {t: name, index: i} byteAt
+    if not {b: b} isWordByte:
+      let c = {bytes: [b]} fromBytes
+      if not {s: signs, ch: c} containsChar:
+        return false
+  return true
+
+fn isWordByte({b: u8}) -> bool:
+  let n = b ^int
+  return n >= 128 or (n >= 48 and n <= 57) or (n >= 65 and n <= 90) or (n >= 97 and n <= 122)
+
+fn isUserName({name: str}) -> bool:
+  return {t: name} trim == name and {name: name, signs: " -=_[]{}()@|."} isMadeOf
+
+# Names that differ in case alone are one name.
+fn isSameName({a: str, b: str}) -> bool:
+  return {t: a} toLowerAscii == {t: b} toLowerAscii
+
+fn accountOf({accounts: Seq[Account], name: str}) -> Account?:
+  for i in 0 ..< accounts.len:
+    if {a: accounts[i].name, b: name} isSameName:
+      return accounts[i]
+  return none
+
+# The SuperUser is known by the password alone.
+fn accountWith({accounts: Seq[Account], badge: Badge?}) -> Account?:
+  if not badge.ok:
+    return none
+  for i in 0 ..< accounts.len:
+    if accounts[i].hash == badge.value.hash and accounts[i].id != SuperUserId:
+      return accounts[i]
+  return none
+
+# Everybody but the SuperUser.
+fn listAccounts({accounts: Seq[Account]}) -> Msg:
+  var users: Seq[UserLine] = []
+  for a in accounts:
+    if a.id != SuperUserId:
+      var seen = ""
+      if a.lastSeen.ok:
+        seen = {t: a.lastSeen.value} formatIso
+      let u = {id: a.id, name: a.name, lastSeen: seen, lastChannel: a.lastChannel} UserLine
+      users = {items: users, value: u} push
+  return {users: users} Msg.UserList
+
+# --- the verdict ----------------------------------------------------------------------
 
 type Login:
-  identity: session, name
-  | Asked({session: int, name: str, password: str})
-  | Accepted({session: int, name: str, userId: int, admin: bool})
+  identity: session
+  | Asked({session: int, name: str, password: str, badge: Badge?})
+  | Accepted({session: int, name: str, userId: int})
   | Refused({session: int, kind: RejectType, reason: str})
   transitions:
     Asked -> Accepted: check
     Asked -> Refused
 
-fn accountOf({accounts: Seq[Account], name: str}) -> Account?:
-  for i in 0 ..< accounts.len:
-    if accounts[i].name == name:
-      return accounts[i]
-  return none
-
 fn refuse({l: Login.Asked, kind: RejectType, reason: str}) -> Login.Refused:
   return {session: l.session, kind: kind, reason: reason} Login.Refused
 
-# An unknown name is a guest (userId -1), as on a Mumble server without a
-# server password. A registered name needs its password.
+type Claim:
+  | Holder({a: Account})           # it is theirs
+  | Impostor                       # it is somebody's, and not theirs
+  | Stranger                       # nobody has an account of that name
+
+# A password decides alone, where there is one. Else the certificate does, and it
+# opens the account it belongs to, whatever name was given.
+fn weigh({l: Login.Asked, accounts: Seq[Account]}) -> Claim:
+  let named = {accounts: accounts, name: l.name} accountOf
+  if named.ok:
+    let p = named.value.password
+    if p.ok:
+      if {p: p.value, text: l.password} isRight:
+        return {a: named.value} Claim.Holder
+      return Claim.Impostor
+    if named.value.id == SuperUserId:
+      return Claim.Impostor
+  let owner = {accounts: accounts, badge: l.badge} accountWith
+  if owner.ok:
+    return {a: owner.value} Claim.Holder
+  if named.ok:
+    return Claim.Impostor
+  return Claim.Stranger
+
+# A stranger is a guest, as on a Mumble server without a server password.
+# `taken`: somebody else goes by that name now.
 fn check({l: Login.Asked, accounts: Seq[Account], full: bool, taken: bool}) -> Login.Accepted | Login.Refused:
-  if l.name == "":
-    return {l: l, kind: RejectType.InvalidUsername, reason: "Invalid username"} refuse
-  let known = {accounts: accounts, name: l.name} accountOf
-  if known.ok:
-    let a = known.value
-    if a.password != l.password:
-      return {l: l, kind: RejectType.WrongUserPW, reason: "Wrong certificate or password for existing user"} refuse
-    if full and a.id != 0:
-      return {l: l, kind: RejectType.ServerFull, reason: "Server is full"} refuse
-    return {session: l.session, name: l.name, userId: a.id, admin: a.admin} Login.Accepted
-  if taken:
-    return {l: l, kind: RejectType.UsernameInUse, reason: "Username already in use"} refuse
-  if full:
-    return {l: l, kind: RejectType.ServerFull, reason: "Server is full"} refuse
-  return {session: l.session, name: l.name, userId: 0 - 1, admin: false} Login.Accepted
+  let claim = {l: l, accounts: accounts} weigh
+  match claim:
+    Impostor: return {l: l, kind: RejectType.WrongUserPW, reason: "Wrong certificate or password for existing user"} refuse
+    Holder:
+      if full and claim.a.id != SuperUserId:
+        return {l: l, kind: RejectType.ServerFull, reason: "Server is full"} refuse
+      return {session: l.session, name: claim.a.name, userId: claim.a.id} Login.Accepted
+    Stranger:
+      if not {name: l.name} isUserName:
+        return {l: l, kind: RejectType.InvalidUsername, reason: "Invalid username"} refuse
+      if full:
+        return {l: l, kind: RejectType.ServerFull, reason: "Server is full"} refuse
+      if taken:
+        return {l: l, kind: RejectType.UsernameInUse, reason: "Username already in use"} refuse
+      return {session: l.session, name: l.name, userId: GuestId} Login.Accepted

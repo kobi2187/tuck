@@ -137,7 +137,9 @@ proc newModuleChecker*(m: Module, externSigs: Table[string, seq[FnSig]],
 
 proc failIfFieldShadowsDeclaredFn*(tc: TypeChecker, m: Module) =
   ## Either/or namespace: a declared field name may not shadow a declared fn —
-  ## `.name` resolves by lookup, so a clash would silently change meaning.
+  ## `.name` resolves by lookup, so a clash would silently change meaning. So
+  ## it is with a member of the same object. An import's fn and another
+  ## object's member may have the name (#370, owner ruling 2026-12-26).
   for d in m.decls:
     if d == nil: continue
     # An IMPORTED type is a stamped copy in this list; its own module has
@@ -146,7 +148,11 @@ proc failIfFieldShadowsDeclaredFn*(tc: TypeChecker, m: Module) =
     # `x.size` still reads the field, because the receiver's type decides.
     if d.origin != NoModule and d.hoistedTo == "": continue
     for f in d.declaredFields():
-      if tc.fnSigs.hasKey(f.name):
+      if d.kind == dkObject and findObjectMember(d, f.name) != nil:
+        fail("Type Error: field '" & f.name & "' of '" & d.name & "' has the " &
+             "same name as its own member — rename one: `x." & f.name &
+             "` could mean either", d.span)
+      if tc.fieldNamesOwnFn(f.name):
         fail("Type Error: field '" & f.name & "' of '" & d.name & "' has the " &
              "same name as a declared fn — rename one; fields and fns share " &
              "the call namespace", d.span)
