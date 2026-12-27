@@ -55,6 +55,25 @@ tuck b search.tuck --debug && gdb out/search     # or lldb: break search.tuck:8
 In a terminal the names are the compiler's (`tuckXCBX91vXCBX91low__1` is `low`). The VS
 Code extension shows Tuck's names and values: `editors/vscode/README.md`.
 
+## Other tools
+
+A `--debug` build names Tuck lines in its symbols, so tools that know nothing of Tuck
+report them. Tried on Linux with the Nim backend:
+
+| Question | Command |
+|---|---|
+| A bad read or write | `valgrind out/app` |
+| Which lines cost most, counted in instructions | `valgrind --tool=callgrind out/app`, then `callgrind_annotate callgrind.out.*` |
+| Where the time goes | `perf record -g out/app`, then `perf report` |
+| How long it takes, over many runs | `hyperfine -N out/app` |
+| Its system calls | `strace -c out/app` |
+
+- `--debug` turns optimisation off. For times that matter, build with `--release`.
+- `valgrind --tool=helgrind` does not know locks made of atomics, which mailboxes use, so
+  it reports races in `tuck_rt::acquire`, `enqueue` and `tuckNotifySend` that are none.
+- `rr` needs the processor's hardware counters, which many virtual machines hide. Where
+  `perf stat -e cycles` says "not supported", `rr record` will not start.
+
 ## Limits
 
 - `--debug` is for the Nim and C backends, and the other three for Nim only. None goes
