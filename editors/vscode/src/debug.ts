@@ -154,13 +154,16 @@ export function debug(context: vscode.ExtensionContext, tree: Tree): void {
   context.subscriptions.push(
     vscode.debug.registerDebugConfigurationProvider('tuck', provider),
     vscode.debug.registerDebugAdapterDescriptorFactory('tuck', {
-      createDebugAdapterDescriptor: s => new vscode.DebugAdapterInlineImplementation(
-        new Adapter(debuggerExe()!, s.configuration.tuckBuild as string, () => { read(); show(); return stopText(changes); })),
+      createDebugAdapterDescriptor: s => {
+        // Here, not as the session starts: the first stop can come before VS Code says that it did.
+        log = s.configuration.tuckLog as string;
+        size = -1;
+        return new vscode.DebugAdapterInlineImplementation(
+          new Adapter(debuggerExe()!, s.configuration.tuckBuild as string, () => { read(); show(); return stopText(changes); }));
+      },
     }),
     vscode.debug.onDidStartDebugSession(s => {
       if (s.type !== 'tuck') return;
-      log = s.configuration.tuckLog as string;
-      size = -1;
       clearInterval(timer);
       timer = setInterval(poll, 300);
     }),
