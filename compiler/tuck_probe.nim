@@ -15,7 +15,7 @@
 # TUCK_TRACK_LOG=FILE   write the changes there, one JSON object to a line
 #                       (docs/debugging.md), instead of to stderr
 # TUCK_DEBUGGER=1       a debugger is attached (Linux finds out by itself)
-import std/[atomics, enumutils, strutils, typetraits]
+import std/[atomics, enumutils, typetraits]
 import ./tuck_say, ./tuck_debug
 
 const
@@ -98,9 +98,20 @@ proc digits[N](t: var Buf[N], v: uint64) =
 
 const Mark = "\u02D1"   ## what the compiler joins a name's parts with
 
+proc has(s, part: string, at: int): bool =
+  if at < 0 or at + part.len > s.len: return false
+  for i in 0 ..< part.len:
+    if s[at + i] != part[i]: return false
+  true
+
+proc lastMark(name: string): int =
+  for i in countdown(name.len - Mark.len, 0):
+    if name.has(Mark, i): return i
+  -1
+
 template plainName(name: string): openArray[char] =
   ## A Tuck name as written: `tuckˑvˑtotal` is `total`.
-  let at = name.rfind(Mark)
+  let at = name.lastMark
   name.toOpenArray(if at < 0: 0 else: at + Mark.len, name.high)
 
 proc show[T](t: var Text, v: T, depth = 0)
@@ -175,7 +186,7 @@ proc showVariant[T: object](t: var Text, v: T, depth: int) =
   t.showEnum v.kind
   for name, field in v.fieldPairs:
     when field is object:
-      if name.startsWith("tuck" & Mark & "variant"):
+      if name.has("tuck" & Mark & "variant", 0):
         t.put ' '
         t.showRecord(field, depth)
 
