@@ -16913,4 +16913,80 @@ fn pick({n: int}) -> int:
     t.quietly: t.badCheck "A422: an `if` in " & what & " is refused", "TK-PA21"
     t.bugFixed "A422: an `if` in " & what & " is refused"
 
+  # A423: `err X` as a branch leaves the fn, so the others say what the name is
+  # (ruled 2026-12-27). It was refused, or built on Nim alone.
+  const fails = """
+import str
+
+type Bad:
+  | Neg
+
+fn risky({n: int}) -> int! [io, error: Bad]:
+  if n < 0:
+    return err Bad.Neg
+  return n
+
+"""
+  t.src fails & """
+fn first({n: int}) -> int! [io, error: Bad]:
+  let x = if n < 0: err Bad.Neg else: n
+  return x + 1
+
+fn last({n: int}) -> int! [io, error: Bad]:
+  let x: int = if n > 9: 1 elif n > 0: n else: err Bad.Neg
+  return x + 1
+
+fn arms({n: int}) -> int! [io, error: Bad]:
+  var x = 0
+  x = match n:
+    | 4 -> 6
+    | _ -> err Bad.Neg
+  return x
+
+fn texts({n: int}) -> int! [io, error: Bad]:
+  let s = if n < 0: err Bad.Neg else: "a" + n.toStr
+  return s.len
+
+fn given({n: int}) -> int! [io, error: Bad]:
+  return if n < 0: err Bad.Neg else: n
+
+fn val({r: int!}) -> int:
+  if r.ok:
+    return r.value
+  return 1
+
+fn main() -> int [io]:
+  var sum = 0
+  for n in [4, 0 - 1]:
+    let a = {n: n} first
+    let b = {n: n} last
+    let c = {n: n} arms
+    let d = {n: n} texts
+    let e = {n: n} given
+    sum += ({r: a} val) + ({r: b} val) + ({r: c} val) + ({r: d} val) + ({r: e} val)
+  return sum
+"""
+  t.quietly: t.hostRuns "A423: a branch that is `err X` leaves the fn", 27
+  t.bugFixed "A423: a branch that is `err X` leaves the fn"
+  t.quietly: t.odinTracked "A423: ...and frees what it built", 27
+  t.bugFixed "A423: ...and frees what it built"
+
+  # A424: a `T!` comes from a fn that can fail (ruled 2026-12-27).
+  for (what, body) in {"a plain value": "let x: int! = 5",
+                       "a plain branch": "let x: int! = if n < 0: err Bad.Neg else: n",
+                       "a `T?`": "let o: int? = n\n  let x: int! = o",
+                       "a plain value, later": "var x: int! = {n: n} risky\n  x = 5"}:
+    t.src fails & "fn t({n: int}) -> int! [io, error: Bad]:\n  " & body & "\n  return x\n"
+    t.quietly: t.badCheck "A424: " & what & " is no `T!`", "TK-TY60"
+    t.bugFixed "A424: " & what & " is no `T!`"
+  t.src fails & """
+fn main() -> int [io]:
+  let x: int! = {n: 4} risky
+  if x.ok:
+    return x.value
+  return 1
+"""
+  t.quietly: t.hostRuns "A424: the result of a fn that can fail is one", 4
+  t.bugFixed "A424: the result of a fn that can fail is one"
+
   t.finish()

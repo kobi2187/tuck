@@ -1293,6 +1293,14 @@ gives one in one branch and the other in another is refused in both orders,
 TK-TY59, unless the place it goes to states a `T?`: a stated binding type or a
 `return` in a `-> T?` fn.
 
+**`err X` as a branch leaves the fn** (ruled 2026-12-27). The `if` or `match`
+has the type of its other branches: `let x = if n < 0: err Bad.Neg else: n`
+makes `x` an `int`.
+
+**A `T!` comes from a fn that can fail** (ruled 2026-12-27). A binding that
+states one, or a variable that is one, takes only such a result: a plain `T` or
+a `T?` there is TK-TY60. In the fn itself `return 5` is the good result.
+
 **No `if` inside a payload** (ruled 2026-12-27). `{v: if c: 1 else: 2} f` is
 TK-PA21: bind the choice to a `let` first, as TK-PA13 asks for a call.
 

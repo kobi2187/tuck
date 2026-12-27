@@ -582,7 +582,7 @@ proc declSaturatingType*(d: Decl): Type =
 
 proc isValueIf*(e: Expr): bool
 
-proc isStatementBranch(b: Expr): bool =
+proc isStatementBranch*(b: Expr): bool =
   ## A one-line branch that is a STATEMENT, not a value: an assignment, a
   ## `return`, `raise`, `break`, `continue`, `discard` or `send` — or an `if`
   ## that is itself the statement form (an `elif` chain lands here).

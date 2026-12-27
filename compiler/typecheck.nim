@@ -2678,11 +2678,13 @@ proc failIfOneIsWrapped(tc: TypeChecker, what: string, a, b: Type, sp: Span) =
   if isFlexible(a) or isFlexible(b) or isNoValue(a) or isNoValue(b): return
   if isWrappedType(a) == isWrappedType(b) or isWrappedType(tc.expectedType):
     return
-  let wrapped = typeName(if isWrappedType(a): a else: b)
+  let wrapped = if isWrappedType(a): a else: b
+  let fix = if absenceIsDeclared(wrapped):
+              "write the type, `let x: " & typeName(wrapped) & " = ...`, or make both the same"
+            else: "check the " & typeName(wrapped) & " first, and use its `.value`"
   fail(dcTyMixedWrapped, what & " give " & typeName(a) & " and " & typeName(b) &
        ", which are different types, and nothing here says which one is " &
-       "meant. Fix: write the type, `let x: " & wrapped & " = ...`, or make " &
-       "both the same", sp)
+       "meant. Fix: " & fix, sp)
 
 proc failBranchesDiffer(e: Expr, thenT, elseT: Type) =
   if isNoValue(thenT) == isNoValue(elseT):
@@ -2693,11 +2695,11 @@ proc failBranchesDiffer(e: Expr, thenT, elseT: Type) =
 
 proc branchType(tc: TypeChecker, e: Expr, thenT, elseT: Type): Type =
   ## What an `if` with an `else` gives: the one type both branches agree on.
-  if isNoValue(elseT) and raisesOut(e.thenBranch): return elseT
-  if isNoValue(thenT) and raisesOut(e.elseBranch): return thenT
+  ## A branch that is `err X` leaves the fn, so the other one says it alone.
+  if raisesOut(e.thenBranch): return elseT
+  if raisesOut(e.elseBranch): return thenT
   if not tc.typesMeet(thenT, elseT): failBranchesDiffer(e, thenT, elseT)
-  if not raisesOut(e.thenBranch) and not raisesOut(e.elseBranch):
-    tc.failIfOneIsWrapped("the branches of this `if`", thenT, elseT, e.span)
+  tc.failIfOneIsWrapped("the branches of this `if`", thenT, elseT, e.span)
   if isFlexible(thenT): elseT else: thenT
 
 proc synthIf(tc: var TypeChecker, e: Expr): Type =
@@ -2884,7 +2886,7 @@ proc synthArms(tc: var TypeChecker, e: Expr, subjT: Type, trackedVar,
   var mergedExit: Table[string, seq[string]]
   var firstArm = true
   var armHoles: seq[HoleState]
-  var raised: Type                           # what an `err X` arm is typed
+  var raised: Type       # an `err X` arm's: it leaves the fn, so the others decide
   result = nil
   let entryHoles = tc.holeState()
   let subjName = if e.subject != nil and e.subject.kind == exkVar: e.subject.name
@@ -2908,9 +2910,7 @@ proc synthArms(tc: var TypeChecker, e: Expr, subjT: Type, trackedVar,
     else:
       tc.unifyArmType(result, t, arm.span)
       tc.failIfOneIsWrapped("the arms of this `match`", result, t, arm.span)
-  if raised != nil and not isNoValue(result):
-    tc.unifyArmType(result, raised, e.span)
-    result = raised              # a value or an error: whoever takes it handles both
+  if result == nil: result = raised     # every arm leaves the fn
   if not firstArm: tc.varVariants = mergedExit
   tc.armVariants = outerArm
   tc.joinHoles(armHoles)
@@ -6341,6 +6341,31 @@ proc constructAsStated(tc: TypeChecker, e: Expr) =
   ## ordinary construction.
   e.assignVal = tc.constructedAs(e.assignVal, e.declType)
 
+proc failIfCannotFail(tc: TypeChecker, v: Expr, place: Type) =
+  ## A `T!` says that a fn may fail, so only a `T!` goes into one that is
+  ## stored: a plain value did not come from a fn that can, and a `T?` that
+  ## holds nothing is no error (ruled 2026-12-27). Asked of each branch.
+  if v == nil or not isWrapper(place) or place.base.name != "!": return
+  case v.kind
+  of exkIf:
+    tc.failIfCannotFail(v.thenBranch, place)
+    tc.failIfCannotFail(v.elseBranch, place)
+    return
+  of exkMatch:
+    for arm in v.arms: tc.failIfCannotFail(arm.body, place)
+    return
+  of exkRaise: return
+  else: discard
+  let t = semLayer.typeFor(v)
+  if isFlexible(t) or isWrapper(t) and t.base.name != "?": return
+  let inner = typeName(place.args[0])
+  let (why, fix) =
+    if isWrapper(t): ("a " & typeName(t) & " that holds nothing is not an error",
+                      "keep it a " & typeName(t))
+    else: ("a plain " & typeName(t) & " cannot have failed", "say " & inner)
+  fail(dcTyCannotFail, "a " & typeName(place) & " is what a fn that can fail " &
+       "gives, and " & why & ". Fix: " & fix, v.span)
+
 proc synthDeclAssign(tc: var TypeChecker, e: Expr) =
   ## A fresh binding. spec 4.4b: a tracked type starts at the RHS's set.
   ##
@@ -6374,6 +6399,7 @@ proc synthDeclAssign(tc: var TypeChecker, e: Expr) =
                elif stateful != "": tc.namedType(stateful, e.declType.span)
                else: tc.resolve(e.declType)
     tc.check(e.assignVal, want, what)
+    tc.failIfCannotFail(e.assignVal, want)
     # The NAME is bound at the type with the enclosing fn's `T` made the
     # named type parameter a param's type would be, so building a generic
     # value from it binds `T` rather than reading a stranger called `T`.
@@ -6618,6 +6644,7 @@ proc synthReassign(tc: var TypeChecker, e: Expr) =
   tc.checkIdentityWrite(e.target, filling)
   tc.checkIdentityWith(e.target, targetT, e.assignVal)
   if e.target != nil and e.target.kind == exkVar:
+    tc.failIfCannotFail(e.assignVal, targetT)
     tc.noteVarGiven(e, targetT, valT)
   tc.forgetGuardsUnder(e, valT)
   for (place, states) in moves: tc.varVariants[place] = states

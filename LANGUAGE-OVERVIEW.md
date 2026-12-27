@@ -485,6 +485,12 @@ An `if` or `match` with a `T?` in one branch and a `T` in another is `TK-TY59`:
 they are two types, and neither becomes the other on its own. Where the type is
 written, both may stand: `let x: int? = if c: found else: 7`.
 
+A branch that is `err X` gives no value: it leaves the fn. So in
+`let x = if n < 0: err Bad.Neg else: n` the name is a plain `int`.
+
+`T!` is what a fn that can fail gives. A name can hold one that came from such a
+fn; `let x: int! = 5`, or an `int?` put there, is `TK-TY60`.
+
 ### Handling
 
 ```tuck
