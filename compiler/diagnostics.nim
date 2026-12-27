@@ -85,6 +85,8 @@ type
     dcPaFloatType = "TK-PA19"           ## the type `float`: write f64 or f32
     dcPaUnnamedEnum = "TK-PA20"         ## `{A, B}` where a type is used, not declared
     dcPaIfInPayload = "TK-PA21"         ## an `if` as the value of a payload field
+    dcPaImportPlace = "TK-PA22"         ## an `import` below a declaration, or
+                                          ## inside one
 
     # --- TY: type ---------------------------------------------------------
     dcTyMismatch = "TK-TY01"            ## a value does not fit where it flows
@@ -508,6 +510,13 @@ proc parseExplanation(d: DiagCode): string =
     "first, where it has a name: `let size = if big: 9 else: 1`, and then " &
     "`{size: size} draw`. The payload then reads as the list of what goes " &
     "in. It is the same rule as TK-PA13, which is about a call."
+  of dcPaImportPlace:
+    "A file opens with its imports, before every other declaration; only " &
+    "comments and blank lines may stand above them. So the top of a file " &
+    "says all it depends on, whoever reads it and whatever it is built for. " &
+    "An `import` further down, or inside a `when`, a `mixin`, a type or a " &
+    "fn, is refused (ruled 2026-12-27). Fix: move it to the top. One line " &
+    "may name several modules: `import console seq str`."
   of dcPaChainAfterPayloadCall:
     "`{payload} fnName` is a complete statement's worth of value on its " &
     "own — a call or a construction, nothing more may follow the same " &

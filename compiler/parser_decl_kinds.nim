@@ -477,15 +477,29 @@ proc withoutAttr*(t: Type, name: string): Type =
     if a.name != name: kept.add(a)
   result.attrs = kept
 
-proc parseImportDecl*(p: var Parser, sp: Span): Decl =
-  ## `import name` — one module per line, resolved later by the loader.
-  discard p.advance()
+proc parseImportedModule(p: var Parser, sp: Span): Decl =
+  ## One module's name, and the names it is asked to give up:
+  ## `iter {find -> iterFind}`, Tuck's one rename spelling, for a name that
+  ## would collide (import_renames.nim).
   let modName = p.expectName("Expected module name after 'import'").value
   result = Decl(span: sp, kind: dkImport, name: modName)
-  # `import iter {find -> iterFind}`: Tuck's one rename spelling, for a name
-  # that would collide (import_renames.nim).
   if p.current().kind == tkLBrace:
     result.importRenames = p.parseRenameList("an import")
+
+proc parseImportLine*(p: var Parser): seq[Decl] =
+  ## `import console env fs {readFile -> slurp} net` — the modules up to the
+  ## end of the line, with nothing between them, as in a `public:` list. Each
+  ## is a declaration of its own, exactly as if it had a line of its own, so
+  ## no later stage knows how they were written. The loader resolves them.
+  var sp = p.getSpan()
+  discard p.advance()
+  while true:
+    result.add(p.parseImportedModule(sp))
+    if p.current().kind in {tkNewline, tkDedent, tkEOF}: break
+    if p.current().kind == tkComma:
+      p.reportError("modules in an import have a space between them, and no " &
+                    "comma: `import seq str`")
+    sp = p.getSpan()
 
 proc siftSatisfies*(members: seq[Decl], sats: var seq[string],
                     renames: var seq[(string, string, string)]): seq[Decl] =

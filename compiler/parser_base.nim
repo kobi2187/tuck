@@ -64,6 +64,12 @@ proc reportError*(p: Parser, msg: string, line = -1, col = -1,
   err.code = code(dc)
   raise err
 
+proc failImportPlace*(p: Parser) =
+  ## The `import` here is below another declaration, or inside one. Asked at
+  ## each place one could be written, so all of them get the same answer.
+  p.reportError("an `import` belongs at the top of the file, before every " &
+                "other declaration: move it there", dc = dcPaImportPlace)
+
 proc expect*(p: var Parser, kind: TokenKind, msg = ""): Token =
   ## Consumes a token of `kind` and returns it, or reports a parse error that
   ## says what was expected and what was found (or `msg`, when given).

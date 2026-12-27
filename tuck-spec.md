@@ -342,6 +342,24 @@ actor Box[T] [queue: 4]:
   and is the one actor that reaches the backends still carrying a parameter —
   where it is skipped, because a template is not code.
 
+### 2.3d `import` — the modules this one uses
+
+```tuck
+import console env fs net seq str
+import kvmap {put -> putEntry} files
+```
+
+One line names one module or several, with a space between them and no comma,
+as a `public:` list does (ruled 2026-12-27). The line's end is the list's end.
+Each module is imported exactly as if it had a line of its own. `{old -> new}`
+renames what the module right before it brings in. Nothing but modules may
+stand on the line.
+
+**Imports open the file** (ruled 2026-12-27). They stand at the top level,
+above every other declaration, `public:` and `errors` included; only comments
+and blank lines may come before them. An `import` further down, or inside a
+`when`, a `mixin`, a type or a fn, is TK-PA22.
+
 ### 2.4b `input` and `merge`
 
 **`input`** is a reserved name: the fn's whole incoming payload as one
@@ -3269,6 +3287,13 @@ satisfiesDecl <- "satisfies" * >upIdent * ":" * >upIdent * *("," * >upIdent) * n
 # condition shape, not a general compile-time boolean expression.
 whenDecl <- "when" * "TARGET" * "==" * stringLit * ":" * nl * indent
           * +topDecl * dedent
+
+# A file (§2.3d): its imports, then everything else.
+file       <- *importDecl * *topDecl
+# As many modules as the line names, separated by spaces alone.
+importDecl <- "import" * +(>loIdent * ?renames) * nl
+renames    <- "{" * loIdent * "->" * loIdent
+            * *("," * loIdent * "->" * loIdent) * "}"
 
 # Top level — DECLARATIONS ONLY (§2.3b). No let/var/bare-expression
 # statement ever appears here; the runnable program is `fn main`.

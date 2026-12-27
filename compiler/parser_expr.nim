@@ -349,6 +349,7 @@ proc parsePrimaryExpr(p: var Parser): Expr =
     discard p.expect(tkRParen)
     p.grouped.incl(cast[pointer](inner))
     return inner
+  of tkImport: p.failImportPlace()
   else:
     p.reportError("Expected an expression here, found " & describe(curr))
 

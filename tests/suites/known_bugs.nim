@@ -17048,4 +17048,20 @@ fn main() -> int [io]:
   t.quietly: t.hostRuns "A426: branches may leave with different errors", 34
   t.bugFixed "A426: branches may leave with different errors"
 
+  # A427 (#383, #384): an `import` was read wherever a declaration is, and
+  # only the top level's was loaded: one inside a mixin or a matching `when`
+  # did nothing. Ruled 2026-12-27: the imports open the file.
+  for (where, before) in {
+      "below a const": "const N = 1\nimport seq\n",
+      "below `public:`": "public:\n  main\n\nimport seq\n",
+      "below `errors`": "errors [policy: strict]\nimport seq\n",
+      "in a `when` block": "when TARGET == \"host\":\n  import seq\n",
+      "in a mixin": "mixin M:\n  import seq\n",
+      "in an object": "object O:\n  import seq\n  n: int\n",
+      "in an actor": "actor A:\n  import seq\n  n: int = 0\n",
+      "in a fn": "fn f() -> int:\n  import seq\n  return 1\n"}:
+    t.src before & "\nfn main() -> int:\n  return 0\n"
+    t.quietly: t.badCheck "A427: an import " & where & " is refused", "TK-PA22"
+    t.bugFixed "A427: an import " & where & " is refused"
+
   t.finish()

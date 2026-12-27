@@ -1702,6 +1702,19 @@ prefix stays **gradual** — `{volume: 3} audio::play` typechecks
 
 Module resolution needs `--root:`.
 
+One line may name several modules, with a space between them as in a `public:`
+list, and no comma. Each is imported as if it had a line of its own, and a
+rename list belongs to the module right before it:
+
+```tuck
+import console env fs net seq str
+import iter kvmap {put -> putEntry} files
+```
+
+Imports open the file: only comments and blank lines may stand above them, and
+one below another declaration, or inside a `when` or a `mixin`, is refused
+(`TK-PA22`, ruled 2026-12-27).
+
 **A fn two imports both export is written qualified, or renamed at the
 import** (ruled 2026-10-27; there is no overloading). The rename is Tuck's
 one rename spelling, `{old -> new}`:
