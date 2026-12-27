@@ -88,6 +88,7 @@ Running the compiler:
 ./tuck p   f.tuck --ast      # the parse tree – first stop when a construct acts odd
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules
                              # (a project's usual flags go in tuck.toml: docs/project-file.md)
+                             # (where a value went wrong: --track, --assert, --debug: docs/debugging.md)
 ```
 
 `tuck b` writes generated files **next to the source**. Build in a scratch

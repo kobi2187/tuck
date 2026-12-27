@@ -114,6 +114,7 @@ proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
   of exkCopy: ctx.genCopy(e)
   of exkDrop: "tuckDrop(" & ctx.genExpr(e.dropped) & ")"
   of exkReset: "tuckReset(" & ctx.genAssignTarget(e.resetPlace) & ")"
+  of exkProbe: ctx.genProbe(e)
   of exkMatch: ctx.genExprMatch(e)
   of exkReturn: ctx.genReturn(e)
   of exkRaise: ctx.genRaise(e)

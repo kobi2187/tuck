@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { LanguageClient } from 'vscode-languageclient/node';
 import { commands } from './commands';
+import { debug } from './debug';
 import { android } from './droid';
 import { Marks } from './marks';
 import { eventNodes, interfaceNodes, interruptNodes, mockNodes, pendingNodes, type IfaceReport } from './nodes';
@@ -116,6 +117,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
   commands(context);
   tests(context);
+  debug(context, tree('tracked'));
   android(context, droid);
   settings(context, () => void marks.refreshAll());
   await Promise.all([startServer(), marks.refreshAll()]);

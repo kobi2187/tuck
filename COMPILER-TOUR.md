@@ -127,6 +127,14 @@ actually has to emit code for them.
 
 ---
 
+### Probes, in a debug build
+
+`--track`, `--pause-on` and `--assert` (`docs/debugging.md`) are written into the tree
+here, by `probes.nim`: an `exkProbe` after each statement that writes the variable. Before
+checking, so the checker types a condition and the ownership rules see the read. The Nim
+backend prints a call into `tuck_probe.nim`. For `--debug-lines` and `--debug`,
+`c_lines.nim` then gives every C statement of a Tuck fn its Tuck line.
+
 ## Stage 4 — Typechecking: does this program make sense?
 
 **File:** `compiler/typecheck.nim` (with `typecheck_state.nim`,

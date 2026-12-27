@@ -45,6 +45,7 @@ import jsony
 import lexer
 import compiler/deep_stack   # first of the work: raises the stack limit
 import compiler/crash_decode
+import compiler/probes    # --track, --pause-on, --assert: watch a value
 import compiler/c_lines   # --debug-lines: the Tuck line of every C statement
 import compiler/project_file   # tuck.toml: a project's own default flags
 import compiler/board_build   # --board: board objects, picolibc, linking (all backends)
@@ -185,6 +186,19 @@ Takes every `tuck compile` flag, plus:
   --native     tune the binary for this machine's CPU (-march=native /
                -microarch:native / -mcpu=native); it may not run on another
   --release    promote the size-budget report to a build failure
+  --debug      for a debugger (gdb, lldb, the VS Code extension): symbols,
+               the Tuck line of every statement, nothing optimised, tasks
+               with call stacks of their own (--concurrency:stackful). Nim
+               and C backends
+  --track:FN.NAME     record each change of a variable, with the line that
+               made it, on stderr or in the file TUCK_TRACK_LOG names. FN is
+               a fn, a task or an actor; NAME a local, a parameter, a field
+               of one (`p.x`) or an actor's field. Repeatable
+  --pause-on:FN.NAME  the same, and stop at each change: in the debugger if
+               one is attached, else print the last changes and exit 1
+  --assert:FN:CONDITION  stop where a Tuck expression stops being true, e.g.
+               --assert:"main:low <= high". Asked after each write to a name
+               in it; those names are tracked. See docs/debugging.md
   --no-invariants  drop the runtime `invariant:` checks (they survive
                --release otherwise), on every backend
   --lib        a shared library instead: DIR/lib<module>.so, whose C
@@ -538,6 +552,10 @@ options:
                 Naming passes replaces the default set; `-O:report` lists what
                 was rewritten. See compiler/optimize.nim for what each does
                 and what it refuses to touch.
+  --debug       (build) symbols and Tuck lines for a debugger
+  --track:FN.NAME, --pause-on:FN.NAME, --assert:FN:CONDITION
+                (build) record a variable's changes; stop at each; stop where
+                a condition fails. See `tuck help build`
   --nim:FLAGS   (build) extra nim flags, e.g. --nim:"--os:standalone --cpu:arm"
   --no-invariants (build) drop the runtime `invariant:` checks on every
                 backend. They survive --release; this is the only way off.
@@ -1360,6 +1378,42 @@ proc checkLeaseRules(prog: seq[LoadedModule]) =
   for f in leases: complain("error", renderLease(f))
   if leases.len > 0: die("tuck: " & $leases.len & " lease error(s)")
 
+var probesAsked: seq[ProbeSpec]   ## `--track`, `--pause-on`, `--assert`
+
+proc has(opts: seq[string], prefix: string): bool = opts.anyIt(it.startsWith(prefix))
+
+proc refuseDebug(opts: seq[string], asked: string) =
+  ## Dies where a debugger would have nothing right to show.
+  if "--release" in opts: die("tuck: " & asked & ": not with --release, which moves and drops code")
+  if "--odin" in opts or "--dlang" in opts:
+    die("tuck: " & asked & ": for the Nim and C backends; the others name no Tuck lines")
+  if probesAsked.len > 0 and "--c" in opts:
+    die("tuck: --track, --pause-on and --assert: for the Nim backend only")
+  if opts.has("--board:") or "--freestanding" in opts or kernelTargetOf(opts) != ktNone:
+    die("tuck: " & asked & ": not on a board or in a kernel, which name Tuck lines already (tools/metal/gdb-run.sh)")
+
+proc debugOpts(opts: seq[string]): seq[string] =
+  ## `--debug`, and the probes that imply it: the flags it stands for.
+  probesAsked = probeSpecs(opts)
+  if probesAsked.len == 0 and "--debug" notin opts: return
+  opts.refuseDebug(if "--debug" in opts: "--debug" else: "--track, --pause-on and --assert")
+  result.add "--debug"
+  result.add "--debug-lines"
+  if not opts.has("-O:"): result.add "-O:none"
+  # A task is then a real call stack with its own locals, not stages.
+  if "--c" notin opts and not opts.has("--concurrency:"):
+    result.add "--concurrency:stackful"
+
+proc writeProbes(prog: var seq[LoadedModule]) =
+  try: insertProbes(prog, probesAsked)
+  except ProbeError as err: die(err.msg)
+
+proc refreshIndex(path: string, prog: seq[LoadedModule], mocked: int) =
+  ## The signature index for future checks, unless externs were stubbed or
+  ## probes written: that is not the program the index describes.
+  if mocked == 0 and typesMerged == 0 and probesAsked.len == 0:
+    updateIndex(parentDir(absolutePath(path)), prog, moduleSigs)
+
 proc checkProgram(path: string, needBodies = false,
                   verifyStages = false): seq[LoadedModule] =
   ## The whole front end for one entry file: load the import closure, inject
@@ -1369,6 +1423,7 @@ proc checkProgram(path: string, needBodies = false,
   (result, sigOnly) = loadOrDie(path, needBodies)
   let mocked = stubMockedExterns(result)   # `--mock`'s second pass (#70)
   for lm in result.mitems: resolveWhenBlocks(lm.m, buildTarget)  # spec §8.3
+  writeProbes(result)
   # `import m {old -> new}`: before anything resolves a name, so every later
   # stage sees only `m::old`.
   try:
@@ -1429,10 +1484,7 @@ proc checkProgram(path: string, needBodies = false,
   # checkOrDie so a program that fails to check reports its error and nothing
   # else; a warning beside a rejection is noise.
   sayWarnings(path)
-  # program checked clean: refresh the signature index for future checks —
-  # unless externs were stubbed, which is not the program the index describes
-  if mocked == 0 and typesMerged == 0:
-    updateIndex(parentDir(absolutePath(path)), result, moduleSigs)
+  refreshIndex(path, result, mocked)
   found.shortcuts = shortcuts
   found.policy = semLayer.policyNotes
   report("PENDING", "unimplemented", pendingEntries(result, sigOnly))
@@ -1745,6 +1797,10 @@ when isMainModule:
     opts.add "--concurrency:stackless"
     if not opts.anyIt(it.startsWith("--actors:")): opts.add "--actors:single"
     if board.name != "" and "--debug-lines" notin opts: opts.add "--debug-lines"
+  if cmd in ["build", "b", "compile", "c", "check", "ch"]:
+    try: opts.add debugOpts(opts)
+    except ProbeError as err: die("tuck: " & err.msg)
+  let debugging = "--debug" in opts
   # `--root:DIR` sets the import search base explicitly, so imports resolve
   # regardless of cwd or where the binary sits (see modules.resolveImport).
   for o in opts:
@@ -2566,7 +2622,7 @@ when isMainModule:
     of bkC:
       # The whole program is one C file: C has no modules, and a C compiler
       # drops nothing across files.
-      if kernelBuildTarget != ktNone:
+      if kernelBuildTarget != ktNone or debugging:
         debugLineTags = true
       let cTree = prepare(prog, bkC, semLayer, outDir, usedOnly)
       if verifyStages:
@@ -2817,6 +2873,7 @@ when isMainModule:
         # only writes them into C (`#line`) when lineDir is on. Without this
         # the pragma is dead text and DWARF still names the generated file.
         if "--debug-lines" in opts: nimFlags.add " --lineDir:on"
+        if debugging: nimFlags.add " --debugger:native -d:tuckDebug"
         # What the metal runtime reserves — frame heap, actor slots, event
         # ring — is sized from the program (board_build.metalSizing). Put
         # first, so a `--nim:-d:...` of the user's still overrides it.
@@ -3157,7 +3214,7 @@ when isMainModule:
           if missing != "": die("tuck: --target:" & $androidT & " needs " & missing)
         let cmd = cBuildCommand(cProgram, outDir / (base & ".c"), cBin,
                                 release = wantRelease, native = "--native" in opts,
-                                noInvariants = noInvariants,
+                                noInvariants = noInvariants, debug = debugging,
                                 exports = (if libBuild: outDir / "exports.map" else: ""),
                                 compiler = (if androidT != aaNone: ndkClang(androidNdk(), androidT)
                                             else: "")) & androidCFlags(androidT, binBase)

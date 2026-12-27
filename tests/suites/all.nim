@@ -23,6 +23,7 @@ import containers_bench
 import crash_decode
 import cross_module
 import d_backend
+import debugging
 import decision_tables
 import declarations
 import device_programs
@@ -140,6 +141,7 @@ let registry: seq[Entry] = @[
   ("crash_decode",        SuiteProc(crash_decode.run),        true),
   ("cross_module",        SuiteProc(cross_module.run),        false),
   ("d_backend",           SuiteProc(d_backend.run),           false),
+  ("debugging",           SuiteProc(debugging.run),           false),
   ("decision_tables",     SuiteProc(decision_tables.run),     false),
   ("declarations",        SuiteProc(declarations.run),        false),
   ("device_programs",     SuiteProc(device_programs.run),     false),

@@ -42,8 +42,8 @@ device, and what DESIGN.md lists under each step's "Not done".
 
 **Editor support (owner, 2026-12-26):** a language server and a VS Code extension,
 outside the compiler, with a UI for Tuck's own features (mocks, tests, sim and boards,
-protocols, limits, the stdlib choice, error codes). Not built; the plan is "Editor
-track" below.
+protocols, limits, the stdlib choice, error codes). Built 2026-12-26; what is left is
+in "Editor track" below.
 
 Ordering rule, set by the user:
 
@@ -580,7 +580,7 @@ example 15's `priority: high`, read by nothing, is gone.
 
 ## Editor track — a language server and a VS Code extension (owner, 2026-12-26)
 
-**Built 2026-12-26**, E0 to E4, but for what "Left" lists. The server is
+**Built 2026-12-26**, E0 to E5, but for what "Left" lists. The server is
 `tools/lsp/`, the extension `editors/vscode/`; each has a README.
 
 **Ruled 2026-12-26: no editor code in the compiler.** The server and the extension
@@ -665,8 +665,17 @@ One status bar group. What changes the result is kept in the project's `tuck.tom
 or emulator picked from `adb devices`, start an emulator, follow the app's log. Tested
 with a stand-in `adb` only: no phone and no SDK were at hand.
 
+### E5 — Debugging — BUILT 2026-12-27
+
+`docs/debugging.md`. In the compiler, as flags that need no editor: `--debug`,
+`--track:FN.NAME`, `--pause-on:FN.NAME`, `--assert:FN:CONDITION`. In the extension: Debug
+above `fn main`, over LLVM's `lldb-dap`; Track This Variable, Pause When This Changes,
+Pause Where a Condition Fails; every change in the Tracked Values view.
+
 ### Left
 
+- Debugging: a board through QEMU; stepping from a `send` or a task call into what it
+  starts; Odin and D; Windows is untried; conditional breakpoints.
 - `tuck sim`: `--time`, `--tick` and `--fault` have no picker, and a fault in its output
   does not open its line by itself (Decode a Crash does).
 - Effects against a committed manifest; what `--frames:static` would refuse.

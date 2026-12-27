@@ -11,8 +11,9 @@ import { showPage } from './ui';
 const busy = <T>(title: string, f: () => Promise<T>) =>
   vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title }, f);
 
-async function build(file: string, ...flags: string[]): Promise<string | undefined> {
-  const r = await busy('Tuck: building', () => tuck(['b', file, `-o:${buildDir(file)}`, ...flags], path.dirname(file)));
+/** Build into `dir`; the program's path, or undefined once the person was told. */
+export async function build(file: string, dir: string, ...flags: string[]): Promise<string | undefined> {
+  const r = await busy('Tuck: building', () => tuck(['b', file, `-o:${dir}`, ...flags], path.dirname(file)));
   const built = /^built (.+?) {2}/m.exec(r.stdout)?.[1];
   if (r.code !== 0) { await failed('It did not build.', r); return undefined; }
   if (!built) vscode.window.showInformationMessage('No program was built: the file has no fn main, or its backend is not installed.');
@@ -149,12 +150,12 @@ export function commands(context: vscode.ExtensionContext): void {
   const add = (id: string, f: () => Promise<unknown>) => context.subscriptions.push(vscode.commands.registerCommand(id, f));
   const start = async (...flags: string[]) => {
     const file = await currentFile();
-    const exe = file && await build(file, ...flags);
+    const exe = file && await build(file, buildDir(file), ...flags);
     if (exe) terminal(path.basename(file!), exe, [], path.dirname(file!));
   };
   add('tuck.run', () => start());
   add('tuck.runMocked', () => start('--mock'));
-  add('tuck.build', async () => { const f = await currentFile(); const exe = f && await build(f); if (exe) vscode.window.showInformationMessage(`Built ${exe}`); });
+  add('tuck.build', async () => { const f = await currentFile(); const exe = f && await build(f, buildDir(f)); if (exe) vscode.window.showInformationMessage(`Built ${exe}`); });
   add('tuck.sim', sim);
   add('tuck.simHost', simHost);
   add('tuck.decodeCrash', decodeCrash);

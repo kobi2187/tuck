@@ -7192,6 +7192,12 @@ proc synthesizeKind(tc: var TypeChecker, e: Expr): Type =
     # Built after the checker (ownership_nodes): a copy is its value's type.
     semLayer.typeFor(e.copied)
   of exkEmpty: e.emptyType    # built by cond_statements
+  of exkProbe:
+    let t = tc.synthesize(e.probeValue)
+    if e.probeKind == prAssert and not (t.kind == tkNamed and t.name == "bool"):
+      fail("Type Error: `" & e.probeText & "`, asked for by --assert, is " &
+           typeName(t) & ", not a bool", e.span)
+    tc.namedType("void", e.span)
   of exkDrop, exkReset:
     # Built after the checker (ownership_nodes, _write): a statement.
     tc.namedType("void", e.span)

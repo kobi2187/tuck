@@ -93,6 +93,29 @@ export async function run(): Promise<void> {
     assert.equal(o.env!.ANDROID_SERIAL, 'R5CT');
     assert.deepEqual((o.shellArgs as string[]).slice(-3), ['droid', uri.fsPath, '--run']);
   });
+  step('Debug: it pauses as a tracked value changes, at the Tuck line', async () => {
+    if (!process.env.PATH!.split(':').some(d => fs.existsSync(d) && fs.readdirSync(d).some(f => f.startsWith('lldb-dap')))) return console.log('  SKIP  no lldb-dap');
+    const hunt = await vscode.workspace.openTextDocument(path.join(root, 'hunt.tuck'));
+    const e = await vscode.window.showTextDocument(hunt, vscode.ViewColumn.One);
+    const row = (text: string) => hunt.getText().split('\n').findIndex(l => l.includes(text));
+    const lens = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', hunt.uri);
+    assert.ok(lens.some(l => l.command?.command === 'tuck.debug'));
+    e.selection = new vscode.Selection(row('total += x'), 6, row('total += x'), 6);
+    await vscode.commands.executeCommand('tuck.pauseOnChange');
+    await vscode.window.showTextDocument(hunt, vscode.ViewColumn.One);
+    const said: { event?: string; body?: { description?: string } }[] = [];
+    const spy = vscode.debug.registerDebugAdapterTrackerFactory('tuck', { createDebugAdapterTracker: () => ({ onDidSendMessage: m => void said.push(m) }) });
+    void vscode.commands.executeCommand('tuck.debug');
+    const item = await until('a stop', () => vscode.debug.activeStackItem instanceof vscode.DebugStackFrame ? vscode.debug.activeStackItem : undefined);
+    assert.ok(said.some(m => m.event === 'stopped' && m.body?.description === 'look.total changed: 2 \u2192 6'), JSON.stringify(said.filter(m => m.event === 'stopped')));
+    await until('the line', () => vscode.window.activeTextEditor?.document === hunt && vscode.window.activeTextEditor.selection.active.line === row('total += x'));
+    const r = await item.session.customRequest('evaluate', { expression: 'xs', frameId: item.frameId, context: 'watch' });
+    assert.equal(r.result, '[4, 5, 6]');
+    await vscode.commands.executeCommand('tuck.untrackAll');
+    await vscode.debug.stopDebugging(item.session);
+    await until('the end', () => !vscode.debug.activeDebugSession);
+    spy.dispose();
+  });
   step('every command is registered', async () => {
     const all = new Set(await vscode.commands.getCommands(true));
     const own = vscode.extensions.getExtension('tuck-lang.tuck')!.packageJSON.contributes.commands as { command: string }[];

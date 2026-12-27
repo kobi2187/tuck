@@ -72,6 +72,7 @@ proc cExprDispatch(ctx: var CCodegenCtx, e: Expr): string =
     ""
   of exkChain: raiseAssert "codegen_c: a `..` chain reached the emitter; " &
     "lowering_chains rewrites every one into statements"
+  of exkProbe: raiseAssert "codegen: a probe reached a backend that has none (tuck.nim refuses it)"
   of exkIs: raiseAssert "`is` is a match once checked (variant_is)"
   of exkRestart: ""                 # lowered before checking (system_super)
   of exkCritical, exkArenaReset, exkSend, exkSelect:
@@ -141,7 +142,7 @@ proc cStmtDispatch(ctx: var CCodegenCtx, s: Expr) =
      exkActorRef, exkRegisterRef, exkBufferRef, exkHandover, exkEnter, exkShareRef, exkStateIs,
      exkRegistryRef, exkLatestIs, exkPoolRef, exkPoolOp, exkSlabRef,
      exkSlabOp, exkSlabCell, exkArenaRef, exkMixinRef,
-     exkFinish, exkAcquire:
+     exkFinish, exkAcquire, exkProbe:
     ctx.genValue(s)
 
 proc cStmtRouted(ctx: var CCodegenCtx, s: Expr) =

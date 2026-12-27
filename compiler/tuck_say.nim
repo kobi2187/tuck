@@ -3,6 +3,8 @@
 # a message too, and tuck_rt imports them, not they it; tuck_rt re-exports it.
 # The Odin and D twins are tuck_rt.odin's tuckErrln and tuckrt_d/tuck_say.d.
 
+when defined(tuckDebug): import ./tuck_debug
+
 when defined(freestanding):
   proc tuckBoardPuts(s: cstring) {.importc: "tuck_board_puts".}
 
@@ -37,6 +39,8 @@ const tuckStopDecl* =
 when not defined(freestanding):
   proc tuckStopNow(msg: string) {.exportc: "tuck_stop_now", noreturn, codegenDecl: tuckStopDecl.} =
     tuckSay(msg)
+    when defined(tuckDebug):
+      if tuckDebugged(): tuckBreak()   # there it can still be looked at
     quit(1)
 
   proc tuckStop*(msg: string) {.importc: "tuck_stop_now", noreturn, codegenDecl: tuckStopDecl.}

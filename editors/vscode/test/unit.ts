@@ -1,6 +1,8 @@
 // What needs no editor: tuck.toml edits, reports as trees, reports as pages.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { byteOf, enumsIn, plainFrame, plainName, plainType, toC } from '../src/dap';
+import { changesOf, flagOf, nameAt, ownerAt, stopText, watchNodes } from '../src/watches';
 import { devicesIn, doctorNodes, eventNodes, leftOut, mockNodes } from '../src/nodes';
 import { changesIn, codesPage, columns, hostRuns, comparePage, protocolPage, systemPage } from '../src/pages';
 import { getKey, setKey } from '../src/toml';
@@ -91,4 +93,43 @@ test('the backends side by side: only a line that differs is marked', () => {
 
 test('the codes page has an entry per code', () => {
   assert.equal(codesPage([{ code: 'TK-A1', category: 'Type', severity: 'Error', explanation: 'x' }]).split('<article').length, 2);
+});
+
+test('the debugger\'s names, types and bytes as Tuck has them', () => {
+  assert.deepEqual(['tuckXCBX91vXCBX91total__1', 'tuckXCBX91vXCBX91my_var__12', 'n_p0', 'nimErr_', 'T9_', 'result'].map(plainName),
+    ['total', 'my_var', 'n', undefined, undefined, undefined]);
+  assert.deepEqual(['two::tuckXCBX91fnXCBX91twice_(int)', '_ZN4task25tuckXCBX91taskXCBX91tick_E3int'].map(plainFrame), ['twice', 'tick']);
+  assert.deepEqual(['NI', 'NimStringDesc *', 'tyEnum_tuckXCBX91typeXCBX91Mode___WjvFW9c', 'tySequence__qw *'].map(plainType), ['int', 'str', 'Mode', 'Seq']);
+  assert.deepEqual(["'\\x01'", "'\\0'", "'A'", "'\\t'", '300'].map(byteOf), [1, 0, 65, 9, 300]);
+  const e = enumsIn('type tuck\u02D1type\u02D1Mode* = enum Off, On = 4, Last\n');
+  assert.deepEqual([...e.get('Mode')!], [[0, 'Off'], [4, 'On'], [5, 'Last']]);
+});
+
+test('a Tuck expression for the debugger: only names of the frame change', () => {
+  const v = (name: string, type: string) => [name, { name: `m_${name}`, value: '', type, variablesReference: 0 }] as const;
+  const names = new Map([v('xs', 'tySequence__a *'), v('p', 'tyObject_P__b'), v('x', 'NI *'), v('n', 'NI')]);
+  assert.equal(toC('xs[n] > p.n and x != 0 or "n" == s', names), 'm_xs->data[m_n] > m_p.n && (*m_x) != 0 || "n" == s');
+  assert.equal(toC('xs.len', names), '(m_xs ? m_xs->Sup.len : 0)');
+});
+
+test('the code a line belongs to, and the variable at a column', () => {
+  const lines = ['actor Door:', '  count: int = 0', '', '  on open({n: int}):', '    count += n', '', 'object Box:', '  fn grow({self: Self}):',
+    '    let p = 1', 'fn main() -> int:', '', '  for i in 0 .. 3:', '    q.x = i', 'type T:', '  x: int'];
+  assert.deepEqual([4, 1, 8, 12, 10, 9, 14].map(i => ownerAt(lines, i)), ['Door', 'Door', 'grow', 'main', 'main', 'main', undefined]);
+  assert.deepEqual([4, 5, 6, 7].map(c => nameAt('    q.x = i', c)), ['q', 'q', 'q.x', 'q.x']);
+  assert.equal(nameAt('  1 + ', 5), undefined);
+});
+
+test('tracked values: each change under its name, the last first; a stop in words', () => {
+  const log = '{"kind":"change","n":1,"file":"/a.tuck","line":2,"name":"main.low","now":"0"}\n' +
+    '{"kind":"change","n":2,"file":"/a.tuck","line":5,"name":"main.low","was":"0","now":"3"}\n{"kind":"stop","n":2,"file":"/a.tuck","line":5,"name":"low < 3"}\n{"kin';
+  const cs = changesOf(log);
+  assert.equal(cs.length, 3);
+  assert.equal(stopText(cs), 'Not true: low < 3');
+  const ws = [{ kind: 'pause-on', owner: 'main', what: 'low' }, { kind: 'assert', owner: 'main', what: 'low < 3' }] as const;
+  assert.deepEqual(ws.map(flagOf), ['--pause-on:main.low', '--assert:main:low < 3']);
+  const [low, cond] = watchNodes([...ws], cs);
+  assert.deepEqual(low.children!.map(c => [c.label, c.at!.line]), [['3', 5], ['0', 2]]);
+  assert.equal(cond.children![0].label, 'not true at line 5');
+  assert.equal(watchNodes([], cs)[0].label, 'main.low');
 });

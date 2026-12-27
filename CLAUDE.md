@@ -96,6 +96,8 @@ reason the modes exist.
 ./tuck droid new myapp              # an Android project: Gradle envelope + starter .tuck
 ./tuck droid myapp.tuck --run       # ...its libs, Kotlin, APK; install, start, logcat
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules instead of std/
+./tuck b f.tuck --debug     # for gdb, lldb or the editor (docs/debugging.md)
+./tuck b f.tuck --track:find.low  # ...and print each change of a variable, with its line
 ./tuck ch f.tuck --no-project   # ignore the project's tuck.toml (docs/project-file.md)
 ./tuck b f.tuck --board:lm3s6965evb        # bare metal: a Cortex-M ELF for boards/NAME/
 ./tuck b f.tuck --board:lm3s6965evb --odin # ...on Odin's freestanding target (or --dlang: LDC, or --c)

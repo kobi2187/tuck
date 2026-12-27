@@ -57,25 +57,30 @@ proc actorDefines(p: CFile): string =
     result.add " -DTUCK_BATCH -DTUCK_BATCH_COUNT=" & $actorPolicy.batchCount &
       " -DTUCK_BATCH_TIMEOUT_MS=" & $actorPolicy.batchTimeoutMs
 
+proc optimiseFlags(cc: string, release, native: bool): string =
+  if release:
+    # Tuck defines what C leaves open: a value may be read through another
+    # type's pointer (a Seq's elements), and signed arithmetic wraps where the
+    # type says so.
+    result = " -O3 -DTUCK_RELEASE -fno-strict-aliasing -fwrapv"
+    if native: result.add " -march=native"
+  elif not cc.extractFilename.startsWith("tcc"): result = " -O0 -fwrapv"
+
 proc cBuildCommand*(p: CFile, src, bin: string, release, native, noInvariants: bool,
-                    exports = "", compiler = ""): string =
+                    exports = "", compiler = "", debug = false): string =
   ## `TUCK_C_EXTRA`: flags appended verbatim (`-DTUCK_TRACK` makes the program
   ## report what it never freed, exit code 90).
   ## `exports`: a version script, for a shared library that shows only what it
   ## names. TinyCC can hide nothing, and two Tuck libraries in one process
   ## would then share a runtime, so a library is never its.
   ## `compiler`: another machine's, for a target that is not this one.
-  let cc = if compiler != "": compiler else: cCompiler(release or exports != "" or p.threads)
+  ## `debug`: symbols, which TinyCC writes in a form debuggers do not read.
+  let cc = if compiler != "": compiler else: cCompiler(release or debug or exports != "" or p.threads)
   if cc == "": return ""
   let dir = src.parentDir
   result = quoteShell(cc) & " -w"          # emitted code: nothing to warn about
-  if release:
-    # Tuck defines what C leaves open: a value may be read through another
-    # type's pointer (a Seq's elements), and signed arithmetic wraps where the
-    # type says so.
-    result.add " -O3 -DTUCK_RELEASE -fno-strict-aliasing -fwrapv"
-    if native and compiler == "": result.add " -march=native"
-  elif not cc.extractFilename.startsWith("tcc"): result.add " -O0 -fwrapv"
+  result.add optimiseFlags(cc, release, native and compiler == "")
+  if debug: result.add " -g"
   if exports != "":
     result.add " -shared -fPIC -fvisibility=hidden -Wl,--version-script=" & quoteShell(exports)
   if exports != "" and p.usesTask: result.add " -DTUCK_LIB"

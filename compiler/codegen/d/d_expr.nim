@@ -126,6 +126,7 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
   of exkReset:
     let place = ctx.genDAssignTarget(e.resetPlace)
     place & " = typeof(" & place & ").init"
+  of exkProbe: raiseAssert "codegen: a probe reached a backend that has none (tuck.nim refuses it)"
   of exkReturn: ctx.frameReturnD(ctx.genDReturn(e))
   of exkRaise: ctx.frameReturnD(ctx.genDRaise(e))
   of exkDiscard:

@@ -7,9 +7,9 @@
   "private": true,
   "repository": { "type": "git", "url": "https://github.com/kobi2187/tuck" },
   "engines": { "vscode": "^1.91.0" },
-  "categories": ["Programming Languages", "Testing", "Visualization"],
+  "categories": ["Programming Languages", "Debuggers", "Testing", "Visualization"],
   "main": "./dist/extension.js",
-  "activationEvents": ["workspaceContains:**/tuck.toml", "workspaceContains:**/*.tuck"],
+  "activationEvents": ["workspaceContains:**/tuck.toml", "workspaceContains:**/*.tuck", "onDebugResolve:tuck"],
   "contributes": {
     "languages": [
       {
@@ -37,6 +37,12 @@
           "scope": "machine-overridable",
           "markdownDescription": "The language server, `tuck-lsp`. Empty: the one beside `tuck`."
         },
+        "tuck.debuggerPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "LLVM's debugger for editors, `lldb-dap`, version 18 or later. Empty: the newest one on `PATH`."
+        },
         "tuck.androidSdk": {
           "type": "string",
           "default": "",
@@ -55,6 +61,7 @@
     },
     "views": {
       "tuck": [
+        { "id": "tuck.tracked", "name": "Tracked Values" },
         { "id": "tuck.pending", "name": "Pending Work" },
         { "id": "tuck.mocks", "name": "Mocks" },
         { "id": "tuck.events", "name": "Events", "visibility": "collapsed" },
@@ -64,6 +71,10 @@
       ]
     },
     "viewsWelcome": [
+      {
+        "view": "tuck.tracked",
+        "contents": "Nothing is tracked. Right-click a variable and choose Track This Variable, then debug: every change it goes through is listed here with its line."
+      },
       { "view": "tuck.pending", "contents": "No pending fns in the open file." },
       { "view": "tuck.mocks", "contents": "No externs reached from here." },
       { "view": "tuck.events", "contents": "The open file's program declares no registry." },
@@ -75,6 +86,12 @@
       { "command": "tuck.settings", "category": "Tuck", "title": "Project Settings" },
       { "command": "tuck.errorCodes", "category": "Tuck", "title": "Error Codes" },
       { "command": "tuck.run", "category": "Tuck", "title": "Run", "icon": "$(play)" },
+      { "command": "tuck.debug", "category": "Tuck", "title": "Debug", "icon": "$(debug-alt)" },
+      { "command": "tuck.track", "category": "Tuck", "title": "Track This Variable" },
+      { "command": "tuck.pauseOnChange", "category": "Tuck", "title": "Pause When This Changes" },
+      { "command": "tuck.pauseWhen", "category": "Tuck", "title": "Pause Where a Condition Fails..." },
+      { "command": "tuck.untrack", "category": "Tuck", "title": "Stop Tracking", "icon": "$(close)" },
+      { "command": "tuck.untrackAll", "category": "Tuck", "title": "Stop Tracking Everything", "icon": "$(clear-all)" },
       { "command": "tuck.build", "category": "Tuck", "title": "Build" },
       { "command": "tuck.runMocked", "category": "Tuck", "title": "Run with Mocks" },
       { "command": "tuck.mocksHere", "category": "Tuck", "title": "Mocks Reached from the Fn at the Cursor" },
@@ -99,19 +116,25 @@
       { "command": "tuck.android.fix", "category": "Tuck Android", "title": "Use This Fix", "icon": "$(tools)" }
     ],
     "menus": {
-      "commandPalette": [{ "command": "tuck.android.fix", "when": "false" }],
+      "commandPalette": [{ "command": "tuck.android.fix", "when": "false" }, { "command": "tuck.untrack", "when": "false" }],
       "editor/title/run": [
         { "command": "tuck.run", "when": "resourceLangId == tuck", "group": "navigation@1" },
-        { "command": "tuck.runMocked", "when": "resourceLangId == tuck", "group": "navigation@2" },
-        { "command": "tuck.sim", "when": "resourceLangId == tuck", "group": "navigation@3" },
-        { "command": "tuck.android.run", "when": "resourceLangId == tuck && tuck.isAndroid", "group": "navigation@4" }
+        { "command": "tuck.debug", "when": "resourceLangId == tuck", "group": "navigation@2" },
+        { "command": "tuck.runMocked", "when": "resourceLangId == tuck", "group": "navigation@3" },
+        { "command": "tuck.sim", "when": "resourceLangId == tuck", "group": "navigation@4" },
+        { "command": "tuck.android.run", "when": "resourceLangId == tuck && tuck.isAndroid", "group": "navigation@5" }
       ],
       "editor/context": [
+        { "command": "tuck.track", "when": "resourceLangId == tuck", "group": "tuck_debug@1" },
+        { "command": "tuck.pauseOnChange", "when": "resourceLangId == tuck", "group": "tuck_debug@2" },
+        { "command": "tuck.pauseWhen", "when": "resourceLangId == tuck", "group": "tuck_debug@3" },
         { "command": "tuck.mocksHere", "when": "resourceLangId == tuck", "group": "tuck@1" },
         { "command": "tuck.protocol", "when": "resourceLangId == tuck", "group": "tuck@2" },
         { "command": "tuck.emitted", "when": "resourceLangId == tuck", "group": "tuck@3" }
       ],
       "view/title": [
+        { "command": "tuck.debug", "when": "view == tuck.tracked", "group": "navigation@1" },
+        { "command": "tuck.untrackAll", "when": "view == tuck.tracked", "group": "navigation" },
         { "command": "tuck.mocksAll", "when": "view == tuck.mocks", "group": "navigation" },
         { "command": "tuck.refresh", "when": "view =~ /^tuck\\.(pending|events|interrupts|interface)$/", "group": "navigation" },
         { "command": "tuck.android.doctor", "when": "view == tuck.android", "group": "navigation@1" },
@@ -119,13 +142,38 @@
         { "command": "tuck.android.run", "when": "view == tuck.android", "group": "navigation@3" }
       ],
       "view/item/context": [
+        { "command": "tuck.untrack", "when": "view == tuck.tracked && viewItem == watch", "group": "inline" },
         { "command": "tuck.android.fix", "when": "view == tuck.android && viewItem == fixable", "group": "inline" }
       ]
-    }
+    },
+    "breakpoints": [{ "language": "tuck" }],
+    "debuggers": [
+      {
+        "type": "tuck",
+        "label": "Tuck",
+        "languages": ["tuck"],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": { "type": "string", "description": "The .tuck file with fn main.", "default": "${file}" },
+              "args": { "type": "array", "items": { "type": "string" }, "description": "The program's arguments.", "default": [] },
+              "cwd": { "type": "string", "description": "Where it runs. Default: the file's folder." },
+              "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Environment variables to add." },
+              "console": {
+                "enum": ["internalConsole", "integratedTerminal"],
+                "default": "internalConsole",
+                "description": "Where it reads and writes. A program that reads input needs integratedTerminal."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [{ "type": "tuck", "request": "launch", "name": "Debug Tuck Program", "program": "${file}" }]
+      }
+    ]
   },
   "scripts": {
     "build": "tsc --noEmit && esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --target=node20",
-    "test": "esbuild test/unit.ts --bundle --outfile=dist/unit.js --format=cjs --platform=node && node --test dist/unit.js",
+    "test": "esbuild test/unit.ts test/debug.ts --bundle --outdir=dist --format=cjs --platform=node && node --test dist/unit.js dist/debug.js",
     "test:editor": "npm run build && esbuild test/editor.ts --bundle --outfile=dist/editor.js --external:vscode --format=cjs --platform=node && node test/run-editor.mjs",
     "package": "npm run build && vsce package --no-dependencies"
   },

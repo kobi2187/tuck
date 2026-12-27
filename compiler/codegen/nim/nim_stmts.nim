@@ -5,6 +5,7 @@
 # then statements, fn bodies and blocks built from it. Below every other
 # concern: they call it, it calls only genExpr.
 
+from ../../c_lines import LineMark, LinePragma
 import std/[strutils, sets]
 import ../../[ast, resolution, ast_query, codegen_common]
 import ./nim_ctx
@@ -74,6 +75,13 @@ proc escapeNimStr(s: string): string =
   ## A Tuck path inside the emitted `{.line: ("...", N).}` pragma.
   result = s.replace("\\", "\\\\").replace("\"", "\\\"")
 
+proc genProbe*(ctx: var CodegenCtx, e: Expr): string =
+  ## A debug build's probe: tuck_probe records the value, or judges it.
+  let where = "\"" & escapeNimStr(e.probeText) & "\", \"" & escapeNimStr(ctx.srcPath) &
+              "\", " & $e.span.line & ", " & ctx.genExpr(e.probeValue)
+  if e.probeKind == prAssert: "tuckHolds(" & where & ")"
+  else: "tuckTrack(" & where & ", " & $(e.probeKind == prPause) & ", " & $e.probeIsNew & ")"
+
 proc genLineWrapped(ctx: CodegenCtx; s: Expr; code, ind: string;
                     layout: bool): string =
   ## One statement wrapped in `{.line: ("file.tuck", N).}:`, which is what
@@ -83,9 +91,20 @@ proc genLineWrapped(ctx: CodegenCtx; s: Expr; code, ind: string;
   ## The pragma is a block pragma, so the statement moves one level deeper.
   ## Every line loses the statement's own base indent and gains the wrapper's,
   ## which keeps relative layout (case arms, multi-line sends) intact.
+  ##
+  ## One with statements of its own under it (an `if`, a loop) is not wrapped:
+  ## Nim gives the outer pragma's line to everything inside. It is marked, and
+  ## c_lines puts the mark's line on what Nim calls its own.
+  if LinePragma in code:
+    return ind & "  " & LineMark & $s.span.line & " " & ctx.srcPath & "\n" &
+           (if layout: code else: ind & "  " & code)
   let base = if layout: ind else: ind & "  "
   result = ind & "  {.line: (\"" & escapeNimStr(ctx.srcPath) & "\", " &
            $s.span.line & ").}:\n"
+  # Nim gives a new variable's `#line` to its C declaration, at the top of the
+  # fn, and then none to its value: the value ran on the line before it. An
+  # empty statement first takes the line where the code is.
+  if s.kind == exkAssign and s.isDecl: result.add ind & "    {.emit: \";\".}\n"
   for ln in code.splitLines:
     if ln.len == 0:
       result.add "\n"

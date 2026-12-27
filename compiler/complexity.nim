@@ -180,7 +180,7 @@ proc walk(m: var Metrics, e: Expr) =
   # operands and bodies still walk — the statements inside fork like any
   # others.
   of exkUnary, exkCast, exkBlock, exkCall, exkCombinator, exkStruct, exkList, exkFill,
-     exkBracket, exkBracketAssign, exkAssign, exkAppend, exkCopy, exkDrop, exkReset, exkField, exkReturn, exkRaise,
+     exkBracket, exkBracketAssign, exkAssign, exkAppend, exkCopy, exkDrop, exkReset, exkProbe, exkField, exkReturn, exkRaise,
      exkDiscard, exkTripleDot, exkEnter, exkStateIs, exkHandover, exkShareRef, exkRestart, exkSend, exkAcquire, exkFinish, exkCritical, exkDefer,
      exkOrdinal, exkValidate, exkIfaceCall, exkIfaceIs, exkLatestIs, exkIs, exkIfacePayload,
      exkWrapOk, exkAbsent, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset, exkLit, exkVar, exkEmpty,

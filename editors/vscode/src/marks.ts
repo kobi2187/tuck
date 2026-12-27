@@ -83,6 +83,7 @@ export class Marks implements vscode.CodeLensProvider {
     for (let i = 0; i < doc.lineCount; i++) {
       if (!/^fn\s+main\b/.test(doc.lineAt(i).text)) continue;
       add(i + 1, '$(play) Run', 'tuck.run');
+      add(i + 1, '$(debug-alt) Debug', 'tuck.debug');
       add(i + 1, 'Run with mocks', 'tuck.runMocked');
       if (fs.existsSync(path.join(path.dirname(file), 'settings.gradle.kts'))) add(i + 1, '$(device-mobile) Run on a device', 'tuck.android.run');
     }

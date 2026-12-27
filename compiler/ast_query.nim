@@ -582,11 +582,18 @@ proc declSaturatingType*(d: Decl): Type =
 
 proc isValueIf*(e: Expr): bool
 
+proc hasProbes*(m: Module): bool =
+  ## Does a debug build track a value in this module (probes)?
+  for b in m.bodies:
+    for n in b.nodes:
+      if n.kind == exkProbe: return true
+  false
+
 proc isStatementBranch(b: Expr): bool =
   ## A one-line branch that is a STATEMENT, not a value: an assignment, a
   ## `return`, `raise`, `break`, `continue`, `discard` or `send` — or an `if`
   ## that is itself the statement form (an `elif` chain lands here).
-  b != nil and (b.kind in {exkAssign, exkAppend, exkDrop, exkReset, exkBracketAssign, exkReturn,
+  b != nil and (b.kind in {exkAssign, exkAppend, exkDrop, exkReset, exkProbe, exkBracketAssign, exkReturn,
                            exkRaise, exkBreak, exkContinue, exkDiscard,
                            exkSend} or
                 (b.kind == exkIf and not isValueIf(b)))
@@ -758,7 +765,7 @@ proc implicitTailValue*(body: Expr): Expr =
       if matchArmsReturn(lastS): nil else: lastS
     else: nil
   of exkReturn, exkRaise, exkFor, exkWhile, exkBreak, exkContinue,
-     exkAssign, exkAppend, exkDrop, exkReset, exkBlock, exkSelect, exkSend, exkDiscard,
+     exkAssign, exkAppend, exkDrop, exkReset, exkProbe, exkBlock, exkSelect, exkSend, exkDiscard,
      exkTripleDot, exkEnter, exkHandover, exkRestart:
     nil
   of exkLit, exkVar, exkField, exkQualified, exkStruct, exkList, exkFill, exkCall,

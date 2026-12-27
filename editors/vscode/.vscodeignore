@@ -6,3 +6,4 @@ tsconfig.json
 .vscode-test/**
 dist/unit.js
 dist/editor.js
+dist/debug.js
