@@ -759,7 +759,13 @@ proc hasLastUse(res: Resolution, e: Expr, name: string): bool =
 # alone 0.76s — both still quadratic. Dropping both gave 0.00s.
 
 
-proc isExportedDecl*(m: Module, d: Decl): bool =
+proc memberOwner(emitted: string): string =
+  ## The object, as written, whose member is emitted by this name, or "": a
+  ## member goes where its object goes, and no `public:` list can name it (#371).
+  if not emitted.startsWith(prefixed("", nkObject)): return ""
+  writtenSpelling(emitted).rsplit("::", 1)[0]
+
+proc isExportedDecl*(m: Module, d: Decl, emitted: string): bool =
   ## Does this declaration leave its module (spec 2.3c)?
   ##
   ## A module with NO `public:` block exports everything, which is what every
@@ -771,8 +777,11 @@ proc isExportedDecl*(m: Module, d: Decl): bool =
   ## writtenName, never the mangled identifier the backends emit.
   if d == nil: return true
   let (restricted, allowed) = exportedNames(m)
-  (not restricted) or writtenName(d) in allowed or
+  (not restricted) or writtenName(d) in allowed or memberOwner(emitted) in allowed or
     cloneReached(nameOf(m.id) & "::" & writtenName(d))
+
+proc isExportedDecl*(m: Module, d: Decl): bool =
+  d == nil or isExportedDecl(m, d, d.name)
 
 proc registryHandlers*(m: Module, d: Decl, v: VariantDef): seq[Decl] =
   ## Every `on Registry.Event` handler for this event, matched on the names

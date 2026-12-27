@@ -1,5 +1,14 @@
 # std.net-tls — Tuck translation
 
+## Certificates of both sides: the module `tlspipe`
+
+`tlspipe` is TLS with no socket under it; its file says how to use it. A server that wants to know its
+clients calls `askCertificate {ctx}`, a client that has a certificate comes from `tlsClientAs {pem}`,
+and once the handshake is done `pipe.certificate` is what the other side has shown, as
+`Certificate? {der, trusted}`. Whoever signed it, the certificate is taken: the handshake proves that
+the client holds its key, so it can be known again, and `trusted` says whether this system knows who
+signed it. A client without one is let in, and its certificate is `none`.
+
 ## Shape decision
 Freeform `pending:` over an `fd: int` handle, so a TLS socket is the same
 kind of thing as a plain one. **Compiler-verified**, `./tuck ch`: `OK`.

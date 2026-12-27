@@ -150,7 +150,8 @@ fn main() -> int [io]:
   the reference. Payload fields bind by name, then by unambiguous type; extra
   fields are ignored; a wrong type is an error (`LANGUAGE-OVERVIEW.md` section 2).
 * **TK-PA13: no call inside a payload.** `{n: x f} g` is refused. Bind to a
-  `let` first. This is the single most common mistake.
+  `let` first. This is the single most common mistake. **TK-PA21** is the same
+  rule for an `if`: `{v: if c: 1 else: 2} f` is refused.
 * **Names.** Fields and fns share the call namespace: a field named `count`,
   `at` or `scale` can collide with a fn of that name. Reserved words you will
   trip on: `none`, `on`, `from`, `to`, `sealed`, `where`, `stack`, `priority`,
@@ -235,7 +236,7 @@ Stackful coroutines on a cooperative scheduler plus an epoll/kqueue reactor.
 7. **Ratchets only move one way.** `tests/suites/complexity.nim`: ceiling 20,
    heavy (cc>=15) 10. If you exceed it, split a helper; do not raise it.
 8. **Diagnostic numbers are permanent.** Add new codes at the end of their
-   category in `compiler/diagnostics.nim` (latest TY code: TK-TY57) with a
+   category in `compiler/diagnostics.nim` (latest TY code: TK-TY61) with a
    `tuck explain` text. Never reuse a retired number.
 9. Run the affected suites, then `./tests/run`. CI (`.github/workflows/tests.yml`)
    builds Nim, Odin, D and runs the same suite on every PR.

@@ -1,0 +1,67 @@
+# cryptcheck — two sides that talk by UDP, without a network: packets lost, late,
+# repeated and forged. The cipher itself is checked in std.crypto (`ocb2`).
+#
+# Part of the port of Mumble's server. Copyright (C) The Mumble Developers; see
+# LICENSE.mumble.
+import console
+import str
+import seq
+import encoding
+import replay
+import mumblesecret
+
+fn hexed({t: str}) -> Seq[u8]:
+  let r = {t: t} fromHex
+  if r.ok:
+    return r.value
+  return []
+
+object Listener:
+  s: Secret
+
+  fn hear({self: Self, what: str, bytes: Seq[u8]}) -> void [io: console]:
+    let d = {bytes: bytes} Datagram.Sealed
+    let got = self.s.unseal {d: d}
+    var line = "refused"
+    match got:
+      Opened: line = "heard " + got.packet.fromBytes
+      _: discard
+    let t = self.s.window
+    {text: what + ": " + line + " (good " + t.good.toStr + ", late " + t.late.toStr + ", lost " + t.lost.toStr + ")"} printLine
+
+fn talk() -> void [io: console]:
+  let key = "000102030405060708090a0b0c0d0e0f".hexed
+  # A count about to carry over all its bytes.
+  let near = "feffffffffffffffffffffffffffffff".hexed
+  let far = "101112131415161718191a1b1c1d1e1f".hexed
+  var alice = {key: key, ours: near, theirs: far} makeSecret
+  let bob = {key: key, ours: far, theirs: near} makeSecret
+  var ear = {s: bob} Listener
+  var sent: Seq[Seq[u8]] = []
+  for i in 0 .. 40:
+    let word = {t: "word " + i.toStr} bytesOf
+    let made = alice.seal {packet: word}
+    sent = {items: sent, value: made} push
+  ear.hear {what: "the first", bytes: sent[0]}
+  ear.hear {what: "again", bytes: sent[0]}
+  ear.hear {what: "past the carry", bytes: sent[3]}
+  ear.hear {what: "a late one", bytes: sent[1]}
+  ear.hear {what: "again", bytes: sent[1]}
+  var bent = sent[4]
+  bent[6] = 0
+  ear.hear {what: "changed on the way", bytes: bent}
+  ear.hear {what: "as it was", bytes: sent[4]}
+  ear.hear {what: "after a gap", bytes: sent[40]}
+  ear.hear {what: "too late", bytes: sent[10]}
+  ear.hear {what: "just in time", bytes: sent[11]}
+  let short: Seq[u8] = [1, 2, 3]
+  ear.hear {what: "three bytes", bytes: short}
+  ear.s.restart {nonce: alice.ours}
+  ear.hear {what: "after a new start", bytes: sent[40]}
+  let word = {t: "hello"} bytesOf
+  let fresh = alice.seal {packet: word}
+  ear.hear {what: "the next", bytes: fresh}
+
+fn main() -> int [io: console]:
+  talk
+  return 0

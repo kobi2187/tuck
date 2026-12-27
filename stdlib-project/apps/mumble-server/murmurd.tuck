@@ -2,12 +2,15 @@
 # between rooms.
 #
 #   murmurd [--port N] [--users N] [--welcome TEXT] [--rooms "Den,Music"]
-#           [--identity FILE]
+#           [--identity FILE] [--store FILE]
 #
-# FILE holds the server's private key and its certificate. The first start
-# makes one, signed by itself, that only its owner can read. A client shows its
-# fingerprint and remembers it, so keep the file. The password of the SuperUser
-# is in MURMUR_SUPERUSER; without one a new password is made up and printed.
+# The identity is the server's private key and its certificate. The first start
+# makes one, signed by itself. A client shows its fingerprint and remembers it, so
+# keep the file. The store is what lasts: accounts, rooms, rules and bans; the
+# rooms named here are those of a new one. Only the owner can read either file.
+#
+# The first start makes the SuperUser, with the password in MURMUR_SUPERUSER or
+# one that is made up and printed. Later that variable gives them a new one.
 #
 # Part of the port of Mumble's server. Copyright (C) The Mumble Developers; see
 # LICENSE.mumble.
@@ -23,8 +26,12 @@ import crypto
 import encoding
 import tlspipe
 import mumblelogin
+import mumbleacl
+import mumblehouse
+import mumblestore
 import mumbleserver
 import mumbledoor
+import datagram
 
 const Port = 64738
 const Years = 3650          # days the server's own certificate is good for
@@ -42,7 +49,6 @@ fn problem({text: str}) -> int [io: console]:
 fn makeIdentity({file: str}) -> str? [io]:
   let made = {name: "murmurd", days: Years} newIdentity
   let pem = {bytes: made} fromBytes
-  {mask: 63} umask discard              # 077: for its owner alone
   let kept = {path: file, content: pem} writeFile
   if not kept.ok:
     return none
@@ -58,25 +64,49 @@ fn identity({file: str}) -> str? [io]:
 
 # --- who and where -------------------------------------------------------------------
 
-fn rootPassword() -> str [io]:
-  let given = {name: "MURMUR_SUPERUSER", fallback: ""} envOr
-  if given != "":
-    return given
+fn madeUp() -> str [io]:
   let bytes = {n: 9} randomBytes
   let made = {bytes: bytes} toHex
-  {text: "The SuperUser's password, until the next start: " + made} printError
+  {text: "The SuperUser's password, which is told this once: " + made} printError
   return made
 
+# The SuperUser, with the password we were given, if any. There has to be one.
+fn crown({house: House}) -> House [io]:
+  var h = house
+  var password = {name: "MURMUR_SUPERUSER", fallback: ""} envOr
+  if password == "":
+    if h.hasAccount {id: SuperUserId}:
+      return h
+    password = madeUp
+  let salt = {n: 16} randomBytes
+  var root = {id: SuperUserId, name: "SuperUser"} newAccount
+  root.password = {text: password, salt: salt} newPassword
+  h.keep {a: root}
+  return h
+
 fn rooms({names: str}) -> Seq[Channel]:
-  let root = {id: 0, parent: none, name: "Root"} Channel
+  let nobody: Seq[int] = []       # the SuperUser names the first admin
+  let root = {admins: nobody} newRoot
   var all: Seq[Channel] = [root]
   let listed = {t: names, at: ","} split
   for name in listed:
     let shown = {t: name} trim
     if shown != "":
-      let room = {id: all.len, parent: 0, name: shown} Channel
+      let room = {id: all.len, parent: 0, name: shown} newChannel
       all = {items: all, value: room} push
   return all
+
+# What lasted, or a new house. `none`: there is a store, and it cannot be read. To
+# go on without it would be to write over it.
+fn houseIn({store: str, names: str, users: int}) -> House? [io]:
+  if not {path: store} fileExists:
+    let channels = {names: names} rooms
+    return {accounts: [], channels: channels, maxUsers: users} openHouse
+  let got = {path: store} readFile
+  if not got.ok:
+    return none
+  let data = {t: got.value.content} encoding::bytesOf
+  return {data: data, maxUsers: users} recall
 
 # --- the command line ----------------------------------------------------------------
 
@@ -84,12 +114,13 @@ fn option({name: str, kind: ArgKind, help: str}) -> ArgSpec:
   return {name: name, shortName: "", kind: kind, help: help, required: false} spec
 
 fn command() -> Command:
-  let port = {name: "port", kind: ANumber, help: "the TCP port (64738)"} option
+  let port = {name: "port", kind: ANumber, help: "the port, for TCP and for UDP (64738)"} option
   let users = {name: "users", kind: ANumber, help: "how many may be logged in (100)"} option
   let welcome = {name: "welcome", kind: AText, help: "what a client is greeted with"} option
-  let names = {name: "rooms", kind: AText, help: "rooms beside the Root, with commas"} option
+  let names = {name: "rooms", kind: AText, help: "rooms of a new store, with commas"} option
   let file = {name: "identity", kind: AText, help: "the key and certificate (murmurd.pem)"} option
-  let args: Seq[ArgSpec] = [port, users, welcome, names, file]
+  let store = {name: "store", kind: AText, help: "accounts, rooms and bans (murmurd.store)"} option
+  let args: Seq[ArgSpec] = [port, users, welcome, names, file, store]
   let noSubs: Seq[Command] = []
   return {name: "murmurd", help: "a Mumble server", args: args, subcommands: noSubs} Command
 
@@ -106,18 +137,24 @@ fn numberOr({a: Args, name: str, other: int}) -> int:
   return other
 
 fn serve({a: Args, tls: int}) -> int [io]:
+  let store = {a: a, name: "store", other: "murmurd.store"} textOr
+  let names = {a: a, name: "rooms", other: ""} textOr
+  let users = {a: a, name: "users", other: 100} numberOr
+  let kept = {store: store, names: names, users: users} houseIn
+  if not kept.ok:
+    return {text: store + " is no store that can be read"} problem
+  let house = {house: kept.value} crown
   let port = {a: a, name: "port", other: Port} numberOr
   let l = {port: port} listen
   if not l.ok:
     return {text: "cannot listen on port " + port.toStr} problem
-  let password = rootPassword
-  let root = {id: 0, name: "SuperUser", password: password, admin: true} Account
-  let names = {a: a, name: "rooms", other: ""} textOr
-  let channels = {names: names} rooms
-  let users = {a: a, name: "users", other: 100} numberOr
-  var server = {accounts: [root], channels: channels, maxUsers: users} openServer
+  let voice = {port: port} openUdp
+  if not voice.ok:
+    return {text: "cannot listen for voice on UDP port " + port.toStr} problem
+  var server = {house: house} serverFor
   server.welcome = {a: a, name: "welcome", other: server.welcome} textOr
-  Door send opens {s: server, tls: tls}
+  Door send opens {s: server, tls: tls, voice: voice.value, store: store}
+  {s: voice.value} listens
   {text: "murmurd listens on port " + port.toStr} printError
   {lfd: l.value.fd} admits      # and the program lives for as long as this does
   return 0
@@ -129,6 +166,7 @@ fn main() -> int [io]:
     let usage = {c: command} usageOf
     {text: usage} printError
     return 2
+  {mask: 63} umask discard      # 077
   let file = {a: a.value, name: "identity", other: "murmurd.pem"} textOr
   let pem = {file: file} identity
   if not pem.ok:
@@ -136,4 +174,5 @@ fn main() -> int [io]:
   let tls = {pem: pem.value} tlsServer
   if tls < 0:
     return {text: file + " holds no key and certificate that belong together"} problem
+  {ctx: tls} askCertificate
   return {a: a.value, tls: tls} serve

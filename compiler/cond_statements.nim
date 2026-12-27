@@ -20,8 +20,9 @@
 #   let s = if c: k else: p + "." + k
 #   var s = <empty>; if c: s = k; else: s = p + "." + k
 #
-# Only where the condition or a branch builds an owned value; every other
-# prints as it was written. Run first of the ownership passes, on every body.
+# Only where the condition or a branch builds an owned value, or a branch is an
+# `err X`, which gives no value but leaves the fn; every other prints as it was
+# written. Run first of the ownership passes, on every body.
 
 import ast, ast_ops, ast_query
 import resolution
@@ -103,10 +104,17 @@ proc flagged(res: Resolution, m: Module, s: Expr): seq[Expr] =
   result.add res.made Expr(span: e.span, kind: exkIf, cond: goesOn,
     thenBranch: res.blockOf(res.flagged(m, again) & @[again]))
 
+proc isChoice(e: Expr): bool
+
+proc givesOrLeaves(b: Expr): bool =
+  ## A branch on one line that gives a value, or leaves the fn with `err X`.
+  if b == nil or b.kind == exkBlock: return false
+  b.kind == exkRaise or (if b.kind == exkIf: b.isChoice else: not b.isStatementBranch)
+
 proc isChoice(e: Expr): bool =
   ## An `if` or a `match` used as a value, no arm of it a block.
   if e == nil: return false
-  if e.kind == exkIf: return e.isValueIf
+  if e.kind == exkIf: return e.thenBranch.givesOrLeaves and e.elseBranch.givesOrLeaves
   if e.kind != exkMatch: return false
   for arm in e.arms:
     if arm.body == nil or arm.body.kind in {exkBlock, exkReturn}: return false
@@ -117,9 +125,11 @@ proc choices(e: Expr): seq[Expr] =
   for arm in e.arms: result.add arm.body
 
 proc needsStatement(res: Resolution, m: Module, e: Expr): bool =
-  ## Does a branch of the value `e` build something to free, or hand a local on?
+  ## Does a branch of the value `e` build something to free, hand a local on, or
+  ## leave the fn with `err X`, which is a statement on every backend?
   if not e.isChoice: return false
   for b in e.choices:
+    if b.kind == exkRaise: return true
     if b.isChoice:
       if res.needsStatement(m, b): return true
     elif b.kind != exkLit and (res.owning(m, res.typeFor(b)) or res.builds(m, b)):

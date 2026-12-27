@@ -1,0 +1,316 @@
+# sys.net (module `ipaddr`) — IP addresses and ranges of them, as values.
+#
+#   let a = {t: "192.168.7.9"} parseIp              # none: it is no address
+#   let r = {t: "192.168.0.0/16"} parseRange
+#   if {r: r.value, a: a.value} holds: ...
+#
+# An address is sixteen bytes. One of IPv4 is kept as `::ffff:a.b.c.d`, as systems
+# do that serve both, so a range of either kind is compared in one way. Its text
+# is that of RFC 5952: one address, one spelling.
+import seq
+import str
+import text
+import iter
+
+errors [policy: strict]
+
+public:
+  IpAddress IpRange ipFrom parseIp ipText isV4 rangeOf parseRange rangeText holds main
+
+const V4Start = 12              # where the four bytes of an IPv4 address are
+
+type IpAddress:
+  bytes: Seq[u8]                # sixteen
+
+type IpRange:
+  base: IpAddress
+  bits: int                     # how many of the first bits count, of 128
+
+fn zeros({n: int}) -> Seq[u8]:
+  var out: Seq[u8] = []
+  for i in 0 ..< n:
+    out = {items: out, value: 0} push
+  return out
+
+fn asV4({four: Seq[u8]}) -> IpAddress:
+  let start = {n: 10} zeros
+  let mark: Seq[u8] = [255, 255]
+  let marked = {items: start, other: mark} append
+  let bytes = {items: marked, other: four} append
+  return {bytes: bytes} IpAddress
+
+# From four bytes or from sixteen.
+fn ipFrom({bytes: Seq[u8]}) -> IpAddress?:
+  match bytes.len:
+    4: return {four: bytes} asV4
+    16: return {bytes: bytes} IpAddress
+    _: return none
+
+fn isV4({a: IpAddress}) -> bool:
+  for i in 0 ..< 10:
+    if a.bytes[i] != 0:
+      return false
+  return a.bytes[10] == 255 and a.bytes[11] == 255
+
+# --- reading ------------------------------------------------------------------------
+
+fn digitOf({b: u8}) -> int:
+  let n = b ^int
+  if n >= 48 and n <= 57:
+    return n - 48
+  if n >= 97 and n <= 102:
+    return n - 87
+  if n >= 65 and n <= 70:
+    return n - 55
+  return 99
+
+# At most `size` digits, and no larger than `most`.
+fn numberIn({t: str, base: int, size: int, most: int}) -> int?:
+  let len = {t: t} byteCount
+  if len == 0 or len > size:
+    return none
+  var n = 0
+  for i in 0 ..< len:
+    let b = {t: t, index: i} byteAt
+    let d = {b: b} digitOf
+    if d >= base:
+      return none
+    n = n * base + d
+  if n > most:
+    return none
+  return n
+
+# "a.b.c.d". A leading zero is refused: some read it as octal.
+fn fourIn({t: str}) -> Seq[u8]?:
+  let parts = {t: t, at: "."} split
+  if parts.len != 4:
+    return none
+  var four: Seq[u8] = []
+  for part in parts:
+    let n = {t: part, base: 10, size: 3, most: 255} numberIn
+    if not n.ok:
+      return none
+    if n.value.toStr != part:
+      return none
+    four = {items: four, value: n.value ~u8} push
+  return four
+
+# "2001:db8:1", with an IPv4 address in the last place if it `ends` the text.
+fn groupsIn({t: str, ends: bool}) -> Seq[u8]?:
+  var out: Seq[u8] = []
+  if t == "":
+    return out
+  let parts = {t: t, at: ":"} split
+  for i, part in parts:
+    if ends and i == parts.len - 1 and {t: part, what: "."} has:
+      let four = {t: part} fourIn
+      if not four.ok:
+        return none
+      return {items: out, other: four.value} append
+    let n = {t: part, base: 16, size: 4, most: 65535} numberIn
+    if not n.ok:
+      return none
+    let high = n.value /i 256
+    let low = n.value % 256
+    out = {items: out, value: high ~u8} push
+    out = {items: out, value: low ~u8} push
+  return out
+
+fn sixteenIn({t: str}) -> Seq[u8]?:
+  let halves = {t: t, at: "::"} split
+  if halves.len > 2:
+    return none
+  let first = {t: halves[0], ends: halves.len == 1} groupsIn
+  if not first.ok:
+    return none
+  if halves.len == 1:
+    return first.value
+  let last = {t: halves[1], ends: true} groupsIn
+  if not last.ok:
+    return none
+  let gap = 16 - first.value.len - last.value.len
+  if gap < 2:
+    return none
+  let middle = {n: gap} zeros
+  let filled = {items: first.value, other: middle} append
+  return {items: filled, other: last.value} append
+
+fn parseIp({t: str}) -> IpAddress?:
+  let four = {t: t} fourIn
+  if four.ok:
+    return {four: four.value} asV4
+  let all = {t: t} sixteenIn
+  if not all.ok:
+    return none
+  if all.value.len != 16:
+    return none
+  return {bytes: all.value} IpAddress
+
+# --- writing ------------------------------------------------------------------------
+
+fn fourText({bytes: Seq[u8]}) -> str:
+  var t = ""
+  for i in V4Start ..< 16:
+    if i > V4Start:
+      t += "."
+    t += (bytes[i] ^int).toStr
+  return t
+
+fn groupAt({bytes: Seq[u8], i: int}) -> int:
+  return (bytes[2 * i] ^int) * 256 + (bytes[2 * i + 1] ^int)
+
+fn hexText({n: int}) -> str:
+  var t = ""
+  var rest = n
+  for rest > 0 or t == "":
+    t = ({s: "0123456789abcdef", index: rest % 16} charAt) + t
+    rest = rest /i 16
+  return t
+
+type Gap:
+  start: int
+  size: int
+
+# The first of the longest runs of zero groups, if it is worth leaving out.
+fn gapIn({bytes: Seq[u8]}) -> Gap:
+  var best = {start: 8, size: 1} Gap
+  var size = 0
+  for i in 0 ..< 8:
+    if {bytes: bytes, i: i} groupAt == 0:
+      size += 1
+    else:
+      size = 0
+    if size > best.size:
+      best = {start: i + 1 - size, size: size} Gap
+  return best
+
+fn ipText({a: IpAddress}) -> str:
+  if {a: a} isV4:
+    return {bytes: a.bytes} fourText
+  let gap = {bytes: a.bytes} gapIn
+  var t = ""
+  for i in 0 ..< 8:
+    if i == gap.start:
+      t += "::"
+    if i < gap.start or i >= gap.start + gap.size:
+      if i > 0 and i != gap.start + gap.size:
+        t += ":"
+      let n = {bytes: a.bytes, i: i} groupAt
+      t += {n: n} hexText
+  return t
+
+# --- ranges -------------------------------------------------------------------------
+
+# `none`: there are 128 bits and no more.
+fn rangeOf({a: IpAddress, bits: int}) -> IpRange?:
+  if bits < 0 or bits > 128:
+    return none
+  return {base: a, bits: bits} IpRange
+
+# "10.0.0.0/8", or one address alone. The bits of IPv4 are the last 32.
+fn parseRange({t: str}) -> IpRange?:
+  let parts = {t: t, at: "/"} split
+  let a = {t: parts[0]} parseIp
+  if not a.ok:
+    return none
+  if parts.len == 1:
+    return {a: a.value, bits: 128} rangeOf
+  let before = if {a: a.value} isV4: 96 else: 0
+  let bits = {t: parts[1], base: 10, size: 3, most: 128 - before} numberIn
+  if parts.len > 2:
+    return none
+  if not bits.ok:
+    return none
+  return {a: a.value, bits: before + bits.value} rangeOf
+
+fn rangeText({r: IpRange}) -> str:
+  let t = {a: r.base} ipText
+  if r.bits == 128:
+    return t
+  let before = if {a: r.base} isV4: 96 else: 0
+  return t + "/" + (r.bits - before).toStr
+
+fn holds({r: IpRange, a: IpAddress}) -> bool:
+  var left = r.bits
+  for i in 0 ..< 16:
+    if left <= 0:
+      return true
+    var unit = 1                                    # what the bits that do not count come to
+    for skipped in left ..< 8:
+      unit = unit * 2
+    if (r.base.bytes[i] ^int) /i unit != (a.bytes[i] ^int) /i unit:
+      return false
+    left -= 8
+  return true
+
+# --- checks --------------------------------------------------------------------------
+
+fn respelled({t: str}) -> str:
+  let a = {t: t} parseIp
+  if a.ok:
+    return {a: a.value} ipText
+  return "none"
+
+fn checkText() -> int:
+  let same: Seq[str] = ["127.0.0.1", "255.0.10.200", "::", "::1", "2001:db8::1", "fe80::1:0:0:2", "1:2:3:4:5:6:7:8", "1::", "1:0:2:3:4:5:6:7"]
+  for t in same:
+    if {t: t} respelled != t:
+      return 1
+  if {t: "2001:DB8:0:0:0:0:0:01"} respelled != "2001:db8::1":
+    return 2
+  if {t: "::ffff:10.0.0.1"} respelled != "10.0.0.1":
+    return 3
+  let bad: Seq[str] = ["", "1.2.3", "1.2.3.4.5", "1.2.3.256", "01.2.3.4", "1.2.3.", "1:2:3", ":::", "1::2::3", "12345::", "g::", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7::8", "1.2.3.4::", ":1", "::1.2.3"]
+  for t in bad:
+    if {t: t} respelled != "none":
+      return 4
+  return 0
+
+fn isHeld({within: str, t: str}) -> bool:
+  let r = {t: within} parseRange
+  if not r.ok:
+    return false
+  let a = {t: t} parseIp
+  if not a.ok:
+    return false
+  return {r: r.value, a: a.value} holds
+
+fn checkRanges() -> int:
+  if not {within: "10.0.0.0/8", t: "10.200.3.4"} isHeld or {within: "10.0.0.0/8", t: "11.0.0.0"} isHeld:
+    return 10
+  if not {within: "192.168.4.0/22", t: "192.168.7.255"} isHeld or {within: "192.168.4.0/22", t: "192.168.8.0"} isHeld:
+    return 11
+  if not {within: "10.0.0.1", t: "10.0.0.1"} isHeld or {within: "10.0.0.1", t: "10.0.0.2"} isHeld:
+    return 12
+  if not {within: "::/0", t: "10.0.0.1"} isHeld or {within: "0.0.0.0/0", t: "2001:db8::1"} isHeld:
+    return 13
+  if not {within: "2001:db8::/33", t: "2001:db8:7fff::"} isHeld or {within: "2001:db8::/33", t: "2001:db8:8000::"} isHeld:
+    return 14
+  return 0
+
+fn checkRangeText() -> int:
+  let same: Seq[str] = ["10.0.0.0/8", "10.0.0.1", "2001:db8::/33", "::/0"]
+  for t in same:
+    let r = {t: t} parseRange
+    if not r.ok:
+      return 20
+    if {r: r.value} rangeText != t:
+      return 21
+  for t in ["10.0.0.0/33", "::/129", "10.0.0.0/", "10.0.0.0/8/8", "/8", "10.0.0.0/-1"]:
+    let r = {t: t} parseRange
+    if r.ok:
+      return 22
+  let short: Seq[u8] = [1, 2, 3]
+  let a = {bytes: short} ipFrom
+  if a.ok:
+    return 23
+  return 0
+
+fn main() -> int:
+  let text = checkText
+  if text != 0:
+    return text
+  let ranges = checkRanges
+  if ranges != 0:
+    return ranges
+  return checkRangeText

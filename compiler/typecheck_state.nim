@@ -357,6 +357,13 @@ proc importedFnNamed*(tc: TypeChecker, name: string): bool =
   ## one: it is reached through a receiver)?
   tc.importedSigs.hasKey(name) and not tc.module.declaresFn(name)
 
+proc fieldNamesOwnFn*(tc: TypeChecker, name: string): bool =
+  ## Would a field of this name also name a plain fn of this module? That is
+  ## the one clash its author can only mean by mistake. An import's fn is not
+  ## theirs to rename, and an object's member needs its object: `x.name` reads
+  ## the field where the type of `x` has one, else it calls (#370).
+  tc.fnSigs.hasKey(name) and tc.module.declaresFn(name)
+
 proc sigOfCallByName*(tc: TypeChecker, name: string): FnSig =
   ## The signature for a call that NAMES a fn (`{r: x} peek`) rather than
   ## reaching one through a receiver. Prefers the top-level fn, since that is

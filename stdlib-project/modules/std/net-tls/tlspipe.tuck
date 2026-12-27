@@ -25,12 +25,19 @@ extern [impl: nim "./shim/pipe/tlspipe_shim", odin "./shim/pipe", d "./shim/pipe
   fn tlsServer({pem: str}) -> int [io: net]
   # A client that checks no certificate: for a peer that is known already.
   fn tlsAnyClient() -> int [io: net]
+  # ...and one that shows this certificate, from `newIdentity`, when asked.
+  fn tlsClientAs({pem: str}) -> int [io: net]
+  # From now on a server's clients are asked for a certificate. Whoever signed it,
+  # it is taken, and a client without one is let in too.
+  fn askCertificate({ctx: int}) -> void [io: net]
   fn pipeOpen({ctx: int}) -> int [io: net]
   fn pipeFeed({p: int, data: str}) -> void [io: net]
   fn pipeTake({p: int}) -> Seq[u8] [io: net]
   fn pipeState({p: int}) -> int [io: net]
   fn pipeRead({p: int}) -> Seq[u8] [io: net]
   fn pipeWrite({p: int, data: Seq[u8]}) -> void [io: net]
+  fn pipePeer({p: int}) -> Seq[u8] [io: net]
+  fn pipeTrusted({p: int}) -> bool [io: net]
   fn pipeEnd({p: int}) -> void [io: net]
   fn pipeFree({p: int}) -> void [io: net]
 
@@ -46,6 +53,12 @@ type Secrecy:
     Shaking -> Sealed
     Shaking -> Over
     Sealed -> Over
+
+# What the peer has shown of itself. It holds the key that belongs to it, so it can
+# be known again by it. Who it is, only a trusted one says.
+type Certificate:
+  der: Seq[u8]
+  trusted: bool          # signed by somebody this system trusts
 
 # All the peer has said by now; the pipe gives it a piece at a time.
 fn plainBytes({p: int}) -> Seq[u8] [io: net]:
@@ -95,6 +108,16 @@ object TlsPipe:
     let out = {p: self.p} pipeTake
     return {bytes: out} fromBytes
 
+  # The peer's certificate, once the handshake has proven it.
+  fn certificate({self: Self}) -> Certificate? [io: net]:
+    if not self.isSealed:
+      return none
+    let der = {p: self.p} pipePeer
+    if der.len == 0:
+      return none
+    let trusted = {p: self.p} pipeTrusted
+    return {der: der, trusted: trusted} Certificate
+
   fn isSealed({self: Self}) -> bool:
     match self.state:
       Sealed: return true
@@ -132,11 +155,11 @@ type Talk:
   heard: str
   answered: str
   secret: bool
+  shown: Certificate?         # by the client
 
 # A client and a server take turns until neither has anything to send.
-fn talk({ctx: int}) -> Talk [io: net]:
-  let any = tlsAnyClient
-  var client = {ctx: any} openPipe
+fn talk({ctx: int, dialer: int}) -> Talk [io: net]:
+  var client = {ctx: dialer} openPipe
   var server = {ctx: ctx} openPipe
   var heard = ""
   var answered = ""
@@ -154,23 +177,53 @@ fn talk({ctx: int}) -> Talk [io: net]:
     let down = client.arrived {data: server.leaving}
     answered = answered + ({bytes: down} fromBytes)
   let secret = client.isSealed and server.isSealed and hello.len == 0
+  let shown = server.certificate
   client.finishTls
   let last = server.arrived {data: client.leaving}
   let ended = server.isOver and last.len == 0
   client.freeTls
   server.freeTls
-  return {heard: heard, answered: answered, secret: secret and ended} Talk
+  return {heard: heard, answered: answered, secret: secret and ended, shown: shown} Talk
 
 fn checkTalk({pem: str}) -> int [io: net]:
   let ctx = {pem: pem} tlsServer
   if ctx < 0:
     return 1
+  let any = tlsAnyClient
   for round in 0 ..< 3:
-    let t = {ctx: ctx} talk
+    let t = {ctx: ctx, dialer: any} talk
     if not t.secret:
       return 2
     if t.heard != "how are you?" or t.answered != "well":
       return 3
+    if t.shown.ok:
+      return 4
+  return 0
+
+# A client may show a certificate or none; the same one is known again, and
+# nobody vouches for one that signed itself.
+fn checkShown({pem: str}) -> int [io: net]:
+  let ctx = {pem: pem} tlsServer
+  {ctx: ctx} askCertificate
+  let made = {name: "alice", days: 1} newIdentity
+  let hers = {bytes: made} fromBytes
+  let alice = {pem: hers} tlsClientAs
+  let nobody = tlsAnyClient
+  let without = {ctx: ctx, dialer: nobody} talk
+  if not without.secret:
+    return 5
+  if without.shown.ok:
+    return 5
+  let first = {ctx: ctx, dialer: alice} talk
+  let again = {ctx: ctx, dialer: alice} talk
+  if not first.secret or not again.secret:
+    return 6
+  if not first.shown.ok:
+    return 7
+  if not again.shown.ok:
+    return 7
+  if first.shown.value != again.shown.value or first.shown.value.trusted:
+    return 8
   return 0
 
 # One that speaks no TLS ends its own connection and no other.
@@ -184,7 +237,8 @@ fn checkNoise({pem: str}) -> int [io: net]:
   if stranger.say {data: word}:
     return 11
   stranger.freeTls
-  let t = {ctx: ctx} talk
+  let any = tlsAnyClient
+  let t = {ctx: ctx, dialer: any} talk
   if not t.secret or t.answered != "well":
     return 12
   return 0
@@ -197,4 +251,7 @@ fn main() -> int [io: net]:
   let rc = {pem: pem} checkTalk
   if rc != 0:
     return rc
+  let shown = {pem: pem} checkShown
+  if shown != 0:
+    return shown
   return {pem: pem} checkNoise

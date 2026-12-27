@@ -94,7 +94,7 @@ fn offsetMinutes({t: str}) -> int?:
     return none
   let hours = h.value ~int
   let mins = m.value ~int
-  if hours > 23 or mins > 59:
+  if hours < 0 or mins < 0 or hours > 23 or mins > 59:
     return none
   return direction * (hours * 60 + mins)
 
@@ -117,6 +117,8 @@ fn fractionMs({t: str}) -> int?:
   let n = {t: cut.value} parseInt
   if not n.ok:
     return none
+  if n.value < 0:
+    return none
   return n.value ~int
 
 # "2023-11-14T22:13:20Z", with optional ".mmm" and "+hh:mm" / "-hh:mm" in place
@@ -124,6 +126,8 @@ fn fractionMs({t: str}) -> int?:
 fn parseIso({t: str}) -> Timestamp?:
   let halves = {t: t, at: "T"} split
   if halves.len != 2:
+    return none
+  if {t: halves[0]} byteCount != 10:          # yyyy-MM-dd
     return none
   let date = {t: halves[0]} parseDate
   if not date.ok:
@@ -175,7 +179,7 @@ fn parseIso({t: str}) -> Timestamp?:
   let hour = hh.value ~int
   let minute = mm.value ~int
   let second = ss.value ~int
-  if hour > 23 or minute > 59 or second > 60:
+  if hour < 0 or minute < 0 or second < 0 or hour > 23 or minute > 59 or second > 60:
     return none
   let h8 = hour ~u8
   let m8 = minute ~u8
@@ -290,6 +294,17 @@ fn checkNow() -> int [io: clock]:
     return 41
   return 0
 
+# What a stranger may send: read as none, and nothing traps.
+fn checkHostile() -> int:
+  let bad: Seq[str] = ["", "T", "2023-11-14", "2023-11-14T", "2023-11-14T12:-5:00Z", "2023-11-14T-1:05:00Z", "2023-11-14T12:05:-1Z", "2023-11-14T12:05:00.-1Z", "2023-11-14T12:05:00+-1:30", "2023-11-14T12:05:00+01:-3", "99999999999-01-01T00:00:00Z", "-999-01-01T00:00:00Z", "2023-13-01T00:00:00Z", "2023-02-30T00:00:00Z", "2023-11-14T99999999999999999999:00:00Z"]
+  for t in bad:
+    let got = {t: t} parseIso
+    if got.ok:
+      return 40
+  return 0
+
 fn main() -> int [io: clock]:
   let r = checkFormat
-  return r
+  if r != 0:
+    return r
+  return checkHostile

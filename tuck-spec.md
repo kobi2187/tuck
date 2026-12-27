@@ -202,10 +202,11 @@ p advance             # Player has no param-1 match → fields fill params:
 resolves to a fn by lookup. A field takes no arguments — `s.port {8080}`
 is a compile error pointing at `..`.
 
-**Either/or namespace**: a field name may never shadow a declared fn name.
-Declaring both (`fn port` + a type with field `port`) is a compile error —
-rename one. Resolution is by lookup, so a shadow would silently change
-what `.port` means; the compiler refuses the ambiguity instead.
+**What a field may be named**: anything but a member of its own object, or a
+plain fn of its own module. Those (`fn port` + a type with field `port`) are a
+compile error — rename one, since a reader of `.port` could take it for either.
+A member of another type, and a fn that comes from an import, may have the
+name: the type of `x` decides what `x.port` is (ruled 2026-12-26, #370).
 
 **`..` (DotDot) — mutation/builder.** Only on a `var`; the compiler rejects
 `..` on `let` bindings (friction is intentional — it encourages extraction
@@ -247,7 +248,8 @@ let ok = server.start   # NOT ..start — start returns bool, not the receiver
 | `s ..mystery {1}` | no field or fn `mystery` on the receiver's type |
 | `s ..port {"x"}` | field `port` is `int` but got `str` |
 | `s ..port {host: 80}` | setting a field takes one bare value — use a mutator fn for several |
-| `fn port` + field `port` | field shadows a declared fn — rename one |
+| `fn port` + field `port`, in one module | field has the name of a declared fn — rename one |
+| field `port` + member `port`, in one object | field has the name of its own member — rename one |
 
 ### 2.4 Field Access Auto-Wrap
 
@@ -1285,6 +1287,27 @@ Anywhere nothing expects a `T?`, it is TK-TY38. A field left out of a
 construction is still a hole (TK-TY16): `none` is absence on purpose, an
 omission is not. A plain `T` goes into any `T?` place as it is and is present
 there.
+
+**A `T?` and a `T` are two types** (ruled 2026-12-27). An `if` or `match` that
+gives one in one branch and the other in another is refused in both orders,
+TK-TY59, unless the place it goes to states a `T?`: a stated binding type or a
+`return` in a `-> T?` fn.
+
+**`err X` as a branch leaves the fn** (ruled 2026-12-27). The `if` or `match`
+has the type of its other branches: `let x = if n < 0: err Bad.Neg else: n`
+makes `x` an `int`. It is no value itself: bound, assigned, listed or passed on,
+`err X` is TK-TY61.
+
+**A `T!` comes from a fn that can fail** (ruled 2026-12-27). A binding that
+states one, or a variable that is one, takes only such a result: a plain `T`
+there is TK-TY60. In the fn itself `return 5` is the good result.
+
+**A `T?` and a `T!` do not stand in for each other** (ruled 2026-12-27), in any
+place: nothing there is no error, and an error put where a `T?` is wanted would
+be lost. Check `.ok` first. Either may go where a `T?!` is wanted.
+
+**No `if` inside a payload** (ruled 2026-12-27). `{v: if c: 1 else: 2} f` is
+TK-PA21: bind the choice to a `let` first, as TK-PA13 asks for a call.
 
 **`match r:` names the cases `ok`, `none` and `err`** (ruled 2026-12-24): those
 its type has, all of them or a final `_`. `ok:` reads `r.value`. It is the same

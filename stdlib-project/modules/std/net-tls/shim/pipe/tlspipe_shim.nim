@@ -56,6 +56,13 @@ proc SSL_get_error(s: pointer, r: cint): cint
 proc SSL_read(s, buf: pointer, n: cint): cint
 proc SSL_write(s, buf: pointer, n: cint): cint
 proc SSL_shutdown(s: pointer): cint
+proc SSL_CTX_set_default_verify_paths(c: pointer): cint
+proc SSL_CTX_set_purpose(c: pointer, purpose: cint): cint
+proc SSL_CTX_set_session_id_context(c, id: pointer, len: cuint): cint
+proc SSL_CTX_set_verify(c: pointer, mode: cint, cb: pointer)
+proc SSL_get1_peer_certificate(s: pointer): pointer
+proc SSL_get_verify_result(s: pointer): clong
+proc i2d_X509(x: pointer, at: ptr pointer): cint
 proc ERR_clear_error()
 {.pop.}
 
@@ -148,6 +155,44 @@ proc tlsAnyClient*(): int =
   if c == nil: return -1
   gContexts.add c
   gContexts.len - 1
+
+proc tlsClientAs*(pem: string): int =
+  ## A client that shows this certificate when it is asked for one.
+  let c = context(TLS_client_method())
+  if c == nil: return -1
+  if not useIdentity(c, pem):
+    SSL_CTX_free(c)
+    return -1
+  gContexts.add c
+  gContexts.len - 1
+
+proc letIn(ok: cint, store: pointer): cint {.cdecl.} = 1
+
+proc askCertificate*(ctx: int) =
+  ## From now on a client is asked for a certificate, whoever signed it, and let
+  ## in without one too.
+  if ctx < 0 or ctx >= gContexts.len: return
+  let c = gContexts[ctx]
+  discard SSL_CTX_set_default_verify_paths(c)
+  discard SSL_CTX_set_purpose(c, 7)                        # X509_PURPOSE_ANY
+  discard SSL_CTX_set_session_id_context(c, "tuck".cstring, 4)
+  SSL_CTX_set_verify(c, 1, cast[pointer](letIn))           # VERIFY_PEER
+
+proc pipePeer*(p: int): seq[uint8] =
+  ## The certificate the peer has shown, as DER; none when it has none.
+  if pipeOf(p) == nil: return @[]
+  let x = SSL_get1_peer_certificate(pipeOf(p))
+  if x == nil: return @[]
+  let n = i2d_X509(x, nil)
+  if n > 0:
+    result = newSeq[uint8](n)
+    var at: pointer = addr result[0]
+    discard i2d_X509(x, addr at)
+  X509_free(x)
+
+proc pipeTrusted*(p: int): bool =
+  ## Whether somebody whom this system trusts has signed it.
+  pipeOf(p) != nil and SSL_get_verify_result(pipeOf(p)) == 0
 
 proc pipeOpen*(ctx: int): int =
   if ctx < 0 or ctx >= gContexts.len: return -1
