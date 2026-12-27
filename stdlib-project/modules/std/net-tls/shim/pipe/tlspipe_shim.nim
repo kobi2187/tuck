@@ -1,5 +1,6 @@
 # Nim impl module for std.net-tls' TLS without a socket. Twins: tlspipe_shim.c,
 # .odin and .d. SSL pointers stay in these tables; Tuck holds handles.
+import std/locks
 {.passL: "-lssl -lcrypto".}
 
 {.push importc, cdecl.}
@@ -70,18 +71,44 @@ type Pipe = object
   ssl: pointer          # nil: freed
   broken: bool
 
-var gContexts: seq[pointer]
-var gPipes: seq[Pipe]
+# Two threads may open pipes at once, a server's actor and a client: the tables
+# are locked while they are looked at, and a pipe stays where it was made, so
+# growing moves none that is in use. One pipe is one thread's at a time.
+var gate: Lock
+var gContexts {.guard: gate.}: seq[pointer]
+var gPipes {.guard: gate.}: seq[ptr Pipe]
+initLock gate
+
+proc keepContext(c: pointer): int =
+  withLock gate:
+    gContexts.add c
+    result = gContexts.len - 1
+
+proc contextOf(ctx: int): pointer =
+  withLock gate:
+    if ctx >= 0 and ctx < gContexts.len: result = gContexts[ctx]
+
+proc keepPipe(s: pointer): int =
+  let made = createShared(Pipe)
+  made.ssl = s
+  withLock gate:
+    gPipes.add made
+    result = gPipes.len - 1
+
+proc pipeAt(p: int): ptr Pipe =
+  withLock gate:
+    if p >= 0 and p < gPipes.len: result = gPipes[p]
 
 proc pipeOf(p: int): pointer =
-  if p >= 0 and p < gPipes.len: gPipes[p].ssl else: nil
+  let it = pipeAt(p)
+  if it != nil: it.ssl else: nil
 
 proc waits(p: int, r: cint): bool =
   ## `r` is what an SSL call answered; whether it only waits for more bytes.
   ## The errors of the thread are cleared before each such call: they are
   ## shared by every connection.
   result = SSL_get_error(pipeOf(p), r) in [2.cint, 3]      # WANT_READ, WANT_WRITE
-  if not result: gPipes[p].broken = true
+  if not result: pipeAt(p).broken = true
 
 proc drained(b: pointer): seq[uint8] =
   ## All that waits in a memory BIO.
@@ -146,15 +173,13 @@ proc tlsServer*(pem: string): int =
   if not useIdentity(c, pem):
     SSL_CTX_free(c)
     return -1
-  gContexts.add c
-  gContexts.len - 1
+  keepContext c
 
 proc tlsAnyClient*(): int =
   ## A client that checks no certificate: for a peer that is known already.
   let c = context(TLS_client_method())
   if c == nil: return -1
-  gContexts.add c
-  gContexts.len - 1
+  keepContext c
 
 proc tlsClientAs*(pem: string): int =
   ## A client that shows this certificate when it is asked for one.
@@ -163,16 +188,15 @@ proc tlsClientAs*(pem: string): int =
   if not useIdentity(c, pem):
     SSL_CTX_free(c)
     return -1
-  gContexts.add c
-  gContexts.len - 1
+  keepContext c
 
 proc letIn(ok: cint, store: pointer): cint {.cdecl.} = 1
 
 proc askCertificate*(ctx: int) =
   ## From now on a client is asked for a certificate, whoever signed it, and let
   ## in without one too.
-  if ctx < 0 or ctx >= gContexts.len: return
-  let c = gContexts[ctx]
+  let c = contextOf(ctx)
+  if c == nil: return
   discard SSL_CTX_set_default_verify_paths(c)
   discard SSL_CTX_set_purpose(c, 7)                        # X509_PURPOSE_ANY
   discard SSL_CTX_set_session_id_context(c, "tuck".cstring, 4)
@@ -195,14 +219,14 @@ proc pipeTrusted*(p: int): bool =
   pipeOf(p) != nil and SSL_get_verify_result(pipeOf(p)) == 0
 
 proc pipeOpen*(ctx: int): int =
-  if ctx < 0 or ctx >= gContexts.len: return -1
-  let s = SSL_new(gContexts[ctx])
+  let c = contextOf(ctx)
+  if c == nil: return -1
+  let s = SSL_new(c)
   if s == nil: return -1
   SSL_set_bio(s, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()))
   if SSL_is_server(s) == 1: SSL_set_accept_state(s)
   else: SSL_set_connect_state(s)
-  gPipes.add Pipe(ssl: s)
-  gPipes.len - 1
+  keepPipe s
 
 proc pipeFeed*(p: int, data: string) =
   if pipeOf(p) != nil and data.len > 0:
@@ -215,7 +239,7 @@ proc pipeTake*(p: int): seq[uint8] =
 proc pipeState*(p: int): int =
   ## 0: the handshake goes on; 1: open; 2: it failed, or the peer ended it.
   let s = pipeOf(p)
-  if s == nil or gPipes[p].broken: return 2
+  if s == nil or pipeAt(p).broken: return 2
   if SSL_is_init_finished(s) == 1: return 1
   ERR_clear_error()
   let r = SSL_do_handshake(s)
@@ -224,7 +248,7 @@ proc pipeState*(p: int): int =
 proc pipeRead*(p: int): seq[uint8] =
   ## The next of the peer's bytes, none when it said no more. A piece at a time,
   ## at its own size: the caller puts them together, and frees them.
-  if pipeOf(p) == nil or gPipes[p].broken: return @[]
+  if pipeOf(p) == nil or pipeAt(p).broken: return @[]
   var buf: array[4096, uint8]
   ERR_clear_error()
   let n = SSL_read(pipeOf(p), addr buf[0], cint(buf.len))
@@ -240,9 +264,9 @@ proc pipeWrite*(p: int, data: seq[uint8]) =
   discard SSL_write(pipeOf(p), unsafeAddr data[0], cint(data.len))
 
 proc pipeEnd*(p: int) =
-  if pipeOf(p) != nil and not gPipes[p].broken: discard SSL_shutdown(pipeOf(p))
+  if pipeOf(p) != nil and not pipeAt(p).broken: discard SSL_shutdown(pipeOf(p))
 
 proc pipeFree*(p: int) =
   if pipeOf(p) == nil: return
   SSL_free(pipeOf(p))
-  gPipes[p].ssl = nil
+  pipeAt(p).ssl = nil

@@ -263,4 +263,67 @@ fn main() -> int [io: fs]:
       if rc == 3: t.ok title
       else: t.no title, "exit " & $rc & "\n" & outp
 
+  # A shim's handles are the whole program's: an actor and `main` that open TLS
+  # pipes at once each get their own (A428). Three runs, for it is a race.
+  t.addFile "pipes.tuck", """
+# Two threads open pipes at once: an actor and main, each with its own.
+import tlspipe scheduler sys
+
+fn openMany({ctx: int, n: int}) -> int [io: net]:
+  var last = 0 - 1
+  var bad = 0
+  for i in 0 ..< n:
+    let pipe = {ctx: ctx} openPipe
+    if pipe.p <= last:
+      bad += 1
+    last = pipe.p
+    pipe.freeTls
+  return bad
+
+actor Other:
+  bad: int = 0
+  highest: int = 0
+  done: bool = false
+
+  on go({ctx: int, n: int}) [io: net]:
+    bad = {ctx: ctx, n: n} openMany
+    let pipe = {ctx: ctx} openPipe
+    highest = pipe.p
+    pipe.freeTls
+    done = true
+
+fn otherDone() -> bool:
+  return Other.done
+
+fn main() -> int [io]:
+  let ctx = tlsAnyClient
+  Other send go {ctx: ctx, n: 3000}
+  let bad = {ctx: ctx, n: 3000} openMany
+  Other.waitUntil {pred: :otherDone}
+  let pipe = {ctx: ctx} openPipe
+  if bad + Other.bad > 0:
+    return 1
+  if pipe.p != 6001:
+    return 2
+  return 0
+"""
+  var pipeRuns: seq[(string, int)]
+  for (label, flag, bin) in [("Nim", "", "pipes"), ("Odin", "--odin", "pipes_odin"),
+                             ("D", "--dlang", "pipes_d"), ("C", "--c --actors:thread", "pipes_c")]:
+    if label == "D" and not haveD: continue
+    let dir = t.curDir / ("pipes-" & label)
+    let dmdPath = if label == "D": "PATH=" & parentDir(findDmd()) & ":$PATH " else: ""
+    let run = " && timeout 20 ./" & bin
+    pipeRuns.add (label, t.needCmd(@["sh", "-c", "mkdir -p " & dir & " && cp " &
+        t.curDir / "pipes.tuck" & " " & dir & " && cd " & dir & " && " & dmdPath &
+        tuckAbs(t) & " b pipes.tuck " & flag & " " & stdlibArg(t) & " --root:" &
+        t.root & " > build.log 2>&1" & run & run & run], verb = vRun))
+  if t.phase != pCollect:
+    for (label, idx) in pipeRuns:
+      let title = "A428: two threads open TLS pipes at once on " & label
+      if t.skippedCmd(idx): t.skip title; continue
+      let (rc, outp) = t.resultOf(idx)
+      if rc == 0: t.ok title
+      else: t.no title, "exit " & $rc & "\n" & outp
+
   t.finish()

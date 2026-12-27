@@ -3,6 +3,7 @@
 package tlspipe_shim
 
 import "core:c"
+import "core:sync"
 
 foreign import ssl "system:ssl"
 foreign import crypto "system:crypto"
@@ -81,12 +82,45 @@ foreign ssl {
 	broken: bool,
 }
 
+// Two threads may open pipes at once, a server's actor and a client: the tables
+// are locked while they are looked at, and a pipe stays where it was made, so
+// growing moves none that is in use. One pipe is one thread's at a time.
+@(private) gate: sync.Mutex
 @(private) gContexts: [dynamic]rawptr
-@(private) gPipes: [dynamic]Pipe
+@(private) gPipes: [dynamic]^Pipe
+
+@(private)
+keepContext :: proc(cx: rawptr) -> int {
+	sync.guard(&gate)
+	append(&gContexts, cx)
+	return len(gContexts) - 1
+}
+
+@(private)
+contextOf :: proc(ctx: int) -> rawptr {
+	sync.guard(&gate)
+	return ctx >= 0 && ctx < len(gContexts) ? gContexts[ctx] : nil
+}
+
+@(private)
+keepPipe :: proc(s: rawptr) -> int {
+	made := new(Pipe)
+	made.ssl = s
+	sync.guard(&gate)
+	append(&gPipes, made)
+	return len(gPipes) - 1
+}
+
+@(private)
+pipeAt :: proc(p: int) -> ^Pipe {
+	sync.guard(&gate)
+	return p >= 0 && p < len(gPipes) ? gPipes[p] : nil
+}
 
 @(private)
 pipeOf :: proc(p: int) -> rawptr {
-	return p >= 0 && p < len(gPipes) ? gPipes[p].ssl : nil
+	it := pipeAt(p)
+	return it != nil ? it.ssl : nil
 }
 
 // `r` is what an SSL call answered; whether it only waits for more bytes. The
@@ -96,7 +130,7 @@ pipeOf :: proc(p: int) -> rawptr {
 waits :: proc(p: int, r: c.int) -> bool {
 	why := SSL_get_error(pipeOf(p), r)
 	more := why == 2 || why == 3 // WANT_READ, WANT_WRITE
-	if !more do gPipes[p].broken = true
+	if !more do pipeAt(p).broken = true
 	return more
 }
 
@@ -180,16 +214,14 @@ tlsServer :: proc(pem: string) -> int {
 		SSL_CTX_free(cx)
 		return -1
 	}
-	append(&gContexts, cx)
-	return len(gContexts) - 1
+	return keepContext(cx)
 }
 
 // A client that checks no certificate: for a peer that is known already.
 tlsAnyClient :: proc() -> int {
 	cx := newContext(TLS_client_method())
 	if cx == nil do return -1
-	append(&gContexts, cx)
-	return len(gContexts) - 1
+	return keepContext(cx)
 }
 
 // A client that shows this certificate when it is asked for one.
@@ -200,8 +232,7 @@ tlsClientAs :: proc(pem: string) -> int {
 		SSL_CTX_free(cx)
 		return -1
 	}
-	append(&gContexts, cx)
-	return len(gContexts) - 1
+	return keepContext(cx)
 }
 
 @(private)
@@ -210,8 +241,8 @@ letIn :: proc "c" (ok: c.int, store: rawptr) -> c.int { return 1 }
 // From now on a client is asked for a certificate, whoever signed it, and let in
 // without one too.
 askCertificate :: proc(ctx: int) {
-	if ctx < 0 || ctx >= len(gContexts) do return
-	cx := gContexts[ctx]
+	cx := contextOf(ctx)
+	if cx == nil do return
 	id := [4]u8{'t', 'u', 'c', 'k'}
 	SSL_CTX_set_default_verify_paths(cx)
 	SSL_CTX_set_purpose(cx, 7) // X509_PURPOSE_ANY
@@ -238,14 +269,14 @@ pipeTrusted :: proc(p: int) -> bool {
 }
 
 pipeOpen :: proc(ctx: int) -> int {
-	if ctx < 0 || ctx >= len(gContexts) do return -1
-	s := SSL_new(gContexts[ctx])
+	cx := contextOf(ctx)
+	if cx == nil do return -1
+	s := SSL_new(cx)
 	if s == nil do return -1
 	SSL_set_bio(s, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()))
 	if SSL_is_server(s) == 1 do SSL_set_accept_state(s)
 	else do SSL_set_connect_state(s)
-	append(&gPipes, Pipe{ssl = s})
-	return len(gPipes) - 1
+	return keepPipe(s)
 }
 
 pipeFeed :: proc(p: int, data: string) {
@@ -262,7 +293,7 @@ pipeTake :: proc(p: int) -> [dynamic]u8 {
 // 0: the handshake goes on; 1: open; 2: it failed, or the peer ended it.
 pipeState :: proc(p: int) -> int {
 	s := pipeOf(p)
-	if s == nil || gPipes[p].broken do return 2
+	if s == nil || pipeAt(p).broken do return 2
 	if SSL_is_init_finished(s) == 1 do return 1
 	ERR_clear_error()
 	r := SSL_do_handshake(s)
@@ -273,7 +304,7 @@ pipeState :: proc(p: int) -> int {
 pipeRead :: proc(p: int) -> [dynamic]u8 {
 	buf: [4096]u8
 	n: c.int
-	if pipeOf(p) != nil && !gPipes[p].broken {
+	if pipeOf(p) != nil && !pipeAt(p).broken {
 		ERR_clear_error()
 		n = SSL_read(pipeOf(p), &buf[0], c.int(len(buf)))
 		if n <= 0 do waits(p, n)
@@ -290,11 +321,11 @@ pipeWrite :: proc(p: int, data: [dynamic]u8) {
 }
 
 pipeEnd :: proc(p: int) {
-	if pipeOf(p) != nil && !gPipes[p].broken do SSL_shutdown(pipeOf(p))
+	if pipeOf(p) != nil && !pipeAt(p).broken do SSL_shutdown(pipeOf(p))
 }
 
 pipeFree :: proc(p: int) {
 	if pipeOf(p) == nil do return
 	SSL_free(pipeOf(p))
-	gPipes[p].ssl = nil
+	pipeAt(p).ssl = nil
 }
