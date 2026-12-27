@@ -66,7 +66,9 @@ lines). Use the outline (`nimoutline file.nim`, if installed) or
 ## 3. Set up, build, test
 
 Toolchains live in `~/toolchains` in these sessions (CI pins Nim `198eb026`, built from
-GitHub, Odin `b2354a04` on LLVM 18, dmd 2.112.0). If a command says `nim: not found`:
+GitHub, Odin `b2354a04` on LLVM 18, dmd 2.112.0), or are on PATH where
+`tools/dev-setup.sh` has run: it installs all of them on Ubuntu 24.04, with the board,
+kernel, Android and profiling tools. If a command says `nim: not found`:
 
 ```sh
 export PATH=/root/toolchains/nim/bin:/root/toolchains/odin:/root/toolchains/ldc2/bin:/root/toolchains/dmd2/linux/bin64:$PATH
