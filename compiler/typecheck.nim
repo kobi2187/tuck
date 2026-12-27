@@ -8309,6 +8309,26 @@ proc failIfBadQualifiedType(m: Module, t: Type) =
         t.name & "' (is it imported, and listed in its `public:` block?)"
   fail(dcTyUndeclared, "'" & written & "' — " & why, t.span)
 
+proc storesValue(e: Expr): seq[Expr] =
+  ## What `e` stores or hands on: values, never statements.
+  case e.kind
+  of exkAssign: @[e.assignVal]
+  of exkBracketAssign: @[e.brValue]
+  of exkList: e.items
+  of exkCall: e.args
+  of exkStruct: e.fields.mapIt(it.value)
+  else: @[]
+
+proc failIfErrStored(m: Module) =
+  ## `let r = err X`, `{r: err X} f`: `err` leaves the fn, so there is nothing
+  ## to store (ruled 2026-12-27). A branch that is one leaves, and may stand.
+  for body in m.bodies:
+    for n in body.nodes:
+      for v in n.storesValue:
+        if v != nil and v.kind == exkRaise:
+          fail(dcTyErrStored, "`err` leaves the fn with an error; it is not a " &
+               "value to store or pass on. Fix: `return err ...`", v.span)
+
 proc failIfBadQualifiedTypes(m: Module) =
   ## Every written type: the declarations' own, and a binding's stated one.
   for d in m.allDecls:
@@ -8380,6 +8400,7 @@ proc typecheckModule*(m: Module,
     for d in top.allUnder: tc.checkStatedSignature(d)
   checkConformance(m)      # `satisfies I` means every I member is implemented
   tc.bindConsts(m)
+  failIfErrStored(m)
   failIfBadQualifiedTypes(m)
   failIfDuplicateDecl(m)
   failIfDuplicateMembers(m)

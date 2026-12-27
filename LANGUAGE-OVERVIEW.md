@@ -486,7 +486,8 @@ they are two types, and neither becomes the other on its own. Where the type is
 written, both may stand: `let x: int? = if c: found else: 7`.
 
 A branch that is `err X` gives no value: it leaves the fn. So in
-`let x = if n < 0: err Bad.Neg else: n` the name is a plain `int`.
+`let x = if n < 0: err Bad.Neg else: n` the name is a plain `int`. Storing one by
+hand, `let r = err Bad.Neg` or `{r: err Bad.Neg} f`, is `TK-TY61`.
 
 `T!` is what a fn that can fail gives. A name can hold one that came from such a
 fn; `let x: int! = 5` is `TK-TY60`. A `T?` never goes where a `T!` is wanted, nor

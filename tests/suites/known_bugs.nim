@@ -17014,4 +17014,38 @@ fn check({r: int!}) -> int:
     t.quietly: t.badCheck "A425: a `T!` " & what & " a `T?` is refused", "error would be lost"
     t.bugFixed "A425: a `T!` " & what & " a `T?` is refused"
 
+  # A426: `err X` leaves the fn, so it is not stored by hand (ruled 2026-12-27).
+  for (what, body) in {"bound": "let r = err Bad.Neg",
+                       "bound as a `T!`": "let r: int! = err Bad.Neg",
+                       "assigned": "var r = {n: n} risky\n  r = err Bad.Neg",
+                       "a payload's": "let r = {r: err Bad.Neg} check",
+                       "an item": "let r = [err Bad.Neg]"}:
+    t.src fails & slots & "fn t({n: int}) -> int! [io, error: Bad]:\n  " & body & "\n  return n\n"
+    t.quietly: t.badCheck "A426: an `err` that is " & what & " is refused", "TK-TY61"
+    t.bugFixed "A426: an `err` that is " & what & " is refused"
+  t.src fails & """
+type Far:
+  | Big
+
+fn pick({n: int}) -> int! [io, error: Bad | Far]:
+  let x = if n < 0: err Bad.Neg elif n > 9: err Far.Big else: n
+  return x
+
+fn code({n: int}) -> int [io]:
+  let r = {n: n} pick
+  if r.ok:
+    return r.value
+  match r.err:
+    | Neg -> return 10
+    | Big -> return 20
+
+fn main() -> int [io]:
+  let a = {n: 4} code
+  let b = {n: 0 - 1} code
+  let c = {n: 50} code
+  return a + b + c
+"""
+  t.quietly: t.hostRuns "A426: branches may leave with different errors", 34
+  t.bugFixed "A426: branches may leave with different errors"
+
   t.finish()

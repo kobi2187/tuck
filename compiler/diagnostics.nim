@@ -168,6 +168,7 @@ type
     dcTyNotImported = "TK-TY58"         ## a type, or its field or member, whose module is not imported
     dcTyMixedWrapped = "TK-TY59"        ## an `if` or `match` that gives a `T?` in one branch, a `T` in another
     dcTyCannotFail = "TK-TY60"          ## a plain value stored as a `T!`
+    dcTyErrStored = "TK-TY61"           ## `err X` bound, assigned or passed on
 
     # --- CO / DE / ST / TR / CN / EF / PE / PO / SE / SM -------------------
     dcCoNotImplemented = "TK-CO01"      ## a `satisfies` member is missing
@@ -742,6 +743,13 @@ proc parseExplanation(d: DiagCode): string =
     "but `let x: int! = 5` has nothing that could have failed. Fix: say " &
     "`int`. In a fn that gives `int!`, `return 5` is the good result and `return err X` the " &
     "error."
+  of dcTyErrStored:
+    "`err X` ends the fn with that error, as `return err X` does. So it is " &
+    "not a value: `let r = err Bad.Neg` and `{r: err Bad.Neg} f` have nothing " &
+    "to store or to pass on. What a fn gave can be stored, its error " &
+    "included: `let r = {n: n} f`, then `r.ok` tells which it is. Fix: " &
+    "`return err Bad.Neg`. As a branch it stands: " &
+    "`let x = if n < 0: err Bad.Neg else: n`."
   of dcTyRecordArm:
     "An arm of a `match` names a variant, a constant or a literal. A record " &
     "has fields to test instead, and a test of several is an `if` with `and`, " &

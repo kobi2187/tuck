@@ -1295,7 +1295,8 @@ TK-TY59, unless the place it goes to states a `T?`: a stated binding type or a
 
 **`err X` as a branch leaves the fn** (ruled 2026-12-27). The `if` or `match`
 has the type of its other branches: `let x = if n < 0: err Bad.Neg else: n`
-makes `x` an `int`.
+makes `x` an `int`. It is no value itself: bound, assigned, listed or passed on,
+`err X` is TK-TY61.
 
 **A `T!` comes from a fn that can fail** (ruled 2026-12-27). A binding that
 states one, or a variable that is one, takes only such a result: a plain `T`

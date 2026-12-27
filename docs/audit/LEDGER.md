@@ -241,6 +241,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | `let x = if c: err X else: n` was refused, or passed the check and built on Nim alone | A423 | `err X` leaves the fn, so the other branches give the type; `cond_statements` makes such a choice a statement (ruled 2026-12-27); A423 in `known_bugs` |
 | `let x: int! = 5` passed the check and built nowhere | A424 | Refused, TK-TY60 (ruled 2026-12-27); A424 in `known_bugs` |
 | A `T?` was taken where a `T!` is wanted, and a `T!` where a `T?` is, which lost the error | A425 | Refused everywhere: `mixesAbsenceAndError`, asked by `compatible` (ruled 2026-12-27); A425 in `known_bugs` |
+| `let r = err X`, `r = err X` and `{r: err X} f` passed the check and built nowhere | A426 | Refused, TK-TY61: `err` leaves the fn (ruled 2026-12-27); A426 in `known_bugs` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |
