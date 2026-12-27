@@ -34,7 +34,10 @@ class Adapter implements vscode.DebugAdapter {
 
   constructor(exe: string, dir: string, lastStop: () => string | undefined) {
     let enums: Enums | undefined;
-    this.child = spawn(exe, [], { stdio: ['pipe', 'pipe', 'ignore'] });
+    // Ubuntu sets DEBUGINFOD_URLS for everyone, and lldb then fetches the C
+    // library's symbols before the program starts: up to 40 s, for no Tuck line.
+    const { DEBUGINFOD_URLS: _, ...env } = process.env;
+    this.child = spawn(exe, [], { stdio: ['pipe', 'pipe', 'ignore'], env });
     this.dap = new TuckDap({
       toClient: m => this.out.fire(m as vscode.DebugProtocolMessage),
       toAdapter: m => { if (!this.gone) this.child.stdin!.write(Framed.write(m)); },
