@@ -16,6 +16,8 @@ import path
 import stream
 import encoding
 import mmap
+import disk
+import sys
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
@@ -73,21 +75,32 @@ fn writeFileIn({path: str, content: str}) -> !void [io: fs, error: FsError]:
   if not w.ok:
     err w.err
 
+# What `src` holds, at `dst`, for whoever may use `src`: a private file's copy is
+# private from the start, and a program's can be run.
 fn copyFile({src: str, dst: str}) -> !void [io: fs, error: FsError]:
   let r = {path: src} readFile
   if not r.ok:
     err r.err
-  let w = {path: dst, content: r.value.content} writeFileIn
+  let folder = {p: dst} parent
+  let made = {path: folder} makeDir
+  if not made.ok:
+    err made.err
+  let created = {src: src, dst: dst} createLike
+  if not created.ok:
+    err created.err
+  let w = {path: dst, content: r.value.content} writeFile
   if not w.ok:
     err w.err
 
-# The entries of a folder as paths under it, sorted as `listDir` sorts them.
-fn entriesOf({dir: str}) -> Seq[str] [io: fs]:
-  let names = {path: dir} listDir
+# The entries of a folder as paths under it, sorted by name.
+fn entriesOf({dir: str}) -> !Seq[str] [io: fs, error: FsError]:
+  let names = {path: dir} folderNames
+  if not names.ok:
+    err names.err
   var out: Seq[str] = []
-  for i in 0 .. names.len - 1:
-    let full = {base: dir, rel: names[i]} join
-    out = {items: out, value: full} push
+  for name in names.value:
+    let full = {base: dir, rel: name} join
+    out ..push {value: full}
   return out
 
 # --- whole trees ------------------------------------------------------------------
@@ -98,25 +111,26 @@ type Found:
   bytes: int
 
 # Everything under `root`, depth first, a folder before its contents and the
-# names in sorted order; `root` itself is not listed. A file as `root` has
-# nothing under it.
+# names in sorted order; `root` itself is not listed. A folder that cannot be
+# read, `root` or one under it, is an error: never a tree with a part missing.
 fn walk({root: str}) -> !Seq[Found] [io: fs, error: FsError]:
   var out: Seq[Found] = []
-  let names = {path: root} listDir
-  for i in 0 .. names.len - 1:
-    let full = {base: root, rel: names[i]} join
+  let entries = {dir: root} entriesOf
+  if not entries.ok:
+    err entries.err
+  for full in entries.value:
     let info = {path: full} pathInfo
     if not info.ok:
       err info.err
     let isFolder = info.value.isFolder
     let f = {path: full, isFolder: isFolder, bytes: info.value.bytes} Found
-    out = {items: out, value: f} push
+    out ..push {value: f}
     if isFolder:
       let inner = {root: full} walk
       if not inner.ok:
         err inner.err
-      for k in 0 .. inner.value.len - 1:
-        out = {items: out, value: inner.value[k]} push
+      for f2 in inner.value:
+        out ..push {value: f2}
   return out
 
 # Remove `path` and, for a folder, everything under it.
@@ -129,9 +143,10 @@ fn removeTree({path: str}) -> !void [io: fs, error: FsError]:
     if not r.ok:
       err r.err
     return
-  let names = {path: path} listDir
-  for i in 0 .. names.len - 1:
-    let full = {base: path, rel: names[i]} join
+  let entries = {dir: path} entriesOf
+  if not entries.ok:
+    err entries.err
+  for full in entries.value:
     let inner = {path: full} removeTree
     if not inner.ok:
       err inner.err
@@ -139,23 +154,31 @@ fn removeTree({path: str}) -> !void [io: fs, error: FsError]:
   if not r.ok:
     err r.err
 
-# A copy of `src` (a file or a whole folder) at `dst`.
+# A copy of `src` (a file or a whole folder) at `dst`. A symbolic link is copied
+# as the link it is: what it points at is not brought along.
 fn copyTree({src: str, dst: str}) -> !void [io: fs, error: FsError]:
   let info = {path: src} pathInfo
   if not info.ok:
     err info.err
+  if info.value.isLink:
+    let l = {src: src, dst: dst} copyLink
+    if not l.ok:
+      err l.err
+    return
   if not info.value.isFolder:
     let c = {src: src, dst: dst} copyFile
     if not c.ok:
       err c.err
     return
+  let names = {path: src} folderNames
+  if not names.ok:
+    err names.err
   let made = {path: dst} makeDir
   if not made.ok:
     err made.err
-  let names = {path: src} listDir
-  for i in 0 .. names.len - 1:
-    let from1 = {base: src, rel: names[i]} join
-    let to1 = {base: dst, rel: names[i]} join
+  for name in names.value:
+    let from1 = {base: src, rel: name} join
+    let to1 = {base: dst, rel: name} join
     let inner = {src: from1, dst: to1} copyTree
     if not inner.ok:
       err inner.err
@@ -300,7 +323,9 @@ fn checkDisk() -> int [io, io: fs]:
   if missing.ok:
     return 17
   let inside = {dir: root + "/other"} entriesOf
-  if inside.len != 1 or inside[0] != root + "/other/copy.txt":
+  if not inside.ok:
+    return 18
+  if inside.value.len != 1 or inside.value[0] != root + "/other/copy.txt":
     return 18
   let streamed = checkStreams
   if streamed != 0:
@@ -414,6 +439,13 @@ fn checkTrees() -> int [io, io: fs]:
     return 84
   if copySize.value != 8:
     return 85
+  # A folder that is not there is told apart from one with nothing in it.
+  let nowhere = {root: root + "/nope"} walk
+  if nowhere.ok:
+    return 89
+  let shown = {program: root + "/b.txt", link: root + "/a/to-b"} checkCopies
+  if shown != 0:
+    return shown
   let removed = {path: root} removeTree
   if not removed.ok:
     return 86
@@ -423,6 +455,23 @@ fn checkTrees() -> int [io, io: fs]:
   if again.ok:
     return 88
   return 0
+
+# A copy keeps who may use the file, and a link in a tree stays a link.
+fn checkCopies({program: str, link: str}) -> int [io, io: fs]:
+  let made = "chmod 700 " + program + " && ln -s ../b.txt " + link
+  let r = {line: made} runCommand
+  if r != 0:
+    return 97
+  let root = "tuck-files-trees"
+  let one = {src: program, dst: root + "/new/b.txt"} copyFile
+  let all = {src: root + "/a", dst: root + "/linked"} copyTree
+  if not one.ok:
+    return 98
+  if not all.ok:
+    return 99
+  let same = "test \"$(stat -c %a " + root + "/new/b.txt)\" = 700 && test \"$(readlink " + root + "/linked/to-b)\" = ../b.txt"
+  let t = {line: same} runCommand
+  return if t == 0: 0 else: 100
 
 fn main() -> int [io, io: fs]:
   let a = checkLines

@@ -244,6 +244,9 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | `let r = err X`, `r = err X` and `{r: err X} f` passed the check and built nowhere | A426 | Refused, TK-TY61: `err` leaves the fn (ruled 2026-12-27); A426 in `known_bugs` |
 | An `import` inside a mixin or a matching `when` was accepted and never loaded (#383, #384) | A427 | Refused, TK-PA22: imports open the file (ruled 2026-12-27); A427 in `known_bugs` |
 | Two threads that opened TLS pipes at once could get one handle, or free the table under each other: a hang or a double free | A428 | The shim's tables are locked and an entry stays where it was made: `tlspipe_shim`, and `TUCK_TABLE` for every C shim; the other shims on Nim, Odin and D are #387; A428 in `stdlib_project` |
+| `xs.map {f: :g}` was refused where `{items: xs, f: :g} map` passed: the method form read its generics off the receiver alone (#399) | A429 | `bindPayloadFields` adds what the payload names, and group bounds are checked there too; A429 in `known_bugs` |
+| `names.sort`, a generic fn given only its receiver, answered `Seq[T]` (#399) | A431 | It is an ordinary call (`asFnByName`); A431 in `known_bugs` |
+| Odin: `removeFile` could not remove a dangling link and deleted an empty folder (#401) | A432 | `unlink`, as the other runtimes; A432 in `known_bugs` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

@@ -17064,4 +17064,91 @@ fn main() -> int [io]:
     t.quietly: t.badCheck "A427: an import " & where & " is refused", "TK-PA22"
     t.bugFixed "A427: an import " & where & " is refused"
 
+  # A429 (#399): `xs.map {f: :g}` worked out the generics from the receiver
+  # alone, while `{items: xs, f: :g} map`, the same call, read every field.
+  t.src """import seq str
+
+fnsig Mapper[T, U] = {x: T} -> U
+fnsig Combiner[T, A] = {acc: A, x: T} -> A
+
+fn map[T, U]({items: Seq[T], f: Mapper[T, U]}) -> Seq[U]:
+  var out: Seq[U] = []
+  for x in items:
+    let y = {x: x} f
+    out ..push {value: y}
+  return out
+
+fn reduce[T, A]({items: Seq[T], start: A, combine: Combiner[T, A]}) -> A:
+  var acc = start
+  for x in items:
+    acc = {acc: acc, x: x} combine
+  return acc
+
+fn size({x: str}) -> int:
+  return x.byteCount
+
+fn twice({x: int}) -> int:
+  return x * 2
+
+fn add({acc: int, x: int}) -> int:
+  return acc + x
+
+fn total({words: Seq[str]}) -> int:
+  let sizes = words.map {f: :size}.map {f: :twice}
+  return sizes.reduce {start: 1, combine: :add}
+
+fn main() -> int:
+  return {words: ["ab", "cde"]} total
+"""
+  t.quietly: t.hostRuns "A429: a chain of generic calls through fn references", 11
+  t.bugFixed "A429: a chain of generic calls through fn references"
+
+  # A431 (#399): ...and `xs.reversed`, given nothing but its receiver, answered
+  # a `Seq[T]`.
+  t.src """import seq
+
+fn reversed[T]({items: Seq[T]}) -> Seq[T]:
+  var out: Seq[T] = []
+  for i in 0 ..< items.len:
+    out ..push {value: items[items.len - 1 - i]}
+  return out
+
+fn turned({words: Seq[str]}) -> Seq[str]:
+  return words.reversed
+
+fn main() -> int:
+  let w = {words: ["pear", "fig"]} turned
+  let n = [3, 1, 2].reversed
+  return if w[0] == "fig": n[0] * 10 + n[2] else: 0
+"""
+  t.quietly: t.hostRuns "A431: a generic fn given only its receiver", 23
+  t.bugFixed "A431: a generic fn given only its receiver"
+
+  # A432 (#401): Odin's removeFile followed a link to see whether it was there,
+  # so one that points at nothing could not be removed; and took an empty folder.
+  t.src """import fs sys
+
+fn main() -> int [io]:
+  let r = {line: "ln -s nowhere dangling && mkdir hollow"} runCommand
+  let link = {path: "dangling"} removeFile
+  let folder = {path: "hollow"} removeFile
+  let again = {path: "dangling"} removeFile
+  let tidy = {path: "hollow"} removeFolder
+  if r != 0:
+    return 1
+  if not link.ok:
+    return 2
+  if folder.ok:
+    return 3
+  if not tidy.ok:
+    return 4
+  if again.ok:
+    return 5
+  match again.err:
+    NotFound: return 40
+    _: return 6
+"""
+  t.quietly: t.hostRuns "A432: removeFile takes a dangling link and no folder", 40
+  t.bugFixed "A432: removeFile takes a dangling link and no folder"
+
   t.finish()

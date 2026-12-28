@@ -961,11 +961,16 @@ fileWorker :: proc(arg: rawptr) {
 			r.status = .AccessDenied
 		}
 	case .Remove:
-		if !os.exists(r.path) {
-			r.status = .NotFound
-			return
+		// unlink, as the other runtimes: `os.remove` takes an empty folder
+		// too, and `os.exists` follows a link, so one that points at nothing
+		// could not be removed.
+		cpath := strings.clone_to_cstring(r.path)
+		defer delete(cpath)
+		#partial switch linux.unlink(cpath) {
+		case .NONE:
+		case .ENOENT: r.status = .NotFound
+		case:         r.status = .AccessDenied
 		}
-		if os.remove(r.path) != nil do r.status = .AccessDenied
 	}
 }
 
