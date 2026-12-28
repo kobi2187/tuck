@@ -41,21 +41,23 @@ fn main() -> int:
 
 const stuck = """
 import scheduler
+import time
 
 actor Slow [queue: 16]:
   done: int = 0
 
-  on grind({n: int}):
-    var x = 0
-    for i in 1 .. n:
-      x += i
-    done = x
+  on grind({ms: u64}) [io: clock]:
+    let start = monoNs
+    var now = monoNs
+    for now.ns - start.ns < ms * 1000000:
+      now = monoNs
+    done = 1
 
 fn finished() -> bool:
   return Slow.done != 0
 
 fn main() -> int:
-  Slow send grind {n: 200000000}
+  Slow send grind {ms: 600}
   if Slow.alive {withinMs: 100}:
     return 1
   let late = Slow.pingUs {withinMs: 100}
@@ -67,6 +69,18 @@ fn main() -> int:
   return 0
 """
 
+const Watching = """
+    let start = monoNs
+    var now = monoNs
+    for now.ns - start.ns < ms * 1000000:
+      now = monoNs
+"""
+const Counting = """
+    var x = 0
+    for i in 1 .. 200000000:
+      x += i
+"""
+
 proc run*(t: var T) =
   ## Registers the checker assertions and the build-and-run ones.
   t.src pinged
@@ -76,9 +90,13 @@ proc run*(t: var T) =
   t.odinTracked "pinging leaks nothing on Odin", 0
 
   t.src stuck
-  # On C the handler runs on main's thread, inside the first ping: too late for
-  # that one, and done by the second (as on Nim under --actors:single).
-  t.hostRuns "an actor inside a long handler is not alive; once it ends it is", 0, cCode = 2
+  t.hostRuns "an actor inside a long handler is not alive; once it ends it is", 0
+
+  # On C a handler runs on main's thread, and one that only computes gives nobody
+  # a turn: it runs inside the first ping, too late for that one and done by the
+  # second (as on Nim under --actors:single).
+  t.src stuck.replace("[io: clock]", "").replace(Watching, Counting)
+  t.builtRuns "...and one that only computes is over by the second ping, on C", "--c", 2
 
   t.src pinged.replace("Counter.alive {withinMs: 500}", "Counter.alive {withinMs: \"x\"}")
   t.badCheck "the deadline must be an int", "withinMs|expects int"

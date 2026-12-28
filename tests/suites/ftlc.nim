@@ -52,11 +52,12 @@ proc script(t: var T, name, body: string, want: int, says, silentOn = "") =
 
 proc build(t: T, dir, standin, flags: string): string =
   ## Build t.tuck with the stand-in first on PATH, say how often it was called,
-  ## and run the program: its exit code is the script's.
+  ## and run the program: its exit code is the script's. Stackless, whatever the
+  ## suite runs under: with stacks of its own no Nim program is FTLC's.
   let bin = if "--c" in flags.split: "t_c" else: "t"
   "mkdir -p " & dir & "/bin && printf '%s' " & quoteShell(standin) & " > " & dir & "/bin/ftlc && chmod +x " &
     dir & "/bin/ftlc && : > " & dir & "/called && export CALLED=$PWD/" & dir & "/called && PATH=$PWD/" & dir &
-    "/bin:$PATH TUCK_CC=ftlc " & absolutePath("./tuck") & " b t.tuck " & flags & " -o:" & dir &
+    "/bin:$PATH TUCK_CC=ftlc " & absolutePath("./tuck") & " b t.tuck --concurrency:stackless " & flags & " -o:" & dir &
     "/o --root:" & t.root & " > " & dir & "/log 2>&1 || { cat " & dir & "/log; exit 99; }; cat " & dir &
     "/log; [ -s " & dir & "/called ] && echo FTLC-WAS-CALLED; " & dir & "/o/" & bin
 
@@ -84,7 +85,7 @@ proc run*(t: var T) =
     t.src Plain
     let bin = if flag == "": "t" else: "t_c"
     t.script "the real FTLC builds it on " & label & ", and it answers the same",
-             "TUCK_CC=ftlc " & absolutePath("./tuck") & " b t.tuck " & flag & " -o:real" & d & " --root:" &
+             "TUCK_CC=ftlc " & absolutePath("./tuck") & " b t.tuck --concurrency:stackless " & flag & " -o:real" & d & " --root:" &
              t.root & " 2>&1 || exit 99; real" & d & "/" & bin, 12, "built", Note
   t.src Plain
   t.script "asked for and not there, it says so", "TUCK_CC=/nowhere/ftlc " &
