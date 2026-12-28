@@ -201,7 +201,7 @@ fn fileSink({path: str}) -> FileSink:
   return {path: path} FileSink
 
 # Up to `max` bytes from where the reader stands; an empty chunk at the end.
-fn pull({self: FileReader, max: int}) -> {next: FileReader, data: Seq[u8]} [io: fs]:
+fn pull({self: FileReader, max: int}) -> !{next: FileReader, data: Seq[u8]} [io: fs, error: StreamError]:
   let out = {m: self.mapped, start: self.pos, n: max} window
   let advanced = {mapped: self.mapped, pos: self.pos + out.len} FileReader
   return {next: advanced, data: out}
@@ -247,11 +247,11 @@ fn grepFile({path: str, what: str}) -> !Seq[Hit] [io: fs, error: MapError]:
   {m: f} unmapFile
   return hits
 
-fn put({self: FileSink, data: Seq[u8]}) -> FileSink [io: fs]:
+fn put({self: FileSink, data: Seq[u8]}) -> !FileSink [io: fs, error: StreamError]:
   let text = {bytes: data} fromBytes
   let w = {path: self.path, content: text} appendFile
   if not w.ok:
-    return self
+    err WriteFailed
   return self
 
 # --- checks ---------------------------------------------------------------------
@@ -326,25 +326,34 @@ fn checkStreams() -> int [io, io: fs]:
   let src = {bytes: raw} memReader
   let sink = {path: target} fileSink
   let done = {src: src, dst: sink, limit: 1000} copyTo
-  if done.moved != 23:
+  if not done.ok:
+    return 59
+  if done.value.moved != 23:
     return 61
   let opened = {path: target} fileReader
   if not opened.ok:
     return 68
   let reader = opened.value
-  let l1 = {s: reader} readLine
-  if not l1.ok:
-    return 62
-  if {bytes: l1.value.data} fromBytes != "first line":
-    return 63
-  let l2 = {s: l1.value.next} readLine
-  if not l2.ok:
-    return 64
-  if {bytes: l2.value.data} fromBytes != "second line":
-    return 65
-  let l3 = {s: l2.value.next} readLine
-  if l3.ok:
-    return 66
+  var at = reader
+  for want in ["first line", "second line"]:
+    let line = {s: at} readLine
+    match line:
+      err: return 62
+      none: return 63
+      ok:
+        if line.value.data.fromBytes != want:
+          return 64
+        at = line.value.next
+  let l3 = {s: at} readLine
+  match l3:
+    err: return 66
+    none: discard
+    ok: return 66
+  # A sink that cannot be written says so: this one's path is a folder.
+  let nowhere = {path: "tuck-files-check/stream"} fileSink
+  let lost = {src: src, dst: nowhere, limit: 1000} copyTo
+  if lost.ok:
+    return 69
   {r: reader} closeReader
   let lines = {path: target} countLines
   if not lines.ok:
