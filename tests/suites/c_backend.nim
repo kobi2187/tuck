@@ -322,4 +322,71 @@ proc run*(t: var T) =
   t.compilers()
   t.shims()
   t.examples()
+  # A430 (#400): C leaves the order of a call's arguments open. clang and tcc
+  # run them from the left, as Tuck does; gcc from the right, which read `k.n`
+  # before `k.bump` had run in `k.bump * k.n`.
+  t.src """
+import console
+import str
+
+type Pair = {a: int, b: int}
+
+object C:
+  n: int
+  xs: Seq[int]
+  fn next() -> int:
+    self.n = self.n + 1
+    self.xs[0] = self.n
+    return self.n
+  fn twice() -> int:
+    return self.next * 10 + self.n
+
+fn join({a: int, b: int, c: int}) -> int:
+  return a * 100 + b * 10 + c
+
+fn cond({c: C}) -> int:
+  var k = c
+  var turns = 0
+  for k.next + k.n < 24:
+    turns += 1
+  if turns == 99:
+    return 1
+  elif k.next - k.n != 0:
+    return 2
+  if turns == 4 and k.next == k.n:
+    return 0
+  return 3
+
+fn main() -> int [io]:
+  var c = {n: 0, xs: [0, 5]} C
+  if c.next * 10 + c.n != 11:
+    return 1
+  if c.next * 10 + c.xs[0] != 22:
+    return 2
+  if c.twice != 33:
+    return 3
+  let q = [c.next, c.n]
+  if q[0] != q[1]:
+    return 5
+  let w = c.next.toStr + "-" + c.n.toStr
+  if w != "5-5":
+    return 7
+  if c.next != c.n:
+    return 8
+  let few = [1, 2, 3]
+  if few[c.next - c.n] != 1:
+    return 9
+  let left = {c: c} cond
+  if left != 0:
+    return 20 + left
+  return 42
+"""
+  for cc in ["gcc", "clang", "tcc"]:
+    if findExe(cc) == "":
+      if t.phase != pCollect: t.skip "A430: evaluation order under " & cc & ": it is not installed"
+      continue
+    t.cScript "A430: a read after a call is the value it left, by " & cc,
+      "TUCK_CC=" & cc & " " & absolutePath("./tuck") & " b t.tuck --c -o:order-" & cc &
+      " --root:" & t.root & " > log-" & cc & " 2>&1 || { cat log-" & cc & "; exit 99; }; ./order-" & cc & "/t_c", 42
+
   t.finish()

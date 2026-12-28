@@ -38,7 +38,11 @@ proc genSatWide(ctx: var CCodegenCtx, e: Expr): string =
   ## A chain stored into a `[saturating]` type, on its 64-bit intermediate,
   ## which itself saturates (lowering_saturating).
   if e.kind == exkBinary and e.binOp in {boAdd, boSub, boMul}:
-    let l = ctx.genSatWide(e.left)
+    var l = ctx.genSatWide(e.left)
+    if @[e.left, e.right].overtaken(0):
+      let first = ctx.fresh()
+      ctx.line("int64_t " & first & " = " & l & ";")
+      l = first
     return "tk_" & ovOpName(e.binOp).toLowerAscii & "S_i64(" & l & ", " &
       ctx.genSatWide(e.right) & ")"
   "(int64_t)(" & ctx.genCExpr(e) & ")"
