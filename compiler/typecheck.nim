@@ -2530,6 +2530,16 @@ proc negatedGuardName(tc: TypeChecker, cond: Expr): string =
   if cond == nil or cond.kind != exkUnary or cond.unaryOp != uoNot: return ""
   tc.okGuardName(cond.operand)
 
+proc branchGives(branch: Expr, t: Type): Type =
+  ## What a branch of type `t` gives its `if`. A block that ends in a step,
+  ## `xs ..push {value: x}`, gives nothing, as `xs = ...` there would: the
+  ## step's own value is the receiver, which beside an assignment read as an
+  ## `if` with one side missing (#402).
+  if branch != nil and branch.kind == exkBlock and branch.stmts.len > 0 and
+     branch.stmts[^1].kind == exkChain:
+    Type(span: branch.span, kind: tkNamed, name: "void")
+  else: t
+
 proc synthBranches(tc: var TypeChecker, e: Expr, guard: string,
                    elseGuard = ""): (Type, Type) =
   ## Both branches from the same entry state; the after-if state is their union.
@@ -2555,7 +2565,7 @@ proc synthBranches(tc: var TypeChecker, e: Expr, guard: string,
   else: tc.varVariants = mergeVariants(thenVariants, tc.varVariants)
   if not elseLeaves:
     tc.joinHoles([thenHoles])
-  (thenT, elseT)
+  (branchGives(e.thenBranch, thenT), branchGives(e.elseBranch, elseT))
 
 proc isNoValue(t: Type): bool =
   ## `void` or `unit`: a statement's type. A call to a `-> void` fn and an
@@ -4240,6 +4250,20 @@ proc desugarGroupBoundParams(tc: var TypeChecker, m: Module) =
       d.fnGenericBounds.add(names)
       p.typ = tc.namedType(freshName, p.typ.span)
 
+proc constructedAs(tc: TypeChecker, v: Expr, t: Type): Expr
+
+proc constructInPlace(tc: var TypeChecker, v: Expr, t: Type) =
+  ## `hs ..push {value: {name: "a"}}` on a `Seq[Header]`: the literal is a
+  ## `Header`'s construction. `push` says `T`, so only this call knows which
+  ## type that is; each backend printed an anonymous record (#397).
+  if v.kind != exkStruct: return
+  let literal = Expr()
+  literal[] = v[]
+  let built = tc.constructedAs(literal, t)
+  if built == literal: return
+  v[] = built[]
+  discard tc.synthesize(v)
+
 proc checkNamedField(tc: var TypeChecker, fnName: string, p: Param,
                      af: ArgField, e: Expr) =
   ## One payload field against the param that claimed it.
@@ -4258,7 +4282,9 @@ proc checkNamedField(tc: var TypeChecker, fnName: string, p: Param,
          tc.howTheyDiffer(af.typ, p.typ), af.span)
   # `T` may have turned out to be a `S?` (`push` on a `Seq[S?]`).
   let v = payloadFieldExpr(e, af.name)
-  if v != nil: tc.markIfPlainIntoOptional(v, af.typ, p.typ)
+  if v != nil:
+    tc.markIfPlainIntoOptional(v, af.typ, p.typ)
+    tc.constructInPlace(v, p.typ)
   tc.failIfAnonymousForNamed(payloadFieldExpr(e, af.name), af.typ, p.typ, what)
   tc.failIfCalleeReadsHole(fnName, p.name, af)
 

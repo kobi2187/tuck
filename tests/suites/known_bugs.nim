@@ -17151,4 +17151,42 @@ fn main() -> int [io]:
   t.quietly: t.hostRuns "A432: removeFile takes a dangling link and no folder", 40
   t.bugFixed "A432: removeFile takes a dangling link and no folder"
 
+  # A433 (#402): a branch ending in the step `xs ..push {...}` counted as giving
+  # its receiver, so a plain `if` was refused as one with a side missing.
+  t.src """import seq
+fn f({n: int}) -> int:
+  var xs: Seq[int] = []
+  var go = true
+  for i in 0 .. n:
+    if i == 0:
+      go = false
+    elif i == 1:
+      xs = {items: xs, value: 1} push
+    elif i > 2:
+      if i > 3:
+        xs ..push {value: i}
+  return xs.len
+fn main() -> int:
+  return {n: 5} f
+"""
+  t.quietly: t.hostRuns "A433: a step ends a branch of a statement `if`", 3
+  t.bugFixed "A433: a step ends a branch of a statement `if`"
+
+  # A434 (#397): a record literal given for a `T` that is a named record here.
+  t.src """import seq
+
+type Header:
+  name: str
+  value: str
+
+fn main() -> int:
+  var hs: Seq[Header] = []
+  hs ..push {value: {name: "a", value: "b"}}
+  hs = {items: hs, value: {name: "a", value: "bcd"}} push
+  hs = hs.push {value: {name: "a", value: "bcdef"}}
+  return hs[0].value.len * 100 + hs[1].value.len * 10 + hs[2].value.len
+"""
+  t.quietly: t.hostRuns "A434: a record literal for a type parameter", 135
+  t.bugFixed "A434: a record literal for a type parameter"
+
   t.finish()
