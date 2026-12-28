@@ -36,7 +36,8 @@ concurrency:
 jobs:
   suite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Every suite twice, 23 to 29 minutes each by the machine it gets, and the set-up.
+    timeout-minutes: 90
     env:
       NIM_COMMIT: 198eb026e1dc693ff65416137447d57ddd102426
       ODIN_COMMIT: b2354a04b98cd1fe9aa592fc4396373f33bcdf2b
