@@ -728,21 +728,21 @@ ulong tuckMix(ulong x)
 // keys that collide (#395). Made before main, or as a library is loaded.
 private __gshared ulong[2] tuckKeySeed;
 
-extern (C) pragma(crt_constructor) void tuckSeedKeys()
+shared static this()
 {
     tuckEntropy(tuckKeySeed.ptr, tuckKeySeed.sizeof);
 }
 
 // `size` bytes of the operating system's entropy.
-private void tuckEntropy(void* into, size_t size) nothrow @nogc
+private void tuckEntropy(void* into, size_t size)
 {
-    import core.stdc.stdio : fclose, fopen, fread, fprintf, stderr;
+    import core.stdc.stdio : fclose, fopen, fread;
     import core.stdc.stdlib : exit;
     auto f = fopen("/dev/urandom", "rb");
     immutable got = f is null ? 0 : fread(into, 1, size, f);
     if (f !is null) fclose(f);
     if (got == size) return;
-    fprintf(stderr, "the system gave no random bytes\n");
+    tuckSay("the system gave no random bytes");
     exit(1);
 }
 

@@ -744,6 +744,16 @@ proc failIfNoLength(tc: TypeChecker, callee: Decl, given: Type, span: Span) =
 proc readsField(tc: var TypeChecker, recvT: Type, fields: seq[FieldDef], e: Expr): bool =
   tc.typeHasField(recvT, fields, e.fieldName) or tc.payloadHere(recvT, e)
 
+proc genericResult(tc: TypeChecker, e: Expr, sig: FnSig, recvT: Type): Type =
+  ## What `names.sort` gives: `sort` says `Seq[T]`, and the receiver says what
+  ## `T` is.
+  if sig.generics.len == 0: return sig.ret
+  var solved = initTable[string, Type]()
+  tc.inferBindings(sig.params[0].typ, recvT, sig.generics, solved, e.fieldName, e.span)
+  tc.checkGroupBoundsSatisfied(e.fieldName, sig, solved, e.span)
+  tc.recordCallTypeArgs(sig, solved, semLayer.call(e))
+  substType(sig.ret, solved)
+
 proc warnIfMemberShadowsFn(tc: TypeChecker, e: Expr, recvT: Type) =
   ## Nothing to disambiguate downstream: a member emits QUALIFIED on all three
   ## backends (resolution.memberProcName), so it cannot collide with a
@@ -794,9 +804,6 @@ proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   if tc.readsField(recvT, recvFields, e): return nil
   failIfFieldShadowsFn(recvFields, recvT, e)
   if fieldsCover(recvFields, sig.params) or sig.params.len != 1: return nil
-  # A generic fn's result waits on what the receiver makes of `T`: an ordinary
-  # call works that out (asFnByName). Answered here, `names.sort` was a `Seq[T]`.
-  if sig.generics.len > 0: return nil
   tc.failIfArgMismatched(sig, recvT, e)
   # Stamp a real call node so codegen emits `toStr(n)`, not `n.toStr`.
   let callee = Expr(span: e.span, kind: exkVar, name: e.fieldName)
@@ -809,7 +816,7 @@ proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   setCall(semLayer, e, Expr(span: e.span, kind: exkCall, args: @[e.receiver],
                             callee: callee))
   e.endsProgram = tc.isPostfixExit(recvT, callee)
-  sig.ret
+  tc.genericResult(e, sig, recvT)
 
 proc failUninitRead(name: string, t: Type, sp: Span) =
   ## Reading a field the construction never supplied.

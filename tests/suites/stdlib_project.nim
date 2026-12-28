@@ -41,7 +41,7 @@ proc moduleScript(t: T, tier, dirName, name: string, backend: string): string =
   let copyShims = if dirExists(shims): " && cp -r " & shims & " " & dir else: ""
   "mkdir -p " & dir & " && cp " & src & " " & dir / "m.tuck" & copyShims & " && cd " & dir &
     " && " & dmdPath & tuckAbs(t) & " b m.tuck " & flag &
-    stdlibArg(t) & " --root:" & t.root & " > build.log 2>&1 && ./" & bin
+    stdlibArg(t) & " --root:" & t.root & " > build.log 2>&1 || { tail -20 build.log; exit 99; }; ./" & bin
 
 const LeakyOnC = ["dsu", "reflect"]   ## GitHub #308: one argument copied twice
 
@@ -49,8 +49,7 @@ proc cModuleScript(t: T, tier, dirName, name: string): string =
   ## The same on C, with every block counted: one never freed exits 90.
   let track = if name in LeakyOnC: "" else: "TUCK_C_EXTRA=-DTUCK_TRACK "
   t.moduleScript(tier, dirName, name, "c").replace(tuckAbs(t) & " b ",
-    track & tuckAbs(t) & " b ").replace(" && ./m_c",
-    " || { cat build.log; exit 99; }; ./m_c")
+    track & tuckAbs(t) & " b ")
 
 proc run*(t: var T) =
   t.src """
