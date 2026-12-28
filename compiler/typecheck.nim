@@ -421,17 +421,16 @@ proc sigsAcceptReceiver(tc: TypeChecker, name: string, recvT: Type): bool =
     if tc.takesReceiver(sig, recvT): return true
 
 proc bindPayloadFields(tc: var TypeChecker, fnName: string,
+                       params: seq[Param], argStruct: Expr, sp: Span,
+                       generics: seq[string],
+                       solved: var Table[string, Type]): seq[Expr]
+proc bindPayloadFields(tc: var TypeChecker, fnName: string,
                        params: seq[Param], argStruct: Expr, sp: Span): seq[Expr]
-  ## Forward-declared: the claim passes it runs are defined further down.
-
-proc sameGenericShape(declared, actual: Type): bool =
-  ## Is `actual` an application of the same generic as `declared` (`Seq[int]`
-  ## for `Seq[T]`)? Only then may a method call's receiver solve the fn's type
-  ## parameters; an object member's implicit `self` is not in `params` at all.
-  declared != nil and actual != nil and declared.kind == tkApp and
-    actual.kind == tkApp and declared.base != nil and actual.base != nil and
-    declared.base.kind == tkNamed and actual.base.kind == tkNamed and
-    declared.base.name == actual.base.name
+proc checkGroupBoundsSatisfied(tc: TypeChecker, fnName: string, sig: FnSig,
+                               bindings: var Table[string, Type], sp: Span)
+proc recordCallTypeArgs(tc: TypeChecker, sig: FnSig,
+                        bindings: Table[string, Type], e: Expr)
+  ## Forward-declared: the claim passes they run are defined further down.
 
 proc isSysExit(d: Decl): bool =
   ## Is `d` std/sys's `exit`, the one fn that never returns (#255)? A fn of
@@ -473,17 +472,20 @@ proc synthMethodCall(tc: var TypeChecker, fnName: string, receiver: Expr,
     fail("Type Error: arguments to '" & fnName &
          "' must be a struct literal: {name: value, ...}", argStruct.span)
   let startAt = if receiverFillsFirstParam: 1 else: 0
-  # The receiver names the generics (`xs.push {7}` on a Seq[int] makes T int),
-  # so the payload is bound against the parameters AS THAT TYPE SEES THEM.
+  # The receiver names the generics it can (`xs.push {7}` on a Seq[int] makes T
+  # int), and the payload is bound against the parameters AS THAT TYPE SEES
+  # THEM, naming the rest (`xs.map {f: :size}` makes U what `size` returns).
   var rest = sig.params[startAt .. ^1]
   var solved = initTable[string, Type]()
-  if sig.generics.len > 0 and sig.params.len > 0 and
-     sameGenericShape(sig.params[0].typ, recvT):
+  if sig.generics.len > 0 and receiverFillsFirstParam:
     tc.inferBindings(sig.params[0].typ, recvT, sig.generics, solved, fnName, sp)
     for p in rest.mitems: p.typ = substType(p.typ, solved)
-  let args = @[receiver] & tc.bindPayloadFields(fnName, rest, argStruct, sp)
+  let args = @[receiver] & tc.bindPayloadFields(fnName, rest, argStruct, sp,
+                                                sig.generics, solved)
+  tc.checkGroupBoundsSatisfied(fnName, sig, solved, sp)
   result = Expr(span: sp, kind: exkCall,
                 callee: Expr(span: sp, kind: exkVar, name: fnName), args: args)
+  tc.recordCallTypeArgs(sig, solved, result)
   tc.linkMethodCall(result, fnName, recvT)
   tc.failIfWritesImmutable(result, semLayer.declFor(result))
   # No `->` is `-> void` (R5). A nil type here read as "unresolved", and
@@ -779,6 +781,9 @@ proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   if tc.readsField(recvT, recvFields, e): return nil
   failIfFieldShadowsFn(recvFields, recvT, e)
   if fieldsCover(recvFields, sig.params) or sig.params.len != 1: return nil
+  # A generic fn's result waits on what the receiver makes of `T`: an ordinary
+  # call works that out (asFnByName). Answered here, `names.sort` was a `Seq[T]`.
+  if sig.generics.len > 0: return nil
   tc.failIfArgMismatched(sig, recvT, e)
   # Stamp a real call node so codegen emits `toStr(n)`, not `n.toStr`.
   let callee = Expr(span: e.span, kind: exkVar, name: e.fieldName)
@@ -4342,7 +4347,9 @@ proc claimByType(tc: var TypeChecker, fnName: string, params: seq[Param],
     resolved[pi] = argFields[candidate].name
 
 proc bindPayloadFields(tc: var TypeChecker, fnName: string,
-                       params: seq[Param], argStruct: Expr, sp: Span): seq[Expr] =
+                       params: seq[Param], argStruct: Expr, sp: Span,
+                       generics: seq[string],
+                       solved: var Table[string, Type]): seq[Expr] =
   ## The method form's payload (`b.grow {...}`, `s ..withPort {...}`), bound
   ## to `params` by the same passes as any call — subset, then by name, then
   ## by type — and answered as one value per param, in param order.
@@ -4351,6 +4358,9 @@ proc bindPayloadFields(tc: var TypeChecker, fnName: string,
   ## param BY TYPE was reported missing there while the same payload bound
   ## against a top-level fn (#20). It skipped what checkNamedField does per
   ## field, too: the interface wrap and the uninitialised-field read.
+  ##
+  ## `solved` holds what the receiver made of the fn's `generics`; the payload's
+  ## fields add what they name.
   var argFields: seq[ArgField]
   if argStruct != nil:
     var hints = initTable[string, Type]()
@@ -4358,6 +4368,13 @@ proc bindPayloadFields(tc: var TypeChecker, fnName: string,
     tc.withFieldHints(hints):
       for f in argStruct.fields:
         argFields.add((f.name, tc.synthFieldValue(f), f.value.span))
+  var params = params
+  if generics.len > 0:
+    for p in params.mitems:
+      for af in argFields:
+        if af.name == p.name:
+          tc.inferBindings(p.typ, af.typ, generics, solved, fnName, af.span)
+    for p in params.mitems: p.typ = substType(p.typ, solved)
   # The claim passes read the payload off a call's single argument.
   let call = Expr(span: sp, kind: exkCall,
                   args: (if argStruct != nil: @[argStruct] else: @[]))
@@ -4371,6 +4388,12 @@ proc bindPayloadFields(tc: var TypeChecker, fnName: string,
       fail("Type Error: call to '" & fnName & "' is missing required field '" &
            p.name & ": " & typeName(p.typ) & "'", sp)
     result.add payloadFieldExpr(call, resolved[pi])
+
+proc bindPayloadFields(tc: var TypeChecker, fnName: string,
+                       params: seq[Param], argStruct: Expr, sp: Span): seq[Expr] =
+  ## ...for a member with no generics of its own.
+  var solved = initTable[string, Type]()
+  tc.bindPayloadFields(fnName, params, argStruct, sp, @[], solved)
 
 proc checkPayloadCall(tc: var TypeChecker, fnName: string, sig: FnSig, e: Expr,
                       bindings: var Table[string, Type]) =
