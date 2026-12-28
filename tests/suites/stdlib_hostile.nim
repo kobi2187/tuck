@@ -25,8 +25,9 @@ localhost's certificate at localhost: trusted
 localhost's certificate at 127.0.0.1: refused
 """
 
-const Backends = [("nim", "", ""), ("odin", "--odin", "_odin"), ("d", "--dlang", "_d"), ("c", "--c", "_c")]
-  ## Label, flag, and what the backend adds to the binary's name.
+const Backends = [("nim", "", ""), ("odin", "--odin", "_odin"), ("d", "--dlang", "_d"), ("c", "--c --concurrency:stackless", "_c")]
+  ## Label, flags, and what the backend adds to the binary's name. C has no
+  ## stackful tasks, whatever mode the suites run under.
 
 proc run*(t: var T) =
   for (label, flag, suffix) in Backends:
@@ -35,7 +36,7 @@ proc run*(t: var T) =
     let idx = t.needCmd(@["sh", "-c",
       "mkdir -p " & dir & " && ./tuck b tests/hostile/hostile.tuck " & flag &
       " --stdlib:stdlib-project -o:" & dir & " > " & dir & "/log 2>&1 || " &
-      "{ grep -i error -A3 " & dir & "/log | head -20; exit 99; }; " &
+      "{ tail -20 " & dir & "/log; exit 99; }; " &
       "exec python3 tests/hostile/peers.py " & dir & "/hostile" & suffix], vRun)
     if t.phase == pCollect: continue
     let what = "misbehaving HTTP and TLS peers [" & label & "]"
