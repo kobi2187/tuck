@@ -267,7 +267,7 @@ tuckˑfnˑlogin :: proc (c: tuckˑtypeˑConn, key: int) -> tuckˑtypeˑConn {
 }
 
 tuckˑfnˑsay :: proc (c: tuckˑtypeˑConn, text: string) -> int {
-  return rt.tuckArith(c.(tuckˑtypeˑConn_Authed).user, tuckˑmodˑseq.len(text), .Add, .Trap, "int")
+  return rt.tuckArith(c.(tuckˑtypeˑConn_Authed).user, len(text), .Add, .Trap, "int")
 }
 
 tuckˑobjectˑServer :: struct {

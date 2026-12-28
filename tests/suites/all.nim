@@ -101,6 +101,7 @@ import state_moves
 import state_owner
 import state_signatures
 import std_text
+import stdlib_hostile
 import stdlib_layers
 import stdlib_project
 import stdlib_surface
@@ -219,6 +220,7 @@ let registry: seq[Entry] = @[
   ("state_owner",         SuiteProc(state_owner.run),         true),
   ("state_signatures",    SuiteProc(state_signatures.run),    true),
   ("std_text",            SuiteProc(std_text.run),            false),
+  ("stdlib_hostile",      SuiteProc(stdlib_hostile.run),      false),
   ("stdlib_layers",       SuiteProc(stdlib_layers.run),       false),
   ("stdlib_project",      SuiteProc(stdlib_project.run),      false),
   ("stdlib_surface",      SuiteProc(stdlib_surface.run),      false),

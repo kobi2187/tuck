@@ -251,6 +251,8 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | `hs ..push {value: {name: "a"}}` on a `Seq[Header]` checked and built only on C (#397) | A434 | The literal becomes the type's construction where the call settles `T` (`constructInPlace`); A434 in `known_bugs` |
 | A program's `type K` replaced the type parameter `K` of any generic, `map`'s included: checked, built nowhere (#403) | A435 | The mangler leaves a declaration's own generics alone (`namesWithin`); A435 in `known_bugs` |
 | `hashKey` had no seed, so anyone could choose table keys that collide; D's `osSeed` was not the system's entropy (#395) | A436 | SipHash-1-3 under a seed made as each program starts, in the four runtimes (a board has none to make); `contract_values` |
+| Nim: a `match` on `r.err` that gives a value did not build (#398) | A437 | Its `else` stops the program where it had nothing to give; A437 in `known_bugs` |
+| TK-EF02 told a fallible fn to remove the `[io]` the checker requires (#404) | A438 | Failure is an effect: the warning leaves such a fn alone; A438 in `known_bugs` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

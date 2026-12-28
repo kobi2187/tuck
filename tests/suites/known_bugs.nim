@@ -17210,4 +17210,32 @@ fn main() -> int:
   t.quietly: t.hostRuns "A435: a type parameter is its own, whatever types there are", 35
   t.bugFixed "A435: a type parameter is its own, whatever types there are"
 
+  # A437 (#398): a `match` on `r.err` that gives a value built nowhere on Nim.
+  # A438 (#404): a fallible fn was told to remove the `[io]` it must have.
+  t.src """
+type Bad:
+  | Low
+  | High
+
+fn pick({n: int}) -> !int [io, error: Bad]:
+  if n < 0:
+    err Low
+  return n
+
+fn why({n: int}) -> int [io]:
+  let r = {n: n} pick
+  if r.ok:
+    return 1
+  return match r.err:
+    Low: 5
+    High: 6
+
+fn main() -> int [io]:
+  return {n: -1} why
+"""
+  t.quietly: t.hostRuns "A437: an error `match` gives a value", 5
+  t.bugFixed "A437: an error `match` gives a value"
+  t.quietly: t.checkSilent "A438: no word against a fallible fn's [io]", "TK-EF02"
+  t.bugFixed "A438: no word against a fallible fn's [io]"
+
   t.finish()

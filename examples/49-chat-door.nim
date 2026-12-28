@@ -165,7 +165,7 @@ proc tuckˑfnˑlogin*(c: tuckˑtypeˑConn, key: int): tuckˑtypeˑConn =
     return c)
 
 proc tuckˑfnˑsay*(c: tuckˑtypeˑConn, text: string): int =
-  return tuckArith(c.tuckˑvariantˑauthed.user, getLength(text), ovAdd, ovTrap, "int")
+  return tuckArith(c.tuckˑvariantˑauthed.user, text.len, ovAdd, ovTrap, "int")
 
 proc tuckˑobjectˑServerˑadmit*(self: var tuckˑobjectˑServer, i: int, key: int): bool =
   var tuckˑvˑs = tuck_rt.takeOut(self.waiting, i)

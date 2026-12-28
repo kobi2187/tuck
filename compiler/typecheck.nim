@@ -744,6 +744,19 @@ proc failIfNoLength(tc: TypeChecker, callee: Decl, given: Type, span: Span) =
 proc readsField(tc: var TypeChecker, recvT: Type, fields: seq[FieldDef], e: Expr): bool =
   tc.typeHasField(recvT, fields, e.fieldName) or tc.payloadHere(recvT, e)
 
+proc warnIfMemberShadowsFn(tc: TypeChecker, e: Expr, recvT: Type) =
+  ## Nothing to disambiguate downstream: a member emits QUALIFIED on all three
+  ## backends (resolution.memberProcName), so it cannot collide with a
+  ## top-level fn of the same name. What is left is telling the AUTHOR, for
+  ## whom the two spellings still read alike.
+  if e.fieldName notin tc.objectMemberFns or not tc.topLevelFnDecl.hasKey(e.fieldName): return
+  warn(dcTyMemberShadowsFn,
+       "'" & e.fieldName & "' names both " & typeName(recvT) &
+       "'s own member and a top-level fn. The receiver is " &
+       typeName(recvT) & ", so the MEMBER is used here. Write " &
+       "`{...} " & e.fieldName & "` to reach the top-level one.",
+       e.span.line, e.span.col)
+
 proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   ## Postfix application in a fn BODY: `5.ms`, `n.toStr`. `x doSth` and
   ## `{value: x} doSth` are the same call — a bare receiver wraps into the
@@ -788,18 +801,7 @@ proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   # Stamp a real call node so codegen emits `toStr(n)`, not `n.toStr`.
   let callee = Expr(span: e.span, kind: exkVar, name: e.fieldName)
   tc.failIfNoLength(tc.namedFnDecl(e.fieldName, callee), recvT, e.span)
-  # Nothing to disambiguate downstream: a member emits QUALIFIED on all three
-  # backends (resolution.memberProcName), so it cannot collide with a
-  # top-level fn of the same name. What is left is telling the AUTHOR, for
-  # whom the two spellings still read alike.
-  if e.fieldName in tc.objectMemberFns and
-     tc.topLevelFnDecl.hasKey(e.fieldName):
-    warn(dcTyMemberShadowsFn,
-         "'" & e.fieldName & "' names both " & typeName(recvT) &
-         "'s own member and a top-level fn. The receiver is " &
-         typeName(recvT) & ", so the MEMBER is used here. Write " &
-         "`{...} " & e.fieldName & "` to reach the top-level one.",
-         e.span.line, e.span.col)
+  tc.warnIfMemberShadowsFn(e, recvT)
   # Registered as every member call is: a member that changes its object may
   # not run on a `let` or a parameter, and `let r = c.bump` reached it only
   # through here, unregistered (audit O5).
