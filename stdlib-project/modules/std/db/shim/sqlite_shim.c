@@ -24,7 +24,7 @@ int64_t tuck_dbOpen(tk_str path) {
 void tuck_dbClose(int64_t h) {
   if (!db_of(h)) return;
   sqlite3_close(db_of(h));
-  dbs[h] = 0;
+  *dbs_at(h) = 0;
 }
 /* The sqlite result code (0 = ok); -1 for a bad handle. */
 int64_t tuck_dbExec(int64_t h, tk_str sql) {
@@ -50,7 +50,7 @@ int64_t tuck_stmtPrepare(int64_t h, tk_str sql) {
 void tuck_stmtFinalize(int64_t s) {
   if (!stmt_of(s)) return;
   sqlite3_finalize(stmt_of(s));
-  stmts[s] = 0;
+  *stmts_at(s) = 0;
 }
 int64_t tuck_stmtBindInt(int64_t s, int64_t idx, int64_t v) {
   return stmt_of(s) ? sqlite3_bind_int64(stmt_of(s), (int)idx, v) : -1;

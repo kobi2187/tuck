@@ -3,6 +3,7 @@
 module tlspipe_shim;
 
 import core.stdc.config : c_long;
+import core.sync.mutex : Mutex;
 
 pragma(lib, "ssl");
 pragma(lib, "crypto");
@@ -78,10 +79,50 @@ private struct Pipe
     bool broken;
 }
 
+// Two threads may open pipes at once, a server's actor and a client: the tables
+// are locked while they are looked at, and a pipe stays where it was made, so
+// growing moves none that is in use. One pipe is one thread's at a time.
+private __gshared Mutex gate;
 private __gshared void*[] gContexts;
-private __gshared Pipe[] gPipes;
+private __gshared Pipe*[] gPipes;
+shared static this() { gate = new Mutex; }
 
-private void* pipeOf(long p) { return p >= 0 && p < gPipes.length ? gPipes[cast(size_t) p].ssl : null; }
+private long keepContext(void* c)
+{
+    synchronized (gate)
+    {
+        gContexts ~= c;
+        return cast(long) gContexts.length - 1;
+    }
+}
+
+private void* contextOf(long ctx)
+{
+    synchronized (gate)
+        return ctx >= 0 && ctx < gContexts.length ? gContexts[cast(size_t) ctx] : null;
+}
+
+private long keepPipe(void* s)
+{
+    auto made = new Pipe(s, false);
+    synchronized (gate)
+    {
+        gPipes ~= made;
+        return cast(long) gPipes.length - 1;
+    }
+}
+
+private Pipe* pipeAt(long p)
+{
+    synchronized (gate)
+        return p >= 0 && p < gPipes.length ? gPipes[cast(size_t) p] : null;
+}
+
+private void* pipeOf(long p)
+{
+    auto it = pipeAt(p);
+    return it is null ? null : it.ssl;
+}
 
 /// `r` is what an SSL call answered; whether it only waits for more bytes. The
 /// errors of the thread are cleared before each such call: they are shared by
@@ -90,7 +131,7 @@ private bool waits(long p, int r)
 {
     auto why = SSL_get_error(pipeOf(p), r);
     bool more = why == 2 || why == 3; // WANT_READ, WANT_WRITE
-    if (!more) gPipes[cast(size_t) p].broken = true;
+    if (!more) pipeAt(p).broken = true;
     return more;
 }
 
@@ -178,8 +219,7 @@ long tlsServer(string pem)
         SSL_CTX_free(c);
         return -1;
     }
-    gContexts ~= c;
-    return cast(long) gContexts.length - 1;
+    return keepContext(c);
 }
 
 /// A client that checks no certificate: for a peer that is known already.
@@ -187,8 +227,7 @@ long tlsAnyClient()
 {
     auto c = context(TLS_client_method());
     if (c is null) return -1;
-    gContexts ~= c;
-    return cast(long) gContexts.length - 1;
+    return keepContext(c);
 }
 
 /// A client that shows this certificate when it is asked for one.
@@ -201,8 +240,7 @@ long tlsClientAs(string pem)
         SSL_CTX_free(c);
         return -1;
     }
-    gContexts ~= c;
-    return cast(long) gContexts.length - 1;
+    return keepContext(c);
 }
 
 private extern (C) int letIn(int ok, void* store) nothrow @nogc { return 1; }
@@ -211,8 +249,8 @@ private extern (C) int letIn(int ok, void* store) nothrow @nogc { return 1; }
 /// without one too.
 void askCertificate(long ctx)
 {
-    if (ctx < 0 || ctx >= gContexts.length) return;
-    auto c = gContexts[cast(size_t) ctx];
+    auto c = contextOf(ctx);
+    if (c is null) return;
     SSL_CTX_set_default_verify_paths(c);
     SSL_CTX_set_purpose(c, 7); // X509_PURPOSE_ANY
     SSL_CTX_set_session_id_context(c, "tuck".ptr, 4);
@@ -241,14 +279,14 @@ bool pipeTrusted(long p) { return pipeOf(p) !is null && SSL_get_verify_result(pi
 
 long pipeOpen(long ctx)
 {
-    if (ctx < 0 || ctx >= gContexts.length) return -1;
-    auto s = SSL_new(gContexts[cast(size_t) ctx]);
+    auto c = contextOf(ctx);
+    if (c is null) return -1;
+    auto s = SSL_new(c);
     if (s is null) return -1;
     SSL_set_bio(s, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
     if (SSL_is_server(s) == 1) SSL_set_accept_state(s);
     else SSL_set_connect_state(s);
-    gPipes ~= Pipe(s, false);
-    return cast(long) gPipes.length - 1;
+    return keepPipe(s);
 }
 
 void pipeFeed(long p, string data)
@@ -267,7 +305,7 @@ ubyte[] pipeTake(long p)
 long pipeState(long p)
 {
     auto s = pipeOf(p);
-    if (s is null || gPipes[cast(size_t) p].broken) return 2;
+    if (s is null || pipeAt(p).broken) return 2;
     if (SSL_is_init_finished(s) == 1) return 1;
     ERR_clear_error();
     auto r = SSL_do_handshake(s);
@@ -277,7 +315,7 @@ long pipeState(long p)
 /// The next of the peer's bytes, none when it said no more (see the Nim twin).
 ubyte[] pipeRead(long p)
 {
-    if (pipeOf(p) is null || gPipes[cast(size_t) p].broken) return [];
+    if (pipeOf(p) is null || pipeAt(p).broken) return [];
     ubyte[4096] buf;
     ERR_clear_error();
     auto n = SSL_read(pipeOf(p), buf.ptr, cast(int) buf.length);
@@ -295,12 +333,12 @@ void pipeWrite(long p, ubyte[] data)
 
 void pipeEnd(long p)
 {
-    if (pipeOf(p) !is null && !gPipes[cast(size_t) p].broken) SSL_shutdown(pipeOf(p));
+    if (pipeOf(p) !is null && !pipeAt(p).broken) SSL_shutdown(pipeOf(p));
 }
 
 void pipeFree(long p)
 {
     if (pipeOf(p) is null) return;
     SSL_free(pipeOf(p));
-    gPipes[cast(size_t) p].ssl = null;
+    pipeAt(p).ssl = null;
 }

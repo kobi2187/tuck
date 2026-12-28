@@ -34,7 +34,10 @@ class Adapter implements vscode.DebugAdapter {
 
   constructor(exe: string, dir: string, lastStop: () => string | undefined) {
     let enums: Enums | undefined;
-    this.child = spawn(exe, [], { stdio: ['pipe', 'pipe', 'ignore'] });
+    // Ubuntu sets DEBUGINFOD_URLS for everyone, and lldb then fetches the C
+    // library's symbols before the program starts: up to 40 s, for no Tuck line.
+    const { DEBUGINFOD_URLS: _, ...env } = process.env;
+    this.child = spawn(exe, [], { stdio: ['pipe', 'pipe', 'ignore'], env });
     this.dap = new TuckDap({
       toClient: m => this.out.fire(m as vscode.DebugProtocolMessage),
       toAdapter: m => { if (!this.gone) this.child.stdin!.write(Framed.write(m)); },
@@ -151,13 +154,16 @@ export function debug(context: vscode.ExtensionContext, tree: Tree): void {
   context.subscriptions.push(
     vscode.debug.registerDebugConfigurationProvider('tuck', provider),
     vscode.debug.registerDebugAdapterDescriptorFactory('tuck', {
-      createDebugAdapterDescriptor: s => new vscode.DebugAdapterInlineImplementation(
-        new Adapter(debuggerExe()!, s.configuration.tuckBuild as string, () => { read(); show(); return stopText(changes); })),
+      createDebugAdapterDescriptor: s => {
+        // Here, not as the session starts: the first stop can come before VS Code says that it did.
+        log = s.configuration.tuckLog as string;
+        size = -1;
+        return new vscode.DebugAdapterInlineImplementation(
+          new Adapter(debuggerExe()!, s.configuration.tuckBuild as string, () => { read(); show(); return stopText(changes); }));
+      },
     }),
     vscode.debug.onDidStartDebugSession(s => {
       if (s.type !== 'tuck') return;
-      log = s.configuration.tuckLog as string;
-      size = -1;
       clearInterval(timer);
       timer = setInterval(poll, 300);
     }),

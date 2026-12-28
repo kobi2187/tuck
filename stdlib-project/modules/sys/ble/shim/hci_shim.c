@@ -40,5 +40,5 @@ void tuck_hciClose(int64_t h) {
   if (sock_of(h) < 0) return;
   hci_le_set_scan_enable(sock_of(h), 0, 0, 1000);
   hci_close_dev(sock_of(h));
-  socks[h] = -1;
+  *socks_at(h) = -1;
 }

@@ -7,6 +7,8 @@ import std/strutils
 import ../harness
 
 const Types = """
+import seq
+
 type Conn:
   identity: link, session
   | Open({link: int})
@@ -80,9 +82,9 @@ proc writes(t: var T) =
     inArm("Authing", "a.c.name = \"bo\"")
   t.no "...nor by a chain step", inArm("Open", "a.c ..link {99}")
   t.no "...nor in an element",
-    "import seq\n" & uses("all0: Seq[Member]", "var xs = all0\nxs[0].id = 4")
+    uses("all0: Seq[Member]", "var xs = all0\nxs[0].id = 4")
   t.yes "...whose other fields are free",
-    "import seq\n" & uses("all0: Seq[Member]", "var xs = all0\nxs[0].muted = true")
+    uses("all0: Seq[Member]", "var xs = all0\nxs[0].muted = true")
 
 proc moves(t: var T) =
   const Name = ", user: \"x\"} Conn.Authed"
