@@ -41,6 +41,7 @@ import extern_impl
 import fn_size
 import frames
 import frontend
+import ftlc
 import fuzz_corpus
 import generics
 import groups
@@ -159,6 +160,7 @@ let registry: seq[Entry] = @[
   ("fn_size",             SuiteProc(fn_size.run),             true),
   ("frames",              SuiteProc(frames.run),              true),
   ("frontend",            SuiteProc(frontend.run),            true),
+  ("ftlc",                SuiteProc(ftlc.run),                false),
   ("fuzz_corpus",         SuiteProc(fuzz_corpus.run),         true),
   ("generics",            SuiteProc(generics.run),            false),
   ("groups",              SuiteProc(groups.run),              false),

@@ -95,6 +95,7 @@ reason the modes exist.
 ./tuck droid doctor --for:android   # what an Android build lacks, and the fix
 ./tuck droid new myapp              # an Android project: Gradle envelope + starter .tuck
 ./tuck droid myapp.tuck --run       # ...its libs, Kotlin, APK; install, start, logcat
+TUCK_CC=ftlc ./tuck b f.tuck   # development builds by FTLC, where it can (compiler/ftlc.nim)
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules instead of std/
 ./tuck b f.tuck --debug     # for gdb, lldb or the editor (docs/debugging.md)
 ./tuck b f.tuck --track:find.low  # ...and print each change of a variable, with its line

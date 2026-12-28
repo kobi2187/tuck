@@ -225,10 +225,14 @@ proc initBackend*() =
   if backendInitialized: return
   backendInitialized = true
 
+proc switchesStacks(): cint {.cdecl, importc: "tuck_switches_stacks".}
+
 proc createBackend*(fn: pointer, stackSize: int, userData: pointer): UnifiedBackend =
   ## Create a new coroutine backend
   if not backendInitialized:
     initBackend()
+  if switchesStacks() == 0:
+    quit("tuck: this program waits on a stack of its own, which ftlc cannot switch to: build it without TUCK_CC=ftlc", 70)
   var desc = mco_desc_init(cast[McoFunc](fn), stackSize.csize_t)
   desc.user_data = userData
   let res = mco_create(addr result.handle, addr desc)

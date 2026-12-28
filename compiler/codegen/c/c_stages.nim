@@ -114,6 +114,7 @@ proc genTerm(ctx: var CCodegenCtx, f: Stages, t: Term) =
   of tkCall: ctx.genCall(f, t)
   of tkAwait: ctx.genAwait(f, t)
   of tkOnStack:
+    ctx.prog.usesStack = true
     ctx.line("return tk_on_stack(&tuckF->tk_hdr, " & f.stage(t.next) & ", " & f.ioName(t.site) & ");")
   of tkLoopEnter: ctx.genLoopEnter(f, f.plan.loops[t.loop])
   of tkLoopNext: ctx.genLoopNext(f, f.plan.loops[t.loop])

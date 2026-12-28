@@ -115,6 +115,9 @@ static void co_enter(mco_coro *mc) {
 }
 /* A stack that runs `fn(arg)`, which never returns: they are kept and reused. */
 static tk_co *co_new(void (*fn)(void *), void *arg) {
+#ifdef __FTLC__                       /* its function pointers are no addresses to jump to */
+  die(70, "tuck: this program waits on a stack of its own, which ftlc cannot switch to: build it without TUCK_CC=ftlc");
+#endif
   tk_co *c = calloc(1, sizeof *c);
   mco_desc d = mco_desc_init(co_enter, STACK_BYTES);
   d.user_data = c;

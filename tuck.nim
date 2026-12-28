@@ -80,6 +80,7 @@ import compiler/codegen/odin/odin_emit  # emitOdin/emitOdinModule: same reasonin
                                     # as nim_emit above, for the Odin
                                     # backend.
 import compiler/codegen/c/[c_emit, c_build]
+import compiler/ftlc            # TUCK_CC=ftlc: a development build's C by FTLC
 import compiler/codegen/d/d_emit  # emitD/emitDModule: same reasoning as
                                 # nim_emit above, for the D backend.
 import compiler/ast_serializer
@@ -580,6 +581,10 @@ options:
                 it is the only one: the actors run on the library's own
                 thread, and one thread runs Tuck code at a time.
                 See compiler/actor_mode.nim for the full trade.
+  TUCK_CC=NAME  the C compiler, on the Nim and C backends. `ftlc` (FTLC,
+                https://rysana.com/ftlc) is for development builds only; what
+                it cannot build (a linked library, a statement that waits
+                on a stack of its own) the usual compiler does, with a note.
   --concurrency:MODE (compile/build) how a task pauses (#216). The same
                 pauses, the same order, the same results in both modes.
                   stackless  (default) a pausing fn becomes a FRAME plus
@@ -851,6 +856,15 @@ proc pickFastCC(): string =
   # actor in the process until the user hits enter is the thing being bought.
   if findExe("clang") != "" and getEnv("TUCK_CC") != "gcc": " --cc:clang --threads:on "
   else: " --threads:on "
+
+proc devBuild(opts: seq[string]): bool =
+  ## Is this a build for FTLC: asked for, a development build, for this machine?
+  if not ftlcAsked() or isFreestandingBuild(opts): return false
+  for o in opts:
+    if o in ["--release", "--debug", "--debug-lines", "--lib"] or o.startsWith("--board:") or
+       o.startsWith("--target:"): return false
+  if ftlcExe() == "": die("tuck: TUCK_CC=" & getEnv("TUCK_CC") & ": there is no such program on PATH")
+  true
 
 proc dmdFastLinker(): string =
   ## LLD where it is installed: with the system's linker, a quarter of a default
@@ -2914,6 +2928,7 @@ when isMainModule:
         # wants. `--opt:none` plus a quick C compiler is the shortest route
         # to a runnable binary; `--release` opts into the slow, fast-code
         # build.
+        let fastCC = pickFastCC()
         let speedFlags =
           # LTO: Nim emits one C file per module, so without it nothing in
           # tuck_rt — `tuckAt`, the bounds check, `sqrt` — can be inlined
@@ -2929,7 +2944,7 @@ when isMainModule:
           elif wantRelease: (if findExe("clang") != "" and getEnv("TUCK_CC") != "gcc": " --cc:clang " else: "") &
                           " -d:release --passC:-flto --passL:-flto --passC:-U_FORTIFY_SOURCE --passC:-D_FORTIFY_SOURCE=0 --overflowChecks:off " &
                           (if "--native" in opts: " --passC:-march=native " else: "")
-          else: " --opt:none -d:tuckFast " & pickFastCC()
+          else: " --opt:none -d:tuckFast " & fastCC
         # Nim derives its cache dir from the MODULE NAME, so two tuck builds
         # of different programs that happen to share a basename (every
         # `t.tuck` in a test suite) collide in ~/.cache/nim/t_d — one
@@ -3008,7 +3023,9 @@ when isMainModule:
         let nimCmd = (if "--debug-lines" in opts: withTuckLines(nimOpts) else: nimOpts) &
                      " " & quoteShell(binNim)
         let nimT0 = epochTime()
-        let rc = execShellCmd(nimCmd)
+        let byFtlc = devBuild(opts) and ftlcBuilds(nimCmd.replace(fastCC, nimFlags(ftlcExe())),
+                                                   if nimNeedsStacks(emittedNim): NeedsStacks else: "")
+        let rc = if byFtlc: 0 else: execShellCmd(nimCmd)
         let buildMs = (epochTime() - nimT0) * 1000
         if rc != 0: die("tuck: nim compilation failed")
         if kernel != ktNone:
@@ -3218,8 +3235,12 @@ when isMainModule:
                                 exports = (if libBuild: outDir / "exports.map" else: ""),
                                 compiler = (if androidT != aaNone: ndkClang(androidNdk(), androidT)
                                             else: "")) & androidCFlags(androidT, binBase)
-        if cmd == "": die("tuck: no C compiler (tcc, clang, gcc or cc) on PATH")
-        if execShellCmd(cmd) != 0: die("tuck: C compilation failed")
+        let byFtlc = devBuild(opts) and
+          ftlcBuilds(cBuildCommand(cProgram, outDir / (base & ".c"), cBin, release = false, native = false,
+                                   noInvariants = noInvariants, compiler = ftlcExe()),
+                     if cProgram.usesStack: NeedsStacks else: "")
+        if cmd == "" and not byFtlc: die("tuck: no C compiler (tcc, clang, gcc or cc) on PATH")
+        if not byFtlc and execShellCmd(cmd) != 0: die("tuck: C compilation failed")
         echo "built ", cBin, "  ", reportBuild(cBin, (epochTime() - cT0) * 1000)
     echo "OK (", elapsedMs(t0), ")"
   else:
