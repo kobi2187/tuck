@@ -29,6 +29,7 @@ fn kindName({j: Json}) -> str:
   match j:
     JNull: return "null"
     JBool: return "bool"
+    JInt: return "number"
     JNum: return "number"
     JStr: return "string"
     JArr: return "array"
@@ -104,9 +105,10 @@ fn checkBool({doc: Json, path: str}) -> Seq[str]:
     _: return {j: doc, want: "bool", path: path} wrongKind
 
 fn checkNumber({doc: Json, lo: f64, hi: f64, path: str}) -> Seq[str]:
-  match doc:
-    JNum: return {n: doc.n, lo: lo, hi: hi, path: path} checkNum
-    _: return {j: doc, want: "number", path: path} wrongKind
+  let n = {j: doc} numberIn
+  if not n.ok:
+    return {j: doc, want: "number", path: path} wrongKind
+  return {n: n.value, lo: lo, hi: hi, path: path} checkNum
 
 fn checkString({doc: Json, minLen: int, path: str}) -> Seq[str]:
   match doc:
@@ -160,7 +162,14 @@ fn leafPaths({j: Json, path: str}) -> Seq[str]:
 
 # --- comparing: where two values differ ----------------------------------------
 
+# `1` and `1.0` are one number.
 fn sameLeaf({a: Json, b: Json}) -> bool:
+  if a is JNum or b is JNum:
+    let left = {j: a} numberIn
+    let right = {j: b} numberIn
+    if left.ok:
+      if right.ok:
+        return left.value == right.value
   return {j: a} toJsonText == {j: b} toJsonText
 
 fn diffMembers({a: Json, b: Json, path: str}) -> Seq[str]:

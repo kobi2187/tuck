@@ -7,15 +7,18 @@
 #
 # `JObj` keeps parallel `keys`/`vals` Seqs rather than a map: it preserves the
 # order a document was written in, which round-tripping wants.
-import seq
-import str
-import text
+#
+# A number is a `JInt` when it is written whole and an i64 holds it, and else a
+# `JNum`: an id of 19 digits is kept to the last one, and `2` prints as `2`.
+# To read either as an amount, `numberIn`.
+import convert seq str text
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
 type Json:
   | JNull
   | JBool({b: bool})
+  | JInt({i: i64})
   | JNum({n: f64})
   | JStr({s: str})
   | JArr({items: Seq[Json]})
@@ -49,6 +52,7 @@ fn toJsonText({j: Json}) -> str:
   match j:
     JNull: return "null"
     JBool: return {b: j.b} boolText
+    JInt: return {value: j.i} toStr
     JNum: return {value: j.n} toStr
     JStr: return {s: j.s} quoted
     JArr: return {items: j.items} arrayText
@@ -256,11 +260,30 @@ fn parseNumber({t: str, at: int}) -> Parsed?:
   let piece = {t: t, start: at, endAt: i} slice
   if not piece.ok:
     return none
-  let v = {t: piece.value} parseFloat
+  let node = {t: piece.value} numberOfText
+  if not node.ok:
+    return none
+  return {node: node.value, endAt: i} Parsed
+
+# What `t`, written as a number, stands for. A whole number is one only if it
+# reads back as written, which `-0` and what an i64 cannot hold do not.
+fn numberOfText({t: str}) -> Json?:
+  let whole = {t: t} parseInt
+  if whole.ok:
+    if whole.value.toStr == t:
+      return {i: whole.value} Json.JInt
+  let v = {t: t} parseFloat
   if not v.ok:
     return none
-  let node = {n: v.value} Json.JNum
-  return {node: node, endAt: i} Parsed
+  return {n: v.value} Json.JNum
+
+# The amount a number stands for, or `none` for any other value. A whole number
+# above 2^53 is rounded, as an f64 must.
+fn numberIn({j: Json}) -> f64?:
+  match j:
+    JInt: return j.i ~f64
+    JNum: return j.n
+    _: return none
 
 fn parseLiteral({t: str, at: int}) -> Parsed?:
   if {t: t, at: at, what: "true"} expectAt:
@@ -596,9 +619,10 @@ fn numberAt({t: str, index: int, want: f64}) -> bool:
   let one = {j: j.value, index: index} jsonAt
   if not one.ok:
     return false
-  match one.value:
-    JNum: return one.value.n == want
-    _: return false
+  let n = {j: one.value} numberIn
+  if not n.ok:
+    return false
+  return n.value == want
 
 # What a document prints back as: parse, then print.
 fn roundTrip({t: str}) -> str:
@@ -780,13 +804,17 @@ fn checkCsvPrint() -> int:
     return 122
   return 0
 
-# NOT wired into main: a float prints differently on the backends (issue #155,
-# A67), so the text of a number is not yet something to assert across them.
-# This is the assertion that belongs here once it is settled.
+# A number prints as the value it was read as: whole ones exactly, to the
+# ends of an i64.
 fn checkNumberText() -> int:
-  if {t: "[1, 2.5]"} roundTrip != "[1.0,2.5]":
+  if {t: "[1, 2.5, -0, 1.0]"} roundTrip != "[1,2.5,-0.0,1.0]":
     return 130
+  if {t: "[9007199254740993,-9223372036854775808]"} roundTrip != "[9007199254740993,-9223372036854775808]":
+    return 131
+  if not {t: "[9223372036854775808]", index: 0, want: 9223372036854775808.0} numberAt:
+    return 132
   return 0
 
 fn main() -> int:
-  return checkPrint
+  let numbers = checkNumberText
+  return if numbers != 0: numbers else: checkPrint
