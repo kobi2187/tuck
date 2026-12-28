@@ -15,7 +15,7 @@ const Modules = [
   ("alloc", "deque", "deque"), ("alloc", "list", "list"), ("alloc", "map", "map"),
   ("alloc", "set", "set"), ("alloc", "string", "string"), ("alloc", "vec", "vec"),
   ("core", "array", "array"), ("core", "cmp", "cmp"), ("core", "convert", "convert"),
-  ("core", "error", "error"), ("core", "fmt", "fmt"), ("core", "geom", "geom"), ("core", "hash", "hash"), ("core", "iter", "iter"), ("core", "num", "num"), ("core", "types", "types"), ("std", "math", "math"), ("std", "chrono", "chrono"), ("std", "i18n", "i18n"), ("platform", "boot", "boot"), ("platform", "power", "power"), ("sys", "env", "env"), ("std", "perf", "perf"), ("std", "queue", "queue"), ("std", "testing", "testing"), ("std", "crypto", "crypto"), ("std", "encoding", "encoding"), ("std", "log", "log"), ("std", "regex", "regex"), ("std", "net-http", "http"), ("platform", "dsp", "dsp"), ("platform", "watchdog", "watchdog"), ("sys", "process", "process"), ("std", "cli", "cli"), ("std", "compress", "compress"), ("std", "archive", "archive"), ("std", "random", "random"), ("sys", "path", "path"), ("sys", "files", "files"), ("sys", "time", "clock"), ("sys", "io", "stream"), ("sys", "net", "socket"), ("sys", "signal", "signal"), ("sys", "mmap", "mmap"), ("platform", "libc-shim", "board"), ("platform", "hal", "hal"), ("platform", "devicetree", "devicetree"), ("platform", "net-lowpower", "advertise"),
+  ("core", "error", "error"), ("core", "fmt", "fmt"), ("core", "geom", "geom"), ("core", "hash", "hash"), ("core", "iter", "iter"), ("core", "num", "num"), ("core", "types", "types"), ("std", "math", "math"), ("std", "chrono", "chrono"), ("std", "i18n", "i18n"), ("platform", "boot", "boot"), ("platform", "power", "power"), ("sys", "env", "env"), ("std", "perf", "perf"), ("std", "queue", "queue"), ("std", "testing", "testing"), ("std", "crypto", "crypto"), ("std", "encoding", "encoding"), ("std", "log", "log"), ("std", "regex", "regex"), ("std", "net-http", "http"), ("platform", "dsp", "dsp"), ("platform", "watchdog", "watchdog"), ("sys", "process", "process"), ("std", "cli", "cli"), ("std", "compress", "compress"), ("std", "archive", "archive"), ("std", "random", "random"), ("sys", "path", "path"), ("sys", "files", "files"), ("sys", "fs", "disk"), ("sys", "time", "clock"), ("sys", "io", "stream"), ("sys", "net", "socket"), ("sys", "signal", "signal"), ("sys", "mmap", "mmap"), ("platform", "libc-shim", "board"), ("platform", "hal", "hal"), ("platform", "devicetree", "devicetree"), ("platform", "net-lowpower", "advertise"),
   ("core", "str", "text"), ("std", "reflect", "reflect"), ("platform", "interrupt", "interrupt"), ("platform", "rtos", "rtos"), ("std", "net-tls", "tls"), ("sys", "window", "window"), ("sys", "audio", "audio"), ("core", "simd", "simd"), ("sys", "ble", "ble"), ("std", "db", "db"), ("std", "db", "sqlite"), ("std", "net-tls", "openssl"), ("std", "net-tls", "tlspipe"), ("sys", "net", "datagram"), ("sys", "net", "ipaddr"), ("std", "crypto", "ocb2"), ("std", "crypto", "replay"), ("core", "mem", "mem"), ("sys", "audio", "alsa"), ("sys", "ble", "hci"), ("sys", "window", "x11"), ("std", "net-http", "client"), ("std", "chrono", "zone"), ("std", "encoding", "toml"), ("std", "encoding", "protobuf"), ("std", "schedule", "duration"), ("std", "schedule", "backoff"), ("std", "schedule", "cron"), ("sys", "host", "host"), ("sys", "glob", "glob"), ("std", "id", "id"), ("std", "checksum", "checksum"), ("alloc", "heap", "heap"), ("alloc", "dsu", "dsu"), ("alloc", "bitset", "bitset"), ("core", "bigint", "bigint"), ("core", "rational", "rational"), ("alloc", "graph", "graph"), ("alloc", "lru", "lru"), ("alloc", "trie", "trie")]
 
 proc stdlibArg(t: T): string =
@@ -41,7 +41,7 @@ proc moduleScript(t: T, tier, dirName, name: string, backend: string): string =
   let copyShims = if dirExists(shims): " && cp -r " & shims & " " & dir else: ""
   "mkdir -p " & dir & " && cp " & src & " " & dir / "m.tuck" & copyShims & " && cd " & dir &
     " && " & dmdPath & tuckAbs(t) & " b m.tuck " & flag &
-    stdlibArg(t) & " --root:" & t.root & " > build.log 2>&1 && ./" & bin
+    stdlibArg(t) & " --root:" & t.root & " > build.log 2>&1 || { tail -20 build.log; exit 99; }; ./" & bin
 
 const LeakyOnC = ["dsu", "reflect"]   ## GitHub #308: one argument copied twice
 
@@ -49,8 +49,7 @@ proc cModuleScript(t: T, tier, dirName, name: string): string =
   ## The same on C, with every block counted: one never freed exits 90.
   let track = if name in LeakyOnC: "" else: "TUCK_C_EXTRA=-DTUCK_TRACK "
   t.moduleScript(tier, dirName, name, "c").replace(tuckAbs(t) & " b ",
-    track & tuckAbs(t) & " b ").replace(" && ./m_c",
-    " || { cat build.log; exit 99; }; ./m_c")
+    track & tuckAbs(t) & " b ")
 
 proc run*(t: var T) =
   t.src """

@@ -412,7 +412,7 @@ fn scalarOf({tok: str}) -> Json?:
       let v = {digits: digits, base: base} radixValue
       if v < 0:
         return none
-      return {n: v ~f64} Json.JNum
+      return {i: v ^i64} Json.JInt
   var clean = {t: tok} withoutUnderscores
   if {t: clean, at: 0, b: 43} byteIs:
     let cleanLen = {t: clean} byteCount
@@ -628,6 +628,7 @@ fn inlineValue({j: Json}) -> str:
       if j.b:
         return "true"
       return "false"
+    JInt: return {value: j.i} toStr
     JNum: return {value: j.n} toStr
     JStr: return {s: j.s} quoted
     JArr:
@@ -696,9 +697,8 @@ fn numberOf({j: Json, key: str}) -> f64:
   let v = {j: j, key: key} jsonGet
   if not v.ok:
     return 0.0 - 1.0
-  match v.value:
-    JNum: return v.value.n
-    _: return 0.0 - 1.0
+  let n = {j: v.value} numberIn
+  return if n.ok: n.value else: 0.0 - 1.0
 
 fn textOfKey({j: Json, key: str}) -> str:
   let v = {j: j, key: key} jsonGet
@@ -751,12 +751,12 @@ fn checkParse() -> int:
   let pt = {j: db.value, key: "points"} jsonGet
   if not pt.ok:
     return 13
-  if {j: pt.value} toJsonText != "{\"x\":1.0,\"y\":2.0}":
+  if {j: pt.value} toJsonText != "{\"x\":1,\"y\":2}":
     return 13
   let products = {j: doc, key: "products"} jsonGet
   if not products.ok:
     return 14
-  if {j: products.value} toJsonText != "[{\"name\":\"Hammer\"},{\"name\":\"Nail\",\"sku\":7.0}]":
+  if {j: products.value} toJsonText != "[{\"name\":\"Hammer\"},{\"name\":\"Nail\",\"sku\":7}]":
     return 14
   return 0
 
@@ -776,7 +776,7 @@ fn checkStrings() -> int:
   let d = {j: r.value, key: "d"} jsonGet
   if not d.ok:
     return 25
-  if {j: d.value} toJsonText != "{\"e\":{\"f\":2.0}}":
+  if {j: d.value} toJsonText != "{\"e\":{\"f\":2}}":
     return 25
   return 0
 
@@ -819,7 +819,7 @@ fn checkPrint() -> int:
   let small = {t: "x = 1\n[t]\ny = \"z\"\n"} parseToml
   if not small.ok:
     return 43
-  if {j: small.value} toTomlText != "x = 1.0\n\n[t]\ny = \"z\"\n":
+  if {j: small.value} toTomlText != "x = 1\n\n[t]\ny = \"z\"\n":
     return 44
   return 0
 

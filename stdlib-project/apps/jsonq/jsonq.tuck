@@ -156,6 +156,7 @@ fn render({j: Json, depth: int, compact: bool}) -> str:
   match j:
     JNull: return "null"
     JBool: return {b: j.b} boolText
+    JInt: return {value: j.i} toStr
     JNum: return {n: j.n} numberText
     JStr: return {s: j.s} quoted
     JArr: return {items: j.items, depth: depth, compact: compact} arrayOut

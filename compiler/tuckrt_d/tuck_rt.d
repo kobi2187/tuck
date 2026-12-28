@@ -724,14 +724,65 @@ ulong tuckMix(ulong x)
     return z ^ (z >> 31);
 }
 
-// The hash of any key a table can hold: a string by its bytes (FNV-1a, as
-// `hash`), an integer, bool or enum by value, anything else by its text.
+// What table keys are hashed under: this run's own, so nobody outside can choose
+// keys that collide (#395). Made before main, or as a library is loaded.
+private __gshared ulong[2] tuckKeySeed;
+
+shared static this()
+{
+    tuckEntropy(tuckKeySeed.ptr, tuckKeySeed.sizeof);
+}
+
+// `size` bytes of the operating system's entropy.
+private void tuckEntropy(void* into, size_t size)
+{
+    import core.stdc.stdio : fclose, fopen, fread;
+    import core.stdc.stdlib : exit;
+    auto f = fopen("/dev/urandom", "rb");
+    immutable got = f is null ? 0 : fread(into, 1, size, f);
+    if (f !is null) fclose(f);
+    if (got == size) return;
+    tuckSay("the system gave no random bytes");
+    exit(1);
+}
+
+// SipHash-1-3 of `data` under the run's seed.
+ulong tuckSip(string data)
+{
+    ulong v0 = tuckKeySeed[0] ^ 0x736f6d6570736575UL, v1 = tuckKeySeed[1] ^ 0x646f72616e646f6dUL;
+    ulong v2 = tuckKeySeed[0] ^ 0x6c7967656e657261UL, v3 = tuckKeySeed[1] ^ 0x7465646279746573UL;
+    void round()
+    {
+        v0 += v1; v2 += v3;
+        v1 = (v1 << 13 | v1 >> 51) ^ v0;
+        v3 = (v3 << 16 | v3 >> 48) ^ v2;
+        v0 = v0 << 32 | v0 >> 32;
+        v2 += v1; v0 += v3;
+        v1 = (v1 << 17 | v1 >> 47) ^ v2;
+        v3 = (v3 << 21 | v3 >> 43) ^ v0;
+        v2 = v2 << 32 | v2 >> 32;
+    }
+    void mix(ulong word) { v3 ^= word; round(); v0 ^= word; }
+    ulong word = 0;
+    foreach (i, char c; data)
+    {
+        word |= cast(ulong) c << ((i & 7) * 8);
+        if ((i & 7) == 7) { mix(word); word = 0; }
+    }
+    mix(word | cast(ulong) data.length << 56);
+    v2 ^= 0xff;
+    round(); round(); round();
+    return v0 ^ v1 ^ v2 ^ v3;
+}
+
+// The hash of any key a table can hold, under the run's seed: a string by its
+// bytes, an integer, bool or enum by value, anything else by its text.
 ulong hashKey(T)(T key)
 {
-    static if (is(T == string)) return hash(key);
+    static if (is(T == string)) return tuckSip(key);
     else static if (__traits(isIntegral, T) || is(T == bool) || is(T == enum))
-        return tuckMix(cast(ulong) key);
-    else return hash(text(key));
+        return tuckMix(cast(ulong) key ^ tuckKeySeed[0]);
+    else return tuckSip(text(key));
 }
 
 // seq access. Bounds are a PRECONDITION: violating one is a program error
@@ -2538,10 +2589,9 @@ void exit(long code)
 // std/random's one shim: the operating system's entropy, as 64 bits.
 R osSeed(R)()
 {
-    import std.random : unpredictableSeed;
-    ulong hi = unpredictableSeed;
-    ulong lo = unpredictableSeed;
-    return tuckRec!(R, "seed")((hi << 32) | lo);
+    ulong seed;
+    tuckEntropy(&seed, seed.sizeof);
+    return tuckRec!(R, "seed")(seed);
 }
 
 // --- std/net — TCP over the reactor -----------------------------------------------

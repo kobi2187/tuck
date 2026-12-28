@@ -139,8 +139,19 @@ fn defaultPort({scheme: str}) -> int:
     return 443
   return 80
 
+# Is every byte one a URL may hold? A space or a control byte (a line end above
+# all) would end the request line early, and what follows it be read as headers.
+fn isPrintable({t: str}) -> bool:
+  for i in 0 ..< t.byteCount:
+    let b = t.byteAt {index: i}
+    if b <= 32 or b == 127:
+      return false
+  return true
+
 # `scheme://host[:port][/path][?query][#fragment]`; absent when it is not one.
 fn parseUrl({t: str}) -> Url?:
+  if not t.isPrintable:
+    return none
   let sep = {t: t, what: "://"} text::find
   if not sep.ok:
     return none
@@ -263,6 +274,39 @@ fn headerValue({headers: Seq[Header], name: str}) -> str?:
 fn headerOf({r: Response, name: str}) -> str?:
   return {headers: r.headers, name: name} headerValue
 
+# What a program puts in a head stays on its own line: a control byte (a line
+# end above all) becomes a space. Else a value taken from outside could add
+# headers of its own, or a body.
+fn oneLine({t: str}) -> str:
+  var out: Seq[u8] = []
+  for i in 0 ..< t.byteCount:
+    let b = t.byteAt {index: i}
+    let isControl = (b < 32 and b != 9) or b == 127
+    let kept: u8 = if isControl: {value: 32} u8 else: b
+    out ..push {value: kept}
+  return {bytes: out} fromBytes
+
+# A header's name: letters, digits, and the marks RFC 9110 allows.
+fn isToken({t: str}) -> bool:
+  for i in 0 ..< t.byteCount:
+    let c = t.charAt {index: i}
+    let b = t.byteAt {index: i}
+    if not ({c: b ^int} isUnreserved) and not ({s: "!#$%&'*+^`|", ch: c} containsChar):
+      return false
+  return t != ""
+
+# The headers as lines. Left out: a name that is none, and the two that say
+# where the body ends, which the message itself answers.
+fn headerLines({headers: Seq[Header]}) -> Seq[str]:
+  var out: Seq[str] = []
+  for h in headers:
+    let name = {t: h.name} lowerCase
+    let framing = name == "content-length" or name == "transfer-encoding"
+    if h.name.isToken and not framing:
+      let value = h.value.oneLine
+      out ..push {value: h.name + ": " + value}
+  return out
+
 # --- messages ----------------------------------------------------------------------------------
 # An HTTP/1.1 request as text: request line, Host, the given headers, a
 # Content-Length when there is a body, a blank line, the body.
@@ -276,8 +320,8 @@ fn requestText({verb: Method, url: Url, headers: Seq[Header], body: str}) -> str
     let p = {value: url.port} toStr
     host = host + ":" + p
   lines = {items: lines, value: "Host: " + host} push
-  for i in 0 .. headers.len - 1:
-    lines = {items: lines, value: headers[i].name + ": " + headers[i].value} push
+  for line in headers.headerLines:
+    lines ..push {value: line}
   let size = {t: body} byteCount
   if size > 0:
     let n = {value: size} toStr
@@ -396,6 +440,14 @@ fn reasonFor({status: int}) -> str:
     return "Not Found"
   if status == 405:
     return "Method Not Allowed"
+  if status == 408:
+    return "Request Timeout"
+  if status == 413:
+    return "Content Too Large"
+  if status == 431:
+    return "Request Header Fields Too Large"
+  if status == 501:
+    return "Not Implemented"
   if status == 500:
     return "Internal Server Error"
   return "Unknown"
@@ -405,9 +457,10 @@ fn reasonFor({status: int}) -> str:
 fn responseText({r: Response}) -> str:
   var lines: Seq[str] = []
   let code = {value: r.status} toStr
-  lines = {items: lines, value: "HTTP/1.1 " + code + " " + r.reason} push
-  for i in 0 .. r.headers.len - 1:
-    lines = {items: lines, value: r.headers[i].name + ": " + r.headers[i].value} push
+  let reason = r.reason.oneLine
+  lines ..push {value: "HTTP/1.1 " + code + " " + reason}
+  for line in r.headers.headerLines:
+    lines ..push {value: line}
   let size = {t: r.body} byteCount
   let n = {value: size} toStr
   lines = {items: lines, value: "Content-Length: " + n} push
@@ -427,13 +480,22 @@ fn cookie({name: str, value: str}) -> Cookie:
 
 # The `Set-Cookie` header for a cookie. Attributes left at their default
 # (empty path or domain, negative max-age) are not written.
+# A part of a cookie: a `;` in it would start an attribute of its own.
+fn cookiePart({t: str}) -> str:
+  let parts = t.split {at: ";"}
+  return {parts: parts, sep: ""} joinStr
+
 fn setCookieHeader({c: Cookie}) -> Header:
   var parts: Seq[str] = []
-  parts = {items: parts, value: c.name + "=" + c.value} push
+  let name = c.name.cookiePart
+  let value = c.value.cookiePart
+  parts ..push {value: name + "=" + value}
   if c.path != "":
-    parts = {items: parts, value: "Path=" + c.path} push
+    let path = c.path.cookiePart
+    parts ..push {value: "Path=" + path}
   if c.domain != "":
-    parts = {items: parts, value: "Domain=" + c.domain} push
+    let domain = c.domain.cookiePart
+    parts ..push {value: "Domain=" + domain}
   if c.maxAgeSec >= 0:
     let age = {value: c.maxAgeSec} toStr
     parts = {items: parts, value: "Max-Age=" + age} push
@@ -599,7 +661,29 @@ fn checkServer() -> int:
     return 70
   return 0
 
+# What comes from outside cannot add a header, an attribute or a request.
+fn checkInjected() -> int:
+  let evil = "/x\r\nSet-Cookie: admin=1"
+  let hs: Seq[Header] = [{name: "Location", value: evil}, {name: "A\r\nB", value: "1"}, {name: "content-length", value: "0"}]
+  let sent = {r: {status: 301, reason: "Moved", headers: hs, body: "body"}} responseText
+  let back = {raw: sent} parseResponse
+  if not back.ok:
+    return 80
+  if back.value.headers.len != 2 or back.value.body != "body":
+    return 81
+  if back.value.headers[0].value != "/x  Set-Cookie: admin=1":
+    return 82
+  var c = {name: "sid", value: "1; Domain=evil.test"} cookie
+  let line = {c: c} setCookieHeader
+  if line.value != "sid=1 Domain=evil.test; SameSite=Lax":
+    return 83
+  let u = {t: "http://a/b HTTP/1.1\r\nX: y"} parseUrl
+  return if u.ok: 84 else: 0
+
 fn main() -> int:
+  let i = checkInjected
+  if i != 0:
+    return i
   let a = checkEncoding
   if a != 0:
     return a

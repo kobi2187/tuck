@@ -18,6 +18,7 @@ import convert
 import env
 import path
 import fs
+import disk
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
@@ -55,7 +56,8 @@ fn isExisting({p: str}) -> bool [io: fs]:
 
 # A path in the temporary folder that does not exist yet:
 # `<tmp>/<prefix>-<time-derived digits>`. The digits come from the monotonic
-# clock, so two calls in one process differ.
+# clock, so two calls in one process differ. Another program can guess it, and
+# make something there before you do: for files of your own, `makeTempDir`.
 fn tempPath({prefix: str}) -> str [io, io: clock, io: fs]:
   let base = tempDir
   var attempt = 0
@@ -71,13 +73,15 @@ fn tempPath({prefix: str}) -> str [io, io: clock, io: fs]:
     attempt = attempt + 1
   return chosen
 
-# A new empty folder under the temporary one; its path.
-fn makeTempDir({prefix: str}) -> !{path: str} [io, io: clock, io: fs, error: FsError]:
-  let candidate = {prefix: prefix} tempPath
-  let made = {path: candidate} makeDir
+# A new empty folder under the temporary one; its path. Nobody can have made it
+# first or can guess its name, and only this user may look inside.
+fn makeTempDir({prefix: str}) -> !{path: str} [io, io: fs, error: FsError]:
+  let base = tempDir
+  let start = {base: base, rel: prefix + "-"} join
+  let made = {start: start} uniqueFolder
   if not made.ok:
     err made.err
-  return {path: candidate}
+  return {path: made.value}
 
 # The first PATH entry holding a file called `name`; a name with a `/` is
 # checked as written. Absent when none does. Existence only: whether the file

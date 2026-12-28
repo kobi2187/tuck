@@ -757,17 +757,59 @@ tuckMix :: proc(x: u64) -> u64 {
 	return z ~ (z >> 31)
 }
 
-// The hash of any key a table can hold: a string by its bytes (FNV-1a, as
-// `hash`), an integer, bool or enum by value, anything else by its text.
+// What table keys are hashed under. A host makes it of this run alone
+// (tuckSeedKeys), so nobody outside can choose keys that collide (#395); a
+// board has no entropy to ask for.
+tuckKeySeed := [2]u64{0x736f6d6570736575, 0x646f72616e646f6d}
+
+// SipHash-1-3 of `data` under the run's seed.
+tuckSip :: proc(data: string) -> u64 {
+	round :: #force_inline proc "contextless" (v: ^[4]u64) {
+		v[0] += v[1]; v[2] += v[3]
+		v[1] = (v[1] << 13 | v[1] >> 51) ~ v[0]
+		v[3] = (v[3] << 16 | v[3] >> 48) ~ v[2]
+		v[0] = v[0] << 32 | v[0] >> 32
+		v[2] += v[1]; v[0] += v[3]
+		v[1] = (v[1] << 17 | v[1] >> 47) ~ v[2]
+		v[3] = (v[3] << 21 | v[3] >> 43) ~ v[0]
+		v[2] = v[2] << 32 | v[2] >> 32
+	}
+	v := [4]u64 {
+		tuckKeySeed[0] ~ 0x736f6d6570736575, tuckKeySeed[1] ~ 0x646f72616e646f6d,
+		tuckKeySeed[0] ~ 0x6c7967656e657261, tuckKeySeed[1] ~ 0x7465646279746573,
+	}
+	word: u64
+	for i in 0 ..< len(data) {
+		word |= u64(data[i]) << (u64(i & 7) * 8)
+		if i & 7 == 7 {
+			v[3] ~= word
+			round(&v)
+			v[0] ~= word
+			word = 0
+		}
+	}
+	word |= u64(len(data)) << 56
+	v[3] ~= word
+	round(&v)
+	v[0] ~= word
+	v[2] ~= 0xff
+	round(&v)
+	round(&v)
+	round(&v)
+	return v[0] ~ v[1] ~ v[2] ~ v[3]
+}
+
+// The hash of any key a table can hold, under the run's seed: a string by its
+// bytes, an integer, bool or enum by value, anything else by its text.
 hashKey :: proc(key: $T) -> u64 {
 	when T == string {
-		return hash(key)
+		return tuckSip(key)
 	} else when intrinsics.type_is_integer(T) || intrinsics.type_is_boolean(T) || intrinsics.type_is_enum(T) {
-		return tuckMix(u64(key))
+		return tuckMix(u64(key) ~ tuckKeySeed[0])
 	} else {
 		text := toStr(key)
 		defer delete(text)
-		return hash(text)
+		return tuckSip(text)
 	}
 }
 

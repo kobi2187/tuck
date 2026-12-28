@@ -63,6 +63,7 @@ it, a driver with shims on Nim, Odin and D.
 | `sys.audio` | arithmetic, ring, WAV sink | `alsa`: playback | ALSA's `null` PCM (accepts and discards), no sound card needed |
 | `sys.window` | headless window, scripted `replay` | `x11`: Xlib | a key injected into a real window under Xvfb is read back through `pump`; with no X server the check says so and passes |
 | `sys.ble` | filter, dedup, CSV replay | `hci`: BlueZ raw HCI socket | the report parser byte for byte against hand-built packets; live only to the "no adapter" path, because this machine has no Bluetooth adapter |
+| `sys.fs` | `disk`: a folder that cannot be read, a file made like another, a link as a link, a folder of one's own | `disk`: POSIX calls | `files` stands on it: a tree copied with its modes and links, and a folder that is not there |
 | `core.mem` | secret buffers behind a handle | `secret`: `mlock`, `explicit_bzero` | create, compare in constant time, wipe, read-after-wipe |
 | `std.serde-derive` | — | — | deferred by the owner; needs compile-time type introspection |
 
@@ -70,6 +71,19 @@ it, a driver with shims on Nim, Odin and D.
 be written: Tuck has no destructor. What replaces it is the discipline it was
 for: the secret lives in shim-owned locked memory behind a handle, and `wipe`
 ends it explicitly.
+
+## What a module answers when something fails (2026-12-28)
+
+* A stream's `pull` and `put` fail (`ReadFailed`, `WriteFailed`); an empty
+  chunk is only ever the end (#391).
+* The HTTP client says what was wrong: cut off, timed out, too large, no HTTP.
+  Every read has a limit and a deadline, and so has the server's (#389, #390).
+* A certificate is taken only for the host asked for (#388).
+* A folder that cannot be read is an error, not an empty one (#391). `std/fs`'s
+  `listDir` still answers empty.
+* A regex always has an answer: `matches` is never false for "I gave up" (#393).
+* A whole number in JSON is a `JInt`, exact to the ends of an i64 (#396).
+* Table keys are hashed under a seed of each run (#395); `hash` is the stable one.
 
 ## Where the line falls: shim, or native Tuck (owner's ruling, 2026-11-08)
 

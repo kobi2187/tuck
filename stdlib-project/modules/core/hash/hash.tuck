@@ -23,11 +23,12 @@ errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
 # The hash of ANY key a table can hold — the one primitive here that Tuck
 # cannot write for itself, because it is generic over the key's type and the
-# host knows what a type is. A str by its bytes (the same FNV-1a as hashStr),
-# an integer, bool or enum by value (splitmix64's finalizer, so the low bits
-# a table indexes by depend on all of them), anything else by its text. Every
-# backend gives the same number, so a table built on one is laid out like the
-# same table on another.
+# host knows what a type is. A str by its bytes (SipHash-1-3), an integer, bool
+# or enum by value (splitmix64's finalizer, so the low bits a table indexes by
+# depend on all of them), anything else by its text. Each run of a program has
+# a seed of its own, so that nobody outside it can choose keys that collide
+# (a board, with no entropy to ask for, always has the same one). For a number
+# to keep or send, use `hashStr`.
 extern:
   fn hashKey[T]({key: T}) -> u64 [pure]
 

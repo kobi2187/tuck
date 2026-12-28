@@ -23,6 +23,7 @@ import socket
 import time
 import scheduler
 import http
+import sys
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
@@ -30,8 +31,15 @@ type HttpError:
   | BadUrl
   | Unsupported
   | Unreachable
+  | Timeout          # nothing, or not all of it, within the time given
+  | CutOff           # the peer left before the end it had announced
   | BadResponse
   | TooLarge
+
+const HeadLimit = 16384              # bytes of a head: request or status line, and headers
+const RequestMs = 10000              # how long a client may take over its request
+const GetLimit = 1048576
+const GetMs = 30000
 
 fn header({name: str, value: str}) -> Header:
   return {name: name, value: value} Header
@@ -45,236 +53,297 @@ fn digitOf({b: int}) -> int:
     return b - 87
   if b >= 65 and b <= 70:
     return b - 55
-  return 0 - 1
+  return -1
 
-# A chunk size in hex; -1 when it is not (or is empty).
-fn hexValueOf({t: str}) -> int:
-  let bytes = {t: t} bytesOf
-  if bytes.len == 0:
-    return 0 - 1
+# A chunk's size in hex, up to a `;` (an extension); -1 when it is not one, or is
+# past any size a message could have. The peer writes it: it may be anything.
+fn chunkSize({t: str}) -> int:
+  let parts = t.split {at: ";"}
+  let digits = parts[0].trim
+  if digits == "" or digits.byteCount > 12:
+    return -1
   var n = 0
-  for i in 0 .. bytes.len - 1:
-    let d = {b: bytes[i] ^int} digitOf
+  for i in 0 ..< digits.byteCount:
+    let b = digits.byteAt {index: i}
+    let d = {b: b ^int} digitOf
     if d < 0:
-      return 0 - 1
+      return -1
     n = n * 16 + d
   return n
+
+# Where the next CRLF at or after `at` is; absent when there is none.
+fn lineEnd({t: str, at: int}) -> int?:
+  for i in at ..< t.byteCount - 1:
+    if (t.byteAt {index: i}) == 13 and (t.byteAt {index: i + 1}) == 10:
+      return i
+  return none
 
 # The body of a `Transfer-Encoding: chunked` message: hex size, CRLF, that many
 # bytes, CRLF, repeated to a zero size. Absent when the framing is broken.
 fn dechunk({raw: str}) -> str?:
-  var out = ""
-  var rest = raw
-  var more = true
-  for more:
-    let cut = {t: rest, what: "\r\n"} find
-    if not cut.ok:
+  let total = raw.byteCount
+  var parts: Seq[str] = []
+  var at = 0
+  for true:
+    let stop = raw.lineEnd {at: at}
+    if not stop.ok:
       return none
-    let sizeText = {t: rest, start: 0, stop: cut.value} slice
+    let sizeText = raw.slice {start: at, stop: stop.value}
     if not sizeText.ok:
       return none
-    let size = {t: sizeText.value} hexValueOf
-    if size < 0:
-      return none
+    let size = {t: sizeText.value} chunkSize
     if size == 0:
-      more = false
-    else:
-      let start = cut.value + 2
-      let rb = {t: rest} byteCount
-      if start + size + 2 > rb:
-        return none
-      let piece = {t: rest, start: start, stop: start + size} slice
-      let after = {t: rest, start: start + size + 2, stop: rb} slice
-      if not piece.ok:
-        return none
-      if not after.ok:
-        return none
-      out = out + piece.value
-      rest = after.value
-  return out
+      return {parts: parts, sep: ""} joinStr
+    let start = stop.value + 2
+    if size < 0 or size > total - start - 2:
+      return none
+    let piece = raw.slice {start: start, stop: start + size}
+    if not piece.ok:
+      return none
+    parts ..push {value: piece.value}
+    at = start + size + 2
+  return none
 
-# --- reading and writing a socket by descriptor ---------------------------------------
+# --- a message off a socket, within a size and a time ----------------------------------
 # (`stream` and `socket` both define `put`, and a program importing both has the
 # group resolve the wrong one, so this module talks to the descriptor directly.)
 
-fn recvText({fd: int, max: int}) -> str [io, io: net]:
-  let r = {fd: fd, max: max} recv
-  if r.ok:
-    return r.value.data
-  return ""
+# What a read answered. `Done`: the peer has sent all it will.
+type Arrival:
+  | Some({text: str})
+  | Done
+  | Late
 
-# Bytes the OS took; 0 when the socket failed.
-fn sendText({fd: int, data: str}) -> int [io, io: net]:
-  let r = {fd: fd, data: data} send
-  if r.ok:
-    return r.value.sent
-  return 0
+fn msFromNow({ms: int}) -> u64 [io: clock]:
+  let now = monoNs
+  return now.ns /i 1000000 + ms ~u64
 
-# Everything the peer sends, up to `limit` bytes.
-fn readAllFd({fd: int, limit: int}) -> str [io, io: net]:
-  var out = ""
-  var more = true
-  for more:
-    let have = {t: out} byteCount
-    if have >= limit:
-      more = false
-    else:
-      let chunk = {fd: fd, max: limit - have} recvText
-      if chunk == "":
-        more = false
-      else:
-        out = out + chunk
-  return out
+fn msUntil({deadline: u64}) -> int [io: clock]:
+  let now = monoNs
+  let at = now.ns /i 1000000
+  return if at >= deadline: 0 else: (deadline - at) ~int
 
-# One line without its line end; absent when the peer left before any byte.
-fn readLineFd({fd: int}) -> str? [io, io: net]:
-  var out = ""
-  var sawAny = false
-  var more = true
-  for more:
-    let c = {fd: fd, max: 1} recvText
-    if c == "":
-      more = false
-    else:
-      sawAny = true
-      if c == "\n":
-        more = false
-      else:
-        out = out + c
-  if not sawAny:
+fn arrival({fd: int, max: int, deadline: u64}) -> Arrival [io, io: net]:
+  let left = {deadline: deadline} msUntil
+  if left == 0:
+    return Late
+  let r = {fd: fd, max: max, timeoutMs: left} fdReadWithin
+  if not r.ok:
+    return Late
+  return if r.value.data == "": Done else: {text: r.value.data} Arrival.Some
+
+# A message's head, and what came with it of the body.
+type Began:
+  | Head({head: str, rest: str})
+  | HeadTooLarge
+  | HeadLate
+  | HeadCut
+
+fn headEnd({t: str}) -> Began?:
+  let cut = {t: t, what: "\r\n\r\n"} text::find
+  if not cut.ok:
     return none
-  let n = {t: out} byteCount
-  if n > 0 and {t: out, suffix: "\r"} endsWith:
-    let trimmed = {t: out, start: 0, stop: n - 1} slice
-    if trimmed.ok:
-      return trimmed.value
-  return out
+  let head = t.slice {start: 0, stop: cut.value}
+  let rest = t.slice {start: cut.value + 4, stop: t.byteCount}
+  if head.ok:
+    if rest.ok:
+      return {head: head.value, rest: rest.value} Began.Head
+  return none
 
-# Exactly n bytes, or whatever arrived before the peer left.
-fn readExactFd({fd: int, n: int}) -> str [io, io: net]:
-  var out = ""
-  var more = true
-  for more:
-    let have = {t: out} byteCount
-    if have >= n:
-      more = false
-    else:
-      let chunk = {fd: fd, max: n - have} recvText
-      if chunk == "":
-        more = false
-      else:
-        out = out + chunk
-  return out
+fn readHead({fd: int, deadline: u64}) -> Began [io, io: net]:
+  var got = ""
+  for got.byteCount < HeadLimit:
+    let more = {fd: fd, max: 4096, deadline: deadline} arrival
+    match more:
+      Some: got = got + more.text
+      Done: return HeadCut
+      Late: return HeadLate
+    let whole = got.headEnd
+    if whole.ok:
+      return whole.value
+  return HeadTooLarge
+
+# How a body ended.
+type Bodied:
+  | Body({text: str})
+  | BodyTooLarge
+  | BodyLate
+  | BodyCut
+
+# The body that starts with `rest`: `want` bytes, or, when `want` is below 0, all
+# there is until the peer hangs up. Never more than `limit`.
+fn readBody({fd: int, rest: str, want: int, limit: int, deadline: u64}) -> Bodied [io, io: net]:
+  if want > limit:
+    return BodyTooLarge
+  var parts: Seq[str] = [rest]
+  var have = rest.byteCount
+  for want < 0 or have < want:
+    if have > limit:
+      return BodyTooLarge
+    let more = {fd: fd, max: 4096, deadline: deadline} arrival
+    match more:
+      Some:
+        parts ..push {value: more.text}
+        have += more.text.byteCount
+      Done:
+        if want >= 0:
+          return BodyCut
+        let whole = {parts: parts, sep: ""} joinStr
+        return {text: whole} Bodied.Body
+      Late: return BodyLate
+  let all = {parts: parts, sep: ""} joinStr
+  let mine = all.slice {start: 0, stop: want}
+  return if mine.ok: {text: mine.value} Bodied.Body else: BodyCut
+
+# How long the body is by its headers: absent when they do not say, below 0 when
+# what they say is no length.
+fn bodyLength({headers: Seq[Header]}) -> int?:
+  let h = {headers: headers, name: "content-length"} headerValue
+  if not h.ok:
+    return none
+  let n = {t: h.value} parseInt
+  if not n.ok:
+    return -1
+  return n.value ^int
+
+fn isChunked({headers: Seq[Header]}) -> bool:
+  let h = {headers: headers, name: "transfer-encoding"} headerValue
+  if not h.ok:
+    return false
+  return {t: h.value} lowerCase == "chunked"
 
 # --- the client ------------------------------------------------------------------------
 
-# One request, one response. `limit` caps how many bytes are read.
-fn fetch({url: str, verb: Method, headers: Seq[Header], body: str, limit: int}) -> !Response [io, io: net, error: HttpError]:
+# Has a response like this no body, whatever its headers say?
+fn isBodiless({verb: Method, status: int}) -> bool:
+  match verb:
+    Head: return true
+    _: return status == 204 or status == 304 or status /i 100 == 1
+
+# The response on `fd`, read whole.
+fn readResponse({fd: int, verb: Method, limit: int, deadline: u64}) -> !Response [io, io: net, error: HttpError]:
+  let began = {fd: fd, deadline: deadline} readHead
+  match began:
+    HeadTooLarge: err TooLarge
+    HeadLate: err Timeout
+    HeadCut: err CutOff
+    Head: discard
+  let r = {raw: began.head} parseResponse
+  if not r.ok:
+    err BadResponse
+  var res = r.value
+  if {verb: verb, status: res.status} isBodiless:
+    return res
+  let chunked = {headers: res.headers} isChunked
+  let length = {headers: res.headers} bodyLength
+  var want = -1
+  if length.ok:
+    if length.value < 0 and not chunked:
+      err BadResponse
+    want = if chunked: -1 else: length.value
+  let body = {fd: fd, rest: began.rest, want: want, limit: limit, deadline: deadline} readBody
+  match body:
+    BodyTooLarge: err TooLarge
+    BodyLate: err Timeout
+    BodyCut: err CutOff
+    Body: res.body = body.text
+  if chunked:
+    let plain = {raw: res.body} dechunk
+    if not plain.ok:
+      err BadResponse
+    res.body = plain.value
+  return res
+
+# One request, one response, whole: at most `limit` bytes of body, within
+# `timeoutMs`, or the reason why not.
+fn fetch({url: str, verb: Method, headers: Seq[Header], body: str, limit: int, timeoutMs: int}) -> !Response [io, io: net, error: HttpError]:
   let u = {t: url} parseUrl
   if not u.ok:
     err BadUrl
   if u.value.scheme != "http":
     err Unsupported
+  let deadline = {ms: timeoutMs} msFromNow
   let c = {host: u.value.host, port: u.value.port} dial
   if not c.ok:
     err Unreachable
   var hs = headers
   let close = {name: "Connection", value: "close"} header
-  hs = {items: hs, value: close} push
+  hs ..push {value: close}
   let wire = {verb: verb, url: u.value, headers: hs, body: body} requestText
-  let wrote = {fd: c.value.fd, data: wire} sendText
-  if wrote == 0:
+  let wrote = {fd: c.value.fd, data: wire} send
+  if not wrote.ok:
     {s: c.value} hangUp
     err Unreachable
-  let raw = {fd: c.value.fd, limit: limit} readAllFd
+  let r = {fd: c.value.fd, verb: verb, limit: limit, deadline: deadline} readResponse
   {s: c.value} hangUp
-  let r = {raw: raw} parseResponse
-  if not r.ok:
-    err BadResponse
-  let enc = {r: r.value, name: "transfer-encoding"} headerOf
-  if enc.ok:
-    if {t: enc.value} lowerCase == "chunked":
-      let plain = {raw: r.value.body} dechunk
-      if not plain.ok:
-        err BadResponse
-      return {status: r.value.status, reason: r.value.reason, headers: r.value.headers, body: plain.value} Response
-  return r.value
+  return r
 
 fn get({url: str}) -> !Response [io, io: net, error: HttpError]:
-  let none0: Seq[Header] = []
-  let r = {url: url, verb: Method.Get, headers: none0, body: "", limit: 1048576} fetch
-  if not r.ok:
-    err r.err
-  return r.value
+  let nothing: Seq[Header] = []
+  return {url: url, verb: Method.Get, headers: nothing, body: "", limit: GetLimit, timeoutMs: GetMs} fetch
 
 # --- the server ------------------------------------------------------------------------
 
 group Handler:
   fn handle({self: Self, req: Request}) -> Response
 
-# The request's lines up to the blank one; absent when the peer left first.
-fn readHead({fd: int}) -> Seq[str]? [io, io: net]:
-  var lines: Seq[str] = []
-  var more = true
-  for more:
-    let l = {fd: fd} readLineFd
-    if not l.ok:
-      return none
-    if l.value == "":
-      more = false
-    else:
-      lines = {items: lines, value: l.value} push
-  if lines.len == 0:
-    return none
-  return lines
+# A plain answer that says only its status.
+fn refusal({status: int}) -> Response:
+  let nothing: Seq[Header] = []
+  let reason = {status: status} reasonFor
+  return {status: status, reason: reason, headers: nothing, body: reason} Response
 
-fn bodyLength({headers: Seq[Header]}) -> int:
-  let h = {headers: headers, name: "content-length"} headerValue
-  if not h.ok:
-    return 0
-  let n = {t: h.value} parseInt
-  if not n.ok:
-    return 0
-  return n.value ^int
+# What was asked, or the status that refuses it. A request the server did not
+# take whole never reaches the handler.
+type Asked:
+  | Ready({req: Request})
+  | Refuse({status: int})
 
-fn badRequest() -> Response:
-  let none0: Seq[Header] = []
-  return {status: 400, reason: "Bad Request", headers: none0, body: "bad request"} Response
+fn readRequest({fd: int, limit: int, deadline: u64}) -> Asked [io, io: net]:
+  let began = {fd: fd, deadline: deadline} readHead
+  match began:
+    HeadTooLarge: return {status: 431} Asked.Refuse
+    HeadLate: return {status: 408} Asked.Refuse
+    HeadCut: return {status: 400} Asked.Refuse
+    Head: discard
+  let r = {raw: began.head} parseRequest
+  if not r.ok:
+    return {status: 400} Asked.Refuse
+  var req = r.value
+  let coded = {headers: req.headers, name: "transfer-encoding"} headerValue
+  if coded.ok:
+    return {status: 501} Asked.Refuse
+  let length = {headers: req.headers} bodyLength
+  let want = match length:
+    ok: length.value
+    none: 0
+  if want < 0:
+    return {status: 400} Asked.Refuse
+  let body = {fd: fd, rest: began.rest, want: want, limit: limit, deadline: deadline} readBody
+  match body:
+    BodyTooLarge: return {status: 413} Asked.Refuse
+    BodyLate: return {status: 408} Asked.Refuse
+    BodyCut: return {status: 400} Asked.Refuse
+    Body: req.body = body.text
+  return {req: req} Asked.Ready
 
-# The request lines after the first, joined as the header block.
-fn headTail({parts: Seq[str]}) -> str:
-  var rest: Seq[str] = []
-  for i in 1 .. parts.len - 1:
-    rest = {items: rest, value: parts[i]} push
-  return {parts: rest, sep: "\r\n"} joinStr
-
-# Serve ONE connection: read a request, hand it to the handler, write its
-# response, hang up. Answers the status it sent.
+# Serve ONE connection: read a request (at most `limit` bytes of body), hand it to
+# the handler, write its response, hang up. Answers the status it sent.
 fn serveOne[H: Handler]({l: Listener, h: H, limit: int}) -> !int [io, io: net, error: NetError]:
   let a = {l: l} acceptOne
   if not a.ok:
     err a.err
   let fd = a.value.fd
-  let head = {fd: fd} readHead
-  var reply = {} badRequest
-  if head.ok:
-    let lines = head.value
-    let hs = {lines: lines, start: 1} headersFrom
-    let n = {headers: hs} bodyLength
-    var body = ""
-    if n > 0 and n <= limit:
-      body = {fd: fd, n: n} readExactFd
-    let tail = {parts: lines} headTail
-    let raw = lines[0] + "\r\n" + tail + "\r\n\r\n" + body
-    let req = {raw: raw} parseRequest
-    if req.ok:
-      reply = {self: h, req: req.value} handle
+  let deadline = {ms: RequestMs} msFromNow
+  let asked = {fd: fd, limit: limit, deadline: deadline} readRequest
+  let reply = match asked:
+    Ready: {self: h, req: asked.req} handle
+    Refuse: {status: asked.status} refusal
   let wire = {r: reply} responseText
-  let wrote = {fd: fd, data: wire} sendText
-  if wrote == 0:
-    {s: a.value} hangUp
-    err Closed
+  let wrote = {fd: fd, data: wire} send
   {s: a.value} hangUp
+  if not wrote.ok:
+    err wrote.err
   return reply.status
 
 # --- self-check (a server task and a client task over loopback) -----------------------
@@ -334,7 +403,7 @@ task httpClientSide({port: int}) -> void [io, io: net]:
     HttpOutcome send report {code: 22}
     return
   let none0: Seq[Header] = []
-  let r2 = {url: u, verb: Method.Post, headers: none0, body: "payload", limit: 65536} fetch
+  let r2 = {url: u, verb: Method.Post, headers: none0, body: "payload", limit: 65536, timeoutMs: 5000} fetch
   if not r2.ok:
     HttpOutcome send report {code: 23}
     return
@@ -356,6 +425,12 @@ fn checkDechunk() -> int:
   let cut = {raw: "9\r\nshort\r\n"} dechunk
   if cut.ok:
     return 43
+  let huge = {raw: "FFFFFFFFFFFFFFFFFFFF\r\nabc\r\n0\r\n\r\n"} dechunk
+  if huge.ok:
+    return 44
+  let most = {raw: "7FFFFFFFFFFFFFFF\r\nabc\r\n0\r\n\r\n"} dechunk
+  if most.ok:
+    return 45
   return 0
 
 fn checkErrors() -> int [io, io: net]:

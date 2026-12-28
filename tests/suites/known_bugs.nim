@@ -17064,4 +17064,178 @@ fn main() -> int [io]:
     t.quietly: t.badCheck "A427: an import " & where & " is refused", "TK-PA22"
     t.bugFixed "A427: an import " & where & " is refused"
 
+  # A429 (#399): `xs.map {f: :g}` worked out the generics from the receiver
+  # alone, while `{items: xs, f: :g} map`, the same call, read every field.
+  t.src """import seq str
+
+fnsig Mapper[T, U] = {x: T} -> U
+fnsig Combiner[T, A] = {acc: A, x: T} -> A
+
+fn map[T, U]({items: Seq[T], f: Mapper[T, U]}) -> Seq[U]:
+  var out: Seq[U] = []
+  for x in items:
+    let y = {x: x} f
+    out ..push {value: y}
+  return out
+
+fn reduce[T, A]({items: Seq[T], start: A, combine: Combiner[T, A]}) -> A:
+  var acc = start
+  for x in items:
+    acc = {acc: acc, x: x} combine
+  return acc
+
+fn size({x: str}) -> int:
+  return x.byteCount
+
+fn twice({x: int}) -> int:
+  return x * 2
+
+fn add({acc: int, x: int}) -> int:
+  return acc + x
+
+fn total({words: Seq[str]}) -> int:
+  let sizes = words.map {f: :size}.map {f: :twice}
+  return sizes.reduce {start: 1, combine: :add}
+
+fn main() -> int:
+  return {words: ["ab", "cde"]} total
+"""
+  t.quietly: t.hostRuns "A429: a chain of generic calls through fn references", 11
+  t.bugFixed "A429: a chain of generic calls through fn references"
+
+  # A431 (#399): ...and `xs.reversed`, given nothing but its receiver, answered
+  # a `Seq[T]`.
+  t.src """import seq
+
+fn reversed[T]({items: Seq[T]}) -> Seq[T]:
+  var out: Seq[T] = []
+  for i in 0 ..< items.len:
+    out ..push {value: items[items.len - 1 - i]}
+  return out
+
+fn turned({words: Seq[str]}) -> Seq[str]:
+  return words.reversed
+
+fn main() -> int:
+  let w = {words: ["pear", "fig"]} turned
+  let n = [3, 1, 2].reversed
+  return if w[0] == "fig": n[0] * 10 + n[2] else: 0
+"""
+  t.quietly: t.hostRuns "A431: a generic fn given only its receiver", 23
+  t.bugFixed "A431: a generic fn given only its receiver"
+
+  # A432 (#401): Odin's removeFile followed a link to see whether it was there,
+  # so one that points at nothing could not be removed; and took an empty folder.
+  t.src """import fs sys
+
+fn main() -> int [io]:
+  let r = {line: "ln -s nowhere dangling && mkdir hollow"} runCommand
+  let link = {path: "dangling"} removeFile
+  let folder = {path: "hollow"} removeFile
+  let again = {path: "dangling"} removeFile
+  let tidy = {path: "hollow"} removeFolder
+  if r != 0:
+    return 1
+  if not link.ok:
+    return 2
+  if folder.ok:
+    return 3
+  if not tidy.ok:
+    return 4
+  if again.ok:
+    return 5
+  match again.err:
+    NotFound: return 40
+    _: return 6
+"""
+  t.quietly: t.hostRuns "A432: removeFile takes a dangling link and no folder", 40
+  t.bugFixed "A432: removeFile takes a dangling link and no folder"
+
+  # A433 (#402): a branch ending in the step `xs ..push {...}` counted as giving
+  # its receiver, so a plain `if` was refused as one with a side missing.
+  t.src """import seq
+fn f({n: int}) -> int:
+  var xs: Seq[int] = []
+  var go = true
+  for i in 0 .. n:
+    if i == 0:
+      go = false
+    elif i == 1:
+      xs = {items: xs, value: 1} push
+    elif i > 2:
+      if i > 3:
+        xs ..push {value: i}
+  return xs.len
+fn main() -> int:
+  return {n: 5} f
+"""
+  t.quietly: t.hostRuns "A433: a step ends a branch of a statement `if`", 3
+  t.bugFixed "A433: a step ends a branch of a statement `if`"
+
+  # A434 (#397): a record literal given for a `T` that is a named record here.
+  t.src """import seq
+
+type Header:
+  name: str
+  value: str
+
+fn main() -> int:
+  var hs: Seq[Header] = []
+  hs ..push {value: {name: "a", value: "b"}}
+  hs = {items: hs, value: {name: "a", value: "bcd"}} push
+  hs = hs.push {value: {name: "a", value: "bcdef"}}
+  return hs[0].value.len * 100 + hs[1].value.len * 10 + hs[2].value.len
+"""
+  t.quietly: t.hostRuns "A434: a record literal for a type parameter", 135
+  t.bugFixed "A434: a record literal for a type parameter"
+
+  # A435 (#403): a program's `type K` took the place of a generic's own `K`.
+  t.src """type K:
+  a: int
+
+type Pair[K, V]:
+  first: K
+  second: V
+
+fn swapped[K, V]({p: Pair[K, V]}) -> Pair[V, K]:
+  let first = p.second
+  return {first: first, second: p.first} Pair
+
+fn main() -> int:
+  let mine = {a: 5} K
+  let p = {first: 30, second: true} Pair
+  let q = {p: p} swapped
+  return if q.first: q.second + mine.a else: 1
+"""
+  t.quietly: t.hostRuns "A435: a type parameter is its own, whatever types there are", 35
+  t.bugFixed "A435: a type parameter is its own, whatever types there are"
+
+  # A437 (#398): a `match` on `r.err` that gives a value built nowhere on Nim.
+  # A438 (#404): a fallible fn was told to remove the `[io]` it must have.
+  t.src """
+type Bad:
+  | Low
+  | High
+
+fn pick({n: int}) -> !int [io, error: Bad]:
+  if n < 0:
+    err Low
+  return n
+
+fn why({n: int}) -> int [io]:
+  let r = {n: n} pick
+  if r.ok:
+    return 1
+  return match r.err:
+    Low: 5
+    High: 6
+
+fn main() -> int [io]:
+  return {n: -1} why
+"""
+  t.quietly: t.hostRuns "A437: an error `match` gives a value", 5
+  t.bugFixed "A437: an error `match` gives a value"
+  t.quietly: t.checkSilent "A438: no word against a fallible fn's [io]", "TK-EF02"
+  t.bugFixed "A438: no word against a fallible fn's [io]"
+
   t.finish()

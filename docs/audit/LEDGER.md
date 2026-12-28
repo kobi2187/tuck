@@ -244,7 +244,16 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | `let r = err X`, `r = err X` and `{r: err X} f` passed the check and built nowhere | A426 | Refused, TK-TY61: `err` leaves the fn (ruled 2026-12-27); A426 in `known_bugs` |
 | An `import` inside a mixin or a matching `when` was accepted and never loaded (#383, #384) | A427 | Refused, TK-PA22: imports open the file (ruled 2026-12-27); A427 in `known_bugs` |
 | Two threads that opened TLS pipes at once could get one handle, or free the table under each other: a hang or a double free | A428 | The shim's tables are locked and an entry stays where it was made: `tlspipe_shim`, and `TUCK_TABLE` for every C shim; the other shims on Nim, Odin and D are #387; A428 in `stdlib_project` |
+| `xs.map {f: :g}` was refused where `{items: xs, f: :g} map` passed: the method form read its generics off the receiver alone (#399) | A429 | `bindPayloadFields` adds what the payload names, and group bounds are checked there too; A429 in `known_bugs` |
 | C: `k.bump * k.n` read `k.n` before the call that changes it, under gcc or ftlc: a wrong number (#400) | A430 | `genOperands` names a call's result when a later operand reads what it may have changed (`overtaken`); A430 in `c_backend`, built by gcc, clang and tcc |
+| `names.sort`, a generic fn given only its receiver, answered `Seq[T]` (#399) | A431 | The receiver settles `T` there too (`genericResult`); A431 in `known_bugs` |
+| Odin: `removeFile` could not remove a dangling link and deleted an empty folder (#401) | A432 | `unlink`, as the other runtimes; A432 in `known_bugs` |
+| A branch ending in `xs ..push {...}` made a statement `if` a value `if`, and it was refused (#402) | A433 | `branchGives`: a block that ends in a step gives nothing; A433 in `known_bugs` |
+| `hs ..push {value: {name: "a"}}` on a `Seq[Header]` checked and built only on C (#397) | A434 | The literal becomes the type's construction where the call settles `T` (`constructInPlace`); A434 in `known_bugs` |
+| A program's `type K` replaced the type parameter `K` of any generic, `map`'s included: checked, built nowhere (#403) | A435 | The mangler leaves a declaration's own generics alone (`namesWithin`); A435 in `known_bugs` |
+| `hashKey` had no seed, so anyone could choose table keys that collide; D's `osSeed` was not the system's entropy (#395) | A436 | SipHash-1-3 under a seed made as each program starts, in the four runtimes (a board has none to make); `contract_values` |
+| Nim: a `match` on `r.err` that gives a value did not build (#398) | A437 | Its `else` stops the program where it had nothing to give; A437 in `known_bugs` |
+| TK-EF02 told a fallible fn to remove the `[io]` the checker requires (#404) | A438 | Failure is an effect: the warning leaves such a fn alone; A438 in `known_bugs` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |
