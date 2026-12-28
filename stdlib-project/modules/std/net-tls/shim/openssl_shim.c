@@ -75,8 +75,10 @@ static int64_t handshake(Conn c, const char *host, bool verify) {
   c.ssl = SSL_new(c.ctx);
   SSL_set_fd(c.ssl, c.fd);
   SSL_set_tlsext_host_name(c.ssl, host);
-  if (SSL_connect(c.ssl) == 1) return conns_add(c);
-  int64_t bad = verify && SSL_get_verify_result(c.ssl) != X509_V_OK ? -3 : -2;
+  /* A trusted certificate is not enough: it must be this host's (or address's). */
+  bool named = !verify || SSL_set1_host(c.ssl, host) == 1;
+  if (named && SSL_connect(c.ssl) == 1) return conns_add(c);
+  int64_t bad = !named || (verify && SSL_get_verify_result(c.ssl) != X509_V_OK) ? -3 : -2;
   SSL_free(c.ssl);
   return bad;
 }

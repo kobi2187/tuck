@@ -23,6 +23,7 @@ proc SSL_CTX_set_verify(c: pointer, mode: cint, cb: pointer) {.importc, cdecl.}
 proc SSL_new(c: pointer): pointer {.importc, cdecl.}
 proc SSL_set_fd(s: pointer, fd: cint): cint {.importc, cdecl.}
 proc SSL_ctrl(s: pointer, cmd: cint, larg: clong, parg: pointer): clong {.importc, cdecl.}
+proc SSL_set1_host(s: pointer, name: cstring): cint {.importc, cdecl.}
 proc SSL_connect(s: pointer): cint {.importc, cdecl.}
 proc SSL_read(s: pointer, buf: pointer, n: cint): cint {.importc, cdecl.}
 proc SSL_write(s: pointer, buf: pointer, n: cint): cint {.importc, cdecl.}
@@ -100,8 +101,10 @@ proc tlsConnect*(host: string, port: int, verify: int): int =
   let ssl = SSL_new(ctx)
   discard SSL_set_fd(ssl, cint(sock.getFd()))
   discard SSL_ctrl(ssl, 55, 0, host.cstring)
-  if SSL_connect(ssl) != 1:
-    let bad = verify == 1 and SSL_get_verify_result(ssl) != 0
+  # A trusted certificate is not enough: it must be this host's (or address's).
+  let named = verify != 1 or SSL_set1_host(ssl, host.cstring) == 1
+  if not named or SSL_connect(ssl) != 1:
+    let bad = not named or (verify == 1 and SSL_get_verify_result(ssl) != 0)
     SSL_free(ssl); SSL_CTX_free(ctx); sock.close()
     return (if bad: -3 else: -2)
   gConns.add Conn(ssl: ssl, ctx: ctx, sock: sock, live: true)

@@ -27,6 +27,7 @@ private extern (C) nothrow @nogc
     void* SSL_new(void* c);
     int SSL_set_fd(void* s, int fd);
     long SSL_ctrl(void* s, int cmd, long larg, void* parg);
+    int SSL_set1_host(void* s, const(char)* name);
     int SSL_connect(void* s);
     int SSL_read(void* s, void* buf, int n);
     int SSL_write(void* s, const(void)* buf, int n);
@@ -130,9 +131,11 @@ long tlsConnect(string host, long port, long verify)
     SSL_set_fd(s, cast(int) sock.handle);
     auto chost = (host ~ "\0").ptr;
     SSL_ctrl(s, 55, 0, cast(void*) chost);
-    if (SSL_connect(s) != 1)
+    // A trusted certificate is not enough: it must be this host's (or address's).
+    immutable named = verify != 1 || SSL_set1_host(s, chost) == 1;
+    if (!named || SSL_connect(s) != 1)
     {
-        bool bad = verify == 1 && SSL_get_verify_result(s) != 0;
+        bool bad = !named || (verify == 1 && SSL_get_verify_result(s) != 0);
         SSL_free(s);
         SSL_CTX_free(ctx);
         sock.close();
