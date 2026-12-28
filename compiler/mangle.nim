@@ -181,6 +181,11 @@ proc mangleType(t: Type, names: MangleNames) =
   ## rather than live. Sharing the iterator means the two cannot drift again.
   if t == nil: return
   if t.kind == tkNamed and t.name in names: renameType(t, names[t.name])
+  elif t.kind == tkNamed and t.name.startsWith(NamedTypeParamPrefix):
+    # A value of a type parameter, as the checker names its type.
+    let g = t.name[NamedTypeParamPrefix.len .. ^2]
+    if names.getOrDefault(g) == nkTypeParam:
+      t.name = NamedTypeParamPrefix & mangleName(g, nkTypeParam) & ">"
   for c in t.children: mangleType(c, names)
 
 proc mangleRefName(e: Expr, names: MangleNames) =

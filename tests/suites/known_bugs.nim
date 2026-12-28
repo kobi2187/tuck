@@ -17198,7 +17198,8 @@ type Pair[K, V]:
   second: V
 
 fn swapped[K, V]({p: Pair[K, V]}) -> Pair[V, K]:
-  return {first: p.second, second: p.first} Pair
+  let first = p.second
+  return {first: first, second: p.first} Pair
 
 fn main() -> int:
   let mine = {a: 5} K
