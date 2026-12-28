@@ -17189,4 +17189,24 @@ fn main() -> int:
   t.quietly: t.hostRuns "A434: a record literal for a type parameter", 135
   t.bugFixed "A434: a record literal for a type parameter"
 
+  # A435 (#403): a program's `type K` took the place of a generic's own `K`.
+  t.src """type K:
+  a: int
+
+type Pair[K, V]:
+  first: K
+  second: V
+
+fn swapped[K, V]({p: Pair[K, V]}) -> Pair[V, K]:
+  return {first: p.second, second: p.first} Pair
+
+fn main() -> int:
+  let mine = {a: 5} K
+  let p = {first: 30, second: true} Pair
+  let q = {p: p} swapped
+  return if q.first: q.second + mine.a else: 1
+"""
+  t.quietly: t.hostRuns "A435: a type parameter is its own, whatever types there are", 35
+  t.bugFixed "A435: a type parameter is its own, whatever types there are"
+
   t.finish()

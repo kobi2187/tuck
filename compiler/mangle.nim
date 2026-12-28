@@ -51,7 +51,7 @@
 # and anything needing the user-facing name reads it back with `writtenName`.
 # Keep the fact rather than reconstructing it — stripping a prefix off a
 # mangled name is a guess, and it breaks as soon as anything else adds one.
-import ast, sets, tables, std/options, strutils
+import ast, sets, tables, std/options, strutils, sequtils
 import resolution
 from ast_query import alternatives
 import name_prefix
@@ -403,6 +403,47 @@ proc mangleExpr(res: Resolution, e: Expr, names: MangleNames, locals: var HashSe
   of exkLit, exkBreak, exkContinue, exkImport, exkTripleDot, exkEnter, exkStateIs, exkHandover, exkShareRef, exkRestart:
     discard
 
+proc genericsOf(d: Decl): seq[string] =
+  ## The type parameters `d` declares.
+  case d.kind
+  of dkFn: d.fnGenerics
+  of dkType: d.generics
+  of dkActor: d.actorGenerics
+  of dkFnSig: d.sigGenerics
+  of dkGroup: d.groupGenerics
+  else: @[]
+
+proc renameGenerics(d: Decl, names: MangleNames) =
+  ## Spells out those `names` calls a type parameter.
+  template rename(gs: var seq[string]) =
+    for g in gs.mitems:
+      if names.getOrDefault(g) == nkTypeParam: g = mangleName(g, nkTypeParam)
+  case d.kind
+  of dkFn: rename d.fnGenerics
+  of dkType: rename d.generics
+  of dkActor: rename d.actorGenerics
+  of dkFnSig: rename d.sigGenerics
+  of dkGroup: rename d.groupGenerics
+  else: discard
+
+proc namesWithin(res: Resolution, d: Decl, names: MangleNames): MangleNames =
+  ## The program's names as `d` sees them. In `Table[K, V]`, `K` is that
+  ## parameter whatever the program calls `K`, and both are spelled out where
+  ## the two meet (#403). The types the checker recorded in `d` are renamed
+  ## here, before the sweep of all of them, which cannot tell whose `K` it is.
+  result = names
+  for g in d.genericsOf:
+    if g in names: result[g] = nkTypeParam
+  d.renameGenerics(result)
+  for e in d.ownExprs:
+    for n in e.nodes:
+      mangleType(res.typeFor(n), result)
+      if res.hasCall(n): mangleType(res.typeFor(res.call(n)), result)
+
+proc hidesOneOf(d: Decl, names: MangleNames): bool =
+  ## Has `d` a type parameter named as something the program declares?
+  d != nil and d.genericsOf.anyIt(it in names)
+
 proc mangleFnBody(res: Resolution, d: Decl, names: MangleNames,
                   fields: HashSet[string] = initHashSet[string]()) =
   ## Renames the global references in a fn body, and the types in its
@@ -459,7 +500,8 @@ proc mangleMember(res: Resolution, mem: Decl, names: MangleNames,
   if mem == nil: return
   case mem.kind
   of dkFn:
-    mangleFnBody(res, mem, names, fields)
+    if mem.hidesOneOf(names): mangleFnBody(res, mem, res.namesWithin(mem, names), fields)
+    else: mangleFnBody(res, mem, names, fields)
   of dkExpr:
     var l = initHashSet[string]()
     mangleExpr(res, mem.expr, names, l, fields)
@@ -598,7 +640,8 @@ proc mangleModuleWith(res: Resolution, m: Module, names: MangleNames) =
   for d in m.decls:
     if d == nil: continue
     # references inside bodies, before the declaration itself is renamed
-    mangleDeclRefs(res, d, names)
+    if d.hidesOneOf(names): mangleDeclRefs(res, d, res.namesWithin(d, names))
+    else: mangleDeclRefs(res, d, names)
 
   # now the declarations themselves
   for d in m.decls:
