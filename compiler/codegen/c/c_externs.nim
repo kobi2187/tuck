@@ -133,8 +133,8 @@ proc filledBody(ctx: var CCodegenCtx, b: ExternBody, call: (string, Answer)): st
 
 proc hashKeyText(ctx: var CCodegenCtx, s: Shape, value: string): string =
   case s.kind
-  of skStr: "tk_hash(" & value & ")"
-  of skInt, skBool, skEnum: "tk_mix((uint64_t)" & value & ")"
+  of skStr: "tk_key_str(" & value & ")"
+  of skInt, skBool, skEnum: "tk_key_int((uint64_t)" & value & ")"
   else: cUnsupported("a table key of type " & s.key)
 
 proc seqBody(ctx: var CCodegenCtx, name: string, b: ExternBody): string =

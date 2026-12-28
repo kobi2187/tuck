@@ -249,6 +249,8 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | Odin: `removeFile` could not remove a dangling link and deleted an empty folder (#401) | A432 | `unlink`, as the other runtimes; A432 in `known_bugs` |
 | A branch ending in `xs ..push {...}` made a statement `if` a value `if`, and it was refused (#402) | A433 | `branchGives`: a block that ends in a step gives nothing; A433 in `known_bugs` |
 | `hs ..push {value: {name: "a"}}` on a `Seq[Header]` checked and built only on C (#397) | A434 | The literal becomes the type's construction where the call settles `T` (`constructInPlace`); A434 in `known_bugs` |
+| A program's `type K` replaced the type parameter `K` of any generic, `map`'s included: checked, built nowhere (#403) | A435 | The mangler leaves a declaration's own generics alone (`namesWithin`); A435 in `known_bugs` |
+| `hashKey` had no seed, so anyone could choose table keys that collide; D's `osSeed` was not the system's entropy (#395) | A436 | SipHash-1-3 under a seed made as each program starts, in the four runtimes (a board has none to make); `contract_values` |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

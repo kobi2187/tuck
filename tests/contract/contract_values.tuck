@@ -47,8 +47,15 @@ fn words():
   "hash" echo
   {data: "tuck"} hash echo
   {data: ""} hash echo
-  {key: 42} hashKey echo
-  {key: "tuck"} hashKey echo
+  let forty = {key: 42} hashKey
+  let other = {key: 43} hashKey
+  forty == {key: 40 + 2} hashKey echo
+  forty == other echo
+  let name = {key: "a longer name"} hashKey
+  let same = {key: "a longer " + "name"} hashKey
+  let near = {key: "a longer namf"} hashKey
+  name == same echo
+  name == near echo
 
 fn parsed({t: str}):
   let got = {t: t} parseFloat

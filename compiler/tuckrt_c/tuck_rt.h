@@ -328,6 +328,8 @@ int64_t tk_ctz(uint64_t a);
 uint64_t tk_bswap(uint64_t a);
 uint64_t tk_hash(tk_str s);
 uint64_t tk_mix(uint64_t x);
+uint64_t tk_key_int(uint64_t x);   /* a table key, under the run's seed */
+uint64_t tk_key_str(tk_str s);
 
 /* std/console, std/sys, std/time, std/random */
 void tk_print(tk_str s);

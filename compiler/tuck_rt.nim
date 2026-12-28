@@ -1399,16 +1399,57 @@ proc tuckMix(x: uint64): uint64 =
   z = (z xor (z shr 27)) * 0x94d049bb133111eb'u64
   z xor (z shr 31)
 
+when defined(freestanding):
+  const tuckKeySeed = [0x736f6d6570736575'u64, 0x646f72616e646f6d'u64]
+    ## A board has no entropy to ask for.
+else:
+  import std/sysrand
+  proc tuckNewSeed(): array[2, uint64] =
+    var bytes: array[16, byte]
+    if not urandom(bytes): quit("the system gave no random bytes")
+    cast[array[2, uint64]](bytes)
+  let tuckKeySeed = tuckNewSeed()
+    ## Of this run alone, so nobody outside can choose keys that collide (#395).
+
+proc tuckSip(data: string): uint64 =
+  ## SipHash-1-3 of `data` under the run's seed.
+  var v = [tuckKeySeed[0] xor 0x736f6d6570736575'u64, tuckKeySeed[1] xor 0x646f72616e646f6d'u64,
+           tuckKeySeed[0] xor 0x6c7967656e657261'u64, tuckKeySeed[1] xor 0x7465646279746573'u64]
+  template round() =
+    v[0] += v[1]; v[2] += v[3]
+    v[1] = rotateLeftBits(v[1], 13) xor v[0]
+    v[3] = rotateLeftBits(v[3], 16) xor v[2]
+    v[0] = rotateLeftBits(v[0], 32)
+    v[2] += v[1]; v[0] += v[3]
+    v[1] = rotateLeftBits(v[1], 17) xor v[2]
+    v[3] = rotateLeftBits(v[3], 21) xor v[0]
+    v[2] = rotateLeftBits(v[2], 32)
+  template mix(word: uint64) =
+    let m = word
+    v[3] = v[3] xor m
+    round()
+    v[0] = v[0] xor m
+  var word = 0'u64
+  for i, c in data:
+    word = word or uint64(ord(c)) shl ((i and 7) * 8)
+    if (i and 7) == 7:
+      mix(word)
+      word = 0
+  mix(word or uint64(data.len) shl 56)
+  v[2] = v[2] xor 0xff
+  round(); round(); round()
+  v[0] xor v[1] xor v[2] xor v[3]
+
 proc hashKey*[T](key: T): uint64 =
-  ## The hash of any key a table can hold: a string by its bytes (FNV-1a, as
-  ## `hash`), an integer, bool or enum by value, anything else by its text.
-  when T is string: hash(key)
-  elif T is SomeUnsignedInt: tuckMix(uint64(key))
-  elif T is SomeSignedInt: tuckMix(cast[uint64](int64(key)))
-  elif T is bool or T is enum: tuckMix(uint64(ord(key)))
+  ## The hash of any key a table can hold, under the run's seed: a string by
+  ## its bytes, an integer, bool or enum by value, anything else by its text.
+  when T is string: tuckSip(key)
+  elif T is SomeUnsignedInt: tuckMix(uint64(key) xor tuckKeySeed[0])
+  elif T is SomeSignedInt: tuckMix(cast[uint64](int64(key)) xor tuckKeySeed[0])
+  elif T is bool or T is enum: tuckMix(uint64(ord(key)) xor tuckKeySeed[0])
   else:
     var text = toStr(key)
-    result = hash(text)
+    result = tuckSip(text)
     tuckDrop(text)
 
 # --- the text of a value made of parts ---------------------------------------

@@ -1837,6 +1837,13 @@ OsSeed :: struct {
 	seed: u64,
 }
 
+// Before main, or as a library is loaded: this run's own seed for table keys.
+@(init)
+tuckSeedKeys :: proc "contextless" () {
+	context = runtime.default_context()
+	crypto.rand_bytes((^[16]u8)(&tuckKeySeed)[:])
+}
+
 // std/random's one shim: eight bytes of the operating system's entropy.
 osSeed :: proc() -> OsSeed {
 	buf: [8]u8

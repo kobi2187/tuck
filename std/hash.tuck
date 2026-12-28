@@ -10,6 +10,8 @@ errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
 extern:
   fn hash({data: str}) -> u64 [pure, no_alloc]
-  # Any key a table can hold: a str by its bytes (as `hash`), an integer, bool
-  # or enum by value, anything else by its text. Same number on every backend.
+  # Any key a table can hold: a str by its bytes, an integer, bool or enum by
+  # value, anything else by its text. Equal keys, equal numbers, for as long as
+  # the program runs: each run has a seed of its own, so that nobody outside it
+  # can choose keys that collide. For a number to keep or send, use `hash`.
   fn hashKey[T]({key: T}) -> u64 [pure]
