@@ -258,7 +258,7 @@ proc slabRefName*(slab: string): string =
   slab & "Ref"
 
 proc kindSlabName*(kind: string): string =
-  ## The slab the compiler makes for a resource kind's objects
+  ## The declaration the compiler makes for a resource kind's objects
   ## (resource_cells). Its reference type is the kind's handle, so a handle
   ## reads and changes its object as a slab's reference does.
   kind[0].toUpperAscii & kind[1 .. ^1] & "HandleCells"
@@ -310,11 +310,10 @@ proc resourceTableName*(kind: string): string =
   "tuckRes_" & kind
 
 proc resourceOrigin*(m: Module, real: ModuleMap, kind: string): ModuleId =
-  ## The OTHER module declaring the resource kind `kind`, NoModule when `m` does:
-  ## a kind is declared once in a program, by the module whose protocol it is.
+  ## The OTHER module holding the table of the resource kind `kind`, NoModule when
+  ## `m` does: the one that says what the kind holds.
   homeWhere(m, real, "", asked,
-            asked.decls.anyIt(it != nil and it.kind == dkResources and
-                              it.resKinds.anyIt(it.name == kind)))
+            asked.decls.anyIt(it != nil and it.kind == dkSlab and it.slabKind == kind))
 
 proc isImportedResourceHandle*(m: Module, real: ModuleMap, name: string): bool =
   ## The handle type of a kind some OTHER module declares.
@@ -332,8 +331,7 @@ proc resourcesToClose*(m: Module, real: ModuleMap):
   template addKinds(x: Module, id: ModuleId) =
     for i in countdown(x.decls.high, 0):
       let d = x.decls[i]
-      if d != nil and d.kind == dkResources:
-        for k in countdown(d.resKinds.high, 0): result.add (id, d.resKinds[k].name)
+      if d != nil and d.kind == dkSlab and d.slabKind != "": result.add (id, d.slabKind)
   m.addKinds(NoModule)
   var others: seq[ModuleId]
   for id, other in real:
@@ -345,14 +343,17 @@ proc slabsOf(m: Module, real: ModuleMap, reportedOnly: bool):
     seq[tuple[origin: ModuleId, name: string]] =
   ## Every slab the program declares, with the module declaring it, NoModule
   ## for the entry module's own, which Odin and D qualify by (R11).
+  template listed(d: Decl): bool =
+    d != nil and d.kind == dkSlab and d.slabKind == "" and
+      not (reportedOnly and d.slabLeaksOk)
   for d in m.decls:
-    if d != nil and d.kind == dkSlab and not (reportedOnly and d.slabLeaksOk):
+    if d.listed:
       result.add (NoModule, d.name)
   var imported: seq[tuple[origin: ModuleId, name: string]]
   for id, other in real:
     if other.id == m.id: continue
     for d in other.decls:
-      if d != nil and d.kind == dkSlab and not (reportedOnly and d.slabLeaksOk):
+      if d.listed:
         imported.add (id, d.name)
   # by module name, as the strings sorted before: the table's order is its hashing's
   imported.sort(proc (a, b: tuple[origin: ModuleId, name: string]): int =

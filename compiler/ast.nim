@@ -878,11 +878,9 @@ type
       acquireRef*: Expr     # the object the table is to hold
       acquireCloser*: Expr  # the fn that closes it: `:name` as written, then
                             # the fn made from it (resource_cells)
-      acquireSlab*: Expr    # the slab holding this kind's objects
       acquireKind*: string  # the kind whose table it goes into, as written
     of exkFinish:
       finishHandle*: Expr   # the handle being released
-      finishSlab*: Expr     # the slab holding this kind's objects
       finishKind*: string   # the kind it belongs to, as written
     of exkCombinator:
       comb*: CombKind
@@ -1132,7 +1130,9 @@ type
       slabArena*: string       ## the arena this is the slab of, for one element
                                ## type; "" for a declared slab (typecheck)
       slabKind*: string        ## the resource kind whose objects this holds
-                               ## (resource_cells); "" for a declared slab
+                               ## (resource_cells); "" for a declared slab.
+                               ## The backends print the kind's table for it
+      slabTable*: ResourceKindDef   ## that kind, every knob settled
       slabCost*: int           ## an arena's slab: what one `new` charges the
                                ## arena's `[size: N]`, in bytes (type_size)
     of dkArena:

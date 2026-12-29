@@ -42,15 +42,19 @@ resources:
 | A second `finish` | TK-RS13 where seen, else nothing |
 | Any other use after it | TK-RS14 where seen, else the program stops |
 | The table is full | `acquire` answers absent and the object stays the caller's, unclosed. A lazy table closes its finished objects first |
-| Whose is the table? | main's, as a slab is: TK-AC08 (#408) |
+| May the handle be copied, passed on, kept? | Freely: it is a value. What is asked at each use is whether the object is still open |
+| Whose is the table? | main's: TK-AC08 (#408) |
 
-**How.** `compiler/resource_cells.nim` writes it out as Tuck, before names are
-resolved: a slab of the objects, whose reference type is the kind's handle, and
-for each closing fn one that takes a handle, passes the object on and frees the
-cell. So field access, staleness, ownership and the actor rule are the slab's,
-on every backend. The runtime's table is a list threaded through the slab's
-cell numbers (who is open, in which order, acquired where, closed by what), the
-same in all four runtimes.
+**How.** One global table per kind, with a row per object: the object, the fn that
+closes it, where it was acquired, and whether it is open or finished. A handle is
+a plain value: the row's number, and a count that tells one tenant of the row from
+the next. Nothing is owned or lent, and nobody but the runtime touches the table.
+`acquire` copies the object into a free row; a field through the handle is a field
+of that row; `finish` marks the row, and closing it runs the fn on the object
+there, then frees the row. The four runtimes hold the same table. In the compiler
+`resource_cells.nim` declares it, as a slab with `slabKind` set, because the rules
+for a field through a handle and for actors are the ones a slab's reference has;
+each backend prints its table for that declaration.
 
 `finish` may run any closing fn of its kind, so a stackless task runs one on a
 helper stack when any of them may wait (`frames.waitingKinds`).

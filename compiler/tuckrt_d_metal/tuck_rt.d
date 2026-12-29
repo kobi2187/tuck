@@ -1605,36 +1605,87 @@ enum RtOnFull : ubyte
     Error,  /// stop, naming the kind and its cap
 }
 
-/// Closes the object `h` reaches, and frees its cell.
+/// Closes the object in row `h`.
 alias ResourceCloser = void function(SlabRef h);
 
-/// One object of the table, at its cell's own index.
-struct ResourceHeld
+enum RowState : ubyte
 {
-    SlabRef h;       /// reaches the object: the handle, until `finish`
-    ResourceCloser close;
-    string site;     /// where it was acquired: the report's whole value
-    int prev, next;  /// the ones acquired before and after it, plus one
-    bool finished;   /// `finish`ed, not closed yet
+    Free,
+    Open,
+    Finished, /// `finish`ed, not closed yet
 }
 
-/// The registry for one resource kind. It does not hold the objects: the kind's
-/// slab does, and a handle is that slab's reference (compiler/resource_cells.nim).
-struct ResourceTable
+struct ResourceRow(T)
+{
+    RowState state;
+    uint gen;        /// moves on at `finish` and at each new tenancy
+    int prev, next;  /// the rows acquired before and after it, plus one; a free
+                     /// row's `next` is the next free one
+    ResourceCloser close;
+    string site;     /// where it was acquired: the report's whole value
+    T value;         /// the object
+}
+
+/// The registry for one resource kind, and its objects, a row each. A handle is
+/// a plain value, the row's number and which tenancy of the row it was handed
+/// out for, so one kept past its object's life is caught, not followed.
+struct ResourceTable(T, size_t N)
 {
     string kind;
-    int cap;         /// 0 = it grows; >0 = the bound
+    int cap;         /// 0 = it grows; >0 = the bound, and `N`
     RtResourcePolicy policy;
     RtOnFull onFull; /// only consulted when `cap` > 0
     int sweepBatch;  /// 0 = close every finished one; >0 = that many
-    ResourceHeld[] held;
-    int last;        /// the newest, plus one; closed first at the end
+    static if (N > 0) ResourceRow!T[N] fixed;
+    else ResourceRow!T*[] grown;   /// a row never moves
+    int len;         /// rows used so far
+    int free;        /// the first free one, plus one
+    int last;        /// the newest open one, plus one; closed first at the end
     int count, finishedCount;
+
+    ResourceRow!T* rowAt(size_t i) @trusted
+    {
+        static if (N > 0) return fixed.ptr + i;
+        else return grown.ptr[i];
+    }
+}
+
+/// A row to fill: a freed one first, else one more.
+private int takeRow(T, size_t N)(ref ResourceTable!(T, N) t)
+{
+    if (t.free != 0)
+    {
+        const i = t.free - 1;
+        t.free = t.rowAt(i).next;
+        return i;
+    }
+    static if (N == 0) tuckPush(t.grown, cast(ResourceRow!T*) slabZeroed((ResourceRow!T).sizeof));
+    return t.len++;
+}
+
+/// Is the object `h` was handed out for still there to be used?
+bool resourceOpen(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
+{
+    if (h.slot >= t.len) return false;
+    auto r = t.rowAt(h.slot);
+    return r.state != RowState.Free && r.gen == h.gen;
+}
+
+/// The row `h` names, if its object has not been finished.
+ResourceRow!T* resourceRow(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
+{
+    if (!resourceOpen(t, h))
+    {
+        Words w;
+        w.put("this handle is already finished (slot "); w.put(h.slot); w.put(")");
+        tuckFatal("TUCK RESOURCE [", t.kind, "]: ", w.text);
+    }
+    return t.rowAt(h.slot);
 }
 
 /// The cap is the leak alarm as much as the budget: a table that FILLS is a bug
 /// surfacing early. Shed load or stop is the kind's own `on_full`.
-private bool resourceRoom(ref ResourceTable t)
+private bool resourceRoom(T, size_t N)(ref ResourceTable!(T, N) t)
 {
     // A full table that sweeps lazily closes what is finished first.
     if (t.cap > 0 && t.count >= t.cap && t.policy == RtResourcePolicy.Lazy) resourceSweep(t);
@@ -1650,57 +1701,61 @@ private bool resourceRoom(ref ResourceTable t)
 }
 
 /// `v`, held until it is finished; absent when the table is full.
-TuckResult!SlabRef acquireResource(S, T)(ref ResourceTable t, ref S s, T v,
-                                         string site, ResourceCloser close)
+TuckResult!SlabRef acquireResource(T, size_t N)(ref ResourceTable!(T, N) t, T v,
+                                                string site, ResourceCloser close)
 {
-    if (!resourceRoom(t)) return tnone!SlabRef();
-    const h = slabFill(s, slabTake(s), v);
-    while (t.held.length <= h.slot) tuckPush(t.held, ResourceHeld.init);
-    t.held[h.slot] = ResourceHeld(h, close, site, t.last);
-    if (t.last != 0) t.held[t.last - 1].next = cast(int) h.slot + 1;
-    t.last = cast(int) h.slot + 1;
+    if (!resourceRoom(t)) { tuckDrop(v); return tnone!SlabRef(); }
+    const i = takeRow(t);
+    auto r = t.rowAt(i);
+    r.state = RowState.Open;
+    r.gen++;
+    r.prev = t.last;
+    r.next = 0;
+    r.close = close;
+    r.site = site;
+    r.value = v;
+    if (t.last != 0) t.rowAt(t.last - 1).next = i + 1;
+    t.last = i + 1;
     t.count++;
-    return tok(SlabRef(h.slot, h.gen));
+    return tok(SlabRef(i, r.gen));
 }
 
-/// Close one object. It is out of the table's lists first: a closing fn may
-/// itself acquire and finish.
-private void resourceLetGo(ref ResourceTable t, size_t i)
+/// Close one object, then give up its row. It is out of the open list first: a
+/// closing fn may itself acquire and finish.
+private void resourceLetGo(T, size_t N)(ref ResourceTable!(T, N) t, int i)
 {
-    auto e = t.held[i];
-    if (e.prev != 0) t.held[e.prev - 1].next = e.next;
-    if (e.next != 0) t.held[e.next - 1].prev = e.prev; else t.last = e.prev;
-    if (e.finished) t.finishedCount--;
-    t.held[i].finished = false;
-    e.close(e.h);
+    auto r = t.rowAt(i);
+    if (r.prev != 0) t.rowAt(r.prev - 1).next = r.next;
+    if (r.next != 0) t.rowAt(r.next - 1).prev = r.prev; else t.last = r.prev;
+    if (r.state == RowState.Finished) t.finishedCount--;
+    r.state = RowState.Open;           // for the closing fn, whose handle this is
+    r.close(SlabRef(i, r.gen));
+    tuckDrop(r.value);
+    r.state = RowState.Free;
+    r.next = t.free;
+    t.free = i + 1;
     t.count--;
 }
 
 /// Close finished objects, up to `sweepBatch` of them (0 = all).
-private void resourceSweep(ref ResourceTable t)
+private void resourceSweep(T, size_t N)(ref ResourceTable!(T, N) t)
 {
-    size_t left = t.sweepBatch > 0 ? t.sweepBatch : t.held.length;
-    for (size_t i = 0; i < t.held.length && left > 0; i++)
-        if (t.held[i].finished) { resourceLetGo(t, i); left--; }
+    int left = t.sweepBatch > 0 ? t.sweepBatch : t.len;
+    for (int i = 0; i < t.len && left > 0; i++)
+        if (t.rowAt(i).state == RowState.Finished) { resourceLetGo(t, i); left--; }
 }
 
-/// Every copy of `h` is stale from here on, whatever the policy says about when
+/// Every copy of `h` is dead from here on, whatever the policy says about when
 /// the object is closed. A handle finished already is left alone.
-void finishResource(S)(ref ResourceTable t, ref S s, SlabRef h)
+void finishResource(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
 {
-    if (!tuckSlabLive(s, h)) return;
-    s.cellAt(h.slot).gen++;
-    resourceFinished(t, h.slot);
-}
-
-private void resourceFinished(ref ResourceTable t, size_t i)
-{
-    t.held[i].h.gen++;
-    t.held[i].finished = true;
+    if (!resourceOpen(t, h)) return;
+    t.rowAt(h.slot).gen++;
+    t.rowAt(h.slot).state = RowState.Finished;
     t.finishedCount++;
     final switch (t.policy)
     {
-        case RtResourcePolicy.Strict: resourceLetGo(t, i); break;
+        case RtResourcePolicy.Strict: resourceLetGo(t, cast(int) h.slot); break;
         // Swept inline, once ~75% of the cap is finished: no thread, no actor.
         case RtResourcePolicy.Lazy:
             if (t.cap > 0 && t.finishedCount * 4 >= t.cap * 3) resourceSweep(t);
@@ -1711,8 +1766,7 @@ private void resourceFinished(ref ResourceTable t, size_t i)
 
 /// The program's end: say what is still open, then close everything, last
 /// acquired first (a TLS session before the socket under it).
-void shutdownResources(ref ResourceTable t)
+void shutdownResources(T, size_t N)(ref ResourceTable!(T, N) t)
 {
     while (t.last != 0) resourceLetGo(t, t.last - 1);
-    t.held = null;
 }

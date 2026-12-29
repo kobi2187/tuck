@@ -22,16 +22,23 @@ proc odinOnFullName(f: ResourceOnFull): string =
   of rofAbsent: ".Absent"
   of rofError: ".Error"
 
-proc genOdinResourceTables*(d: Decl, ind: string): string =
-  ## spec §7.4, the Odin twin of nim_resources.genResourceTables. A static
-  ## package-level initializer, for the same reason: the knobs ARE the
-  ## declaration, and the runtime sizes a capped table on first acquire.
+proc genOdinResourceHandles*(d: Decl, ind: string): string =
+  ## Each kind's handle type (nim_resources.genResourceHandles).
   for k in d.resKinds:
     result.add(ind & resourceHandleName(k.name) & " :: rt.SlabRef\n")
-    result.add(ind & resourceTableName(k.name) & ": rt.ResourceTable = {kind = " &
-               escape(k.name) & ", cap = " & $k.cap & ", policy = " &
-               odinPolicyName(k.policy) & ", onFull = " &
-               odinOnFullName(k.onFull) & ", sweepBatch = " & $k.sweepBatch & "}\n")
+
+proc genOdinResourceTable(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
+  ## A kind's table (spec §7.4), which holds its objects: the Odin twin of
+  ## nim_resources.genResourceTable. Odin has no destructors, so a kind whose
+  ## objects own heap says how one is dropped.
+  let k = d.slabTable
+  let elem = ctx.odinType(d.slabElem)
+  let drop = if ctx.odinSlabOwns(d).len == 0: ""
+             else: ", drop = proc(v: ^" & elem & ") { rt.tuckDrop(v^) }"
+  ind & resourceTableName(k.name) & " := rt.ResourceTable(" & elem & ", " & $k.cap &
+    "){kind = " & escape(k.name) & ", cap = " & $k.cap & ", policy = " &
+    odinPolicyName(k.policy) & ", onFull = " & odinOnFullName(k.onFull) &
+    ", sweepBatch = " & $k.sweepBatch & drop & "}\n"
 
 proc genOdinPool*(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
   ## spec 7.2: one package-level instance; acquire/release are the runtime's
@@ -83,6 +90,7 @@ proc genOdinSlabsRelease*(ctx: var OdinCodegenCtx, m: Module): string =
   ## entry point unconditionally, which keeps this package's import used.
   result = SlabsReleaseProc & " :: proc() {\n\twhen rt.TUCK_TRACK {\n"
   for d in m.decls(dkSlab):
+    if d.slabKind != "": continue
     if ctx.odinSlabOwns(d).len > 0: result.add "\t\t" & d.name & "_reset()\n"
     result.add "\t\trt.tuckSlabRelease(&" & d.name & ")\n"
   result.add "\t}\n}\n"
@@ -90,6 +98,7 @@ proc genOdinSlabsRelease*(ctx: var OdinCodegenCtx, m: Module): string =
 proc genOdinSlab*(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
   ## A slab: one package-level instance of the storage its attributes chose,
   ## zero but for its written name (the stale-reference messages carry it).
+  if d.slabKind != "": return ctx.genOdinResourceTable(d, ind)
   let elem = ctx.odinType(d.slabElem)
   let store = case d.slabStorage
               of ssChunked: "rt.SlabChunked(" & elem & ")"

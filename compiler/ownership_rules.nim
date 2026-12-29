@@ -167,8 +167,8 @@ proc kindUses(res: Resolution, e: Expr): seq[ChildUse] =
   of exkDefer: @[(e.deferBody, uNone)]
   # The object goes into the kind's table; the handle is plain data.
   of exkAcquire:
-    @[(e.acquireRef, uSink), (e.acquireCloser, uNone), (e.acquireSlab, uNone)]
-  of exkFinish: @[(e.finishHandle, uBorrow), (e.finishSlab, uNone)]
+    @[(e.acquireRef, uSink), (e.acquireCloser, uNone)]
+  of exkFinish: @[(e.finishHandle, uBorrow)]
   of exkOrdinal: @[(e.ordinalOf, uBorrow)]
   of exkValidate: @[(e.validated, uBorrow)]
   of exkIfaceCall: dispatchUses(e)

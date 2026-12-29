@@ -44,7 +44,7 @@ proc nimDeclDispatch(ctx: var CodegenCtx, d: Decl): string =
   of dkArena: ctx.genArenaDecl(d)
   of dkStaticAssert: "static: assert(" & ctx.genExpr(d.assertExpr) & ")"
   of dkErrors: ctx.genErrHandler(d)
-  of dkResources: genResourceTables(d)
+  of dkResources: genResourceHandles(d)
   of dkMixin, dkExtern, dkPending: ctx.genMixinBlock(d)
   of dkFnSig: genFnSigType(d)
   of dkInterface: ctx.genInterfaceType(d)

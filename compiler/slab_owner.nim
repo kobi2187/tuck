@@ -197,11 +197,10 @@ proc touchesAt(n: Expr, f: var Facts) =
     if arena != nil:
       f.touches.add Touch(slab: arena, site: n, what: arena.name & ".reset")
   let (kept, word) =                    # a resource kind's table (#408)
-    if n.kind == exkAcquire: (n.acquireSlab, "acquire")
-    elif n.kind == exkFinish: (n.finishSlab, "finish")
+    if n.kind == exkAcquire: (slabNamed(kindSlabName(n.acquireKind)), "acquire")
+    elif n.kind == exkFinish: (slabNamed(kindSlabName(n.finishKind)), "finish")
     else: (nil, "")
-  if kept != nil and slabNamed(kept.refName) != nil:
-    f.touches.add Touch(slab: slabNamed(kept.refName), site: n, what: word)
+  if kept != nil: f.touches.add Touch(slab: kept, site: n, what: word)
   let deref = semLayer.slabDerefOf(n)
   if deref != nil:
     f.touches.add Touch(slab: deref, site: n, what: "." & n.fieldName &

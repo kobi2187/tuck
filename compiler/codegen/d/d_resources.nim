@@ -20,14 +20,18 @@ proc dOnFullName(f: ResourceOnFull): string =
   of rofAbsent: "rt.RtOnFull.Absent"
   of rofError: "rt.RtOnFull.Error"
 
-proc genDResourceTables*(d: Decl): string =
-  ## spec §7.4, the D twin of nim_resources.genResourceTables. `__gshared`
-  ## rather than plain module scope, exactly as a pool is: D module-level
-  ## mutable state is thread-local by default, and a registry is the process's
-  ## handle table, not one thread's.
+proc genDResourceHandles*(d: Decl): string =
+  ## Each kind's handle type (nim_resources.genResourceHandles).
   for k in d.resKinds:
     result.add("alias " & resourceHandleName(k.name) & " = rt.SlabRef;\n")
-    result.add("__gshared rt.ResourceTable " & resourceTableName(k.name) &
-               " = {kind: " & escape(k.name) & ", cap: " & $k.cap &
-               ", policy: " & dPolicyName(k.policy) & ", onFull: " &
-               dOnFullName(k.onFull) & ", sweepBatch: " & $k.sweepBatch & "};\n")
+
+proc genDResourceTable*(d: Decl, elem: string): string =
+  ## A kind's table (spec §7.4), which holds its objects of type `elem`: the D
+  ## twin of nim_resources.genResourceTable. `__gshared` rather than plain module
+  ## scope, exactly as a pool is: D module-level mutable state is thread-local by
+  ## default, and a registry is the process's, not one thread's.
+  let k = d.slabTable
+  "__gshared rt.ResourceTable!(" & elem & ", " & $k.cap & ") " & resourceTableName(k.name) &
+    " = {kind: " & escape(k.name) & ", cap: " & $k.cap & ", policy: " &
+    dPolicyName(k.policy) & ", onFull: " & dOnFullName(k.onFull) & ", sweepBatch: " &
+    $k.sweepBatch & "};\n"

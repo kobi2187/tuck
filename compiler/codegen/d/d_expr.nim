@@ -169,7 +169,7 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
     q[0 ..< q.len - e.arenaRef.refName.len] & arenaResetProc(e.arenaRef.refName) & "()"
   of exkSlabCell:
     # The value in the cell a reference names (lowering_slab), checked.
-    slabCellValue(ctx.dSlab(e.cellSlab.refName), ctx.genDExpr(e.cellRef), "rt.")
+    ctx.dCellValue(e.cellSlab.refName, ctx.genDExpr(e.cellRef))
   of exkOrdinal:
     # A cast, for an enum and a bool alike: D converts both to their ordinal.
     # A sum that carries data is asked for its tag.
@@ -184,10 +184,10 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
   of exkDefer: ctx.genDDefer(e)
   of exkFinish:
     "rt.finishResource(" & ctx.resourceTable(e.finishKind) & ", " &
-      ctx.dSlab(e.finishSlab.refName) & ", " & ctx.genDExpr(e.finishHandle) & ")"
+      ctx.genDExpr(e.finishHandle) & ")"
   of exkAcquire:
     "rt.acquireResource(" & ctx.resourceTable(e.acquireKind) & ", " &
-      ctx.dSlab(e.acquireSlab.refName) & ", " & ctx.genDExpr(e.acquireRef) & ", " &
+      ctx.genDExpr(e.acquireRef) & ", " &
       escape(acquireSite(e, ctx.moduleName)) & ", " & ctx.genDExpr(e.acquireCloser) & ")"
 
 dExprGen = dExprDispatch

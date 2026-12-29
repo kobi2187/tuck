@@ -98,10 +98,10 @@ proc odinExprDispatch(ctx: var OdinCodegenCtx, e: Expr): string =
   of exkDefer: ctx.genDefer(e, ind)
   of exkFinish:
     "rt.finishResource(&" & ctx.resourceTable(e.finishKind) & ", " &
-      ctx.odinSlab(e.finishSlab.refName) & ", " & ctx.genOdinExpr(e.finishHandle) & ")"
+      ctx.genOdinExpr(e.finishHandle) & ")"
   of exkAcquire:
     "rt.acquireResource(&" & ctx.resourceTable(e.acquireKind) & ", " &
-      ctx.odinSlab(e.acquireSlab.refName) & ", " & ctx.genOdinExpr(e.acquireRef) & ", " &
+      ctx.genOdinExpr(e.acquireRef) & ", " &
       escape(acquireSite(e, ctx.moduleName)) & ", " & ctx.genOdinExpr(e.acquireCloser) & ")"
   of exkImport: ""  # imports are declarations, never expression position
   of exkOrdinal: ctx.genOrdinal(e)
@@ -125,7 +125,7 @@ proc odinExprDispatch(ctx: var OdinCodegenCtx, e: Expr): string =
     ctx.odinArenaPkg(e.arenaRef.refName) & arenaResetProc(e.arenaRef.refName) & "()"
   of exkSlabCell:
     # The value in the cell a reference names (lowering_slab), checked.
-    slabCellValue(ctx.odinSlab(e.cellSlab.refName), ctx.genOdinExpr(e.cellRef), "rt.")
+    ctx.odinCellValue(e.cellSlab.refName, ctx.genOdinExpr(e.cellRef))
   of exkValidate:
     "validate_" & ctx.res.typeFor(e.validated).name & "(" &
       ctx.genOdinExpr(e.validated) & ")"

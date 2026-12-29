@@ -887,14 +887,14 @@ when defined(freestanding):
   else:
     proc tuckCalloc(n, size: csize_t): pointer {.importc: "calloc", header: "<stdlib.h>".}
 
-proc slabAlloc(name: string, bytes: int): pointer =
+proc slabAlloc(name: string, bytes: int, what = "TUCK SLAB"): pointer =
   ## Zeroed storage for a slab page or chunk. On metal it comes from the
   ## heap (picolibc over `board.ld`'s __heap_start..__heap_end), not the
   ## 2 KB frame heap the scheduler keeps for task frames; running out stops
-  ## naming the slab.
+  ## naming the slab, or the resource kind.
   when defined(freestanding):
     result = tuckCalloc(1, csize_t(bytes))
-    if result == nil: tuckStop("TUCK SLAB [" & name & "]: out of heap")
+    if result == nil: tuckStop(what & " [" & name & "]: out of heap")
   else:
     result = allocShared0(bytes)
 
@@ -1069,9 +1069,9 @@ proc tuckSlabReport*[S](s: S) =
 # acquire site per entry (the OPEN RESOURCES report has to say WHERE).
 
 #
-# The table does not hold the objects: a kind's slab does, and a handle is that
-# slab's reference (compiler/resource_cells.nim). The table says who is open,
-# in what order, acquired where, and which fn closes each.
+# The table holds the objects themselves, a row each. A handle is a plain value,
+# the row's number and which tenancy of the row it was handed out for, so one
+# kept past its object's life is caught, not followed.
 
 type
   RtResourcePolicy* = enum
@@ -1086,57 +1086,93 @@ type
     rtoAbsent  ## report absence; the caller decides (the default)
     rtoError   ## stop, naming the kind and its cap
 
-  ResourceCloser* = proc(h: SlabRef) {.nimcall.}
-    ## Closes the object `h` reaches, and frees its cell.
+  RowState = enum
+    rowFree
+    rowOpen
+    rowFinished          ## `finish`ed, not closed yet
 
-  ResourceHeld* = object
-    ## One object of the table, at its cell's own index.
-    h: SlabRef           ## reaches the object: the handle, until `finish`
+  ResourceCloser* = proc(h: SlabRef) {.nimcall.}
+    ## Closes the object in row `h`.
+
+  ResourceRow*[T] = object
+    state: RowState
+    gen: uint32          ## moves on at `finish` and at each new tenancy
+    prev, next: int32    ## the rows acquired before and after it, plus one;
+                         ## a free row's `next` is the next free one
     close: ResourceCloser
     site: string         ## where it was acquired: the report's whole value
-    prev, next: int32    ## the ones acquired before and after it, plus one
-    finished: bool       ## `finish`ed, not closed yet
+    value*: T            ## the object
 
-  ResourceTable* = object
-    ## The registry for one resource kind (spec §7.4).
+  ResourceTable*[T; N: static int] = object
+    ## The registry for one resource kind (spec §7.4), and its objects.
     kind*: string        ## the declared kind name, for messages
-    cap*: int            ## 0 = it grows; >0 = the bound
+    cap*: int            ## 0 = it grows; >0 = the bound, and `N`
     policy*: RtResourcePolicy
     onFull*: RtOnFull    ## only consulted when `cap` > 0
     sweepBatch*: int     ## 0 = close every finished one; >0 = that many
-    held: seq[ResourceHeld]
-    last: int32          ## the newest, plus one; closed first at the end
+    fixed: array[N, ResourceRow[T]]
+    grown: seq[ptr ResourceRow[T]]   ## a row never moves
+    len: int             ## rows used so far
+    free: int32          ## the first free one, plus one
+    last: int32          ## the newest open one, plus one; closed first at the end
     count, finishedCount: int
 
-proc hold(t: var ResourceTable, h: SlabRef, site: string, close: ResourceCloser) =
-  while t.held.len <= int(h.slot): t.held.add ResourceHeld()
-  t.held[h.slot] = ResourceHeld(h: h, close: close, site: site, prev: t.last)
-  if t.last != 0: t.held[t.last - 1].next = int32(h.slot) + 1
-  t.last = int32(h.slot) + 1
-  t.count.inc
+{.push boundChecks: off.}
+proc rowAt[T; N: static int](t: ResourceTable[T, N], i: int): ptr ResourceRow[T] {.inline.} =
+  when N > 0: unsafeAddr t.fixed[i]
+  else: t.grown[i]
+{.pop.}
 
-proc letGo(t: var ResourceTable, i: int) =
-  ## Close one object. It is out of the table's lists first: a closing fn may
-  ## itself acquire and finish.
-  let e = t.held[i]
-  if e.prev != 0: t.held[e.prev - 1].next = e.next
-  if e.next != 0: t.held[e.next - 1].prev = e.prev
-  else: t.last = e.prev
-  if e.finished: t.finishedCount.dec
-  t.held[i].finished = false
-  e.close(e.h)
+proc takeRow[T; N: static int](t: var ResourceTable[T, N]): int =
+  ## A row to fill: a freed one first, else one more.
+  if t.free != 0:
+    result = int(t.free) - 1
+    t.free = t.rowAt(result).next
+  else:
+    result = t.len
+    when N == 0:
+      t.grown.add cast[ptr ResourceRow[T]](
+        slabAlloc(t.kind, sizeof(ResourceRow[T]), "TUCK RESOURCE"))
+    t.len.inc
+
+proc resourceOpen*[T; N: static int](t: ResourceTable[T, N], h: SlabRef): bool =
+  ## Is the object `h` was handed out for still there to be used?
+  int(h.slot) < t.len and t.rowAt(int(h.slot)).state != rowFree and
+    t.rowAt(int(h.slot)).gen == h.gen
+
+proc resourceRow*[T; N: static int](t: ResourceTable[T, N], h: SlabRef): ptr ResourceRow[T] {.inline.} =
+  ## The row `h` names, if its object has not been finished.
+  if not t.resourceOpen(h):
+    tuckStop("TUCK RESOURCE [" & t.kind & "]: this handle is already finished (slot " &
+             $h.slot & ")")
+  t.rowAt(int(h.slot))
+
+proc letGo[T; N: static int](t: var ResourceTable[T, N], i: int) =
+  ## Close one object, then give up its row. It is out of the open list first: a
+  ## closing fn may itself acquire and finish.
+  let r = t.rowAt(i)
+  if r.prev != 0: t.rowAt(r.prev - 1).next = r.next
+  if r.next != 0: t.rowAt(r.next - 1).prev = r.prev
+  else: t.last = r.prev
+  if r.state == rowFinished: t.finishedCount.dec
+  r.state = rowOpen                    # for the closing fn, whose handle this is
+  r.close(SlabRef(slot: uint32(i), gen: r.gen))
+  tuckDrop(r.value)
+  r.state = rowFree
+  r.next = t.free
+  t.free = int32(i) + 1
   t.count.dec
 
-proc sweep(t: var ResourceTable) =
+proc sweep[T; N: static int](t: var ResourceTable[T, N]) =
   ## Close finished objects, up to `sweepBatch` of them (0 = all).
-  var left = if t.sweepBatch > 0: t.sweepBatch else: t.held.len
-  for i in 0 ..< t.held.len:
+  var left = if t.sweepBatch > 0: t.sweepBatch else: t.len
+  for i in 0 ..< t.len:
     if left == 0: break
-    if t.held[i].finished:
+    if t.rowAt(i).state == rowFinished:
       t.letGo(i)
       left.dec
 
-proc hasRoom(t: var ResourceTable): bool =
+proc hasRoom[T; N: static int](t: var ResourceTable[T, N]): bool =
   ## The cap is the leak alarm as much as the budget: a table that FILLS is a
   ## bug surfacing early. Shed load or stop is the kind's own `on_full`.
   ## A full table that sweeps lazily closes what is finished first.
@@ -1146,23 +1182,31 @@ proc hasRoom(t: var ResourceTable): bool =
     tuckStop("TUCK RESOURCE [" & t.kind & "]: table is full (cap " & $t.cap &
              ") and the kind declares `on_full: error`")
 
-proc acquireResource*[S, T](t: var ResourceTable, s: var S, v: sink T, site: string,
-                            close: ResourceCloser): TuckResult[SlabRef] =
+proc acquireResource*[T; N: static int](t: var ResourceTable[T, N], v: sink T, site: string,
+                                        close: ResourceCloser): TuckResult[SlabRef] =
   ## `v`, held until it is finished; absent when the table is full.
   if not t.hasRoom: return tnone[SlabRef]()
-  let h = s.slabFill(s.slabTake(), v)
-  t.hold(h, site, close)
-  tok(h)
+  let i = t.takeRow()
+  let r = t.rowAt(i)
+  r.state = rowOpen
+  r.gen.inc
+  r.prev = t.last
+  r.next = 0
+  r.close = close
+  r.site = site
+  tuckStore(r.value, v)          # `v` was built or moved for this row
+  if t.last != 0: t.rowAt(t.last - 1).next = int32(i) + 1
+  t.last = int32(i) + 1
+  t.count.inc
+  tok(SlabRef(slot: uint32(i), gen: r.gen))
 
-proc finishResource*[S](t: var ResourceTable, s: var S, h: SlabRef) =
-  ## Every copy of `h` is stale from here on, whatever the policy says about
+proc finishResource*[T; N: static int](t: var ResourceTable[T, N], h: SlabRef) =
+  ## Every copy of `h` is dead from here on, whatever the policy says about
   ## when the object is closed. A handle finished already is left alone.
-  if not s.tuckSlabLive(h): return
-  let c = s.cellAt(h.slot)
-  c.gen.inc
+  if not t.resourceOpen(h): return
   let i = int(h.slot)
-  t.held[i].h.gen = c.gen
-  t.held[i].finished = true
+  t.rowAt(i).gen.inc
+  t.rowAt(i).state = rowFinished
   t.finishedCount.inc
   case t.policy
   of rtStrict: t.letGo(i)
@@ -1171,7 +1215,7 @@ proc finishResource*[S](t: var ResourceTable, s: var S, h: SlabRef) =
     if t.cap > 0 and t.finishedCount * 4 >= t.cap * 3: t.sweep()
   of rtExit: discard
 
-proc reportOpenResources(t: ResourceTable) =
+proc reportOpenResources[T; N: static int](t: ResourceTable[T, N]) =
   ## 7.4's OPEN RESOURCES: what is unfinished and WHERE it was acquired, oldest
   ## first. Debug builds only, and silent when there is nothing to say.
   when not defined(release) and not defined(danger):
@@ -1179,13 +1223,13 @@ proc reportOpenResources(t: ResourceTable) =
     if n == 0: return
     tuckSay("OPEN RESOURCES [" & t.kind & "] (" & $n & "):")
     var i = t.last
-    while t.held[i - 1].prev != 0: i = t.held[i - 1].prev
+    while t.rowAt(i - 1).prev != 0: i = t.rowAt(i - 1).prev
     while i != 0:
-      if not t.held[i - 1].finished:
-        tuckSay("  slot " & $(i - 1) & " acquired at " & t.held[i - 1].site)
-      i = t.held[i - 1].next
+      if t.rowAt(i - 1).state == rowOpen:
+        tuckSay("  slot " & $(i - 1) & " acquired at " & t.rowAt(i - 1).site)
+      i = t.rowAt(i - 1).next
 
-proc shutdownResources*(t: var ResourceTable) =
+proc shutdownResources*[T; N: static int](t: var ResourceTable[T, N]) =
   ## The program's end: say what is still open, then close everything, last
   ## acquired first (a TLS session before the socket under it).
   t.reportOpenResources()

@@ -185,3 +185,37 @@ fn main() -> int [io]:
 """
   t.hostRuns "a handle whose slot was given to another object reaches neither", 1,
              "close 1\nat 2\n"
+
+  # Objects that own text: changed through the handle, closed at `finish` and at
+  # the end, in rows used again, in a table that grows and in one that is full.
+  t.src """
+import console str
+type File:
+  fd: int
+  unsaved: str
+resources:
+  file = File
+  tiny = str [cap: 1]
+fn closeFile({f: File}) -> void [io]:
+  {text: "close " + f.unsaved} printLine
+fn closeStr({s: str}) -> void [io]:
+  {text: "str " + s} printLine
+fn main() -> int [io]:
+  for i in 1 .. 20:
+    let a = acquire {fd: i, unsaved: "n" + "y"} File, file, :closeFile
+    if a.ok:
+      a.value.unsaved = a.value.unsaved + "z"
+      if i > 3:
+        finish a.value, file
+  let s = "a" + "b"
+  let u = "c" + "d"
+  let one = acquire s, tiny, :closeStr
+  let two = acquire u, tiny, :closeStr
+  if two.ok:
+    return 1
+  if one.ok:
+    finish one.value, tiny
+  return 0
+"""
+  t.odinTracked "what a table's objects own is freed: when closed, and when refused by a full table", 0
+  t.dTracked "...on D as well", 0

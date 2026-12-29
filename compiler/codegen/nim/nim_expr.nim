@@ -136,12 +136,12 @@ proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
   of exkDefer: ctx.genDefer(e, ind)
   of exkFinish:
     "finishResource(" & resourceTableName(e.finishKind) & ", " &
-      ctx.genExpr(e.finishSlab) & ", " & ctx.genExpr(e.finishHandle) & ")"
+      ctx.genExpr(e.finishHandle) & ")"
   of exkAcquire:
     # The acquire SITE is supplied here, from the span: it is what lets the
     # OPEN RESOURCES report say WHERE a leaked handle came from.
     "acquireResource(" & resourceTableName(e.acquireKind) & ", " &
-      ctx.genExpr(e.acquireSlab) & ", " & ctx.genExpr(e.acquireRef) & ", " &
+      ctx.genExpr(e.acquireRef) & ", " &
       escape(acquireSite(e, ctx.moduleName)) & ", " & ctx.genExpr(e.acquireCloser) & ")"
   of exkImport: ""  # imports are declarations, never expression position
   of exkOrdinal:
@@ -168,6 +168,6 @@ proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
   of exkArenaReset: arenaResetProc(e.arenaRef.refName) & "()"
   of exkSlabCell:
     # The value in the cell a reference names (lowering_slab), checked.
-    slabCellValue(e.cellSlab.refName, ctx.genExpr(e.cellRef))
+    ctx.cellValue(e.cellSlab.refName, ctx.genExpr(e.cellRef))
 
 nimExprGen = nimExprDispatch

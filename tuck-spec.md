@@ -2216,9 +2216,10 @@ The closing fn is named where the object is made, so whoever finishes it need
 not know how. It takes the object as it is by then, and may write out what is
 unsaved, count, or finish another handle the object holds. A kind with nothing
 to close names an empty fn. A stale handle is a caught error, never a use of
-the wrong file: the fd-reuse bug class is closed by construction. Internally a
-kind's table is a slab (§7.3) plus who is open, acquired where, and closed by
-which fn. It is main's, as a slab is: an actor reaching it is refused.
+the wrong file: the fd-reuse bug class is closed by construction. The table
+is one global per kind, a row per object, and a handle is a plain value naming
+a row: it is copied and passed on freely, and nothing is owned or lent. The
+table is main's: an actor reaching it is refused.
 
 **Acquire sites** are marked in the effects bracket, on extern signatures and
 plain functions alike, and are declared exactly like effects (§3.7 —

@@ -191,8 +191,6 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   ctx.startLib()
   template m: untyped = p.mods[^1]
   let handler = ctx.errorPolicy(m)
-  for one in p.mods:
-    for d in one.decls(dkResources): ctx.genCResourceTables(d)
   ctx.addActorMembers()
   let mains = ctx.genMains(m)
   ctx.enter(p.entry)

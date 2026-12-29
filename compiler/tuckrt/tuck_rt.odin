@@ -504,7 +504,7 @@ tuckResourceMisuse :: proc(table: string, what: string) {
 	os.exit(1)
 }
 
-reportOpenResources :: proc(t: ^ResourceTable) {
+reportOpenResources :: proc(t: ^ResourceTable($T, $N)) {
 	// 7.4's OPEN RESOURCES report. Every build but a `--release` one, and
 	// silent when there is nothing to say — a report that prints "0" every run
 	// is one people stop reading. (Not ODIN_DEBUG: that asks for `-debug`,
@@ -514,12 +514,13 @@ reportOpenResources :: proc(t: ^ResourceTable) {
 		if n == 0 { return }
 		tuckErrf("OPEN RESOURCES [%s] (%d):\n", t.kind, n)
 		i := t.last
-		for t.held[i - 1].prev != 0 { i = t.held[i - 1].prev }
+		for row_at(t, int(i - 1)).prev != 0 { i = row_at(t, int(i - 1)).prev }
 		for i != 0 {
-			if !t.held[i - 1].finished {
-				tuckErrf("  slot %d acquired at %s\n", i - 1, t.held[i - 1].site)
+			r := row_at(t, int(i - 1))
+			if r.state == .Open {
+				tuckErrf("  slot %d acquired at %s\n", i - 1, r.site)
 			}
-			i = t.held[i - 1].next
+			i = r.next
 		}
 	}
 }

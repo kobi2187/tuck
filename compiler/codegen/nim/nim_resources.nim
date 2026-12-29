@@ -22,25 +22,21 @@ proc rtOnFullName(f: ResourceOnFull): string =
   of rofAbsent: "rtoAbsent"
   of rofError: "rtoError"
 
-proc genResourceTables*(d: Decl): string =
-  ## spec §7.4: one registry table per declared kind, plus the kind's handle
-  ## type.
-  ##
-  ## A STATIC initializer, not a start-up call: the knobs ARE the declaration,
-  ## and the runtime sizes a capped table on its first acquire — so a program
-  ## that never touches a kind pays nothing for declaring it, which is what a
-  ## standalone target needs.
-  ##
-  ## The handle alias is EMITTED rather than resolved away (the route a pool
-  ## handle takes, via isPoolHandleType). It costs one line, it makes the
-  ## emitted signature say what it holds, and it is what an extern binding
-  ## names in its return type.
+proc genResourceHandles*(d: Decl): string =
+  ## Each kind's handle type. EMITTED rather than resolved away (the route a pool
+  ## handle takes, via isPoolHandleType): it makes the emitted signature say what
+  ## it holds, and it is what an extern binding names in its return type.
   for k in d.resKinds:
     result.add("type " & resourceHandleName(k.name) & "* = SlabRef\n")
-    result.add("var " & resourceTableName(k.name) & "* = ResourceTable(kind: " &
-               escape(k.name) & ", cap: " & $k.cap & ", policy: " &
-               rtPolicyName(k.policy) & ", onFull: " & rtOnFullName(k.onFull) &
-               ", sweepBatch: " & $k.sweepBatch & ")\n")
+
+proc genResourceTable(d: Decl): string =
+  ## A kind's table (spec §7.4), which holds its objects. A STATIC initializer,
+  ## not a start-up call: the knobs ARE the declaration.
+  let k = d.slabTable
+  "var " & resourceTableName(k.name) & "* = ResourceTable[" & genType(d.slabElem) &
+    ", " & $k.cap & "](kind: " & escape(k.name) & ", cap: " & $k.cap & ", policy: " &
+    rtPolicyName(k.policy) & ", onFull: " & rtOnFullName(k.onFull) &
+    ", sweepBatch: " & $k.sweepBatch & ")"
 
 proc genPoolDecl*(d: Decl): string =
   ## spec 7.2: one static instance; acquire/release are the rt's generic
@@ -58,6 +54,7 @@ proc genSlabDecl*(d: Decl): string =
   ## the messages a stale reference stops with. No reference type is emitted:
   ## every `<Slab>Ref` is the runtime's one `SlabRef` (nim_type), the
   ## checker having kept two slabs' references apart.
+  if d.slabKind != "": return genResourceTable(d)
   let elem = genType(d.slabElem)
   let store = case d.slabStorage
               of ssChunked: "SlabChunked[" & elem & "]"

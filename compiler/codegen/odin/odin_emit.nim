@@ -34,7 +34,7 @@ import ./odin_decl
 
 proc declaresSlab(m: Module): bool =
   for d in m.decls:
-    if d != nil and d.kind == dkSlab: return true
+    if d != nil and d.kind == dkSlab and d.slabKind == "": return true
 
 proc emitBody*(ctx: var OdinCodegenCtx, m: Module): tuple[types, mains: string] =
   ## Splits a module into its declarations and its top-level statements (the

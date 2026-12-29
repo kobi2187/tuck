@@ -367,11 +367,8 @@ proc checkResources*(mods: seq[tuple[name, path: string, m: Module]]):
   ## that emit from it do not collect it a second time.
   resolveKindCounts(mods)
   result = collectResourceKinds(mods)
-  for (_, _, m) in mods:                # a cap is the objects' room too
+  for (_, _, m) in mods:
     for d in m.decls(dkSlab):
-      let cap = if d.slabKind in result: result[d.slabKind].cap else: 0
-      if cap > 0:
-        d.slabStorage = ssFixed
-        d.slabCount = cap
+      if d.slabKind in result: d.slabTable = result[d.slabKind]
   checkMarkedKinds(mods, result)
   checkOpSites(mods, result)

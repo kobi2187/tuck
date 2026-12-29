@@ -35,6 +35,7 @@ proc genDDecl*(ctx: var DCodegenCtx, d: Decl): string =
     # A slab: one module-level instance of the storage its attributes
     # chose, zero but for its written name (for the stale-reference message).
     let elem = ctx.dType(d.slabElem)
+    if d.slabKind != "": return genDResourceTable(d, elem)
     let store = case d.slabStorage
                 of ssChunked: "rt.SlabChunked!(" & elem & ")"
                 of ssFixed: "rt.SlabFixed!(" & elem & ", " & $d.slabCount & ")"
@@ -73,7 +74,7 @@ proc genDDecl*(ctx: var DCodegenCtx, d: Decl): string =
     # `static: assert`. D needs no such workaround.)
     "static assert(" & ctx.genDExpr(d.assertExpr) & ");\n"
   of dkErrors: ctx.genDErrHandler(d)
-  of dkResources: genDResourceTables(d)
+  of dkResources: genDResourceHandles(d)
   of dkImport, dkPublic: ""
   of dkSelect: dUnsupported("top-level on select (arrives with the Fiber runtime)")
   of dkFnSig: ctx.genDFnSig(d)

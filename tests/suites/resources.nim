@@ -458,7 +458,7 @@ fn main() -> int:
   # the importer (see the two-owner cases at the end of this suite).
   t.src """
 resources:
-  udp [cap: 4]
+  udp = int [cap: 4]
 
 resources:
   udp [cap: 99]
@@ -584,15 +584,14 @@ fn main() -> int:
   # --- codegen: the tables ---------------------------------------------------
   #
   # A STATIC initializer in every backend, not a start-up call: the knobs ARE
-  # the declaration, and the runtime sizes a capped table on its first
-  # acquire. A program that never touches a kind pays nothing for declaring
-  # it, which is what a standalone target needs.
+  # the declaration. The table holds the objects, so a kind that does not say
+  # what it holds has none.
 
   t.src """
 resources [policy: lazy]:
-  net  [cap: 10_000, on_full: error, sweep_batch: 100]
-  file [cap: 8, policy: strict]
-  udp
+  net = int [cap: 10_000, on_full: error, sweep_batch: 100]
+  file = int [cap: 8, policy: strict]
+  udp = int
 
 fn work({n: int}) -> int:
   var total = n
@@ -605,14 +604,14 @@ fn main() -> int:
 """
   t.okCheck "a program declaring three kinds checks"
   t.emits "Nim: the capped kind carries its cap and its own policy",
-          "tuckRes_file\\* = ResourceTable\\(kind: \"file\", cap: 8, policy: rtStrict"
+          "tuckRes_file\\* = ResourceTable\\[int, 8\\]\\(kind: \"file\", cap: 8, policy: rtStrict"
   t.emits "Nim: the uncapped kind is cap 0 and takes the block default",
-          "tuckRes_udp\\* = ResourceTable\\(kind: \"udp\", cap: 0, policy: rtLazy"
+          "tuckRes_udp\\* = ResourceTable\\[int, 0\\]\\(kind: \"udp\", cap: 0, policy: rtLazy"
   t.emits "Nim: the sweep batch reaches the table", "sweepBatch: 100"
   t.emitsOdin "Odin: the same table, package-level",
-              "tuckRes_file: rt.ResourceTable = \\{kind = \"file\", cap = 8, policy = .Strict"
+              "tuckRes_file := rt.ResourceTable\\(int, 8\\)\\{kind = \"file\", cap = 8, policy = .Strict"
   t.emitsD "D: __gshared, because a registry is the PROCESS's handle table",
-           "__gshared rt.ResourceTable tuckRes_file = \\{kind: \"file\", cap: 8"
+           "__gshared rt.ResourceTable!\\(long, 8\\) tuckRes_file = \\{kind: \"file\", cap: 8"
 
   # Each kind's handle type is its own, so finishing a file handle into the
   # socket registry is a type error — the rule a pool's handle already
@@ -666,8 +665,8 @@ fn main() -> int:
 
   t.src """
 resources:
-  net
-  file
+  net = int
+  file = int
 
 fn main() -> int:
   return 0
@@ -723,10 +722,10 @@ fn main() -> int:
 
   t.src """
 resources [policy: lazy]:
-  net  [cap: 4, on_full: error]
-  file [cap: 8, policy: strict]
-  sock [cap: 2]
-  udp
+  net = int [cap: 4, on_full: error]
+  file = int [cap: 8, policy: strict]
+  sock = int [cap: 2]
+  udp = int
 
 fn main() -> int:
   return 0
@@ -834,11 +833,11 @@ fn main() -> int:
   # The kind names the table directly, so the redundancy the source spells out
   # costs nothing at runtime — no dispatch, no table id on the handle.
   t.emits "Nim: the kind resolves to its table at compile time",
-          "finishResource\\(tuckRes_udp, tuckˑslabˑUdpHandleCells, tuckˑvˑsock\\)"
+          "finishResource\\(tuckRes_udp, tuckˑvˑsock\\)"
   t.emitsOdin "Odin: likewise, by pointer",
-              "rt.finishResource\\(&tuckRes_udp, &tuckˑslabˑUdpHandleCells, tuckˑvˑsock\\)"
+              "rt.finishResource\\(&tuckRes_udp, tuckˑvˑsock\\)"
   t.emitsD "D: likewise, by ref",
-           "rt.finishResource\\(tuckRes_udp, tuckˑslabˑUdpHandleCells, tuckˑvˑsock\\)"
+           "rt.finishResource\\(tuckRes_udp, tuckˑvˑsock\\)"
   # Built, not run: the handle comes from a `pending:` stub, so there is no
   # real registry entry behind it and a run would (correctly) abort on the
   # stale-handle check. What matters here is that the emitted call LINKS.
@@ -940,9 +939,9 @@ fn main() -> int:
   # never writes it, and a site an author had to supply is one that goes stale
   # the first time a line moves.
   t.emits "Nim: the kind resolves to its table, with the site attached",
-          "acquireResource\\(tuckRes_slot, tuckˑslabˑSlotHandleCells, [^\n]*\"t:8\", [^\n]*closeFd"
-  t.emitsOdin "Odin: likewise", "rt.acquireResource\\(&tuckRes_slot, &tuckˑslabˑSlotHandleCells"
-  t.emitsD "D: likewise", "rt.acquireResource\\(tuckRes_slot, tuckˑslabˑSlotHandleCells"
+          "acquireResource\\(tuckRes_slot, [^\n]*\"t:8\", [^\n]*closeFd"
+  t.emitsOdin "Odin: likewise", "rt.acquireResource\\(&tuckRes_slot"
+  t.emitsD "D: likewise", "rt.acquireResource\\(tuckRes_slot"
   # 1 + 2 + 14: the third acquire is ABSENT because the cap is 2 (not 100),
   # and the fourth succeeds only because the `finish` freed a slot. One exit
   # code pins the whole loop.
@@ -1472,7 +1471,7 @@ fn main() -> int [io, resource: udp]:
   # The use is through a helper: the check follows a handle within one fn, and
   # one handed to a fn that takes it over is that fn's. The run is the point.
   t.hostRuns "a stale handle reports identically on every runtime", 1,
-             "udp handle\\]: stale reference to cell 0"
+             "RESOURCE \\[udp\\]: this handle is already finished \\(slot 0\\)"
 
   t.closingFns()
 
