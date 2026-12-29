@@ -73,6 +73,7 @@ long tuckˑfnˑmain() {
 
 void tuckˑfnˑcloseSocket_closes_udp(rt.SlabRef h) {
     tuckˑfnˑcloseSocket(rt.resourceRow(tuckRes_udp, h).value);
+    return;
 }
 
 int main(string[] args) {

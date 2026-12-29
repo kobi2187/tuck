@@ -487,6 +487,12 @@ proc synthMethodCall(tc: var TypeChecker, fnName: string, receiver: Expr,
                 callee: Expr(span: sp, kind: exkVar, name: fnName), args: args)
   tc.recordCallTypeArgs(sig, solved, result)
   tc.linkMethodCall(result, fnName, recvT)
+  if receiverFillsFirstParam and (let d = semLayer.declFor(result); d == nil or d.kind != dkTask):
+    # Its arguments stand in the parameters' order already, as those of a call
+    # with a payload do once lowered: said the same way, so that what is known of
+    # one is known of the other (`xs ..push {value: v}` appends in place, #411).
+    result.argsExploded = true
+    setCallParams(semLayer, result, sig.params.mapIt(it.name))
   tc.failIfWritesImmutable(result, semLayer.declFor(result))
   # No `->` is `-> void` (R5). A nil type here read as "unresolved", and
   # `d.turn {step: 2}` on a member with no `->` was "called with arguments

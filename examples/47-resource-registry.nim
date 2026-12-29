@@ -81,4 +81,5 @@ proc tuckˑfnˑmain*(): int =
 
 proc tuckˑfnˑcloseSocket_closes_udp*(h: SlabRef): void =
   tuckˑfnˑcloseSocket(resourceRow(tuckRes_udp, h).value)
+  return
 

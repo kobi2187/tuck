@@ -254,6 +254,8 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | `hashKey` had no seed, so anyone could choose table keys that collide; D's `osSeed` was not the system's entropy (#395) | A436 | SipHash-1-3 under a seed made as each program starts, in the four runtimes (a board has none to make); `contract_values` |
 | Nim: a `match` on `r.err` that gives a value did not build (#398) | A437 | Its `else` stops the program where it had nothing to give; A437 in `known_bugs` |
 | TK-EF02 told a fallible fn to remove the `[io]` the checker requires (#404) | A438 | Failure is an effect: the warning leaves such a fn alone; A438 in `known_bugs` |
+| `xs ..push {value: v}` copied the whole Seq each time, on every backend (#411) | A439 | A method-style call says its arguments are in the parameters' order, as a lowered payload call does, so the append rule sees it; A439 in `known_bugs` |
+| A `for`'s handle was refused as finished (TK-RS14) when an earlier variable had its name | A440 | `flow_walk`'s `loopEntry`: the variable is a new one each round; `resources` suite |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |

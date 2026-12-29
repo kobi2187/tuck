@@ -17250,4 +17250,60 @@ fn main() -> int [io]:
   t.quietly: t.checkSilent "A438: no word against a fallible fn's [io]", "TK-EF02"
   t.bugFixed "A438: no word against a fallible fn's [io]"
 
+  # A439 (#411): `xs ..push {value: v}` copied the whole Seq each time, where
+  # `xs = {items: xs, value: v} push` appends in place. The 200,000 pushes at the
+  # end take minutes when it copies.
+  t.src """
+import console seq str
+type Bag:
+  items: Seq[int]
+  names: Seq[str]
+fn grow({xs: Seq[int]}) -> Seq[int]:
+  var mine = xs
+  mine ..push {value: 100}
+  mine ..push {value: mine.len} ..push {value: mine[0]}
+  return mine
+fn many({n: int}) -> int:
+  var big: Seq[int] = []
+  for i in 1 .. n:
+    big ..push {value: i}
+  return big.len
+fn main() -> int [io]:
+  var xs = [1, 2]
+  let before = xs
+  xs ..push {value: 3}
+  xs ..push {value: xs.len}
+  if before.len != 2:
+    return 1
+  let g = {xs: xs} grow
+  if g.len != 7:
+    return 2
+  if xs.len != 4:
+    return 3
+  if g[5] != 5 or g[6] != 1:
+    return 4
+  var b = {items: [], names: []} Bag
+  let word = "a" + "b"
+  b.items ..push {value: 7}
+  b.names ..push {value: word}
+  b.names ..push {value: word + "c"}
+  if b.names[1] != "abc" or b.names[0] != word or b.items[0] != 7:
+    return 5
+  if xs[3] != 3:
+    return 6
+  var grid: Seq[Seq[int]] = []
+  grid ..push {value: xs}
+  xs ..push {value: 9}
+  if grid[0].len != 4:
+    return 7
+  let m = {n: 200000} many
+  if m != 200000:
+    return 8
+  return 0
+"""
+  t.quietly: t.hostRuns "A439: `..push` appends in place, and shares nothing", 0
+  t.bugFixed "A439: `..push` appends in place, and shares nothing"
+  t.quietly: t.odinTracked "A439: ...and leaks nothing", 0
+  t.bugFixed "A439: ...and leaks nothing"
+
   t.finish()
