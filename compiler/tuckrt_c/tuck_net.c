@@ -60,7 +60,7 @@ int tk_net_accept(int64_t fd, int64_t *out) {
       return TK_NET_OK;
     }
     if (!not_ready()) return failed(errno);
-    tk_wait(fd, false, -1);
+    if (!tk_wait_open(fd, false)) return TK_NET_CLOSED;
   }
 }
 int tk_net_connect(tk_str host, int64_t port, int64_t *out) {
@@ -88,7 +88,7 @@ int tk_net_recv(int64_t fd, int64_t max, tk_str *out) {
   for (;;) {
     n = recv((int)fd, buf, (size_t)max, MSG_DONTWAIT);
     if (n >= 0 || !not_ready()) break;
-    tk_wait(fd, false, -1);
+    if (!tk_wait_open(fd, false)) { tk_free(buf); return TK_NET_CLOSED; }
   }
   int e = errno;
   if (n > 0) *out = tk_str_copy((tk_str){buf, n, 0});
@@ -99,8 +99,8 @@ int tk_net_send(int64_t fd, tk_str data, int64_t *sent) {
   while (*sent < data.len) {
     ssize_t n = send((int)fd, data.p + *sent, (size_t)(data.len - *sent), MSG_NOSIGNAL);
     if (n > 0) *sent += n;
-    else if (not_ready()) tk_wait(fd, true, -1);
-    else return failed(errno);
+    else if (!not_ready()) return failed(errno);
+    else if (!tk_wait_open(fd, true)) return TK_NET_CLOSED;
   }
   return TK_NET_OK;
 }
@@ -138,7 +138,7 @@ int tk_net_recv_from(int64_t fd, int64_t max, tk_str *out, tk_str *host, int64_t
     socklen_t size = sizeof at;
     n = recvfrom((int)fd, buf, (size_t)max, MSG_DONTWAIT, (struct sockaddr *)&at, &size);
     if (n >= 0 || !not_ready()) break;
-    tk_wait(fd, false, -1);
+    if (!tk_wait_open(fd, false)) { tk_free(buf); return TK_NET_CLOSED; }
   }
   int e = errno;
   if (n > 0) *out = tk_str_copy((tk_str){buf, n, 0});
@@ -159,4 +159,4 @@ int tk_net_send_to(int64_t fd, tk_str host, int64_t port, tk_str data, int64_t *
 }
 /* Ends the conversation both ways: whoever waits to read gets no data. */
 void tk_net_shutdown(int64_t fd) { shutdown((int)fd, SHUT_RDWR); }
-void tk_net_close(int64_t fd) { close((int)fd); }
+void tk_net_close(int64_t fd) { tk_close_fd(fd); }

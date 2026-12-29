@@ -5,10 +5,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef TUCK_METAL
-#include <sys/socket.h>
-#include <unistd.h>
-#endif
 
 static void *grown(void *p, size_t had, size_t want) {
   char *q = tk_alloc(want);
@@ -126,92 +122,105 @@ uint32_t tk_pool_fill(tk_pool *p, tk_ref h, const char *what) {
 }
 
 /* --- resources ------------------------------------------------------------ */
-#ifndef TUCK_METAL
-void tk_res_flush(int64_t ref) { (void)fsync((int)ref); }
-void tk_res_shutdown(int64_t ref) { (void)shutdown((int)ref, SHUT_RDWR); }
-#endif
-
-static void room(tk_resources *t, int32_t want) {
-  if (t->room >= want) return;
-  t->held = grown(t->held, (size_t)t->room * sizeof *t->held, (size_t)want * sizeof *t->held);
-  t->order = grown(t->order, (size_t)t->room * sizeof *t->order, (size_t)want * sizeof *t->order);
-  t->room = want;
-}
-bool tk_acquire(tk_resources *t, int64_t ref, const char *site, tk_ref *r) {
-  int32_t i = 0;
-  if (t->cap > 0) { room(t, t->cap); t->len = t->cap; }
-  while (i < t->len && t->held[i].live) i++;
-  if (i == t->len) {
-    if (t->cap > 0) {
-      if (!t->full_is_error) return false;
-      tk_say("TUCK RESOURCE ["); tk_say(t->kind);
-      tk_say("]: table is full (cap "); tk_say_int(t->cap);
-      tk_say(") and the kind declares `on_full: error`");
-      tk_stop_saying();
-    }
-    if (t->len == t->room) room(t, t->room ? t->room * 2 : 8);
-    t->len++;
+static void sweep(tk_resources *t);
+/* A full table that sweeps lazily closes what is finished first. */
+static bool has_room(tk_resources *t) {
+  if (t->cap > 0 && t->count >= t->cap && t->policy == TK_LAZY) sweep(t);
+  if (t->cap == 0 || t->count < t->cap) return true;
+  if (t->full_is_error) {
+    tk_say("TUCK RESOURCE ["); tk_say(t->kind);
+    tk_say("]: table is full (cap "); tk_say_int(t->cap);
+    tk_say(") and the kind declares `on_full: error`");
+    tk_stop_saying();
   }
-  t->held[i].ref = ref;
-  t->held[i].site = site;
-  t->held[i].gen++;
-  t->held[i].live = true;
-  t->held[i].finished = false;
-  t->order[t->orders++] = i;
-  r->slot = (uint32_t)i;
-  r->gen = t->held[i].gen;
-  return true;
+  return false;
 }
-static void reclaim(tk_resources *t, int32_t i) {
-  int32_t k = 0;
-  t->held[i].live = false;
-  t->finished--;
-  while (t->order[k] != i) k++;
-  memmove(t->order + k, t->order + k + 1, (size_t)(t->orders - k - 1) * sizeof *t->order);
-  t->orders--;
+void tk_resource_finished(const tk_resources *t, tk_ref h) {
+  tk_say("TUCK RESOURCE ["); tk_say(t->kind);
+  tk_say("]: this handle is already finished (slot "); tk_say_int(h.slot); tk_say(")");
+  tk_stop_saying();
+}
+/* A row to fill: a freed one first, else one more. */
+static int32_t take_row(tk_resources *t) {
+  if (t->free) {
+    int32_t i = t->free - 1;
+    t->free = tk_row_at(t, i)->next;
+    return i;
+  }
+  if (!t->fixed) {
+    if (t->len == t->room) {
+      int32_t want = t->room ? t->room * 2 : 8;
+      t->grown = grown(t->grown, (size_t)t->room * sizeof *t->grown, (size_t)want * sizeof *t->grown);
+      t->room = want;
+    }
+    t->grown[t->len] = grown(0, 0, t->z);
+  }
+  return t->len++;
+}
+void *tk_acquire(tk_resources *t, const char *site, tk_closer close, tk_ref *h) {
+  int32_t i;
+  tk_row *r;
+  if (!has_room(t)) return 0;
+  i = take_row(t);
+  r = tk_row_at(t, i);
+  *r = (tk_row){.gen = r->gen + 1, .prev = t->last, .state = TK_ROW_OPEN, .close = close, .site = site};
+  if (t->last) tk_row_at(t, t->last - 1)->next = i + 1;
+  t->last = i + 1;
+  t->count++;
+  *h = (tk_ref){(uint32_t)i, r->gen};
+  return r;
+}
+/* Close one object, then give up its row. It is out of the open list first: a
+ * closing fn may itself acquire and finish. */
+static void let_go(tk_resources *t, int32_t i) {
+  tk_row *r = tk_row_at(t, i);
+  if (r->prev) tk_row_at(t, r->prev - 1)->next = r->next;
+  if (r->next) tk_row_at(t, r->next - 1)->prev = r->prev; else t->last = r->prev;
+  if (r->state == TK_ROW_FINISHED) t->finished--;
+  r->state = TK_ROW_OPEN;              /* for the closing fn, whose handle this is */
+  r->close((tk_ref){(uint32_t)i, r->gen});
+  if (t->drop) t->drop(r);
+  r->state = TK_ROW_FREE;
+  r->next = t->free;
+  t->free = i + 1;
+  t->count--;
 }
 static void sweep(tk_resources *t) {
   int32_t left = t->batch > 0 ? t->batch : t->len;
   for (int32_t i = 0; i < t->len && left > 0; i++)
-    if (t->held[i].live && t->held[i].finished) { reclaim(t, i); left--; }
+    if (tk_row_at(t, i)->state == TK_ROW_FINISHED) { let_go(t, i); left--; }
 }
-/* The mark: `on_finish` runs and the handle dies here, whatever the policy
- * says about when the entry is reclaimed. */
 void tk_finish(tk_resources *t, tk_ref h) {
-  bool in = h.slot < (uint32_t)t->len;
-  tk_held *e;
-  check("TUCK RESOURCE", t->kind, h, t->len, in && t->held[h.slot].live, in ? t->held[h.slot].gen : 0, "finish");
-  e = &t->held[h.slot];
-  if (t->on_finish) t->on_finish(e->ref);
-  e->finished = true;
-  e->gen++;
+  int32_t i = (int32_t)h.slot;
+  if (!tk_resource_open(t, h)) return;
+  tk_row_at(t, i)->gen++;
+  tk_row_at(t, i)->state = TK_ROW_FINISHED;
   t->finished++;
-  if (t->policy == TK_STRICT) reclaim(t, (int32_t)h.slot);
+  if (t->policy == TK_STRICT) let_go(t, i);
   else if (t->policy == TK_LAZY && t->cap > 0 && (int64_t)t->finished * 4 >= (int64_t)t->cap * 3)
     sweep(t);
 }
-/* At exit: say what is still open, then close it, last acquired first. A board
- * has no exit; a kernel module only gives back a table that grew. */
+/* The program's end, or a kernel module's: say what is still open, then close
+ * everything, last acquired first. */
 void tk_resources_close(tk_resources *t) {
-  int32_t k;
 #if !defined TUCK_RELEASE && !defined TUCK_METAL
-  int32_t open = 0;
-  for (k = 0; k < t->orders; k++) open += !t->held[t->order[k]].finished;
-  if (open) {
-    tk_say("OPEN RESOURCES ["); tk_say(t->kind); tk_say("] ("); tk_say_int(open); tk_say("):");
+  if (t->count > t->finished) {
+    int32_t i = t->last;
+    tk_say("OPEN RESOURCES ["); tk_say(t->kind); tk_say("] ("); tk_say_int(t->count - t->finished); tk_say("):");
     tk_said();
-    for (k = 0; k < t->orders; k++) {
-      if (t->held[t->order[k]].finished) continue;
-      tk_say("  slot "); tk_say_int(t->order[k]); tk_say(" acquired at "); tk_say(t->held[t->order[k]].site);
+    while (tk_row_at(t, i - 1)->prev) i = tk_row_at(t, i - 1)->prev;
+    for (; i; i = tk_row_at(t, i - 1)->next) {
+      if (tk_row_at(t, i - 1)->state != TK_ROW_OPEN) continue;
+      tk_say("  slot "); tk_say_int(i - 1); tk_say(" acquired at "); tk_say(tk_row_at(t, i - 1)->site);
       tk_said();
     }
   }
 #endif
-  for (k = t->orders; k-- > 0;)
-    if (!t->held[t->order[k]].finished && t->on_finish) t->on_finish(t->held[t->order[k]].ref);
-  t->orders = t->len = 0;
-  if (t->room) { tk_free(t->held); tk_free(t->order); }
-  t->held = 0; t->order = 0; t->room = 0;
+  while (t->last) let_go(t, t->last - 1);
+  if (!t->grown) return;
+  for (int32_t i = 0; i < t->len; i++) tk_free(t->grown[i]);
+  tk_free(t->grown);
+  t->grown = 0; t->room = 0; t->len = 0; t->free = 0;
 }
 
 /* --- memo ---------------------------------------------------------------- */

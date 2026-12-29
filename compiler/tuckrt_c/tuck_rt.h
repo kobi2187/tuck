@@ -328,6 +328,8 @@ int64_t tk_ctz(uint64_t a);
 uint64_t tk_bswap(uint64_t a);
 uint64_t tk_hash(tk_str s);
 uint64_t tk_mix(uint64_t x);
+uint64_t tk_key_int(uint64_t x);   /* a table key, under the run's seed */
+uint64_t tk_key_str(tk_str s);
 
 /* std/console, std/sys, std/time, std/random */
 void tk_print(tk_str s);
@@ -347,6 +349,17 @@ void tk_sleep_ms(uint32_t ms);
  * `ms` < 0 is for ever, `fd` < 0 is no descriptor: a sleep. The scheduler
  * (tuck_task.c) takes both over, so that only the task that asked waits. */
 bool tk_wait(int64_t fd, bool write, int64_t ms);
+/* A WAIT ON A DESCRIPTOR, marked on the waiting stack. A close by this thread marks
+ * each wait on that number and wakes it: the kernel tells epoll nothing of a close.
+ * What was woken asks its own mark and leaves the number alone, which may be
+ * another connection's by then. */
+typedef struct tk_fd_wait { int64_t fd; bool closed; struct tk_fd_wait *prev, *next; } tk_fd_wait;
+void tk_begin_wait(tk_fd_wait *w, int64_t fd);
+void tk_end_wait(tk_fd_wait *w);
+/* tk_wait on a descriptor. False: it was closed meanwhile. */
+bool tk_wait_open(int64_t fd, bool write);
+void tk_close_fd(int64_t fd);   /* and wakes who waits on it in this thread */
+extern void (*tk_wake_hook)(int64_t fd);
 void tk_offload(void (*fn)(void *), void *arg);   /* `fn(arg)`, which may block */
 extern bool (*tk_wait_hook)(int64_t fd, bool write, int64_t ms);
 extern void (*tk_offload_hook)(void (*fn)(void *), void *arg);

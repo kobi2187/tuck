@@ -115,6 +115,9 @@ static void co_enter(mco_coro *mc) {
 }
 /* A stack that runs `fn(arg)`, which never returns: they are kept and reused. */
 static tk_co *co_new(void (*fn)(void *), void *arg) {
+#ifdef __FTLC__                       /* its function pointers are no addresses to jump to */
+  die(70, "tuck: this program waits on a stack of its own, which ftlc cannot switch to: build it without TUCK_CC=ftlc");
+#endif
   tk_co *c = calloc(1, sizeof *c);
   mco_desc d = mco_desc_init(co_enter, STACK_BYTES);
   d.user_data = c;
@@ -583,7 +586,7 @@ void tk_await_main(tk_slot *s) {
 
 /* Main's stack cannot be parked, so it lends the thread: the others run until
  * its own descriptor is ready or its time is up. */
-static bool lend(int fd, bool write, int64_t ms) {
+static bool lend_until(int fd, bool write, int64_t ms, const tk_fd_wait *w) {
   uint64_t end = tk_mono_ns() + (uint64_t)(ms < 0 ? 0 : ms) * 1000000u;
   if (driving) die(70, "tuck: a stage waited inside the runtime outside a helper stack; please report it");
 #ifdef TUCK_LIB                       /* the runtime's thread runs the others */
@@ -602,6 +605,7 @@ static bool lend(int fd, bool write, int64_t ms) {
 #endif
   for (;;) {
     int64_t left = -1;
+    if (w->closed) return true;
     if (ms >= 0) {
       uint64_t now = tk_mono_ns();
       left = now >= end ? 0 : (int64_t)((end - now + 999999u) / 1000000u);
@@ -613,6 +617,17 @@ static bool lend(int fd, bool write, int64_t ms) {
     if (left == 0) return false;
     if (!alone && !turn()) react(1);
   }
+}
+static bool lend(int fd, bool write, int64_t ms) {
+  tk_fd_wait w;
+  tk_begin_wait(&w, fd);
+  bool ready = lend_until(fd, write, ms, &w);
+  tk_end_wait(&w);
+  return ready;
+}
+/* `fd` is about to be closed: who waits on it goes on now. */
+static void wake_fd(int64_t fd) {
+  while (fd >= 0 && fd < my.fds_cap && my.fds[fd]) fire(my.fds[fd], true);
 }
 static bool wait_here(int64_t fd, bool write, int64_t ms) {
   return running ? park((int)fd, write, ms) : lend((int)fd, write, ms);
@@ -800,6 +815,7 @@ void tk_task_init(void) {
   tk_threads_init();
 #endif
   tk_wait_hook = wait_here;
+  tk_wake_hook = wake_fd;
 #ifndef TUCK_TRACK                 // the count of blocks is one thread's
   tk_offload_hook = offload;
 #endif

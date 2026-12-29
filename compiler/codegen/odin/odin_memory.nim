@@ -40,6 +40,12 @@ proc odinSlabOwns*(ctx: OdinCodegenCtx, d: Decl): seq[string] =
   let home = if origin == NoModule: ctx.module else: ctx.realModules[origin]
   if ctx.res.owning(home, d.slabElem): @[""] else: @[]
 
+proc odinCellValue*(ctx: var OdinCodegenCtx, slab, r: string): string =
+  ## The value `r` names: in a slab's cell, or in a row of a resource kind's table.
+  let d = declAnywhere(ctx.module, ctx.realModules, slab, dkSlab)
+  if d != nil and d.slabKind != "": heldValue("&" & ctx.resourceTable(d.slabKind), r, "rt.")
+  else: slabCellValue(ctx.odinSlab(slab), r, "rt.")
+
 proc genOdinSlabOp*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## A slab operation (slab proposal, section 3). A fixed slab's `new` is its
   ## own proc: it answers `?Ref`, there being no room once every cell holds.
@@ -61,6 +67,7 @@ proc genOdinSlabOp*(ctx: var OdinCodegenCtx, e: Expr): string =
     return "rt.tuckArenaNew(" & ctx.odinSlab(e.slabRef.refName) & ", &" &
            ctx.odinArenaPkg(arena.name) & arena.name & ", " & $d.slabCost &
            ", " & value & ")"
+  if e.slabOp == soGet: return ctx.odinCellValue(e.slabRef.refName, arg)
   slabOpCall(e.slabOp, ctx.odinSlab(e.slabRef.refName), arg, value, "rt.",
              if fixed: "tuckSlabNewFixed" else: "tuckSlabNew")
 

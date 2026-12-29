@@ -9,7 +9,6 @@ the `sys` tier's handle convention. **Compiler-verified**, `./tuck ch`: `OK`.
 ```tuck
 type RegexError:
   | BadPattern
-  | TooComplex
 
 type Match = {start: int, stop: int, text: str}
 
@@ -41,6 +40,6 @@ pending:
   mechanical glob→regex translation and explicitly *declines* gitignore's
   ordered/negated list semantics, which the Nim design flagged as belonging
   closer to `sys.fs`.
-- **`TooComplex` is kept as a real variant.** A regex engine that can hit
-  catastrophic backtracking should say so rather than hang, and having the
-  variant in the signature forces callers to see it.
+- **There is no `TooComplex`.** The backtracking machine has a budget of
+  steps; past it a second one follows every way at once, in time that grows
+  with the subject. So `matches` never says "no" for "I gave up" (#393).

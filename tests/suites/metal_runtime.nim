@@ -286,9 +286,7 @@ fn main() -> int:
   for (what, code, says) in [
       ("a ping", "actor A:\n  n: int = 0\n\n  on add({k: int}):\n    n += k\n\n" &
        "fn main() -> int:\n  if A.alive {withinMs: 500}:\n    return 7\n  return 1\n",
-       "needs a clock"),
-      ("`on_finish`", "resources:\n  file [cap: 2, on_finish: flush]\n\nfn main() -> int:\n  return 7\n",
-       "calls the operating system")]:
+       "needs a clock")]:
     t.src code
     for (flag, where) in [("--board:lm3s6965evb", "on a board"), ("--board:lm3s6965evb --odin", "on a board"),
                           ("--board:lm3s6965evb --dlang", "on a board"),

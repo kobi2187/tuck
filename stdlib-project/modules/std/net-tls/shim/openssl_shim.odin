@@ -35,6 +35,7 @@ foreign ssl {
 	SSL_new :: proc(cx: rawptr) -> rawptr ---
 	SSL_set_fd :: proc(s: rawptr, fd: c.int) -> c.int ---
 	SSL_ctrl :: proc(s: rawptr, cmd: c.int, larg: c.long, parg: rawptr) -> c.long ---
+	SSL_set1_host :: proc(s: rawptr, name: cstring) -> c.int ---
 	SSL_connect :: proc(s: rawptr) -> c.int ---
 	SSL_read :: proc(s: rawptr, buf: rawptr, n: c.int) -> c.int ---
 	SSL_write :: proc(s: rawptr, buf: rawptr, n: c.int) -> c.int ---
@@ -124,8 +125,10 @@ tlsConnect :: proc(host: string, port: int, verify: int) -> int {
 	SSL_set_fd(s, c.int(sock))
 	chost := strings.clone_to_cstring(host, context.temp_allocator)
 	SSL_ctrl(s, 55, 0, rawptr(chost))
-	if SSL_connect(s) != 1 {
-		bad := verify == 1 && SSL_get_verify_result(s) != 0
+	// A trusted certificate is not enough: it must be this host's (or address's).
+	named := verify != 1 || SSL_set1_host(s, chost) == 1
+	if !named || SSL_connect(s) != 1 {
+		bad := !named || (verify == 1 && SSL_get_verify_result(s) != 0)
 		SSL_free(s)
 		SSL_CTX_free(ctx)
 		net.close(sock)

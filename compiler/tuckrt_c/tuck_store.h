@@ -85,29 +85,54 @@ uint32_t tk_pool_cell(const tk_pool *p, tk_ref h, const char *what);
 uint32_t tk_pool_fill(tk_pool *p, tk_ref h, const char *what);
 
 /* --- resources (spec 7.4) ------------------------------------------------- */
-enum { TK_STRICT, TK_LAZY, TK_AT_EXIT };
+/* A kind's table holds its objects, a row each: the program's own struct, of a
+ * tk_row and the object. A handle is a plain value, the row's number and which
+ * tenancy of the row it was handed out for, so one kept past its object's life
+ * is caught, not followed. */
+enum { TK_STRICT, TK_LAZY, TK_AT_EXIT };        /* when the closing fn runs */
+enum { TK_ROW_FREE, TK_ROW_OPEN, TK_ROW_FINISHED };   /* finished: not closed yet */
+typedef void (*tk_closer)(tk_ref h);   /* closes the object in row `h` */
 typedef struct {
-  int64_t ref;           /* the OS handle */
+  uint32_t gen;          /* moves on at `finish` and at each new tenancy */
+  int32_t prev, next;    /* acquired before and after it, plus one; a free row's
+                          * `next` is the next free one */
+  uint8_t state;
+  tk_closer close;
   const char *site;      /* where it was acquired */
-  uint32_t gen;          /* changes when it is finished: the handle dies there */
-  bool live, finished;
-} tk_held;
+} tk_row;
 typedef struct {
   const char *kind;
   int32_t cap;           /* 0: it grows */
   uint8_t policy;
   bool full_is_error;
   int32_t batch;         /* a sweep's; 0: all it finds */
-  void (*on_finish)(int64_t ref);
-  tk_held *held;
-  int32_t *order;        /* as acquired; closed last to first */
-  int32_t len, room, orders, finished;
+  size_t z;              /* the size of a row */
+  void (*drop)(void *row);   /* frees what the object owns; 0: it owns nothing */
+  char *fixed;           /* a capped kind's rows, the program's own array */
+  tk_row **grown;        /* another's: a row never moves */
+  int32_t room, len, free, last, count, finished;
 } tk_resources;
-bool tk_acquire(tk_resources *t, int64_t ref, const char *site, tk_ref *r);
+/* A row to put the object in, and its handle; NULL when the table is full. */
+void *tk_acquire(tk_resources *t, const char *site, tk_closer close, tk_ref *h);
+static inline tk_row *tk_row_at(const tk_resources *t, int32_t i) {
+  return t->fixed ? (tk_row *)(t->fixed + (size_t)i * t->z) : t->grown[i];
+}
+/* Is the object `h` was handed out for still there to be used? */
+static inline bool tk_resource_open(const tk_resources *t, tk_ref h) {
+  tk_row *r;
+  if (h.slot >= (uint32_t)t->len) return false;
+  r = tk_row_at(t, (int32_t)h.slot);
+  return r->state != TK_ROW_FREE && r->gen == h.gen;
+}
+void tk_resource_finished(const tk_resources *t, tk_ref h);   /* says so, and stops */
+/* The row `h` names, if its object has not been finished. */
+static inline void *tk_resource_row(const tk_resources *t, tk_ref h) {
+  if (!TK_LIKELY(tk_resource_open(t, h))) tk_resource_finished(t, h);
+  return tk_row_at(t, (int32_t)h.slot);
+}
+/* Every copy of `h` is dead from here on. One finished already is left alone. */
 void tk_finish(tk_resources *t, tk_ref h);
 void tk_resources_close(tk_resources *t);
-void tk_res_flush(int64_t ref);
-void tk_res_shutdown(int64_t ref);
 
 /* --- `fn memo` with no size: every result so far, by its arguments --------- */
 typedef struct { uint64_t *rows; int64_t len, cap; } tk_memo;

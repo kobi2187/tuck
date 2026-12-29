@@ -38,15 +38,22 @@ extern [c, header: "netdl.h"]:
   # How many bytes of this chunk survived a previous run.
   fn onDisk({path: str, index: int}) -> int [io]
   fn sizeOf({host: str, port: int, path: str}) -> int [io]
+  fn hangUp({sock: int}) -> void [io]
   fn say({line: str}) -> void [io]
 
 # ---------------------------------------------------------------- resources
 
-# One table, one budget, one place to change it. `strict` closes at the mark,
+# One table, one budget, one place to change it. `strict` closes at `finish`,
 # so a download that ends — cleanly or by Ctrl-C — leaves no socket behind,
 # and OPEN RESOURCES at exit is the leak report.
+type Conn:
+  sock: int
+
 resources [policy: strict]:
-  conn [cap: 8, on_full: absent, on_finish: shutdown, states: Link]
+  conn = Conn [cap: 8, on_full: absent, states: Link]
+
+fn closeConn({c: Conn}) -> void [io]:
+  {sock: c.sock} hangUp
 
 type Link:
   | Dialing
@@ -163,18 +170,19 @@ fn sip({sock: int, path: str, base: int, got: int, index: int, need: int}) -> in
 # connection says so in its own signature.
 # Ask for this chunk's range and announce it. Split out because the size
 # budget wants it and because "open a chunk" is a step worth naming.
-fn open({sock: int, path: str, host: str, c: Chunk}) -> int [io]:
+fn open({conn: ConnHandle, path: str, host: str, c: Chunk}) -> int [io]:
   let base = {c} resumeAt
-  {fd: sock, path: path, host: host, first: base, last: c.last} ask discard
+  {fd: conn.sock, path: path, host: host, first: base, last: c.last} ask discard
   Download.raise Opened {index: c.index, first: c.first, last: c.last}
   Progress send opened {}
   return base
 
 # Stream until the range is covered or the deadline fires. The select arm is
 # one expression, so a wakeup's work is `sip` and the loop is here.
-fn stream({sock: int, path: str, base: int, index: int, need: int}) -> int [io]:
+fn stream({conn: ConnHandle, path: str, base: int, index: int, need: int}) -> int [io]:
   var got = 0
   var live = true
+  let sock = conn.sock
   for live and got < need:
     on select:
       | read sock -> {}: got = {sock: sock, path: path, base: base, got: got, index: index, need: need} sip
@@ -184,22 +192,17 @@ fn stream({sock: int, path: str, base: int, index: int, need: int}) -> int [io]:
 # A chunk owns its socket, its offset and its deadline, and reports through
 # the registry. `[resource: conn]` propagates, so anything that can spend a
 # connection says so in its own signature.
-# The raw fd is kept ALONGSIDE the registry handle, which the registry's own
-# design says should not be necessary: example 47 notes that the raw fd
-# "exists between the extern's return and this line and nowhere else". That
-# holds for a socket you only ever close. This one is read from and selected
-# on, and a ConnHandle is opaque — so the descriptor is carried by hand.
 task pull({host: str, port: int, path: str, c: Chunk}) -> ?int [io, resource: conn]:
   let sock = {host: host, port: port} dial
-  let fd = acquire sock, conn
-  if not fd.ok:
+  let link = acquire {sock: sock} Conn, conn, :closeConn
+  if not link.ok:
     return
   defer:
-    finish fd.value, conn
+    finish link.value, conn
 
-  let base = {sock: sock, path: path, host: host, c: c} open
+  let base = {conn: link.value, path: path, host: host, c: c} open
   let need = {c} remaining
-  let got = {sock: sock, path: path, base: base, index: c.index, need: need} stream
+  let got = {conn: link.value, path: path, base: base, index: c.index, need: need} stream
   Progress send shut {}
   Download.raise Shut {index: c.index}
   return got

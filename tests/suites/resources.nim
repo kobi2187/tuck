@@ -9,6 +9,257 @@
 
 import ../harness
 
+proc closingFns(t: var T) =
+  ## The table holds the OBJECT, and `finish` closes it (#406, #392). Ruled
+  ## 2026-12-29; docs/resources.md.
+  const file = """
+import console seq str
+
+errors [policy: continue]:
+  on unhandled({code: u32, site: str}):
+    site printLine
+
+type CloseError:
+  | Disk
+
+type File:
+  fd: int
+  unsaved: str
+
+fn closeFile({f: File}) -> void! [io, error: CloseError]:
+  let n = f.fd toStr
+  {text: "close " + n + " [" + f.unsaved + "]"} printLine
+  if f.fd == 2:
+    err Disk
+"""
+  t.src file & """
+resources:
+  file = File [cap: 3]
+
+fn open({fd: int}) -> FileHandle? [resource: file]:
+  return acquire {fd: fd, unsaved: ""} File, file, :closeFile
+
+fn note({h: FileHandle, s: str}) -> void:
+  h.unsaved = h.unsaved + s
+
+fn hangUp({h: FileHandle}) -> void [io, resource: file]:
+  finish h, file
+
+fn main() -> int [io]:
+  let a = {fd: 1} open
+  if not a.ok:
+    return 1
+  let copy = a.value
+  {h: copy, s: "one"} note
+  copy.unsaved = copy.unsaved + "!"
+  let two = [copy, a.value]
+  for h in two:
+    {h: h} hangUp
+  let b = {fd: 2} open
+  if b.ok:
+    finish b.value, file
+  "end" printLine
+  return 0
+"""
+  t.hostRuns "finish closes the object as it is now, once, whoever holds the handle", 0,
+               "close 1 \\[one!\\]\\nclose 2 \\[\\]\\n(TUCK [^\\n]*\\n)*closeFile closing a file\\n(TUCK [^\\n]*\\n)*end\\n"
+
+  t.src file & """
+resources:
+  file = File
+
+fn open({fd: int}) -> FileHandle? [resource: file]:
+  return acquire {fd: fd, unsaved: ""} File, file, :closeFile
+
+fn main() -> int [io]:
+  var held: Seq[FileHandle] = []
+  for i in 3 .. 5:
+    let h = {fd: i} open
+    if h.ok:
+      held ..push {value: h.value}
+  var sum = 0
+  for h in held:
+    sum = sum + h.fd
+    finish h, file
+  return sum
+"""
+  t.hostRuns "a loop's variable is a new handle each time round", 12, "close 3 .*\\nclose 4 .*\\nclose 5"
+
+  t.src file & """
+resources:
+  file = File
+
+fn endAll({held: Seq[FileHandle]}) -> int [resource: file]:
+  var sum = 0
+  for h in held:
+    finish h, file
+    sum = sum + h.fd
+  return sum
+
+fn main() -> int:
+  return 0
+"""
+  t.badCheck "...and one finished in its round is not read after", "TK-RS14"
+
+  t.src file & """
+resources:
+  file = File [cap: 4, policy: lazy]
+  net = File [policy: exit]
+
+fn main() -> int [io]:
+  for i in 3 .. 6:
+    let h = acquire {fd: i, unsaved: ""} File, file, :closeFile
+    if h.ok:
+      finish h.value, file
+      "finished" printLine
+  let n = acquire {fd: 8, unsaved: ""} File, net, :closeFile
+  let m = acquire {fd: 9, unsaved: ""} File, net, :closeFile
+  if not m.ok:
+    return 1
+  if n.ok:
+    finish n.value, net
+  "end" printLine
+  return 0
+"""
+  t.hostRuns "lazy closes at the sweep, exit at the end, and the end closes the rest newest first", 0,
+               "finished\\nfinished\\nclose 3 \\[\\]\\nclose 4 \\[\\]\\nclose 5 \\[\\]\\nfinished\\nfinished\\nend\\n(OPEN[^\\n]*\\n  slot[^\\n]*\\n)?close 9 \\[\\]\\nclose 8 \\[\\]\\n"
+
+  # A TLS session holds the handle of the socket under it, in another module.
+  t.srcNamed "t.tuck", """
+import console lib
+
+type Tls:
+  under: SockHandle
+  key: Seq[u8]
+
+resources:
+  sock [cap: 2]
+  tls = Tls
+
+fn closeTls({t: Tls}) -> void [io, resource: sock]:
+  "tls" printLine
+  finish t.under, sock
+
+fn main() -> int [io]:
+  let s = {fd: 4} dial
+  if not s.ok:
+    return 1
+  s.value.sent = 7
+  let t = acquire {under: s.value, key: [1, 2]} Tls, tls, :closeTls
+  if t.ok:
+    t.value.under.sent = t.value.under.sent + 1
+    let k = t.value.key[1] ^int
+    finish t.value, tls
+    return k
+  return 3
+"""
+  t.addFile "lib.tuck", """
+import console str
+
+type Sock:
+  fd: int
+  sent: int
+
+resources:
+  sock = Sock [cap: 8]
+
+fn closeSock({s: Sock}) -> void [io]:
+  let n = s.sent toStr
+  {text: "sent " + n} printLine
+
+fn dial({fd: int}) -> SockHandle? [io, resource: sock]:
+  return acquire {fd: fd, sent: 0} Sock, sock, :closeSock
+"""
+  t.hostRuns "a closing fn may finish another kind, a library's", 2, "tls\\nsent 8\\n"
+
+  # A closing fn that waits, run by a task's `finish` (#216: on a helper).
+  t.src """
+import console time
+
+resources:
+  file = int [cap: 3]
+
+fn closeFile({fd: int}) -> void [io]:
+  "closing" printLine
+  {ms: 5} sleepMs
+  "closed" printLine
+
+task work({fd: int}) -> int [io, resource: file]:
+  let a = acquire fd, file, :closeFile
+  if a.ok:
+    finish a.value, file
+    "after" printLine
+    return fd
+  return 0
+
+fn main() -> int [io]:
+  let t = {fd: 3} work
+  return t
+"""
+  t.hostRuns "a closing fn may wait", 3, "closing\\nclosed\\nafter\\n"
+
+  # What may close what.
+  for (name, fnText, closer, says) in [
+      ("a closing fn that takes something else", "fn c({n: int}) -> void:\n  return\n", ":c", "TK-RS16"),
+      ("...or something more", "fn c({f: File, n: int}) -> void:\n  return\n", ":c", "TK-RS16"),
+      ("...or gives something back", "fn c({f: File}) -> int:\n  return f.fd\n", ":c", "TK-RS16"),
+      ("...or is not there", "", ":nope", "TK-RS16"),
+      ("the closing fn is always named", "", "", "how the object is closed")]:
+    t.src "type File:\n  fd: int\n\nresources:\n  file = File\n\n" & fnText &
+          "\nfn main() -> int:\n  let h = acquire {fd: 1} File, file" &
+          (if closer == "": "" else: ", " & closer) & "\n  if h.ok:\n    finish h.value, file\n  return 0\n"
+    t.badCheck name, says
+  t.src """
+resources:
+  file
+
+fn c({n: int}) -> void:
+  return
+
+fn main() -> int:
+  let h = acquire 1, file, :c
+  if h.ok:
+    finish h.value, file
+  return 0
+"""
+  t.badCheck "a kind must say what it holds before it can hold one", "TK-RS15"
+
+  t.srcNamed "t.tuck", """
+import lib2
+
+resources:
+  file = int
+
+fn main() -> int:
+  return 0
+"""
+  t.addFile "lib2.tuck", """
+resources:
+  file = str
+"""
+  t.badCheck "what a kind holds is said once", "TK-RS02"
+
+  # #408: the table is main's, as a slab is.
+  t.src """
+resources:
+  file = int
+
+fn c({n: int}) -> void:
+  return
+
+actor Worker:
+  var n: int = 0
+  on go({x: int}):
+    let a = acquire x, file, :c
+    if a.ok:
+      finish a.value, file
+
+fn main() -> int:
+  Worker send go {x: 1}
+  return 0
+"""
+  t.badCheck "an actor may not use main's table (#408)", "TK-AC08"
+
 proc run*(t: var T) =
   ## Registers the resource-registry checker assertions: `resources:` blocks,
   ## kinds, knobs, and `acquire`/`finish` checked against them.
@@ -20,7 +271,7 @@ proc run*(t: var T) =
   t.src """
 resources:
   net  [cap: 10_000, policy: lazy, on_full: error, sweep_batch: 100]
-  file [cap: 8, on_finish: flush]
+  file [cap: 8]
   udp
 
 fn main() -> int:
@@ -76,7 +327,7 @@ fn main() -> int:
   return 0
 """
   t.badCheck "an unknown kind attribute lists the ones a kind takes",
-             "cap, policy, on_full, on_finish, sweep_batch and states"
+             "cap, policy, on_full, sweep_batch and states"
 
   # The block bracket is the DEFAULT, not a per-kind knob — saying `cap` there
   # would silently apply to nothing, so it is refused with the reason.
@@ -244,7 +495,7 @@ fn main() -> int:
   # the importer (see the two-owner cases at the end of this suite).
   t.src """
 resources:
-  udp [cap: 4]
+  udp = int [cap: 4]
 
 resources:
   udp [cap: 99]
@@ -370,15 +621,14 @@ fn main() -> int:
   # --- codegen: the tables ---------------------------------------------------
   #
   # A STATIC initializer in every backend, not a start-up call: the knobs ARE
-  # the declaration, and the runtime sizes a capped table on its first
-  # acquire. A program that never touches a kind pays nothing for declaring
-  # it, which is what a standalone target needs.
+  # the declaration. The table holds the objects, so a kind that does not say
+  # what it holds has none.
 
   t.src """
 resources [policy: lazy]:
-  net  [cap: 10_000, on_full: error, sweep_batch: 100]
-  file [cap: 8, on_finish: flush, policy: strict]
-  udp
+  net = int [cap: 10_000, on_full: error, sweep_batch: 100]
+  file = int [cap: 8, policy: strict]
+  udp = int
 
 fn work({n: int}) -> int:
   var total = n
@@ -391,22 +641,22 @@ fn main() -> int:
 """
   t.okCheck "a program declaring three kinds checks"
   t.emits "Nim: the capped kind carries its cap and its own policy",
-          "tuckRes_file\\* = ResourceTable\\(kind: \"file\", cap: 8, policy: rtStrict"
+          "tuckRes_file\\* = ResourceTable\\[int, 8\\]\\(kind: \"file\", cap: 8, policy: rtStrict"
   t.emits "Nim: the uncapped kind is cap 0 and takes the block default",
-          "tuckRes_udp\\* = ResourceTable\\(kind: \"udp\", cap: 0, policy: rtLazy"
+          "tuckRes_udp\\* = ResourceTable\\[int, 0\\]\\(kind: \"udp\", cap: 0, policy: rtLazy"
   t.emits "Nim: the sweep batch reaches the table", "sweepBatch: 100"
   t.emitsOdin "Odin: the same table, package-level",
-              "tuckRes_file: rt.ResourceTable = \\{kind = \"file\", cap = 8, policy = .Strict"
+              "tuckRes_file := rt.ResourceTable\\(int, 8\\)\\{kind = \"file\", cap = 8, policy = .Strict"
   t.emitsD "D: __gshared, because a registry is the PROCESS's handle table",
-           "__gshared rt.ResourceTable tuckRes_file = \\{kind: \"file\", cap: 8"
+           "__gshared rt.ResourceTable!\\(long, 8\\) tuckRes_file = \\{kind: \"file\", cap: 8"
 
   # Each kind's handle type is its own, so finishing a file handle into the
   # socket registry is a type error — the rule a pool's handle already
   # follows. The alias is emitted rather than resolved away: it costs one
   # line and makes the emitted signature say what it holds.
-  t.emits "Nim: each kind emits its handle alias", "type FileHandle\\* = ResourceHandle"
-  t.emitsOdin "Odin: likewise", "FileHandle :: rt.ResourceHandle"
-  t.emitsD "D: likewise", "alias FileHandle = rt.ResourceHandle;"
+  t.emits "Nim: each kind emits its handle alias", "type FileHandle\\* = SlabRef"
+  t.emitsOdin "Odin: likewise", "FileHandle :: rt.SlabRef"
+  t.emitsD "D: likewise", "alias FileHandle = rt.SlabRef;"
   t.runs "...and the program still builds and runs on every backend", 17
 
   # The handle type is real in the CHECKER too, which is what lets an extern
@@ -452,8 +702,8 @@ fn main() -> int:
 
   t.src """
 resources:
-  net
-  file
+  net = int
+  file = int
 
 fn main() -> int:
   return 0
@@ -469,14 +719,17 @@ fn main() -> int:
 
   t.src """
 resources:
-  net
-  file
+  net = int
+  file = int
+
+fn closeFd({fd: int}) -> void:
+  return
 
 fn socket({fd: int}) -> ?NetHandle [resource: net]:
-  return acquire fd, net
+  return acquire fd, net, :closeFd
 
 fn log({fd: int}) -> ?FileHandle [resource: file]:
-  return acquire fd, file
+  return acquire fd, file, :closeFd
 
 fn main() -> int:
   let s = {fd: 7} socket
@@ -500,37 +753,24 @@ fn main() -> int:
   t.omitsOdin "Odin: likewise", "shutdownResources"
   t.omitsD "D: likewise", "shutdownResources"
 
-  # --- on_full and on_finish ------------------------------------------------
+  # --- on_full ----------------------------------------------------------------
   #
-  # Both are CLOSED vocabularies, and both reach the emitted table. They used
-  # to parse into the AST and get dropped at codegen — five attributes
-  # declared, three acted on, and nothing saying so.
+  # A CLOSED vocabulary, and it reaches the emitted table.
 
   t.src """
 resources [policy: lazy]:
-  net  [cap: 4, on_full: error]
-  file [cap: 8, on_finish: flush, policy: strict]
-  sock [cap: 2, on_finish: shutdown]
-  udp
+  net = int [cap: 4, on_full: error]
+  file = int [cap: 8, policy: strict]
+  sock = int [cap: 2]
+  udp = int
 
 fn main() -> int:
   return 0
 """
-  t.okCheck "on_full and on_finish check"
+  t.okCheck "on_full checks"
   t.emits "Nim: on_full reaches the table", "kind: \"net\".*onFull: rtoError"
   t.emits "Nim: a kind that does not name one gets the default",
           "kind: \"udp\".*onFull: rtoAbsent"
-  # ONE mechanism: the declaration PICKS the runtime callback rather than
-  # setting a flag the runtime switches on, so `setResourceHooks` overriding
-  # it writes the same field and the two cannot disagree.
-  t.emits "Nim: on_finish binds the runtime proc", "onFinish: tuckResFlush"
-  t.emits "Nim: ...and shutdown binds the other one", "onFinish: tuckResShutdown"
-  t.omits "Nim: a kind with no on_finish binds nothing at all",
-          "kind: \"udp\".*onFinish"
-  t.emitsOdin "Odin: the same two fields",
-              "kind = \"file\".*onFull = .Absent.*onFinish = rt.tuckResFlush"
-  t.emitsD "D: likewise",
-           "kind: \"file\".*onFull: rt.RtOnFull.Absent.*onFinish: &rt.tuckResFlush"
   t.runs "...and a program declaring all of them still runs", 0
 
   t.src """
@@ -544,12 +784,12 @@ fn main() -> int:
 
   t.src """
 resources:
-  udp [on_finish: sync]
+  udp = int [on_finish: flush]
 
 fn main() -> int:
   return 0
 """
-  t.badCheck "an unknown on_finish does too", "none, flush or shutdown"
+  t.badCheck "`on_finish` is gone: the closing fn does it (#406)", "closing fn"
 
   # An unbounded table never fills, so `on_full` on one could never apply.
   # Checked after the whole bracket, since `cap` may be written after it.
@@ -611,8 +851,8 @@ fn main() -> int:
 
   t.src """
 resources:
-  udp
-  file [cap: 8, on_finish: flush, policy: strict]
+  udp = int
+  file [cap: 8, policy: strict]
 
 pending:
   fn openUdp({port: u16}) -> UdpHandle [io, resource: udp]
@@ -630,7 +870,7 @@ fn main() -> int:
   # The kind names the table directly, so the redundancy the source spells out
   # costs nothing at runtime — no dispatch, no table id on the handle.
   t.emits "Nim: the kind resolves to its table at compile time",
-          "finish\\(tuckRes_udp, tuckˑvˑsock\\)"
+          "finishResource\\(tuckRes_udp, tuckˑvˑsock\\)"
   t.emitsOdin "Odin: likewise, by pointer",
               "rt.finishResource\\(&tuckRes_udp, tuckˑvˑsock\\)"
   t.emitsD "D: likewise, by ref",
@@ -645,7 +885,7 @@ fn main() -> int:
   t.src """
 resources:
   udp
-  file [cap: 8]
+  file = int [cap: 8]
 
 pending:
   fn openUdp({port: u16}) -> UdpHandle [io, resource: udp]
@@ -696,7 +936,7 @@ fn main() -> int:
 """
   t.runs "a variable named 'finish' is still a variable", 17
 
-  # --- `acquire <raw>, <kind>` -----------------------------------------------
+  # --- `acquire <object>, <kind>, :<closing fn>` -----------------------------------------------
   #
   # The mirror of `finish`, and one parser builds both: same keyword position,
   # same operand order, same trailing kind name. Acquire takes a RAW number in
@@ -706,10 +946,13 @@ fn main() -> int:
 
   t.src """
 resources:
-  slot [cap: 2]
+  slot = int [cap: 2]
+
+fn closeFd({fd: int}) -> void:
+  return
 
 fn take({fd: int}) -> ?SlotHandle [resource: slot]:
-  return acquire fd, slot
+  return acquire fd, slot, :closeFd
 
 fn main() -> int:
   var n = 0
@@ -733,9 +976,9 @@ fn main() -> int:
   # never writes it, and a site an author had to supply is one that goes stale
   # the first time a line moves.
   t.emits "Nim: the kind resolves to its table, with the site attached",
-          "acquire\\(tuckRes_slot, int64\\(fd\\), \"t:5\"\\)"
-  t.emitsOdin "Odin: likewise", "rt.acquireResource\\(&tuckRes_slot, i64\\(fd\\)"
-  t.emitsD "D: likewise", "rt.acquireResource\\(tuckRes_slot, cast\\(long\\)\\(fd\\)"
+          "acquireResource\\(tuckRes_slot, [^\n]*\"t:8\", [^\n]*closeFd"
+  t.emitsOdin "Odin: likewise", "rt.acquireResource\\(&tuckRes_slot"
+  t.emitsD "D: likewise", "rt.acquireResource\\(tuckRes_slot"
   # 1 + 2 + 14: the third acquire is ABSENT because the cap is 2 (not 100),
   # and the fourth succeeds only because the `finish` freed a slot. One exit
   # code pins the whole loop.
@@ -745,10 +988,13 @@ fn main() -> int:
   # applies, so reading `.value` without a guard is the ordinary error.
   t.src """
 resources:
-  slot [cap: 2]
+  slot = int [cap: 2]
+
+fn closeFd({fd: int}) -> void:
+  return
 
 fn take({fd: int}) -> ?SlotHandle [resource: slot]:
-  return acquire fd, slot
+  return acquire fd, slot, :closeFd
 
 fn main() -> int:
   let a = {fd: 1} take
@@ -762,10 +1008,13 @@ fn main() -> int:
   # already registered would put one handle in the table twice.
   t.src """
 resources:
-  slot [cap: 2]
+  slot = int [cap: 2]
+
+fn closeFd({fd: int}) -> void:
+  return
 
 fn bad({h: SlotHandle}) -> ?SlotHandle [resource: slot]:
-  return acquire h, slot
+  return acquire h, slot, :closeFd
 
 fn main() -> int:
   return 0
@@ -776,8 +1025,11 @@ fn main() -> int:
 resources:
   slot
 
+fn closeFd({fd: int}) -> void:
+  return
+
 fn take({fd: int}) -> ?SlotHandle [resource: slot]:
-  return acquire fd, disk
+  return acquire fd, disk, :closeFd
 
 fn main() -> int:
   return 0
@@ -794,7 +1046,7 @@ fn take({fd: int}) -> ?SlotHandle [resource: slot]:
 fn main() -> int:
   return 0
 """
-  t.badCheck "omitting the kind shows acquire's own form", "acquire <raw>, <kind>"
+  t.badCheck "omitting the kind shows acquire's own form", "acquire <object>, <kind>, :<closing fn>"
 
   t.src """
 fn main() -> int:
@@ -829,7 +1081,7 @@ type DbState:
     Open -> Closed
 
 resources:
-  file [cap: 8, on_finish: flush]
+  file [cap: 8]
   db [cap: 32, states: DbState]
 
 fn main() -> int:
@@ -839,7 +1091,7 @@ fn main() -> int:
   # The protocol is a STATIC overlay: the emitted handle is unchanged, so a
   # kind gains states at zero runtime cost and no backend learns anything.
   t.emits "a kind with a protocol emits the same handle as one without",
-          "DbHandle\\* = ResourceHandle"
+          "DbHandle\\* = SlabRef"
 
   t.src """
 resources:
@@ -934,10 +1186,13 @@ type DbState:
     Open -> Closed
 
 resources:
-  db [cap: 4, states: DbState]
+  db = int [cap: 4, states: DbState]
+
+fn closeFd({fd: int}) -> void:
+  return
 
 fn take({fd: int}) -> ?DbHandle [resource: db]:
-  return acquire fd, db
+  return acquire fd, db, :closeFd
 
 fn main() -> int:
   let h = {fd: 3} take
@@ -1011,10 +1266,13 @@ type DbState:
     InTransaction -> Closed
 
 resources:
-  db [cap: 32, states: DbState]
+  db = int [cap: 32, states: DbState]
+
+fn closeFd({fd: int}) -> void:
+  return
 
 fn connect({fd: int}) -> ?DbHandle [resource: db]:
-  return acquire fd, db
+  return acquire fd, db, :closeFd
 """
   t.hostRuns "a library owns the kind and its protocol; the app just imports it", 17
 
@@ -1031,10 +1289,13 @@ fn main() -> int [resource: db2]:
 """
   t.addFile "dblib2.tuck", """
 resources:
-  db2 [cap: 4]
+  db2 = int [cap: 4]
+
+fn closeFd({fd: int}) -> void:
+  return
 
 fn connect2({fd: int}) -> ?Db2Handle [resource: db2]:
-  return acquire fd, db2
+  return acquire fd, db2, :closeFd
 """
   t.hostRuns "main may state the imported kind it uses, and be believed", 17
 
@@ -1067,10 +1328,13 @@ type DbState:
     Open -> Closed
 
 resources:
-  db [states: DbState, on_finish: flush]
+  db = int [states: DbState]
+
+fn closeFd({fd: int}) -> void:
+  return
 
 fn connect({fd: int}) -> ?DbHandle [resource: db]:
-  return acquire fd, db
+  return acquire fd, db, :closeFd
 """
   t.hostRuns "a library owns the protocol, the app owns the budget", 17
 
@@ -1103,10 +1367,13 @@ fn main() -> int:
 """
   t.addFile "dblib.tuck", """
 resources:
-  db [cap: 32, policy: strict]
+  db = int [cap: 32, policy: strict]
+
+fn closeFd({fd: int}) -> void:
+  return
 
 fn connect({fd: int}) -> ?DbHandle [resource: db]:
-  return acquire fd, db
+  return acquire fd, db, :closeFd
 """
   t.hostRuns "the app's cap overrides the library's default", 17
 
@@ -1192,18 +1459,6 @@ resources:
 """
   t.okCheck "...and the app supplying the cap is what makes on_full coherent"
 
-  # `none` is a documented on_finish value, and lexes as a keyword rather than
-  # an attribute name — so it was reserved even where only a name can appear.
-  # The same exemption `error` and `exit` already needed, one level down.
-  t.src """
-resources:
-  f [cap: 4, on_finish: none]
-
-fn main() -> int:
-  return 0
-"""
-  t.okCheck "`on_finish: none` parses — a closed vocabulary, not an expression"
-
   # A stale handle reports the SAME thing and exits the SAME way on all three
   # runtimes (issue #54). Before this, one program ended three different ways:
   # Nim quit 1 with the slot and both tenancies, Odin exited 1 with a bare
@@ -1214,8 +1469,11 @@ fn main() -> int:
   # not depending on the backend is a project rule, so it needs an assertion
   # that actually runs them.
   t.src """
+type Sock:
+  rawFd: int
+
 resources [policy: lazy]:
-  udp [cap: 2]
+  udp = Sock [cap: 2]
 
 errors [policy: continue]:
   on unhandled({code: u32, site: str}):
@@ -1224,8 +1482,16 @@ errors [policy: continue]:
 pending:
   fn rawOpen({port: u16}) -> int [io]
 
+fn closeFd({s: Sock}) -> void:
+  return
+
 fn openUdp({port: u16}) -> ?UdpHandle [io, resource: udp]:
-  return acquire {port: port} rawOpen, udp
+  let fd = {port: port} rawOpen
+  return acquire {rawFd: fd} Sock, udp, :closeFd
+
+fn fdOf({h: UdpHandle}) -> int:
+  let fd = h.rawFd
+  return fd
 
 fn close({h: UdpHandle}) [resource: udp]:
   finish h, udp
@@ -1233,15 +1499,18 @@ fn close({h: UdpHandle}) [resource: udp]:
 fn main() -> int [io, resource: udp]:
   let a = {port: 1} openUdp
   if a.ok:
+    let again = a.value
     {h: a.value} close
-    {h: a.value} close
+    let n = {h: again} fdOf
+    return n
   return 0
 """
-  # Two finishes through a helper: the check follows a handle within one fn
-  # (TK-RS13 refuses `finish a.value` twice there), and a handle handed to a
-  # fn that takes it over is that fn's. The run is what this pins.
+  # The use is through a helper: the check follows a handle within one fn, and
+  # one handed to a fn that takes it over is that fn's. The run is the point.
   t.hostRuns "a stale handle reports identically on every runtime", 1,
-             "finish of a stale handle for slot 0: tenancy 1, slot is on 2"
+             "RESOURCE \\[udp\\]: this handle is already finished \\(slot 0\\)"
+
+  t.closingFns()
 
   # --- a handle nobody releases (TK-RS12) -----------------------------------
   #
@@ -1251,10 +1520,13 @@ fn main() -> int [io, resource: udp]:
   # — stay quiet, and only `leaky` is named.
   const handles = """
 resources:
-  slot [cap: 2]
+  slot = int [cap: 2]
+
+fn closeFd({fd: int}) -> void:
+  return
 
 fn take({fd: int}) -> ?SlotHandle [resource: slot]:
-  return acquire fd, slot
+  return acquire fd, slot, :closeFd
 
 fn give({h: SlotHandle}) -> int [resource: slot]:
   finish h, slot
@@ -1275,7 +1547,7 @@ fn handedOn({fd: int}) -> int [resource: slot]:
   return 0
 
 fn returned({fd: int}) -> ?SlotHandle [resource: slot]:
-  let h = acquire fd, slot
+  let h = acquire fd, slot, :closeFd
   return h
 """
   t.src handles & """
@@ -1295,3 +1567,47 @@ fn main() -> int:
   return {fd: 1} viaDefer + {fd: 2} handedOn
 """
   t.checkSilent "a finished, handed-on or returned handle is not", "TK-RS12"
+
+  const matched = """
+type File:
+  fd: int
+
+resources:
+  file = File [cap: 4]
+
+fn closeFile({f: File}) -> void:
+  return
+
+"""
+  t.src matched & """
+fn a({h: FileHandle}) -> int:
+  return match h:
+    Open: h.fd
+"""
+  t.badCheck "a match on a handle covers `Open` and `Closed`", "TK-RS17"
+  t.src matched & """
+fn a({h: FileHandle}) -> int:
+  return match h:
+    Open: h.fd
+    Shut: 0
+"""
+  t.badCheck "...and names nothing else", "TK-RS17"
+  t.src matched & """
+fn a({h: FileHandle}) -> int:
+  return match h:
+    Open: 1
+    Closed: h.fd
+"""
+  t.badCheck "the `Closed:` arm cannot read the object", "TK-RS14"
+  t.src matched & """
+fn a({h: FileHandle}) -> int:
+  finish h, file
+  if h is Open:
+    return h.fd
+  return 0
+"""
+  t.checkSilent "an `Open` arm after `finish` owes no `finish`", "TK-RS12"
+  for touch in ["finish h, file\n  return 1", "return h.fd",
+                "return match h:\n    Open: 1\n    Closed: 0"]:
+    t.src matched & "\nfn a({h: FileHandle}) -> int [pure]:\n  " & touch & "\n"
+    t.badCheck "a [pure] fn reaches no table: " & touch[0 .. 7], "TK-EF12"

@@ -414,6 +414,53 @@ unwatch :: proc(fd: linux.Fd, isTimer: bool) {
 	if isTimer do linux.close(fd)
 }
 
+// A WAIT ON A DESCRIPTOR, marked on the waiting stack. A close by this thread marks
+// each wait on that number and wakes it: the kernel tells epoll nothing of a close.
+// What was woken asks its own mark and leaves the number alone, which may be
+// another connection's by then.
+@(private)
+FdWait :: struct {
+	fd:         int,
+	closed:     bool,
+	prev, next: ^FdWait,
+}
+
+@(private, thread_local)
+fdWaits: [64]^FdWait         // by the number's low bits
+
+@(private)
+beginWait :: proc(w: ^FdWait, fd: int) {
+	w.fd = fd
+	head := &fdWaits[fd & 63]
+	w.next = head^
+	if w.next != nil do w.next.prev = w
+	head^ = w
+}
+
+@(private)
+endWait :: proc(w: ^FdWait) {
+	if w.next != nil do w.next.prev = w.prev
+	if w.prev != nil do w.prev.next = w.next
+	else do fdWaits[w.fd & 63] = w.next
+}
+
+// Closes `fd`, and wakes who waits on it in this thread.
+tuckCloseFd :: proc(fd: int) {
+	waited := false
+	for w := fdWaits[fd & 63]; w != nil; w = w.next {
+		if w.fd == fd {
+			w.closed = true
+			waited = true
+		}
+	}
+	if waited && gLoop.inited {
+		parked, found := gLoop.waiters[linux.Fd(fd)]
+		unwatch(linux.Fd(fd), false)
+		if found do ready(parked.coro)
+	}
+	linux.close(linux.Fd(fd))
+}
+
 // An [io] call may be made from any fn that declares the effect, not only a
 // task (ruled 2026-10-22). Main is not a coroutine and cannot park, so it
 // LENDS its thread to the scheduler — ready tasks, the reactor, timers —
@@ -421,7 +468,7 @@ unwatch :: proc(fd: linux.Fd, isTimer: bool) {
 // never), the way awaitResult waits for a task. Written out the same in
 // tuck_async.nim, which explains it.
 @(private)
-tuckLendUntil :: proc(fd: int, write: bool, timeoutMs: int) -> bool {
+tuckLendUntil :: proc(fd: int, write: bool, timeoutMs: int, w: ^FdWait = nil) -> bool {
 	when TUCK_LIB {
 		if inLibrary() {
 			if tuckSlDriving > 0 do tuckSlCannotPark()
@@ -432,6 +479,7 @@ tuckLendUntil :: proc(fd: int, write: bool, timeoutMs: int) -> bool {
 	start := time.tick_now()
 	pfd := [1]linux.Poll_Fd{{fd = linux.Fd(fd), events = write ? {.OUT} : {.IN}}}
 	for {
+		if w != nil && w.closed do return true
 		pfd[0].revents = {}
 		if n, _ := linux.poll(pfd[:], 0); n > 0 do return true
 		spent := int(time.duration_milliseconds(time.tick_since(start)))
@@ -458,27 +506,28 @@ tuckReadyNow :: proc(fd: int) -> bool {
 	return n > 0
 }
 
-// Suspend until `fd` is readable.
-tuckAwaitRead :: proc(fd: int) {
-	initLoop()
-	if activeCoroutine == nil {
-		tuckLendUntil(fd, false, -1)
-		return
-	}
-	if !watchFd(linux.Fd(fd), false) do return
-	parkCurrent(linux.Fd(fd), false)
-	unwatch(linux.Fd(fd), false)
+// Suspend until `fd` is readable. False: it was closed meanwhile.
+tuckAwaitRead :: proc(fd: int) -> bool {
+	return awaitFd(fd, false)
 }
 
-tuckAwaitWrite :: proc(fd: int) {
+tuckAwaitWrite :: proc(fd: int) -> bool {
+	return awaitFd(fd, true)
+}
+
+@(private)
+awaitFd :: proc(fd: int, write: bool) -> bool {
 	initLoop()
+	w: FdWait
+	beginWait(&w, fd)
+	defer endWait(&w)
 	if activeCoroutine == nil {
-		tuckLendUntil(fd, true, -1)
-		return
+		tuckLendUntil(fd, write, -1, &w)
+	} else if watchFd(linux.Fd(fd), write) {
+		parkCurrent(linux.Fd(fd), false)
+		if !w.closed do unwatch(linux.Fd(fd), false)
 	}
-	if !watchFd(linux.Fd(fd), true) do return
-	parkCurrent(linux.Fd(fd), true)
-	unwatch(linux.Fd(fd), false)
+	return !w.closed
 }
 
 // Cooperative sleep: suspend this coroutine for `ms`, driven by the reactor.
@@ -501,15 +550,28 @@ tuckSleep :: proc(ms: int) {
 // primitive (spec §9.3). Whichever side loses the race is torn down here;
 // leaving it registered would later wake a coroutine that has moved on.
 tuckAwaitReadOrTimeout :: proc(fd: int, timeoutMs: int) -> bool {
-	if tuckReadyNow(fd) do return true
+	readable, _ := awaitReadWithin(fd, timeoutMs)
+	return readable
+}
+
+// The same, and whether `fd` was closed meanwhile, which ends the wait too.
+@(private)
+awaitReadWithin :: proc(fd: int, timeoutMs: int) -> (readable, closed: bool) {
+	if tuckReadyNow(fd) do return true, false
 	initLoop()
-	if activeCoroutine == nil do return tuckLendUntil(fd, false, timeoutMs)
+	w: FdWait
+	beginWait(&w, fd)
+	defer endWait(&w)
+	if activeCoroutine == nil {
+		readable = tuckLendUntil(fd, false, timeoutMs, &w)
+		return readable, w.closed
+	}
 	rfd := linux.Fd(fd)
-	if !watchFd(rfd, false) do return false
+	if !watchFd(rfd, false) do return false, false
 	tfd, okArm := armTimer(timeoutMs)
 	if !okArm {
 		unwatch(rfd, false)
-		return false
+		return false, false
 	}
 
 	c := activeCoroutine
@@ -522,10 +584,10 @@ tuckAwaitReadOrTimeout :: proc(fd: int, timeoutMs: int) -> bool {
 
 	// Exactly one side fired and was removed by runOnce; whichever is still
 	// registered lost the race.
-	readable := !(rfd in gLoop.waiters)
-	unwatch(rfd, false)
+	readable = w.closed || !(rfd in gLoop.waiters)
+	if !w.closed do unwatch(rfd, false)
 	unwatch(tfd, true)
-	return readable
+	return readable, w.closed
 }
 
 // A thread that sleeps holds no staged message: what it waits for may depend on

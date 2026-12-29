@@ -5,11 +5,8 @@
 # written against them (read a line, read exactly n bytes, copy) works on a
 # socket as it does on a file or a buffer.
 #
-# A stream cannot carry an error through `pull`/`put` (their results have
-# none), so a failed or closed socket reads as the end of the stream, and a
-# failed send drops the write; `dial`, `serve` and `acceptOne` are where an
-# error is reported. Whoever needs the difference checks `isOpen`-style at the
-# connection level, or uses std/net directly.
+# A socket that fails says so (`ReadFailed`, `WriteFailed`); an empty chunk is
+# only ever the peer hanging up. Why it failed is std/net's to say.
 import net
 import time
 import seq
@@ -54,20 +51,20 @@ fn stopServing({l: Listener}) -> void [io: net]:
   {fd: l.fd} close
 
 # --- the stream groups ---------------------------------------------------------------
-# Up to `max` bytes; an empty chunk when the peer closed, or the read failed.
-fn pull({self: TcpStream, max: int}) -> {next: TcpStream, data: Seq[u8]} [io: net]:
-  var out: Seq[u8] = []
+# Up to `max` bytes; an empty chunk when the peer closed.
+fn pull({self: TcpStream, max: int}) -> !{next: TcpStream, data: Seq[u8]} [io: net, error: StreamError]:
   let r = {fd: self.fd, max: max} recv
-  if r.ok:
-    out = {t: r.value.data} bytesOf
-  return {next: self, data: out}
+  if not r.ok:
+    err ReadFailed
+  let data = r.value.data.bytesOf
+  return {next: self, data: data}
 
-# All of `data`, or nothing sent when the socket fails.
-fn put({self: TcpStream, data: Seq[u8]}) -> TcpStream [io: net]:
+# All of `data`; when it fails, some of it may have gone.
+fn put({self: TcpStream, data: Seq[u8]}) -> !TcpStream [io: net, error: StreamError]:
   let text = {bytes: data} fromBytes
   let sent = {fd: self.fd, data: text} send
   if not sent.ok:
-    return self
+    err WriteFailed
   return self
 
 # --- checks ---------------------------------------------------------------------
@@ -93,22 +90,25 @@ task serverSide({lfd: int}) -> void [io, io: net]:
     Outcome send report {code: 10}
     return
   let first = {s: s.value} readLine
-  if not first.ok:
-    Outcome send report {code: 11}
-    return
-  if {bytes: first.value.data} fromBytes != "ping":
-    Outcome send report {code: 12}
-    return
-  let second = {s: first.value.next} readLine
-  if not second.ok:
-    Outcome send report {code: 13}
-    return
-  if {bytes: second.value.data} fromBytes != "second line":
-    Outcome send report {code: 14}
-    return
+  match first:
+    err: Outcome send report {code: 11}
+    none: Outcome send report {code: 12}
+    ok:
+      if first.value.data.fromBytes != "ping":
+        Outcome send report {code: 13}
+  let second = {s: s.value} readLine
+  match second:
+    err: Outcome send report {code: 14}
+    none: Outcome send report {code: 16}
+    ok:
+      if second.value.data.fromBytes != "second line":
+        Outcome send report {code: 17}
   let reply = {t: "pong"} bytesOf
   let answered = {k: s.value, data: reply} writeAll
-  {s: answered} hangUp
+  {s: s.value} hangUp
+  if not answered.ok:
+    Outcome send report {code: 15}
+    return
   Outcome send report {code: 0}
   return
 
@@ -119,14 +119,18 @@ task clientSide({port: int}) -> void [io, io: net]:
     return
   let hello = {t: "ping\nsecond line\n"} bytesOf
   let sent = {k: c.value, data: hello} writeAll
-  let back = {s: sent, n: 4} readExactly
-  if not back.ok:
-    Outcome send report {code: 21}
+  if not sent.ok:
+    Outcome send report {code: 24}
     return
-  if {bytes: back.value.data} fromBytes != "pong":
+  let back = {s: sent.value, n: 4} readExactly
+  let answer = match back:
+    ok: back.value.data.fromBytes
+    none: "cut short"
+    err: "failed"
+  {s: c.value} hangUp
+  if answer != "pong":
     Outcome send report {code: 22}
     return
-  {s: back.value.next} hangUp
   # nothing listens on this port
   let nobody = {host: "127.0.0.1", port: 28418} dial
   if nobody.ok:

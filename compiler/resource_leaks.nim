@@ -72,6 +72,7 @@ proc sameAs(a, b: Env): bool =
 proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env
 proc narrowIf(w: var Walk, cond: Expr, s: Env): (Env, Env)
 proc atExit(w: var Walk, s: Env, line: int)
+proc loopEntry(w: var Walk, loop: Expr, s: Env): Env
 proc onReturn(w: var Walk, val: Expr, s: Env): Env
 
 # --- which values are handles ------------------------------------------------
@@ -167,7 +168,7 @@ proc use(w: var Walk, h: string, s: Env, e: Expr, what: string) =
   if hDone in st:
     fail(dcRsUsedAfterFinish, "'" & h & "' " & (if st == {hDone}: "is" else: "can be") &
       " finished here (a " & w.kindOf[h] & " handle), so it cannot be " & what &
-      ": a finished handle's slot may already belong to another. Fix: finish it " &
+      ": its object is closed. Fix: finish it " &
       "after its last use", e.span)
 
 proc finishFlow(w: var Walk, e: Expr, s: Env): Env =
@@ -177,9 +178,8 @@ proc finishFlow(w: var Walk, e: Expr, s: Env): Env =
   let st = s.hs[h]
   if hDone in st:
     fail(dcRsFinishedTwice, "'" & h & "' " & (if st == {hDone}: "is" else: "can be") &
-      " finished already, and is finished again here: the second finish would " &
-      "release a slot that may already belong to another " & w.kindOf[h] &
-      " handle. Fix: finish it once, on every path (a `defer:` right after the " &
+      " finished already, and is finished again here: a " & w.kindOf[h] &
+      " is closed once. Fix: finish it once, on every path (a `defer:` right after the " &
       "`if " & h & ".ok:` guard)", e.span)
   result.hs[h] = {hDone}
 
@@ -247,6 +247,9 @@ proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
   of exkFinish: result = w.finishFlow(e, s)
   of exkAssign: result = w.assignFlow(e, s)
   of exkCall: result = w.callFlow(e, s)
+  of exkHandleOpen:                              # a test, not a use
+    if named(e.openHandle, s) != "": return s
+    result = w.flowChildren(e, s)
   of exkStruct, exkList, exkSend: result = w.storeFlow(e, s)
   of exkField:
     let h = named(e.receiver, s)
@@ -262,6 +265,19 @@ proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
     handled = false
     result = s
 
+proc loopEntry(w: var Walk, loop: Expr, s: Env): Env =
+  ## A `for`'s variable is bound anew each time round: what a former round, or an
+  ## earlier variable of that name, did to its handle is not about this one.
+  result = s
+  if loop.iter == nil or loop.iter.kind notin {pkVar, pkBind}: return
+  let name = loop.iter.name
+  let elem = seqElem(w.res.typeFor(loop.iterable))
+  let kind = handleKind(elem, w.kinds)
+  result.hs.del name
+  if kind != "":
+    w.bindHandle(name, kind, 0)                  # the list's: not reported at exit
+    result.hs[name] = if elem.optional: {hOpen, hAbsent} else: {hOpen}
+
 proc okTest(cond: Expr, s: Env): (string, bool) =
   ## `h.ok` -> (h, false); `not h.ok` -> (h, true); else ("", _).
   var c = cond
@@ -274,8 +290,21 @@ proc okTest(cond: Expr, s: Env): (string, bool) =
     return (c.receiver.name, negated)
   ("", false)
 
+proc openTest(cond: Expr, s: Env): (Env, Env) =
+  ## `match h:` — open in the `Open:` arm, whatever was finished before it;
+  ## finished in the `Closed:` one.
+  let h = named(cond.openHandle, s)
+  if h == "": return (s, s)
+  var yes = s
+  var no = s
+  let st = s.hs[h]
+  yes.hs[h] = if st == {hDone}: {hAbsent} else: st - {hDone}   # an arm never taken owes nothing
+  no.hs[h] = {hDone}
+  (yes, no)
+
 proc narrowIf(w: var Walk, cond: Expr, s: Env): (Env, Env) =
   ## `if h.ok:` — the then-branch holds it, the else-branch does not.
+  if cond != nil and cond.kind == exkHandleOpen: return openTest(cond, s)
   let (h, negated) = okTest(cond, s)
   if h == "": return (s, s)
   var yes = s

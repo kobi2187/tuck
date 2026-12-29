@@ -81,16 +81,20 @@ proc ownerOf(d: Decl): string =
   if d.kind == dkArena: d.arenaOwner else: d.slabOwner
 
 proc kindWord(d: Decl): string =
-  if d.kind == dkArena: "arena" elif d.slabArena != "": "arena" else: "slab"
+  if d.kind == dkArena or d.slabArena != "": "arena"
+  elif d.slabKind != "": "resource kind"
+  else: "slab"
 
 proc shownName(d: Decl): string =
   ## A slab by its name; an arena's slab by its arena's.
-  if d.kind == dkSlab and d.slabArena != "": d.slabArena else: d.name
+  if d.kind == dkSlab and d.slabArena != "": d.slabArena
+  elif d.kind == dkSlab and d.slabKind != "": d.slabKind
+  else: d.name
 
 proc refWord(d: Decl): string =
   if d.kind == dkArena: arenaRefName(d.name) & "[T]"
   elif d.slabArena != "": arenaRefName(d.slabArena) & "[" & typeName(d.slabElem) & "]"
-  else: slabRefName(d.name)
+  else: refTypeName(d)
 
 proc ownerWord(owner: string): string =
   if owner == "": "main's thread" else: "actor '" & owner & "'"
@@ -192,6 +196,12 @@ proc touchesAt(n: Expr, f: var Facts) =
     let arena = semLayer.arenaNames.getOrDefault(n.receiver.refName, nil)
     if arena != nil:
       f.touches.add Touch(slab: arena, site: n, what: arena.name & ".reset")
+  let (kept, word) =                    # a resource kind's table (#408)
+    if n.kind == exkAcquire: (slabNamed(kindSlabName(n.acquireKind)), "acquire")
+    elif n.kind == exkFinish: (slabNamed(kindSlabName(n.finishKind)), "finish")
+    elif n.kind == exkHandleOpen: (slabNamed(kindSlabName(n.openKind)), "match")
+    else: (nil, "")
+  if kept != nil: f.touches.add Touch(slab: kept, site: n, what: word)
   let deref = semLayer.slabDerefOf(n)
   if deref != nil:
     f.touches.add Touch(slab: deref, site: n, what: "." & n.fieldName &
@@ -447,8 +457,9 @@ proc checkPayloads(s: Scan, a: Decl) =
         "actor '" & a.name & "''s handler '" & h.name & "' takes " &
         holds & " — a reference cannot be sent: it names a cell in " &
         kindWord(slabs[0]) & " '" & shownName(slabs[0]) & "', which only " &
-        ownerWord(ownerOf(slabs[0])) & " touches. Send the value (`" &
-        shownName(slabs[0]) & ".get {r}`) instead",
+        ownerWord(ownerOf(slabs[0])) & " touches. Send " &
+        (if slabs[0].kind == dkSlab and slabs[0].slabKind != "": "the fields the actor needs"
+         else: "the value (`" & shownName(slabs[0]) & ".get {r}`)") & " instead",
         p.span)
 
 proc checkFields(s: Scan, a: Decl) =

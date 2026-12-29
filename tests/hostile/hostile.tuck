@@ -1,0 +1,66 @@
+# The two ends of stdlib-project's network code, for peers.py to mistreat.
+#   hostile get URL...      what the HTTP client makes of each answer
+#   hostile tls PORT HOST.. whether the certificate there is taken as HOST's
+#   hostile serve PORT      an HTTP server that takes bodies of 10 bytes
+import client http openssl socket console env convert str seq net
+
+errors [policy: strict]
+
+fn verdict({url: str}) -> str [io, io: net]:
+  let nothing: Seq[Header] = []
+  let r = {url: url, verb: Method.Get, headers: nothing, body: "", limit: 1048576, timeoutMs: 1000} fetch
+  if r.ok:
+    return "taken: " + r.value.body
+  return match r.err:
+    BadUrl: "bad url"
+    Unsupported: "unsupported"
+    Unreachable: "unreachable"
+    Timeout: "timed out"
+    CutOff: "cut off"
+    BadResponse: "bad response"
+    TooLarge: "too large"
+
+fn trusts({port: int, host: str}) -> str [io: net]:
+  let c = {host: host, port: port, verify: true} connectTls
+  if c.ok:
+    {chain: c.value} closeTls
+    return "trusted"
+  return match c.err:
+    VerifyFailed: "refused"
+    _: "no connection"
+
+type Counter:
+  size: int
+
+fn handle({self: Counter, req: Request}) -> Response:
+  let none0: Seq[Header] = []
+  return {status: 200, reason: "OK", headers: none0, body: "read it"} Response
+
+fn answer({port: int, times: int}) -> int [io, io: net]:
+  let l = {port: port} serve
+  if not l.ok:
+    return 2
+  let h = {size: 0} Counter
+  for i in 0 ..< times:
+    let r = {l: l.value, h: h, limit: 10} serveOne
+    if not r.ok:
+      return 3
+  {l: l.value} stopServing
+  return 0
+
+fn main() -> int [io, io: net, io: console]:
+  let a = arguments
+  if a[0] == "get":
+    for i in 1 ..< a.len:
+      let line = {url: a[i]} verdict
+      {text: line} printLine
+    return 0
+  let port = {t: a[1]} parseInt
+  if not port.ok:
+    return 1
+  if a[0] == "serve":
+    return {port: port.value ~int, times: 4} answer
+  for i in 2 ..< a.len:
+    let line = {port: port.value ~int, host: a[i]} trusts
+    {text: a[i] + ": " + line} printLine
+  return 0

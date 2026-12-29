@@ -92,10 +92,12 @@ proc armEntry[W, E](w: var W, e: Expr, i: int, s: E): E =
   when compiles(w.atArm(e, i, s)):
     if not s.isDead: result = w.atArm(e, i, s)
 
-proc loopFlow[W, E](w: var W, s: E, cond, body: Expr, exitsAtCond: bool): E =
+proc loopFlow[W, E](w: var W, s: E, cond, body: Expr, exitsAtCond: bool,
+                    over: Expr = nil): E =
   ## Zero or more iterations, to a fixpoint; `break` leaves, `continue` goes
-  ## round again.
-  mixin isDead, join, sameAs, deadOf, narrowIf
+  ## round again. `over`: the `for`, whose variable is a new one each time
+  ## (the pass's `loopEntry`, if it has one).
+  mixin isDead, join, sameAs, deadOf, narrowIf, loopEntry
   w.fs.loops.add LoopFrame[E](breaks: deadOf(E), continues: deadOf(E),
                               deferBase: w.fs.defers.len)
   var head = s
@@ -105,6 +107,8 @@ proc loopFlow[W, E](w: var W, s: E, cond, body: Expr, exitsAtCond: bool): E =
     var inBody = atCond
     when compiles(w.narrowIf(cond, atCond)):
       if cond != nil and not atCond.isDead: (inBody, atCond) = w.narrowIf(cond, atCond)
+    when compiles(w.loopEntry(over, inBody)):
+      if over != nil and not inBody.isDead: inBody = w.loopEntry(over, inBody)
     let next = head.join(w.flow(body, inBody)).join(w.fs.loops[^1].continues)
     if next.sameAs(head): break
     head = next
@@ -154,7 +158,7 @@ proc flow*[W, E](w: var W, e: Expr, s: E): E =
     result = deadOf(E)
     for arm in e.selArms: result = result.join(w.flow(arm.body, s))
   of exkFor:
-    result = w.loopFlow(w.flow(e.iterable, s), nil, e.body, true)
+    result = w.loopFlow(w.flow(e.iterable, s), nil, e.body, true, e)
   of exkWhile:
     result = w.loopFlow(s, e.whileCond, e.whileBody, e.whileCond != nil)
   of exkBreak, exkContinue, exkReturn, exkDefer:

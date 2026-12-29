@@ -300,7 +300,7 @@ type
     dcRsDuplicateKind = "TK-RS02"       ## two `resources:` blocks declare one kind
     dcRsUndeclared = "TK-RS03"          ## a caller does not declare a kind it acquires
     dcRsWrongKind = "TK-RS04"           ## `finish h, k` where h is another kind's handle
-    dcRsNotRaw = "TK-RS05"              ## `acquire r, k` where r is not an OS handle
+    dcRsNotRaw = "TK-RS05"              ## `acquire x, k, :c` where x is not what k holds
     dcRsBadEdge = "TK-RS06"             ## a transition endpoint names no state of the kind
     dcRsNoTerminal = "TK-RS07"          ## a kind's protocol has no single closing state
     dcRsUnreachable = "TK-RS08"         ## a state nothing can reach from the initial one
@@ -310,6 +310,9 @@ type
     dcRsUnfinished = "TK-RS12"          ## a handle that can reach an exit open: not finished or handed on, on some path
     dcRsFinishedTwice = "TK-RS13"       ## `finish` of a handle that can be finished already
     dcRsUsedAfterFinish = "TK-RS14"     ## a use of a handle that can be finished
+    dcRsHoldsNothing = "TK-RS15"        ## acquire or finish of a kind that names no type
+    dcRsBadCloser = "TK-RS16"           ## a closing fn that cannot close what the kind holds
+    dcRsHandleArm = "TK-RS17"           ## a match on a handle whose arms are not `Open` and `Closed`
     dcScNoStateData = "TK-SC01"         ## a field read or written where the value can be in a state without it
     dcScStateNotTaken = "TK-SC02"       ## an argument that can be in a state the param does not take
     dcScStateNotReturned = "TK-SC03"    ## a value returned in a state the signature does not name
@@ -1653,11 +1656,28 @@ proc ruleExplanation(d: DiagCode): string =
     "is a claim the compiler checks, not information it needs. Fix: name the " &
     "kind the handle actually came from, or finish a different handle."
   of dcRsNotRaw:
-    "`acquire <raw>, <kind>` registers the OS handle an extern just produced " &
-    "— an fd, or a pointer widened to an integer — so its argument is a " &
-    "NUMBER (spec §7.4). What comes back is the kind's own handle type. Fix: " &
-    "pass the extern's result, not something already registered: acquiring a " &
-    "`<Kind>Handle` would put a handle into the table a second time."
+    "`acquire <object>, <kind>, :<closing fn>` puts the object into the " &
+    "kind's table, which holds one type: the one its `resources:` line names " &
+    "(`file = File`, spec §7.4). Fix: acquire a value of that type, or name " &
+    "the kind that holds this one."
+  of dcRsHoldsNothing:
+    "A kind's table holds objects of one type, and this kind's line names " &
+    "none. Fix: `file = File [cap: 100]` in the `resources:` block of the " &
+    "module that opens them. A line without a type (`file [cap: 8]`) only sets " &
+    "knobs of a kind another module declares."
+  of dcRsBadCloser:
+    "`acquire f, file, :closeFile`: the closing fn runs once, when the handle " &
+    "is finished or at the program's end, on the object as it is then. So it " &
+    "takes that object and nothing else, and gives nothing back but perhaps an " &
+    "error, which goes to the program's `on unhandled`: `fn closeFile({f: " &
+    "File}) -> void! [io, error: IoError]`. A kind with nothing to close names " &
+    "an empty fn."
+  of dcRsHandleArm:
+    "A `match` on a resource handle asks one thing: is the object it names " &
+    "still open? So its arms are `Open` and `Closed`, or `_` for the one not " &
+    "named: `match h:` with `Open: h.name` and `Closed: \"gone\"`. `if h is " &
+    "Open:` asks the same. What state the object itself is in is a matter of " &
+    "its own type, matched on a field: `match h.state:`."
   of dcRsBadEdge:
     "A `transitions:` edge inside a `resources:` kind must name states that " &
     "kind declares (spec §7.4, §4.4). Fix: check the spelling, or add the " &
@@ -1695,15 +1715,15 @@ proc ruleExplanation(d: DiagCode): string =
     "kind` right inside the `if h.ok:` guard, so every path out of the scope " &
     "releases it."
   of dcRsFinishedTwice:
-    "`finish` of a handle that can be finished already on some path here. The " &
-    "second finish would release a slot that may already belong to another " &
-    "handle; at run time it stops the program (`finish of slot N, which nobody " &
-    "holds`). Fix: finish it once, on every path — a `defer:` right after the " &
-    "`if h.ok:` guard does."
+    "`finish` of a handle that can be finished already on some path here. " &
+    "Closing twice is never meant, so where the compiler can see it, it is " &
+    "refused; where it cannot (two copies of one handle), the second finish " &
+    "does nothing. Fix: finish it once, on every path — a `defer:` right after " &
+    "the `if h.ok:` guard does."
   of dcRsUsedAfterFinish:
     "A handle that can be finished on some path here is read, passed or stored. " &
-    "Its slot may already belong to another handle, and nothing at run time " &
-    "notices. Fix: finish it after its last use."
+    "Its object is closed, and a use the compiler cannot see stops the program. " &
+    "Fix: finish it after its last use."
   of dcRsBadStatesType:
     "`states: T` points a resource kind at its protocol: T must be a sum " &
     "type carrying a `transitions:` block. The kind NAMES it rather than " &

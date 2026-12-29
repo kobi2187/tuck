@@ -5,6 +5,10 @@
 # uses is a global table of handles — the process fd table — so Tuck makes that
 # table explicit, one per KIND, and kinds are user-declared.
 #
+# A table holds OBJECTS. The program holds HANDLES: small tickets, freely
+# copied, all reaching the one object. `h.sent = 5` through one copy is seen
+# through every other, and through none once the object is finished.
+#
 # Everything below is real: each kind emits a registry table with these exact
 # knobs, and the program reports anything left unfinished before it exits.
 
@@ -35,31 +39,38 @@ type NetState:
     Connecting -> Closed
     Ready      -> Closed
 
+type Socket:
+  fd: int
+  sent: int        # bytes, counted by whoever sends
+
 resources [policy: lazy]:          # the default for every kind below
   # A cap is a LINK-TIME memory budget on a standalone target, and the leak
   # alarm besides: a table that fills is a bug surfacing early, not an OOM
   # three days in. Reaching it is absence, not an error — the caller decides
   # what running out means.
-  net  [cap: 10_000, on_full: error, sweep_batch: 100, states: NetState]
+  net = Socket [cap: 10_000, on_full: error, sweep_batch: 100, states: NetState]
 
   # ...and a kind may override the block's policy. `strict` closes at the
-  # mark: deterministic, and the embedded and debug default.
-  file [cap: 8, on_finish: flush, policy: strict]
+  # `finish`: deterministic, and the embedded and debug default. The object
+  # may be as small as a number.
+  file = int [cap: 8, policy: strict]
 
   # No cap: the table grows, and the OS ulimit is the real bound.
-  udp
+  udp = Socket
 
 # The stubs below give a zero and the program carries on.
 errors [policy: continue]:
   on unhandled({code: u32, site: str}):
     ...
 
-# `acquire <raw>, <kind>` registers the OS handle an extern just produced, and
-# hands back the kind's own handle type. The RAW fd exists between the extern's
-# return and this line and nowhere else — Tuck code only ever holds a
-# `UdpHandle`, a plain value carrying a slot and a tenancy. A handle whose
-# tenancy has moved on is a caught error rather than a write to the wrong
-# socket, which is how the fd-reuse bug class is closed by construction.
+# `acquire <object>, <kind>, :<closing fn>` puts an object in the table and
+# hands back the kind's own handle type. The closing fn is always named, here
+# where the object is made: whoever finishes it later need not know how. It
+# takes the object as it is by then, so it can write out what is unsaved
+# first. A kind with nothing to close names an empty fn.
+#
+# A handle whose object is gone is a caught error rather than a write to the
+# wrong socket, which is how the fd-reuse bug class is closed by construction.
 #
 # Exhaustion is ABSENCE, so this is `?UdpHandle`: the caller decides what a
 # full table means, exactly as a pool already does.
@@ -73,9 +84,18 @@ errors [policy: continue]:
 # `[resource: udp]` itself.
 pending:
   fn rawOpenUdp({port: u16}) -> int [io]
+  fn rawClose({fd: int}) -> void [io]
+
+fn closeSocket({s: Socket}) -> void [io]:
+  {fd: s.fd} rawClose
 
 fn openUdp({port: u16}) -> ?UdpHandle [io, resource: udp]:
-  return acquire {port: port} rawOpenUdp, udp
+  let fd = {port: port} rawOpenUdp
+  return acquire {fd: fd, sent: 0} Socket, udp, :closeSocket
+
+# A fn that only uses a handle borrows it; the object it reaches is the one.
+fn count({sock: UdpHandle, bytes: int}) -> void:
+  sock.sent = sock.sent + bytes
 
 # `defer` runs at scope exit, LIFO — the general statement the registry rides
 # on, not a registry construct. All three backends have one natively (Nim
@@ -88,11 +108,12 @@ fn withScratch({n: int}) -> int:
     scratch = 0
   return scratch + 1
 
-# `finish` is the release INTENT: it marks the entry, runs the kind's
-# `on_finish`, and bumps the generation — so the handle dies HERE under every
-# policy, and a use-after-finish is the same caught error in a debug build and
-# a shipped one. Whether the socket actually closes now, at a sweep, or at
-# exit is `udp`'s declared policy, not this statement's.
+# `finish` ends the object: every copy of the handle is dead HERE under every
+# policy, and the closing fn runs ONCE. Whether it runs now, at a sweep, or at
+# exit is `udp`'s declared policy, not this statement's. An error it returns
+# goes to `on unhandled`; the object is finished whatever it said. Finishing it
+# a second time does nothing, and using it is a compile error where the
+# compiler can see it and stops the program where it cannot.
 #
 # The kind is named as well as the handle. The handle's TYPE already decides
 # which registry is touched, so `udp` is redundant — and checked: finishing a
@@ -104,7 +125,8 @@ fn serve({port: u16}) -> int [io, resource: udp]:
   if sock.ok:
     defer:
       finish sock.value, udp
-    return 1
+    {sock: sock.value, bytes: 1} count
+    return sock.value.sent
   return 0
 
 fn main() -> int:

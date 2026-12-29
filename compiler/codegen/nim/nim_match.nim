@@ -4,6 +4,7 @@
 
 import std/[strutils, tables]
 import ../../[ast, resolution, ast_query, codegen_common]
+from ../../eval_order import isVoid
 import ./nim_ctx
 
 proc matchArmHead(pat: Pattern, patStr: string): string =
@@ -73,8 +74,8 @@ proc processMatchArm(ctx: var CodegenCtx, arm: MatchArm, subjectRecvStr: string,
 
 proc genExprMatch*(ctx: var CodegenCtx, e: Expr): string =
   ## A `match` as a Nim case expression; a payload sum switches on `.kind`.
-  ## An error match with no `_` gets an `else: discard`, since error codes
-  ## are an open set.
+  ## An error match with no `_` gets an `else`, since error codes are an open
+  ## set to Nim: nothing to do there, or no value to give (#398).
   if e.subject == nil: return "discard"
   let ind = "  ".repeat(ctx.indent)
   var subjectStr = ctx.genExpr(e.subject)
@@ -86,7 +87,8 @@ proc genExprMatch*(ctx: var CodegenCtx, e: Expr): string =
   for arm in e.arms:
     cases.add(ctx.processMatchArm(arm, subjectRecvStr, ind))
   if errMatch and not hasWild:
-    cases.add(ind & "else: discard")
+    cases.add(ind & (if ctx.res.isVoid(e): "else: discard"
+                     else: "else: tuckStop(\"TUCK MATCH: an error that no arm names\")"))
   # The `)` closes on the last arm's last line: `--debug-lines` ends a statement
   # with a line of its own, and a `)` alone on the next is no Nim.
   "(case " & subjectStr & "\n" & cases.join("\n").strip(leading = false, chars = {'\n'}) & ")"

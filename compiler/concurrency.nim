@@ -29,6 +29,9 @@ var concurrencyMode* = cmStackless
 var helperDecls*: HashSet[NodeId]
   ## Under stackless: fns that may wait and have no frame, the generic ones
   ## and the members of objects. A call to one runs on a helper stack.
+var waitingKinds*: HashSet[string]
+  ## Under stackless: the resource kinds a closing fn of which may wait. A
+  ## `finish` of one, or an `acquire` that sweeps first, runs on a helper stack.
 var pureActorDecls*: HashSet[NodeId]
   ## Under stackless: actors no handler or select arm of which can pause.
   ## With --actors:single each runs as a frame on main's scheduler.

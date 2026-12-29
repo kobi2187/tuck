@@ -159,12 +159,12 @@ let tuckGrammar = peg("module", st: Stats):
   # `<ident>:` opening a block in STATEMENT position is a defer and nothing
   # else.
   deferStmt <- word * "tkColon " * +nl * blk
-  # spec 7.4: `acquire <raw>, <kind>` and `finish <handle>, <kind>`. ONE rule,
+  # spec 7.4: `acquire <object>, <kind>, :<fn>` and `finish <handle>, <kind>`. ONE rule,
   # because they are one shape — which is the point of the pair. Positional,
   # since neither word is a keyword to the lexer, and stated BEFORE the
   # general expression statements so the comma reads as this form's rather
   # than as whatever an expression might do with one.
-  resourceOp<- word * expr * "tkComma " * name
+  resourceOp<- word * expr * "tkComma " * name * ?("tkComma " * expr)
   finishStmt<- resourceOp * eol
   letStmt   <- ("tkLet " | "tkConst ") * ?"tkAt " * name * ?("tkColon " * typeExpr) *
                "tkAssign " * (matchTail | ifTail | (resourceOp * eol) |

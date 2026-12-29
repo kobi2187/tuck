@@ -10,6 +10,7 @@ from ../../mangle import mangleName, nkFn
 type CFile* = object
   text*: string
   usesSys*, usesStore*, usesNet*, usesTask*: bool   ## the runtime files it needs
+  usesStack*: bool               ## it switches stacks
   threads*: bool                 ## an actor has a thread (`--actors:thread`)
   libs*, sources*: seq[string]   ## what the link line needs
   shims*: seq[string]            ## C files named from the output directory
@@ -127,7 +128,7 @@ proc kernelExit(ctx: var CCodegenCtx, m: Module): string =
   "void NimMain(void) {}\nvoid tuck_kmod_exit(void) {" &
     (if f == nil: "" else: " " & ctx.requestFn(ctx.lookupIn(ctx.prog.entry, f.name),
                                              initTable[string, Type]()) & "(); ") &
-    ctx.grownTablesAtUnload() & "}\n"
+    ctx.tablesAtUnload() & "}\n"
 
 proc genBoardMain(ctx: var CCodegenCtx, m: Module, mainFn: Decl, mains, boot: string,
                   handler: bool): string =
@@ -190,8 +191,6 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   ctx.startLib()
   template m: untyped = p.mods[^1]
   let handler = ctx.errorPolicy(m)
-  for one in p.mods:
-    for d in one.decls(dkResources): ctx.genCResourceTables(d)
   ctx.addActorMembers()
   let mains = ctx.genMains(m)
   ctx.enter(p.entry)
@@ -207,6 +206,7 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   result.usesStore = p.usesStore
   result.usesNet = p.usesNet
   result.usesTask = p.usesTask
+  result.usesStack = p.usesStack
   result.threads = p.usesTask and actorThreads()
   for lib in p.libs: result.libs.add lib
   for src in p.sources: result.sources.add src

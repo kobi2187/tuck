@@ -15,7 +15,7 @@ type NetError:
   | Refused        # nothing listening, or the peer rejected the connection
   | AddressInUse   # another process holds that port
   | Unreachable    # no route, or the address does not resolve
-  | Closed         # the peer hung up mid-operation
+  | Closed         # the connection was closed, by the peer or by this program
   | IoFailed       # anything else the OS reported
 
 extern:
@@ -57,5 +57,6 @@ extern:
   fn sendTo({fd: int, host: str, port: int, data: str}) -> !{sent: int} [io: net, error: NetError]
 
   # Release the fd. Safe to call on an already-failed socket. A task that waits
-  # on the fd is not told: `shutdown` it first.
+  # on it goes on at once: its call fails with `Closed`. Not one in another
+  # thread, an actor's: `shutdown` it first, or let the actor close it.
   fn close({fd: int}) -> void [io: net]

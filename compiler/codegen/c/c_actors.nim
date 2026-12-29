@@ -261,8 +261,9 @@ proc genActorsBoot*(ctx: var CCodegenCtx): string =
             let v = ctx.genAs(f.default, ctx.shapeOf(f.typ))
             ctx.line(a.state & "." & cName(f.name) & " = " & v & ";")
         if a.handlers.len > 0:
-          ctx.line("tk_actor_start(&" & a.slot & ", " & a.name & "ˑˑdrain, " &
-                   $(actorStarter(a.d) == "tuckStartActorFrame") & ");")
+          let isFrame = actorStarter(a.d) == "tuckStartActorFrame"
+          if not isFrame: ctx.prog.usesStack = true
+          ctx.line("tk_actor_start(&" & a.slot & ", " & a.name & "ˑˑdrain, " & $isFrame & ");")
 
 proc actorsAtExit*(ctx: var CCodegenCtx): string =
   ## Their state lives to the end by design; a tracked build hands it back, so

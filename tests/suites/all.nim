@@ -41,6 +41,7 @@ import extern_impl
 import fn_size
 import frames
 import frontend
+import ftlc
 import fuzz_corpus
 import generics
 import groups
@@ -101,6 +102,7 @@ import state_moves
 import state_owner
 import state_signatures
 import std_text
+import stdlib_hostile
 import stdlib_layers
 import stdlib_project
 import stdlib_surface
@@ -159,6 +161,7 @@ let registry: seq[Entry] = @[
   ("fn_size",             SuiteProc(fn_size.run),             true),
   ("frames",              SuiteProc(frames.run),              true),
   ("frontend",            SuiteProc(frontend.run),            true),
+  ("ftlc",                SuiteProc(ftlc.run),                false),
   ("fuzz_corpus",         SuiteProc(fuzz_corpus.run),         true),
   ("generics",            SuiteProc(generics.run),            false),
   ("groups",              SuiteProc(groups.run),              false),
@@ -219,6 +222,7 @@ let registry: seq[Entry] = @[
   ("state_owner",         SuiteProc(state_owner.run),         true),
   ("state_signatures",    SuiteProc(state_signatures.run),    true),
   ("std_text",            SuiteProc(std_text.run),            false),
+  ("stdlib_hostile",      SuiteProc(stdlib_hostile.run),      false),
   ("stdlib_layers",       SuiteProc(stdlib_layers.run),       false),
   ("stdlib_project",      SuiteProc(stdlib_project.run),      false),
   ("stdlib_surface",      SuiteProc(stdlib_surface.run),      false),

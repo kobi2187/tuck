@@ -3,7 +3,7 @@
 # Memory: pool and slab operations (after lowering_pool / lowering_slab).
 
 import std/[strutils]
-import ../../[ast, ast_query, codegen_common]
+import ../../[resolution, ast, ast_query, codegen_common]
 import ./nim_ctx
 
 proc genPoolOp*(ctx: var CodegenCtx, e: Expr): string =
@@ -11,6 +11,12 @@ proc genPoolOp*(ctx: var CodegenCtx, e: Expr): string =
   var args = @[e.poolRef.refName]
   for a in e.poolOperands: args.add ctx.genExpr(a)
   poolOpProc(e.poolOp) & "(" & args.join(", ") & ")"
+
+proc cellValue*(ctx: CodegenCtx, slab, r: string): string =
+  ## The value `r` names: in a slab's cell, or in a row of a resource kind's table.
+  let d = declAnywhere(ctx.module, ctx.realModules, slab, dkSlab)
+  if d != nil and d.slabKind != "": heldValue(resourceTableName(d.slabKind), r)
+  else: slabCellValue(slab, r)
 
 proc genSlabOp*(ctx: var CodegenCtx, e: Expr): string =
   ## A slab operation (slab proposal, section 3) on the runtime's slab procs.
@@ -26,4 +32,5 @@ proc genSlabOp*(ctx: var CodegenCtx, e: Expr): string =
            $slab.slabCost & ", " & value & ")"
   if e.slabOp == soSet:     # the old value is the cell's: dropped, then replaced
     return "tuckReplace(" & slabCellValue(e.slabRef.refName, arg) & ", " & value & ")"
+  if e.slabOp == soGet: return ctx.cellValue(e.slabRef.refName, arg)
   slabOpCall(e.slabOp, e.slabRef.refName, arg, value)

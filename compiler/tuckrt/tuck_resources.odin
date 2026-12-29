@@ -1,226 +1,185 @@
 // spec 7.4: the resource tables. No OS here, so the hosted runtime and a
-// board's (compiler/tuckrt_metal) compile this same file. What a misuse DOES,
-// and the report of what is still open, are each runtime's own.
+// board's (compiler/tuckrt_metal) compile this same file. The report of what is
+// still open is each runtime's own.
+//
+// The table holds the objects themselves, a row each. A handle is a plain value,
+// the row's number and which tenancy of the row it was handed out for, so one
+// kept past its object's life is caught, not followed.
 package tuckrt
 
-ResourceHandle :: struct {
-	slot: i32,
-	gen:  u32,
-}
-
 RtResourcePolicy :: enum u8 {
-	Strict, // close at the mark. Deterministic; the embedded/debug default
-	Lazy,   // mark only; the inline watermark sweep reclaims
-	Exit,   // close-all at program end
+	Strict, // the closing fn runs at `finish`. The embedded/debug default
+	Lazy,   // ...at the inline watermark sweep
+	Exit,   // ...at the program's end
 }
 
 RtOnFull :: enum u8 {
 	Absent, // report absence; the caller decides (the default)
-	Error,  // abort, naming the kind and its cap
+	Error,  // stop, naming the kind and its cap
 }
 
-// How THIS kind's OS handle is released. A callback because the runtime
-// cannot know: an fd, an mmap and a TLS session are three different syscalls.
-ResourceCloser :: #type proc(reference: i64)
+// Closes the object in row `h`.
+ResourceCloser :: #type proc(h: SlabRef)
 
-ResourceEntry :: struct {
-	reference: i64,    // the OS handle: an fd, or a pointer cast to int
-	gen:       u32,    // tenancy; bumped at the MARK, so the handle dies there
-	live:      bool,   // this slot is occupied at all
-	finished:  bool,   // marked; awaiting reclamation. Only these are evicted
-	site:      string, // where it was acquired — the report's whole value
+RowState :: enum u8 {
+	Free,
+	Open,
+	Finished, // `finish`ed, not closed yet
 }
 
-ResourceTable :: struct {
+ResourceRow :: struct($T: typeid) {
+	state:      RowState,
+	gen:        u32, // moves on at `finish` and at each new tenancy
+	prev, next: i32, // the rows acquired before and after it, plus one; a free
+	                 // row's `next` is the next free one
+	close:      ResourceCloser,
+	site:       string, // where it was acquired: the report's whole value
+	value:      T, // the object
+}
+
+ResourceTable :: struct($T: typeid, $N: int) {
 	kind:          string,
-	cap:           int, // 0 = unbounded (dynamic); >0 = the bound
+	cap:           int, // 0 = it grows; >0 = the bound, and `N`
 	policy:        RtResourcePolicy,
 	onFull:        RtOnFull, // only consulted when `cap` > 0
-	sweepBatch:    int, // 0 = evict every finished entry; >0 = that many
-	onFinish:      ResourceCloser, // runs at the MARK, always (file: flush)
-	onClose:       ResourceCloser, // runs at reclamation
-	entries:       [dynamic]ResourceEntry,
-	order:         [dynamic]i32, // registration order; close-all walks it back
+	sweepBatch:    int, // 0 = close every finished one; >0 = that many
+	drop:          proc(v: ^T), // frees what an object owns; nil when it cannot
+	fixed:         [N]ResourceRow(T),
+	grown:         [dynamic]^ResourceRow(T), // a row never moves
+	len:           int, // rows used so far
+	free:          i32, // the first free one, plus one
+	last:          i32, // the newest open one, plus one; closed first at the end
+	count:         int,
 	finishedCount: int,
 }
 
-initResourceTable :: proc(t: ^ResourceTable, kind: string, cap: int,
-                          policy: RtResourcePolicy, sweepBatch: int,
-                          onFull: RtOnFull = .Absent) {
-	t.kind = kind
-	t.cap = cap
-	t.policy = policy
-	t.sweepBatch = sweepBatch
-	t.onFull = onFull
-	if cap > 0 && len(t.entries) < cap {
-		// A capped kind is array-shaped from the start: the cap is a
-		// LINK-TIME memory budget, not a limit discovered at runtime.
-		resize(&t.entries, cap)
+@(private)
+row_at :: #force_inline proc(t: ^ResourceTable($T, $N), i: int) -> ^ResourceRow(T) #no_bounds_check {
+	when N > 0 {
+		return &t.fixed[i]
+	} else {
+		return t.grown[i]
 	}
 }
 
-setResourceHooks :: proc(t: ^ResourceTable, onFinish, onClose: ResourceCloser) {
-	t.onFinish = onFinish
-	t.onClose = onClose
+// A row to fill: a freed one first, else one more.
+@(private)
+take_row :: proc(t: ^ResourceTable($T, $N)) -> int {
+	if t.free != 0 {
+		i := int(t.free) - 1
+		t.free = row_at(t, i).next
+		return i
+	}
+	when N == 0 do append(&t.grown, new(ResourceRow(T)))
+	t.len += 1
+	return t.len - 1
+}
+
+// Is the object `h` was handed out for still there to be used?
+resourceOpen :: proc(t: ^ResourceTable($T, $N), h: SlabRef) -> bool {
+	if int(h.slot) >= t.len do return false
+	r := row_at(t, int(h.slot))
+	return r.state != .Free && r.gen == h.gen
+}
+
+// The row `h` names, if its object has not been finished.
+resourceRow :: proc(t: ^ResourceTable($T, $N), h: SlabRef) -> ^ResourceRow(T) {
+	if !resourceOpen(t, h) {
+		tuckResourceMisuse(t.kind, tuckWords("this handle is already finished (slot ", h.slot, ")"))
+	}
+	return row_at(t, int(h.slot))
 }
 
 @(private)
-rtReclaim :: proc(t: ^ResourceTable, i: int) {
-	// Never called on a LIVE entry: 7.4 has no time-based eviction, and an
-	// entry nobody finished is still in use by definition.
-	if !t.entries[i].live || !t.entries[i].finished { return }
-	if t.onClose != nil { t.onClose(t.entries[i].reference) }
-	t.entries[i].live = false
-	t.entries[i].site = ""
-	t.finishedCount -= 1
-	for k in 0 ..< len(t.order) {
-		if t.order[k] == i32(i) {
-			ordered_remove(&t.order, k)
-			break
+resource_room :: proc(t: ^ResourceTable($T, $N)) -> bool {
+	// The cap is the leak alarm as much as the budget: a table that FILLS is a
+	// bug surfacing early. Shed load or stop is the kind's own `on_full`.
+	// A full table that sweeps lazily closes what is finished first.
+	if t.cap > 0 && t.count >= t.cap && t.policy == .Lazy do resource_sweep(t)
+	if t.cap == 0 || t.count < t.cap do return true
+	if t.onFull == .Error {
+		tuckResourceMisuse(t.kind, tuckWords("table is full (cap ", t.cap,
+			") and the kind declares `on_full: error`"))
+	}
+	return false
+}
+
+// `v`, held until it is finished; absent when the table is full.
+acquireResource :: proc(t: ^ResourceTable($T, $N), v: T, site: string,
+                        close: ResourceCloser) -> TuckResult(SlabRef) {
+	if !resource_room(t) {
+		lost := v
+		if t.drop != nil do t.drop(&lost)
+		return tnone(SlabRef)
+	}
+	i := take_row(t)
+	r := row_at(t, i)
+	r^ = ResourceRow(T){state = .Open, gen = r.gen + 1, prev = t.last, close = close,
+		site = site, value = v}
+	if t.last != 0 do row_at(t, int(t.last - 1)).next = i32(i) + 1
+	t.last = i32(i) + 1
+	t.count += 1
+	return tok(SlabRef{slot = u32(i), gen = r.gen})
+}
+
+// Close one object, then give up its row. It is out of the open list first: a
+// closing fn may itself acquire and finish.
+@(private)
+resource_let_go :: proc(t: ^ResourceTable($T, $N), i: int) {
+	r := row_at(t, i)
+	if r.prev != 0 do row_at(t, int(r.prev - 1)).next = r.next
+	if r.next != 0 { row_at(t, int(r.next - 1)).prev = r.prev } else { t.last = r.prev }
+	if r.state == .Finished do t.finishedCount -= 1
+	r.state = .Open // for the closing fn, whose handle this is
+	r.close(SlabRef{slot = u32(i), gen = r.gen})
+	if t.drop != nil do t.drop(&r.value)
+	r.state = .Free
+	r.next = t.free
+	t.free = i32(i) + 1
+	t.count -= 1
+}
+
+// Close finished objects, up to `sweepBatch` of them (0 = all).
+@(private)
+resource_sweep :: proc(t: ^ResourceTable($T, $N)) {
+	left := t.sweepBatch if t.sweepBatch > 0 else t.len
+	for i in 0 ..< t.len {
+		if left == 0 do break
+		if row_at(t, i).state == .Finished {
+			resource_let_go(t, i)
+			left -= 1
 		}
 	}
 }
 
-sweep :: proc(t: ^ResourceTable) -> int {
-	// Also the `kind::sweep` an explicit scheduled cleanup calls — the inline
-	// trigger and the explicit one are one proc, so a program that sweeps by
-	// hand and one that lets the marks do it cannot drift apart.
-	taken := 0
-	limit := t.sweepBatch if t.sweepBatch > 0 else len(t.entries)
-	for i in 0 ..< len(t.entries) {
-		if taken >= limit { break }
-		if t.entries[i].live && t.entries[i].finished {
-			rtReclaim(t, i)
-			taken += 1
-		}
-	}
-	return taken
-}
-
-@(private)
-rtWatermarkReached :: proc(t: ^ResourceTable) -> bool {
-	// ~75% of cap. An uncapped table has no watermark: its bound is the OS
-	// ulimit, and there is no budget to measure against.
-	return t.cap > 0 && (t.finishedCount * 4) >= (t.cap * 3)
-}
-
-acquireResource :: proc(t: ^ResourceTable, reference: i64,
-                        site: string) -> TuckResult(ResourceHandle) {
-	// Exhaustion is ABSENCE, not an error — the caller decides what running
-	// out means, exactly as 7.2's pool does.
-	//
-	// Sizes a capped table on first use, so a table built as a plain literal
-	// behaves exactly as one built through initResourceTable — which is what
-	// lets the backend emit the declaration with no start-up code at all.
-	if t.cap > 0 && len(t.entries) < t.cap { resize(&t.entries, t.cap) }
-	for i in 0 ..< len(t.entries) {
-		if t.entries[i].live { continue }
-		t.entries[i].gen += 1
-		t.entries[i].reference = reference
-		t.entries[i].live = true
-		t.entries[i].finished = false
-		t.entries[i].site = site
-		append(&t.order, i32(i))
-		return tok(ResourceHandle{slot = i32(i), gen = t.entries[i].gen})
-	}
-	if t.cap > 0 {
-		// The cap is the leak alarm as much as the budget: a table that FILLS
-		// is a bug surfacing early rather than an OOM three days in. Which of
-		// those two readings applies is the kind's own `on_full`.
-		if t.onFull == .Error {
-			tuckResourceMisuse(t.kind, "table is full and the kind declares `on_full: error`")
-		}
-		return tnone(ResourceHandle)
-	}
-	append(&t.entries, ResourceEntry{reference = reference, gen = 1,
-	                                 live = true, site = site})
-	append(&t.order, i32(len(t.entries) - 1))
-	return tok(ResourceHandle{slot = i32(len(t.entries) - 1), gen = 1})
-}
-
-@(private)
-rtEntryFor :: proc(t: ^ResourceTable, h: ResourceHandle, what: string) -> int {
-	// Every way of being wrong is caught rather than absorbed: out of range,
-	// never handed out, and — the one that matters — a generation that has
-	// moved on, which is a handle held past its finish.
-	//
-	// `what` names the OPERATION, and the message says which slot and which
-	// tenancies — that is the whole diagnosis: which handle, and how far the
-	// slot has moved on since. Worded exactly as the Nim runtime words it, so
-	// one program reports one thing whichever backend built it.
-	i := int(h.slot)
-	if i < 0 || i >= len(t.entries) {
-		tuckResourceMisuse(t.kind,
-			tuckWords(what, " of a handle that names no slot (", i, ")"))
-	} else if !t.entries[i].live {
-		tuckResourceMisuse(t.kind,
-			tuckWords(what, " of slot ", i, ", which nobody holds"))
-	} else if t.entries[i].gen != h.gen {
-		tuckResourceMisuse(t.kind,
-			tuckWords(what, " of a stale handle for slot ", i, ": tenancy ", h.gen,
-				", slot is on ", t.entries[i].gen))
-	}
-	return i
-}
-
-derefResource :: proc(t: ^ResourceTable, h: ResourceHandle) -> i64 {
-	// The only way to reach the OS handle, which is what makes the generation
-	// check unavoidable rather than something a caller can forget.
-	return t.entries[rtEntryFor(t, h, "use")].reference
-}
-
-finishResource :: proc(t: ^ResourceTable, h: ResourceHandle) {
-	// 7.4's mark: release INTENT, not necessarily release. on_finish runs,
-	// the entry is marked, and the generation bumps — under every policy, so
-	// the handle dies AT THE MARK. Only reclamation is policy, which is what
-	// makes durability independent of sweep timing.
-	i := rtEntryFor(t, h, "finish")
-	if t.onFinish != nil { t.onFinish(t.entries[i].reference) }
-	t.entries[i].finished = true
-	t.entries[i].gen += 1
+// Every copy of `h` is dead from here on, whatever the policy says about when
+// the object is closed. A handle finished already is left alone.
+finishResource :: proc(t: ^ResourceTable($T, $N), h: SlabRef) {
+	if !resourceOpen(t, h) do return
+	r := row_at(t, int(h.slot))
+	r.gen += 1
+	r.state = .Finished
 	t.finishedCount += 1
 	switch t.policy {
 	case .Strict:
-		rtReclaim(t, i)
+		resource_let_go(t, int(h.slot))
 	case .Lazy:
-		// Sweeping is INLINE — no thread, no background actor. The trigger
-		// lives in the mark itself, so a loop acquiring ten thousand times
-		// against a cap in the thousands never blocks.
-		if rtWatermarkReached(t) { sweep(t) }
+		// Swept inline, once ~75% of the cap is finished: no thread, no actor.
+		if t.cap > 0 && t.finishedCount * 4 >= t.cap * 3 do resource_sweep(t)
 	case .Exit:
 	}
 }
 
-closeAllResources :: proc(t: ^ResourceTable) {
-	// LIFO in REGISTRATION order: files flush before the directories holding
-	// them close, a TLS session shuts down before the socket under it.
-	for k := len(t.order) - 1; k >= 0; k -= 1 {
-		i := int(t.order[k])
-		if !t.entries[i].live { continue }
-		if !t.entries[i].finished && t.onFinish != nil {
-			t.onFinish(t.entries[i].reference)
-		}
-		if t.onClose != nil { t.onClose(t.entries[i].reference) }
-		t.entries[i].live = false
-		t.entries[i].finished = false
-		t.entries[i].site = ""
-	}
-	clear(&t.order)
-	t.finishedCount = 0
-}
-
-openResourceCount :: proc(t: ^ResourceTable) -> int {
-	n := 0
-	for k in 0 ..< len(t.order) {
-		i := int(t.order[k])
-		if t.entries[i].live && !t.entries[i].finished { n += 1 }
-	}
-	return n
-}
-
-shutdownResources :: proc(t: ^ResourceTable) {
-	// SAY what leaked, then close everything — in that order, since close-all
-	// empties the table and a report after it is always silent.
+// The program's end: say what is still open, then close everything, last
+// acquired first (a TLS session before the socket under it).
+shutdownResources :: proc(t: ^ResourceTable($T, $N)) {
 	reportOpenResources(t)
-	closeAllResources(t)
+	for t.last != 0 do resource_let_go(t, int(t.last - 1))
+	when N == 0 {
+		for r in t.grown do free(r)
+		delete(t.grown)
+		t.grown = nil
+		t.len = 0
+		t.free = 0
+	}
 }

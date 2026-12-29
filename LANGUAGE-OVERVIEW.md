@@ -2160,9 +2160,9 @@ one per user-declared KIND.
 
 ```tuck
 resources [policy: lazy]:            # the default for the kinds below
-  net  [cap: 10_000, on_full: error, sweep_batch: 100]
-  file [cap: 8, on_finish: flush, policy: strict]
-  udp                                # no cap: the OS ulimit is the bound
+  net  = Socket [cap: 10_000, on_full: error, sweep_batch: 100]
+  file = File [cap: 8, policy: strict]
+  udp  = Socket                      # no cap: the OS ulimit is the bound
 
 fn open({port: u16}) -> UdpHandle [io, resource: udp]:
   ...
@@ -2175,31 +2175,42 @@ Three things to know:
   too. An unknown kind is TK-RS01, the same rule an undeclared error enum
   follows. A kind declared twice is TK-RS02 — its cap and policy belong to one
   table, so two blocks cannot both own it.
-- **A handle is a value, never the resource.** `UdpHandle` carries a slot and a
-  tenancy. A handle whose tenancy has moved on is a caught error rather than a
-  write to the wrong file, which closes the fd-reuse bug class by construction.
-  Two kinds' handles are different types.
-- **The three policies differ only in WHEN the fd closes.** Marking is
-  identical under all of them, so buggy code behaves the same way in every
-  mode. `strict` closes at the mark; `lazy` lets a ~75% watermark sweep
-  reclaim, INLINE, from inside the mark itself — no thread, no actor; `exit`
-  waits for close-all, which runs LIFO.
+- **The table holds the object; you hold a handle.** A `UdpHandle` is a small
+  ticket, freely copied. `h.sent = 5` changes the one object, for every copy.
+  A handle whose object is gone is a caught error rather than a write to the
+  wrong file, which closes the fd-reuse bug class by construction. Two kinds'
+  handles are different types.
+- **The three policies differ only in WHEN the closing fn runs.** The handle
+  dies at `finish` under all of them, so buggy code behaves the same way in
+  every mode. `strict` closes there; `lazy` at a ~75% watermark sweep, INLINE,
+  from inside a `finish`, or from an `acquire` that finds the
+  table full — no thread, no actor; `exit` at the program's end,
+  newest first.
 
 At exit a debug build prints `OPEN RESOURCES (n)` — what was never finished,
 and where it was acquired — then closes every table.
 
-**`acquire` registers, `finish` releases — a symmetric pair, each naming its kind:**
+**`acquire` takes the object in, `finish` ends it, each naming its kind:**
 
 ```tuck
+type Socket:
+  fd: int
+  sent: int
+
+fn closeSocket({s: Socket}) -> void! [io, error: NetError]:
+  ...
+
 fn openUdp({port: u16}) -> ?UdpHandle [io, resource: udp]:
-  return acquire {port: port} rawOpenUdp, udp   # raw fd in, ?UdpHandle out
+  let fd = {port: port} rawOpenUdp
+  return acquire {fd: fd, sent: 0} Socket, udp, :closeSocket
 ```
 
-`acquire <raw>, <kind>` takes the raw OS handle an extern produced and
-registers it; the raw fd exists between the extern's return and this line and
-nowhere else. Exhaustion is absence, so the result is `?<Kind>Handle` and the
-ordinary optional discipline applies. The acquire *site* is filled in by the
-compiler, which is what lets the leak report say where a handle came from.
+`acquire <object>, <kind>, :<closing fn>`: the closing fn is always named, by
+a plain `:name`, and takes the object as it is when it is closed (TK-RS16 if it
+does not fit). A kind with nothing to close names an empty fn. Exhaustion is
+absence, so the result is `?<Kind>Handle`; an object that was not taken is still
+the caller's, and its closing fn does not run. The acquire *site* is filled in by the compiler,
+which is what lets the leak report say where a handle came from.
 
 **`finish` releases — and names the kind:**
 
@@ -2207,7 +2218,7 @@ compiler, which is what lets the leak report say where a handle came from.
 fn serve({port: u16}) -> int [io, resource: udp]:
   let sock = {port: port} openUdp     # -> UdpHandle
   defer:
-    finish sock, udp                  # mark: on_finish runs, the handle dies
+    finish sock, udp                  # the handle dies, closeSocket runs
   ...
 ```
 
@@ -2217,6 +2228,12 @@ at compile time. The redundancy is there because a release is read far more
 often than written, and the reader should not have to find the declaration of
 `sock` to learn which registry this touches. It costs nothing at runtime: the
 kind names the table directly.
+
+The closing fn runs **once**. An error it returns goes to the program's `on
+unhandled`, and the object is finished whatever it said; a retry belongs inside
+the closing fn. Finishing a second time does nothing where the compiler cannot
+see it (TK-RS13 where it can), and any other use of a finished handle stops the
+program. An actor may not use the table, which is main's (TK-AC08).
 
 **A handle is followed on every path** (since 2026-11-30, on the same flow
 walk as the system layer's checks). Each local holding a handle — from
@@ -2229,11 +2246,13 @@ narrows it.
   binding. A handle finished on one branch only, or left open by an early
   return, is caught.
 - **Finishing a handle that can be finished already** is TK-RS13, an error:
-  the second finish would release a slot another handle may hold.
+  the second one does nothing, so it was not meant.
 - **Using one** — reading, passing or storing it — is TK-RS14, an error.
 - **Returning it, storing it, or passing it to a fn that takes it over**
   (finishes, stores, returns or passes it on; a body-less one declaring
   `[keeps: p]`) hands it on; passing it to any other fn lends it for the call.
+- **Asking a kept handle**: `match h:` with `Open:` and `Closed:` arms, or `if h
+  is Open:`, says whether its object is still there to be used.
 
 `defer: finish h.value, kind` right after the `if h.ok:` guard is the idiom:
 a `defer:` runs when its block ends, on every path out of it.
@@ -2255,8 +2274,8 @@ type DbState:
 
 ```tuck
 resources:
-  file [cap: 8]                          # no protocol — a kind needs none
-  db   [cap: 4096, states: DbState]
+  file = File [cap: 8]                   # no protocol — a kind needs none
+  db   = Conn [cap: 4096, states: DbState]
 ```
 
 A file is open or finished and the registry already tracks that. A database
@@ -2292,13 +2311,13 @@ The state type emits as the ordinary sum type it is — which is what the
 decoupling buys, a normal declaration instead of a special one.
 
 **A kind may be declared by BOTH, one knob each.** The library that wraps the
-service knows its protocol and what closing means; the app knows how many and
+service knows its protocol and what the table holds; the app knows how many and
 under which policy:
 
 ```tuck
 # dblib.tuck
 resources:
-  db [states: DbState, on_finish: flush]
+  db = Conn [states: DbState]
 ```
 
 ```tuck
@@ -2312,10 +2331,10 @@ The rule is **per knob, and a later site overrides an earlier one**: a library
 ships a working default, and whoever deploys it gets the last word. That is not
 file order — `mods` is dep-first, so "later" means the **importer** overrides
 the **imported**, and adding an unrelated import cannot move the answer.
-Nothing declares `cap` app-only or `on_finish` library-only: whoever knows the
-answer writes it, and whoever is closer to the deployment wins.
+Nothing declares `cap` app-only: whoever knows the answer writes it, and
+whoever is closer to the deployment wins.
 
-**`states` is the exception** and refuses a second setting (TK-RS02) — a
+**`states` and the held type are the exceptions** and refuse a second setting (TK-RS02) — a
 protocol is what the service *does*, not a default an app could know better.
 
 Because the *combination* is what is checked, coherence is judged on what the

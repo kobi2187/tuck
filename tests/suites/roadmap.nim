@@ -279,14 +279,17 @@ fn main() -> int:
   # use is `.ok`.
   t.src """
 resources:
-  conn [cap: 4]
+  conn = int [cap: 4]
 
 extern:
   fn dial({port: int}) -> int [io]
 
+fn closeFd({fd: int}) -> void:
+  return
+
 fn leak({port: int}) -> int [io, resource: conn]:
   let raw = {port: port} dial
-  let h = acquire raw, conn
+  let h = acquire raw, conn, :closeFd
   if h.ok:
     return 1
   return 0

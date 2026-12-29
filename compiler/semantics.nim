@@ -369,19 +369,28 @@ proc checkIsrSends(d: Decl) =
         "takes a lock an interrupted thread may hold. Fix: set a flag or ring " &
         "buffer that a task drains, or drop [irq_safe]"), n.span)
 
+proc cellsTouched(n: Expr): string =
+  ## The cells `n` reaches, in a pool, a slab or a resource kind's table, or "".
+  if semLayer.hasCall(n) and semLayer.call(n).kind in {exkSlabOp, exkPoolOp}:
+    return "a slab's or pool's cells"
+  if n.kind in {exkAcquire, exkFinish, exkHandleOpen}: return "a resource kind's table"
+  let through = semLayer.slabDerefOf(n)
+  if through != nil:
+    return (if through.kind == dkSlab and through.slabKind != "": "a resource kind's table"
+            else: "a slab's cells") & ", through a handle"
+  ""
+
 proc sharedStateTouched(n: Expr): string =
   ## What shared state `n` reaches, or "": an actor (its fields, `alive`,
-  ## `waitUntil`, a send), a pool, a slab, a register, the registry. A `[pure]`
-  ## fn reaches none of it (TK-EF12, audit E6); the restriction call rule sees
-  ## calls only, and these are not calls.
+  ## `waitUntil`, a send), a pool, a slab, a resource kind's table, a register,
+  ## the registry. A `[pure]` fn reaches none of it (TK-EF12, audit E6); the
+  ## restriction call rule sees calls only, and these are not calls.
   if n.kind == exkSend: return "a send to actor '" & n.sendActor & "'"
   if n.kind == exkActorRef: return "actor '" & n.refName & "', whose state its own thread changes"
   if n.kind == exkPoolRef: return "pool '" & n.refName & "'"
   if n.kind == exkRegisterRef: return "register '" & n.refName & "'"
   if n.kind == exkRegistryRef: return "registry '" & n.refName & "'"
-  if semLayer.hasCall(n) and semLayer.call(n).kind in {exkSlabOp, exkPoolOp}:
-    return "a slab's or pool's cells"
-  ""
+  cellsTouched(n)
 
 proc isWaitUntil(n: Expr): bool =
   ## `Actor.waitUntil {pred}`: blocks the caller until the predicate holds.
@@ -623,6 +632,19 @@ proc declaredIoMarkers(effects: seq[EffectMarker]): string =
     if e == emIo or e in IoKinds: parts.add "[" & effectName(e) & "]"
   parts.join(" and ")
 
+proc warnUnusedIo(c: Checker, d: Decl, actual: Demands) =
+  ## The other direction (issue #14): a declared [io] the body never needs.
+  ## Any I/O marker, not only a bare `[io]`: `[io: net]` on a body that does
+  ## no I/O at all promised as much for nothing (audit: TK-EF02 fired for the
+  ## bare marker alone). A fallible fn keeps it: failure is an effect, and one
+  ## without `[io]` is refused (checkFallibleNeedsIo).
+  if isWrappedType(d.fnReturnType) and d.fnReturnType.base.name != "?": return
+  if not hasIo(d.fnEffects) or hasIo(actual.effects) or c.mayDoIoUnseen(d.fnBody): return
+  let shown = declaredIoMarkers(d.fnEffects)
+  warn(dcEfUnused, "'" & d.name & "' declares " & shown & ", but nothing " &
+       "in its body performs I/O, suspends or spawns. Fix: remove " & shown &
+       " from its bracket", d.span.line, d.span.col)
+
 proc verifyFn(c: var Checker, d: Decl, top = false) =
   ## One fn body against its own bracket — `main`'s budget aside, below.
   # A contradictory bracket is a fault of the DECLARATION, so a body-less
@@ -668,16 +690,7 @@ proc verifyFn(c: var Checker, d: Decl, top = false) =
   c.groupReqs = c.boundGroupReqs(d)
   let actual = c.checkExpr(d.fnBody, budget, d.name)
   c.groupReqs = outerReqs
-  # The other direction (issue #14): a declared [io] the body never needs.
-  # Any I/O marker, not only a bare `[io]`: `[io: net]` on a body that does
-  # no I/O at all promised as much for nothing (audit: TK-EF02 fired for the
-  # bare marker alone).
-  if not isEntryMain and hasIo(d.fnEffects) and not hasIo(actual.effects) and
-     not c.mayDoIoUnseen(d.fnBody):
-    let shown = declaredIoMarkers(d.fnEffects)
-    warn(dcEfUnused, "'" & d.name & "' declares " & shown & ", but nothing " &
-         "in its body performs I/O, suspends or spawns. Fix: remove " & shown &
-         " from its bracket", d.span.line, d.span.col)
+  if not isEntryMain: c.warnUnusedIo(d, actual)
   c.visiting.excl(d.name)
 
 proc verifyMembers(c: var Checker, members: seq[Decl]) =
@@ -847,7 +860,7 @@ proc stateNames(m: Module): HashSet[string] =
 proc touchesState(d: Decl, state: HashSet[string]): bool =
   for n in d.fnBody.nodes:
     case n.kind
-    of exkSend, exkAcquire, exkFinish, exkSelect: return true
+    of exkSend, exkAcquire, exkFinish, exkHandleOpen, exkSelect: return true
     of exkVar: (if n.name in state: return true)
     else: discard
 

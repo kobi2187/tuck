@@ -165,6 +165,11 @@ proc slabCellValue*(slab, r: string, rt = ""): string =
   ## `tuckSlabCell` — a read and a write alike (lowering_slab, `get`, `set`).
   rt & "tuckSlabCell(" & slab & ", " & r & ").value"
 
+proc heldValue*(table, h: string, rt = ""): string =
+  ## The object a resource handle names, in its kind's table: checked, a read and
+  ## a write alike.
+  rt & "resourceRow(" & table & ", " & h & ").value"
+
 proc slabOpCall*(op: SlabOpKind, slab, arg, value: string, rt = "",
                  newProc = "tuckSlabNew"): string =
   ## A slab operation on the runtime's `tuckSlab*` procs, one family in all
@@ -342,7 +347,8 @@ proc actorLabel*(d: Decl, fallback: string): string =
 proc slabLabel*(d: Decl): string =
   ## A slab's name in the runtime's messages: as written, or for an arena's
   ## slab, the arena's (`TUCK SLAB [Frame]: stale reference ...`).
-  if d.slabArena != "": d.slabArena else: actorLabel(d, d.name)
+  if d.slabArena != "": d.slabArena
+  else: actorLabel(d, d.name)
 
 proc arenaOfSlab*(m: Module, real: ModuleMap, slab: Decl): Decl =
   ## The arena `slab` is the slab of for one element type, or nil.

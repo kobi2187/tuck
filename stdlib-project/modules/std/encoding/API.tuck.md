@@ -13,6 +13,7 @@ trees.
 type Json:
   | JNull
   | JBool({b: bool})
+  | JInt({i: i64})
   | JNum({n: f64})
   | JStr({s: str})
   | JArr({items: Seq[Json]})

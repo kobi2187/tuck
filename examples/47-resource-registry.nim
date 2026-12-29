@@ -1,10 +1,13 @@
 {.experimental: "codeReordering".}
 import "../compiler/tuck_rt"
 
-proc tuckˑfnˑopenUdp*(port: uint16): TuckResult[UdpHandle]
+proc tuckˑfnˑcloseSocket*(s: tuckˑtypeˑSocket): void
+proc tuckˑfnˑopenUdp*(port: uint16): TuckResult[SlabRef]
+proc tuckˑfnˑcount*(sock: SlabRef, bytes: int): void
 proc tuckˑfnˑwithScratch*(n: int): int
 proc tuckˑfnˑserve*(port: uint16): int
 proc tuckˑfnˑmain*(): int
+proc tuckˑfnˑcloseSocket_closes_udp*(h: SlabRef): void
 
 type tuckˑtypeˑNetState* = enum Connecting, Ready, Closed
 proc canTransition*(frm, to: tuckˑtypeˑNetState): bool =
@@ -17,13 +20,17 @@ proc transitionTo*(self: var tuckˑtypeˑNetState, target: tuckˑtypeˑNetState)
     raise newException(ValueError, "Invalid transition " & $self & " -> " & $target)
   self = target
 
-type NetHandle* = ResourceHandle
-var tuckRes_net* = ResourceTable(kind: "net", cap: 10000, policy: rtLazy, onFull: rtoError, sweepBatch: 100)
-type FileHandle* = ResourceHandle
-var tuckRes_file* = ResourceTable(kind: "file", cap: 8, policy: rtStrict, onFull: rtoAbsent, sweepBatch: 0, onFinish: tuckResFlush)
-type UdpHandle* = ResourceHandle
-var tuckRes_udp* = ResourceTable(kind: "udp", cap: 0, policy: rtLazy, onFull: rtoAbsent, sweepBatch: 0)
+type tuckˑtypeˑSocket* = object
+  fd*: int
+  sent*: int
 
+type NetHandle* = SlabRef
+type FileHandle* = SlabRef
+type UdpHandle* = SlabRef
+
+var tuckRes_net* = ResourceTable[tuckˑtypeˑSocket, 10000](kind: "net", cap: 10000, policy: rtLazy, onFull: rtoError, sweepBatch: 100)
+var tuckRes_file* = ResourceTable[int, 8](kind: "file", cap: 8, policy: rtStrict, onFull: rtoAbsent, sweepBatch: 0)
+var tuckRes_udp* = ResourceTable[tuckˑtypeˑSocket, 0](kind: "udp", cap: 0, policy: rtLazy, onFull: rtoAbsent, sweepBatch: 0)
 proc tuckErrName*(code: uint32): string =
   case code
   of errCode("47-resource-registry/NetState.Connecting"): "47-resource-registry/NetState.Connecting"
@@ -39,9 +46,19 @@ tuckUnhandledHook = cast[TuckUnhandledProc](tuck_unhandled)
 proc tuckˑfnˑrawOpenUdp*[T0](p0: T0): int =
   tuckPending("rawOpenUdp", true, false)
 
+proc tuckˑfnˑrawClose*[T0](p0: T0): void =
+  tuckPending("rawClose", true, false)
 
-proc tuckˑfnˑopenUdp*(port: uint16): TuckResult[UdpHandle] =
-  return acquire(tuckRes_udp, int64(tuckˑfnˑrawOpenUdp(port)), "47-resource-registry:78")
+
+proc tuckˑfnˑcloseSocket*(s: tuckˑtypeˑSocket): void =
+  tuckˑfnˑrawClose(s.fd)
+
+proc tuckˑfnˑopenUdp*(port: uint16): TuckResult[SlabRef] =
+  var tuckˑvˑfd = tuckˑfnˑrawOpenUdp(port)
+  return acquireResource(tuckRes_udp, tuckˑtypeˑSocket(fd: tuckˑvˑfd, sent: 0), "47-resource-registry:94", tuckˑfnˑcloseSocket_closes_udp)
+
+proc tuckˑfnˑcount*(sock: SlabRef, bytes: int): void =
+  resourceRow(tuckRes_udp, sock).value.sent = tuckArith(resourceRow(tuckRes_udp, sock).value.sent, bytes, ovAdd, ovTrap, "int")
 
 proc tuckˑfnˑwithScratch*(n: int): int =
   var tuckˑvˑscratch = n
@@ -54,10 +71,15 @@ proc tuckˑfnˑserve*(port: uint16): int =
   if tuckˑvˑsock.ok:
     if true:
       defer:
-        finish(tuckRes_udp, tuckˑvˑsock.value)
-      return 1
+        finishResource(tuckRes_udp, tuckˑvˑsock.value)
+      tuckˑfnˑcount(tuckˑvˑsock.value, 1)
+      return resourceRow(tuckRes_udp, tuckˑvˑsock.value).value.sent
   return 0
 
 proc tuckˑfnˑmain*(): int =
   return tuckˑfnˑwithScratch(16)
+
+proc tuckˑfnˑcloseSocket_closes_udp*(h: SlabRef): void =
+  tuckˑfnˑcloseSocket(resourceRow(tuckRes_udp, h).value)
+  return
 

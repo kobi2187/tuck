@@ -134,17 +134,17 @@ proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
   of exkSelect: ctx.genExprSelect(e)
   of exkCritical: ctx.genCritical(e, ind)
   of exkDefer: ctx.genDefer(e, ind)
+  of exkHandleOpen:
+    "resourceOpen(" & resourceTableName(e.openKind) & ", " & ctx.genExpr(e.openHandle) & ")"
   of exkFinish:
-    # The kind names the table directly, so there is no dispatch and no
-    # runtime cost to the redundancy the source spells out.
-    "finish(" & resourceTableName(e.finishKind) & ", " &
+    "finishResource(" & resourceTableName(e.finishKind) & ", " &
       ctx.genExpr(e.finishHandle) & ")"
   of exkAcquire:
-    # The acquire SITE is supplied here, from the span — the author never
-    # writes it, and it is what makes the OPEN RESOURCES report able to say
-    # WHERE a leaked handle came from.
-    "acquire(" & resourceTableName(e.acquireKind) & ", int64(" &
-      ctx.genExpr(e.acquireRef) & "), " & escape(acquireSite(e, ctx.moduleName)) & ")"
+    # The acquire SITE is supplied here, from the span: it is what lets the
+    # OPEN RESOURCES report say WHERE a leaked handle came from.
+    "acquireResource(" & resourceTableName(e.acquireKind) & ", " &
+      ctx.genExpr(e.acquireRef) & ", " &
+      escape(acquireSite(e, ctx.moduleName)) & ", " & ctx.genExpr(e.acquireCloser) & ")"
   of exkImport: ""  # imports are declarations, never expression position
   of exkOrdinal:
     # Enum and bool alike; a sum that carries data is asked for its tag.
@@ -170,6 +170,6 @@ proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
   of exkArenaReset: arenaResetProc(e.arenaRef.refName) & "()"
   of exkSlabCell:
     # The value in the cell a reference names (lowering_slab), checked.
-    slabCellValue(e.cellSlab.refName, ctx.genExpr(e.cellRef))
+    ctx.cellValue(e.cellSlab.refName, ctx.genExpr(e.cellRef))
 
 nimExprGen = nimExprDispatch

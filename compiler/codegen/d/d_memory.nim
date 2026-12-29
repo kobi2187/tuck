@@ -20,6 +20,12 @@ proc dSlab*(ctx: var DCodegenCtx, name: string): string =
   ## (R11, A36 — as a pool is). The runtime takes it by `ref`.
   ctx.pkgQualifierD(declOrigin(ctx.module, ctx.realModules, name, {dkSlab})) & name
 
+proc dCellValue*(ctx: var DCodegenCtx, slab, r: string): string =
+  ## The value `r` names: in a slab's cell, or in a row of a resource kind's table.
+  let d = declAnywhere(ctx.module, ctx.realModules, slab, dkSlab)
+  if d != nil and d.slabKind != "": heldValue(ctx.resourceTable(d.slabKind), r, "rt.")
+  else: slabCellValue(ctx.dSlab(slab), r, "rt.")
+
 proc dArena*(ctx: var DCodegenCtx, name: string): string =
   ## An arena, qualified by its module's alias when another module declares
   ## it (R11, as a slab is).
@@ -39,5 +45,6 @@ proc genDSlabOp*(ctx: var DCodegenCtx, e: Expr): string =
   if e.slabOp == soSet:     # the old value is the cell's: dropped, then replaced
     return "rt.tuckReplace(" & slabCellValue(ctx.dSlab(e.slabRef.refName), arg, "rt.") &
            ", " & value & ")"
+  if e.slabOp == soGet: return ctx.dCellValue(e.slabRef.refName, arg)
   slabOpCall(e.slabOp, ctx.dSlab(e.slabRef.refName), arg, value, "rt.")
 

@@ -16,6 +16,7 @@
 #
 # The NDK and SDK are found exactly as compiler/android_target finds them.
 import std/[os, osproc, strutils, json, algorithm]
+import ./ftlc
 import android_target
 
 type
@@ -73,7 +74,7 @@ proc nimCheck(cs: var seq[Check]) =
 
 proc cCompiler*(): string =
   ## The C compiler a host build uses: TUCK_CC, else clang, else gcc, else cc.
-  let want = getEnv("TUCK_CC")
+  let want = wantedCC()
   if want != "": return findExe(want)
   for c in ["clang", "gcc", "cc"]:
     if findExe(c) != "": return findExe(c)

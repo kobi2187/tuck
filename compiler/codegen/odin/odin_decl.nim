@@ -36,7 +36,7 @@ proc odinDeclDispatch(ctx: var OdinCodegenCtx, d: Decl): string =
   of dkRegistry: ctx.genRegistry(d)
   of dkStaticAssert: ctx.collectStaticAssert(d)
   of dkErrors: ctx.genErrHandler(d, ind)
-  of dkResources: genOdinResourceTables(d, ind)
+  of dkResources: genOdinResourceHandles(d, ind)
   of dkMixin, dkExtern, dkPending: ctx.genMixinBlock(d)
   of dkPool: ctx.genOdinPool(d, ind)
   of dkSlab: ctx.genOdinSlab(d, ind)

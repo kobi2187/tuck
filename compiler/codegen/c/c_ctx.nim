@@ -80,6 +80,7 @@ type
     lib*: JsonNode                  ## the `--lib` interface, nil for a program
     usesSys*, usesStore*, usesNet*, usesTask*: bool   ## which runtime files it needs
     awaitsSignals*: bool
+    usesStack*: bool                ## a statement or an actor runs on a helper stack
     frames*: Table[string, CFrame]  ## by C name
     libs*, sources*: OrderedSet[string]  ## what the link needs
     shims*: OrderedSet[string]      ## `impl: c` modules, from the output directory

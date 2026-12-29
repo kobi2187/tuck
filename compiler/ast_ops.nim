@@ -370,8 +370,12 @@ iterator childSlots*(e: Expr): var Expr =
         yield arm.body
     of exkCritical: yield e.criticalBody
     of exkDefer: yield e.deferBody
-    of exkAcquire: yield e.acquireRef
-    of exkFinish: yield e.finishHandle
+    of exkAcquire:
+      yield e.acquireRef
+      yield e.acquireCloser
+    of exkFinish:
+      yield e.finishHandle
+    of exkHandleOpen: yield e.openHandle
     of exkOrdinal: yield e.ordinalOf
     of exkValidate: yield e.validated
     of exkIfaceCall:
@@ -520,8 +524,11 @@ iterator ownTypes*(d: Decl): Type =
     # one per element type, are dkSlabs of their own.
     of dkArena, dkRegister, dkBuffer, dkBind, dkDevice, dkSystem, dkFulfils, dkExpr, dkStaticAssert, dkErrors, dkImport,
        dkSelect, dkSatisfies, dkMixin, dkExtern, dkPending, dkInterface,
-       dkGroup, dkWhen, dkPublic, dkResources:
+       dkGroup, dkWhen, dkPublic:
       discard
+    of dkResources:
+      for k in d.resKinds:
+        if k.elem != nil: yield k.elem
 
 iterator ownExprSlots*(d: Decl): var Expr =
   ## Every expression this declaration owns directly — its body, initializer or

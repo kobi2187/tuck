@@ -87,6 +87,7 @@ Running the compiler:
 ./tuck ch  f.tuck            # check only (types + effects)
 ./tuck c   f.tuck [--odin|--dlang|--c]   # emit source for one backend
 ./tuck b   f.tuck [--odin|--dlang|--c]   # emit and build a binary next to the file
+TUCK_CC=ftlc ./tuck b f.tuck             # ...its C by FTLC, a fast C compiler (dev builds, Nim and --c)
 ./tuck p   f.tuck --ast      # the parse tree – first stop when a construct acts odd
 ./tuck b f.tuck --stdlib:stdlib-project   # build against stdlib-project's modules
                              # (a project's usual flags go in tuck.toml: docs/project-file.md)

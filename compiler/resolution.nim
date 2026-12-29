@@ -257,6 +257,17 @@ proc slabRefName*(slab: string): string =
   ## one place so the checker and every backend spell it alike.
   slab & "Ref"
 
+proc kindSlabName*(kind: string): string =
+  ## The declaration the compiler makes for a resource kind's objects
+  ## (resource_cells). Its reference type is the kind's handle, so a handle
+  ## reads and changes its object as a slab's reference does.
+  kind[0].toUpperAscii & kind[1 .. ^1] & "HandleCells"
+
+proc refTypeName*(slab: Decl): string =
+  ## The type a slab hands out: `<Slab>Ref`, or a resource kind's handle.
+  if slab.slabKind != "": slab.slabKind[0].toUpperAscii & slab.slabKind[1 .. ^1] & "Handle"
+  else: slabRefName(slab.name)
+
 proc isPoolHandleType*(m: Module, name: string): bool =
   ## Is this the handle type of some pool declared in this module?
   ##
@@ -299,11 +310,10 @@ proc resourceTableName*(kind: string): string =
   "tuckRes_" & kind
 
 proc resourceOrigin*(m: Module, real: ModuleMap, kind: string): ModuleId =
-  ## The OTHER module declaring the resource kind `kind`, NoModule when `m` does:
-  ## a kind is declared once in a program, by the module whose protocol it is.
+  ## The OTHER module holding the table of the resource kind `kind`, NoModule when
+  ## `m` does: the one that says what the kind holds.
   homeWhere(m, real, "", asked,
-            asked.decls.anyIt(it != nil and it.kind == dkResources and
-                              it.resKinds.anyIt(it.name == kind)))
+            asked.decls.anyIt(it != nil and it.kind == dkSlab and it.slabKind == kind))
 
 proc isImportedResourceHandle*(m: Module, real: ModuleMap, name: string): bool =
   ## The handle type of a kind some OTHER module declares.
@@ -321,8 +331,7 @@ proc resourcesToClose*(m: Module, real: ModuleMap):
   template addKinds(x: Module, id: ModuleId) =
     for i in countdown(x.decls.high, 0):
       let d = x.decls[i]
-      if d != nil and d.kind == dkResources:
-        for k in countdown(d.resKinds.high, 0): result.add (id, d.resKinds[k].name)
+      if d != nil and d.kind == dkSlab and d.slabKind != "": result.add (id, d.slabKind)
   m.addKinds(NoModule)
   var others: seq[ModuleId]
   for id, other in real:
@@ -334,14 +343,17 @@ proc slabsOf(m: Module, real: ModuleMap, reportedOnly: bool):
     seq[tuple[origin: ModuleId, name: string]] =
   ## Every slab the program declares, with the module declaring it, NoModule
   ## for the entry module's own, which Odin and D qualify by (R11).
+  template listed(d: Decl): bool =
+    d != nil and d.kind == dkSlab and d.slabKind == "" and
+      not (reportedOnly and d.slabLeaksOk)
   for d in m.decls:
-    if d != nil and d.kind == dkSlab and not (reportedOnly and d.slabLeaksOk):
+    if d.listed:
       result.add (NoModule, d.name)
   var imported: seq[tuple[origin: ModuleId, name: string]]
   for id, other in real:
     if other.id == m.id: continue
     for d in other.decls:
-      if d != nil and d.kind == dkSlab and not (reportedOnly and d.slabLeaksOk):
+      if d.listed:
         imported.add (id, d.name)
   # by module name, as the strings sorted before: the table's order is its hashing's
   imported.sort(proc (a, b: tuple[origin: ModuleId, name: string]): int =
@@ -375,19 +387,6 @@ proc acquireSite*(e: Expr, moduleName: string): string =
   ## moduleName for error-code hashing, so all three can answer the other
   ## half the same way.
   (if moduleName.len > 0: moduleName else: "?") & ":" & $e.span.line
-
-proc rtOnFinishProc*(f: ResourceOnFinish): string =
-  ## The runtime proc a declared `on_finish` binds to, or "" for none.
-  ##
-  ## ONE mechanism: the declaration PICKS a callback rather than setting a flag
-  ## the runtime then switches on, so `setResourceHooks` overriding it writes
-  ## the same field and the two cannot disagree. Here rather than in a backend
-  ## because the answer is backend-neutral — all three runtimes name these
-  ## procs identically, which is what keeps them one vocabulary.
-  case f
-  of rfNone: ""
-  of rfFlush: "tuckResFlush"
-  of rfShutdown: "tuckResShutdown"
 
 proc ensureId*(e: Expr) =
   ## Nodes minted after the parse boundary (checker-synthesized calls) have
@@ -746,6 +745,8 @@ proc slabOfRefType*(name: string): Decl =
   ## references map the same way on every backend.
   if name.len > 3 and name.endsWith("Ref"):
     result = semLayer.slabNames.getOrDefault(name[0 ..< name.len - 3], nil)
+  elif name.endsWith("Handle"):        # a resource kind's
+    result = semLayer.slabNames.getOrDefault(name & "Cells", nil)
 
 var cloneReach*: Table[string, HashSet[string]]
   ## Caller module -> the `owner::name` fns its clones call that the caller

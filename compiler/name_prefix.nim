@@ -45,6 +45,8 @@ type NameKind* = enum
   nkTask = "task"
   nkDecision = "decision"  ## a decision table
   nkType = "type"
+  nkTypeParam = "param"    ## a type parameter that has the name of something
+                           ## the program declares; any other keeps its own
   nkObject = "object"
   nkActor = "actor"
   nkFnSig = "fnsig"

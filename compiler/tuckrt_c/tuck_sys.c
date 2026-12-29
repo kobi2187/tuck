@@ -317,7 +317,13 @@ bool tk_fd_read_within(int64_t fd, int64_t max, int64_t ms, tk_str *out) {
   ssize_t n;
   do {
     struct pollfd now = {(int)fd, POLLIN, 0};           /* a read here may block */
-    if (poll(&now, 1, 0) <= 0 && !tk_wait(fd, false, ms)) { tk_free(buf); return false; }
+    if (poll(&now, 1, 0) <= 0) {
+      tk_fd_wait w;
+      tk_begin_wait(&w, fd);
+      bool ready = tk_wait(fd, false, ms);
+      tk_end_wait(&w);
+      if (w.closed || !ready) { tk_free(buf); return w.closed; }   /* closed is the end */
+    }
     n = read((int)fd, buf, (size_t)max);
   } while (n < 0 && (errno == EAGAIN || errno == EINTR));
   if (n > 0) *out = owned(buf, (size_t)n);
@@ -334,12 +340,12 @@ int64_t tk_fd_write(int64_t fd, tk_str data) {
   while (sent < data.len) {
     ssize_t n = write((int)fd, data.p + sent, (size_t)(data.len - sent));
     if (n > 0) sent += n;
-    else if (n < 0 && (errno == EAGAIN || errno == EINTR)) tk_wait(fd, true, -1);
+    else if (n < 0 && (errno == EAGAIN || errno == EINTR)) { if (!tk_wait_open(fd, true)) break; }
     else break;
   }
   return sent;
 }
-void tk_fd_close(int64_t fd) { close((int)fd); }
+void tk_fd_close(int64_t fd) { tk_close_fd(fd); }
 int64_t tk_wait_process(int64_t pid) {
   int st;
   for (;;) {

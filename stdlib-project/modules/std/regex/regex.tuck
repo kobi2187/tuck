@@ -1,14 +1,16 @@
-# std.regex — a small backtracking regular-expression engine, in Tuck.
+# std.regex — a small regular-expression engine, in Tuck.
 #
 # Syntax: literals, `.`, classes `[a-z]` `[^0-9]`, `\d \w \s` (and their
 # capitals), `* + ? {m} {m,} {m,n}`, alternation `|`, groups `( )`, anchors
 # `^ $`, and the escapes `\n \t \\` and `\` before any punctuation. ASCII only.
 #
-# A pattern compiles to a program of instructions; a backtracking VM runs it
-# with an explicit threads and a STEP BUDGET. A pattern that would take longer
-# than the budget reports "too complex" instead of hanging, which is the
-# TooComplex variant the design asked for. (There is no handle: a compiled
-# Regex is a plain value, so nothing here is [io].)
+# A pattern compiles to a program of instructions, which two machines can run.
+# `execute` tries one way at a time and goes back when it fails: quick on most
+# patterns, but a few (`(a*)*b`) have more ways than could ever be tried. So it
+# has a budget of steps, and past it `advance` takes over: all ways at once, a
+# byte at a time, in time that grows with the subject and never explodes. Both
+# find the same match, so every question has an answer and none hangs. (There
+# is no handle: a compiled Regex is a plain value, so nothing here is [io].)
 import seq
 import str
 import text
@@ -466,19 +468,21 @@ type Thread:
   pos: int
   caps: Seq[int]
 
-# What a run found. `tooComplex` is a budget overrun, not "no match".
+# What a run found. `tooComplex`: the budget ran out first, which `advance` is
+# for; it never leaves this module.
 type Run:
   ok: bool
   caps: Seq[int]
   tooComplex: bool
+  steps: int
 
-fn failed() -> Run:
+fn failed({steps: int}) -> Run:
   let nothing: Seq[int] = []
-  return {ok: false, caps: nothing, tooComplex: false} Run
+  return {ok: false, caps: nothing, tooComplex: false, steps: steps} Run
 
 fn overran() -> Run:
   let nothing: Seq[int] = []
-  return {ok: false, caps: nothing, tooComplex: true} Run
+  return {ok: false, caps: nothing, tooComplex: true, steps: 0} Run
 
 fn blankCaps({groups: int}) -> Seq[int]:
   var c: Seq[int] = []
@@ -526,7 +530,7 @@ fn execute({re: Regex, subject: str, start: int, whole: bool, budget: int}) -> R
       if ins.op == 8:
         if whole and pos != n:
           break
-        return {ok: true, caps: caps, tooComplex: false} Run
+        return {ok: true, caps: caps, tooComplex: false, steps: steps} Run
       elif ins.op == 0:
         if pos >= n:
           break
@@ -567,22 +571,93 @@ fn execute({re: Regex, subject: str, start: int, whole: bool, budget: int}) -> R
         if pos != n:
           break
         pc = pc + 1
-  return failed
+  return {steps: steps} failed
+
+# --- all ways at once --------------------------------------------------------------
+# Does `ins`, which takes a byte, take `c`?
+fn takes({re: Regex, ins: Inst, c: int}) -> bool:
+  if ins.op == 0:
+    return {a: ins.x, b: c, caseless: re.caseless} sameChar
+  return ins.op == 1 or {ins: ins, c: c, caseless: re.caseless} classHas
+
+# As `search`, or as `execute` when `whole`, but with no budget: `now` holds
+# where every way still open stands, the preferred first, and all take the byte
+# at `pos` together. Two ways at one instruction can only go on alike, so the
+# second is dropped (`seen`), and there are never more than there are
+# instructions.
+fn advance({re: Regex, subject: str, start: int, whole: bool}) -> Run:
+  let n = subject.byteCount
+  let first = {groups: re.groups} blankCaps
+  var best = {steps: 0} failed
+  var now: Seq[Thread] = []
+  var seen: Seq[int] = []
+  for ins in re.prog:
+    seen ..push {value: -1}
+  for pos in start .. n:
+    if not best.ok and (pos == start or not whole):
+      now ..push {value: {pc: 0, pos: pos, caps: first}}
+    if now.len == 0:
+      return best
+    let c = if pos < n: {t: subject, index: pos} byteAt ^int else: -1
+    var next: Seq[Thread] = []
+    var done = false
+    for way in now:
+      var pile: Seq[Thread] = [way]
+      var sp = 1
+      for sp > 0 and not done:
+        sp = sp - 1
+        let t = pile[sp]
+        if seen[t.pc] == pos:
+          continue
+        seen[t.pc] = pos
+        let ins = re.prog[t.pc]
+        if ins.op == 8:
+          if not whole or pos == n:
+            best = {ok: true, caps: t.caps, tooComplex: false, steps: 0} Run
+            done = true                # what is left is less preferred
+        elif ins.op == 3:
+          pile = {pile: pile, sp: sp, pc: ins.y, pos: pos, caps: t.caps} spawn
+          pile = {pile: pile, sp: sp + 1, pc: ins.x, pos: pos, caps: t.caps} spawn
+          sp = sp + 2
+        elif ins.op == 4:
+          pile = {pile: pile, sp: sp, pc: ins.x, pos: pos, caps: t.caps} spawn
+          sp = sp + 1
+        elif ins.op == 5:
+          let caps = {caps: t.caps, slot: ins.x, value: pos} withCap
+          pile = {pile: pile, sp: sp, pc: t.pc + 1, pos: pos, caps: caps} spawn
+          sp = sp + 1
+        elif ins.op == 6 or ins.op == 7:
+          let edge = if ins.op == 6: 0 else: n
+          if pos == edge:
+            pile = {pile: pile, sp: sp, pc: t.pc + 1, pos: pos, caps: t.caps} spawn
+            sp = sp + 1
+        elif c >= 0:
+          if {re: re, ins: ins, c: c} takes:
+            next ..push {value: {pc: t.pc + 1, pos: pos + 1, caps: t.caps}}
+      if done:
+        break
+    now = next
+  return best
 
 # --- searching -------------------------------------------------------------------
+# How many steps `execute` may take for one question, before `advance` is asked.
 const stepBudget: int = 200000
 
 # The first position at or after `start` where the regex matches.
 fn search({re: Regex, subject: str, start: int}) -> Run:
   let n = {t: subject} byteCount
   var s = start
+  var left = stepBudget
   for s <= n:
     if {re: re, subject: subject, at: s, n: n} canStart:
-      let r = {re: re, subject: subject, start: s, whole: false, budget: stepBudget} execute
-      if r.ok or r.tooComplex:
+      let r = {re: re, subject: subject, start: s, whole: false, budget: left} execute
+      if r.tooComplex:
+        return {re: re, subject: subject, start: s, whole: false} advance
+      if r.ok:
         return r
+      left = left - r.steps
     s = s + 1
-  return failed
+  return {steps: 0} failed
 
 # Can a match begin at `at`? Only if its byte is one a match can begin with
 # (`firstBytes`); no filter, or the end of the subject for a pattern that needs
@@ -640,12 +715,10 @@ fn findAll({re: Regex, subject: str}) -> Seq[Match]:
 # Does the WHOLE subject match?
 fn matches({re: Regex, subject: str}) -> bool:
   let r = {re: re, subject: subject, start: 0, whole: true, budget: stepBudget} execute
+  if r.tooComplex:
+    let all = {re: re, subject: subject, start: 0, whole: true} advance
+    return all.ok
   return r.ok
-
-# Did the search give up on the step budget rather than answer?
-fn gaveUp({re: Regex, subject: str}) -> bool:
-  let r = {re: re, subject: subject, start: 0} search
-  return r.tooComplex
 
 fn replaceAll({re: Regex, subject: str, replacement: str}) -> str:
   let found = {re: re, subject: subject} findAll
@@ -819,9 +892,36 @@ fn checkEdges() -> int:
   if not {re: deep.value, subject: "src/x/a.tuck"} matches:
     return 32
   let nasty = {pattern: "(a*)*b"} compiled
-  if not {re: nasty, subject: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac"} gaveUp:
+  if {re: nasty, subject: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac"} matches:
     return 33
-  return checkPrefilter
+  if not {re: nasty, subject: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab"} matches:
+    return 34
+  let agreed = checkBoth
+  return if agreed != 0: agreed else: checkPrefilter
+
+# Both machines give one answer: the same match, and the same groups in it.
+fn isAgreed({pattern: str, subject: str, whole: bool}) -> bool:
+  let re = {pattern: pattern} compiled
+  var way = {re: re, subject: subject, start: 0, whole: whole, budget: stepBudget} execute
+  if not whole:
+    way = {re: re, subject: subject, start: 0} search
+  let all = {re: re, subject: subject, start: 0, whole: whole} advance
+  if way.ok != all.ok or way.caps.len != all.caps.len:
+    return false
+  for i in 0 ..< way.caps.len:
+    if way.caps[i] != all.caps[i]:
+      return false
+  return true
+
+fn checkBoth() -> int:
+  let subjects = ["", "a", "ab", "aab", "abab", "xxabyy", "a-b_c 12", "foo.bar@baz", "aaaaab"]
+  for pattern in ["a", "a*", "a*b", "(a|ab)(b|)", "(ab)*", "^a+$", "(a+)(a*)b", "[a-c]+", "x?y", "(\\w+)@(\\w+)", "a{2,3}", "b$", "(a|b)*b", ".*b", "\\d+"]:
+    for subject in subjects:
+      if not {pattern: pattern, subject: subject, whole: false} isAgreed:
+        return 35
+      if not {pattern: pattern, subject: subject, whole: true} isAgreed:
+        return 36
+  return 0
 
 fn countOf({pattern: str, subject: str}) -> int:
   let re = {pattern: pattern} compiled

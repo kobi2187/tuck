@@ -724,14 +724,65 @@ ulong tuckMix(ulong x)
     return z ^ (z >> 31);
 }
 
-// The hash of any key a table can hold: a string by its bytes (FNV-1a, as
-// `hash`), an integer, bool or enum by value, anything else by its text.
+// What table keys are hashed under: this run's own, so nobody outside can choose
+// keys that collide (#395). Made before main, or as a library is loaded.
+private __gshared ulong[2] tuckKeySeed;
+
+shared static this()
+{
+    tuckEntropy(tuckKeySeed.ptr, tuckKeySeed.sizeof);
+}
+
+// `size` bytes of the operating system's entropy.
+private void tuckEntropy(void* into, size_t size)
+{
+    import core.stdc.stdio : fclose, fopen, fread;
+    import core.stdc.stdlib : exit;
+    auto f = fopen("/dev/urandom", "rb");
+    immutable got = f is null ? 0 : fread(into, 1, size, f);
+    if (f !is null) fclose(f);
+    if (got == size) return;
+    tuckSay("the system gave no random bytes");
+    exit(1);
+}
+
+// SipHash-1-3 of `data` under the run's seed.
+ulong tuckSip(string data)
+{
+    ulong v0 = tuckKeySeed[0] ^ 0x736f6d6570736575UL, v1 = tuckKeySeed[1] ^ 0x646f72616e646f6dUL;
+    ulong v2 = tuckKeySeed[0] ^ 0x6c7967656e657261UL, v3 = tuckKeySeed[1] ^ 0x7465646279746573UL;
+    void round()
+    {
+        v0 += v1; v2 += v3;
+        v1 = (v1 << 13 | v1 >> 51) ^ v0;
+        v3 = (v3 << 16 | v3 >> 48) ^ v2;
+        v0 = v0 << 32 | v0 >> 32;
+        v2 += v1; v0 += v3;
+        v1 = (v1 << 17 | v1 >> 47) ^ v2;
+        v3 = (v3 << 21 | v3 >> 43) ^ v0;
+        v2 = v2 << 32 | v2 >> 32;
+    }
+    void mix(ulong word) { v3 ^= word; round(); v0 ^= word; }
+    ulong word = 0;
+    foreach (i, char c; data)
+    {
+        word |= cast(ulong) c << ((i & 7) * 8);
+        if ((i & 7) == 7) { mix(word); word = 0; }
+    }
+    mix(word | cast(ulong) data.length << 56);
+    v2 ^= 0xff;
+    round(); round(); round();
+    return v0 ^ v1 ^ v2 ^ v3;
+}
+
+// The hash of any key a table can hold, under the run's seed: a string by its
+// bytes, an integer, bool or enum by value, anything else by its text.
 ulong hashKey(T)(T key)
 {
-    static if (is(T == string)) return hash(key);
+    static if (is(T == string)) return tuckSip(key);
     else static if (__traits(isIntegral, T) || is(T == bool) || is(T == enum))
-        return tuckMix(cast(ulong) key);
-    else return hash(text(key));
+        return tuckMix(cast(ulong) key ^ tuckKeySeed[0]);
+    else return tuckSip(text(key));
 }
 
 // seq access. Bounds are a PRECONDITION: violating one is a program error
@@ -1284,312 +1335,213 @@ struct PoolHandle
 // structure, same policies, same LIFO close-all. See the Nim copy for why
 // each piece is shaped the way it is; this file states the D spelling.
 
-/// What an acquire hands back: WHICH entry, and WHICH TENANCY of it. A plain
-/// value, never the resource itself — the ref stays in the table, which is
-/// what closes the fd-reuse bug class by construction.
-struct ResourceHandle
-{
-    int slot;
-    uint gen;
-}
-
-/// When the OS handle actually closes. MARKING is identical under all three,
+/// When the closing fn runs. The handle dies at `finish` whichever is in force,
 /// so buggy code behaves the same way in every mode.
 enum RtResourcePolicy : ubyte
 {
-    Strict, /// close at the mark. Deterministic; the embedded/debug default
-    Lazy,   /// mark only; the inline watermark sweep reclaims
-    Exit,   /// close-all at program end
+    Strict, /// at `finish`. Deterministic; the embedded/debug default
+    Lazy,   /// at the inline watermark sweep
+    Exit,   /// at the program's end
 }
 
 /// What a CAPPED table does when it fills.
 enum RtOnFull : ubyte
 {
     Absent, /// report absence; the caller decides (the default)
-    Error,  /// abort, naming the kind and its cap
+    Error,  /// stop, naming the kind and its cap
 }
 
-/// How THIS kind's OS handle is released. A callback because the runtime
-/// cannot know: an fd, an mmap and a TLS session are three different syscalls.
-alias ResourceCloser = void function(long reference);
+/// Closes the object in row `h`.
+alias ResourceCloser = void function(SlabRef h);
 
-/// spec 7.4's `on_finish` vocabulary, as real syscalls on the reference. The
-/// declaration PICKS one and the emitted table binds it, so there is one
-/// mechanism — setResourceHooks overrides the same field, which is the escape
-/// hatch for a kind whose reference is not an fd at all.
-///
-/// A failed syscall is deliberately not reported: on_finish runs at the MARK,
-/// where the program has already said it is done with the handle.
-void tuckResFlush(long reference)
+enum RowState : ubyte
 {
-    import core.sys.posix.unistd : fsync;
-    cast(void) fsync(cast(int) reference);
+    Free,
+    Open,
+    Finished, /// `finish`ed, not closed yet
 }
 
-void tuckResShutdown(long reference)
+struct ResourceRow(T)
 {
-    import core.sys.posix.sys.socket : shutdown, SHUT_RDWR;
-    cast(void) shutdown(cast(int) reference, SHUT_RDWR);
+    RowState state;
+    uint gen;        /// moves on at `finish` and at each new tenancy
+    int prev, next;  /// the rows acquired before and after it, plus one; a free
+                     /// row's `next` is the next free one
+    ResourceCloser close;
+    string site;     /// where it was acquired: the report's whole value
+    T value;         /// the object
 }
 
-struct ResourceEntry
-{
-    long reference;  /// the OS handle: an fd, or a pointer cast to int
-    uint gen;        /// tenancy; bumped at the MARK, so the handle dies there
-    bool live;       /// this slot is occupied at all
-    bool finished;   /// marked; awaiting reclamation. Only these are evicted
-    string site;     /// where it was acquired — the report's whole value
-}
-
-struct ResourceTable
+/// The registry for one resource kind, and its objects, a row each. A handle is
+/// a plain value, the row's number and which tenancy of the row it was handed
+/// out for, so one kept past its object's life is caught, not followed.
+struct ResourceTable(T, size_t N)
 {
     string kind;
-    int cap;         /// 0 = unbounded (slice-backed); >0 = the bound
+    int cap;         /// 0 = it grows; >0 = the bound, and `N`
     RtResourcePolicy policy;
     RtOnFull onFull; /// only consulted when `cap` > 0
-    int sweepBatch;  /// 0 = evict every finished entry; >0 = that many
-    ResourceCloser onFinish;  /// runs at the MARK, always (file: flush)
-    ResourceCloser onClose;   /// runs at reclamation
-    ResourceEntry[] entries;
-    int[] order;     /// registration order — close-all walks it backwards
-    int finishedCount;
-}
+    int sweepBatch;  /// 0 = close every finished one; >0 = that many
+    static if (N > 0) ResourceRow!T[N] fixed;
+    else ResourceRow!T*[] grown;   /// a row never moves
+    int len;         /// rows used so far
+    int free;        /// the first free one, plus one
+    int last;        /// the newest open one, plus one; closed first at the end
+    int count, finishedCount;
 
-void tuckResourceMisuse(string table, string what)
-{
-    // Stops rather than returning, for the reason tuckPoolMisuse does: a
-    // stale handle that writes to a REUSED slot is the bug 7.4 exists to
-    // make impossible.
-    //
-    // exit(1), NOT abort(). Nim quits 1 and Odin os.exit(1); abort() raised
-    // SIGABRT and dumped core, so the same program ended three different ways
-    // depending on the backend — and a shipped D binary wrote a core file
-    // where the others exited quietly (issue #54).
-    import core.stdc.stdlib : exit;
-    tuckSay("TUCK RESOURCE [", table, "]: ", what);
-    exit(1);
-}
-
-void initResourceTable(ref ResourceTable t, string kind, int cap,
-                       RtResourcePolicy policy, int sweepBatch,
-                       RtOnFull onFull = RtOnFull.Absent)
-{
-    t.kind = kind;
-    t.cap = cap;
-    t.policy = policy;
-    t.sweepBatch = sweepBatch;
-    t.onFull = onFull;
-    // A capped kind is array-shaped from the start: the cap is a LINK-TIME
-    // memory budget, not a limit discovered at runtime.
-    if (cap > 0 && t.entries.length < cap)
-        t.entries.length = cap;
-}
-
-void setResourceHooks(ref ResourceTable t, ResourceCloser onFinish,
-                      ResourceCloser onClose)
-{
-    t.onFinish = onFinish;
-    t.onClose = onClose;
-}
-
-private void rtReclaim(ref ResourceTable t, size_t i)
-{
-    // Never called on a LIVE entry: 7.4 has no time-based eviction, and an
-    // entry nobody finished is still in use by definition.
-    if (!t.entries[i].live || !t.entries[i].finished) return;
-    if (t.onClose !is null) t.onClose(t.entries[i].reference);
-    t.entries[i].live = false;
-    t.entries[i].site = "";
-    t.finishedCount--;
-    foreach (k, slot; t.order)
-        if (slot == cast(int) i)
-        {
-            t.order = t.order[0 .. k] ~ t.order[k + 1 .. $];
-            break;
-        }
-}
-
-/// Also the `kind::sweep` an explicit scheduled cleanup calls — the inline
-/// trigger and the explicit one are one function, so a program that sweeps by
-/// hand and one that lets the marks do it cannot drift apart.
-int sweepResources(ref ResourceTable t)
-{
-    int taken = 0;
-    const limit = t.sweepBatch > 0 ? t.sweepBatch : cast(int) t.entries.length;
-    foreach (i; 0 .. t.entries.length)
+    ResourceRow!T* rowAt(size_t i) @trusted
     {
-        if (taken >= limit) break;
-        if (t.entries[i].live && t.entries[i].finished)
-        {
-            rtReclaim(t, i);
-            taken++;
-        }
+        static if (N > 0) return fixed.ptr + i;
+        else return grown.ptr[i];
     }
-    return taken;
 }
 
-private bool rtWatermarkReached(ref ResourceTable t)
+/// A row to fill: a freed one first, else one more.
+private int takeRow(T, size_t N)(ref ResourceTable!(T, N) t)
 {
-    // ~75% of cap. An uncapped table has no watermark: its bound is the OS
-    // ulimit, and there is no budget to measure against.
-    return t.cap > 0 && (t.finishedCount * 4) >= (t.cap * 3);
-}
-
-/// Exhaustion is ABSENCE, not an error — the caller decides what running out
-/// means, exactly as 7.2's pool does.
-TuckResult!ResourceHandle acquireResource(ref ResourceTable t, long reference,
-                                          string site)
-{
-    // Sizes a capped table on first use, so a table built as a plain literal
-    // behaves exactly as one built through initResourceTable — which is what
-    // lets the backend emit the declaration with no start-up code at all.
-    if (t.cap > 0 && t.entries.length < t.cap) t.entries.length = t.cap;
-    foreach (i; 0 .. t.entries.length)
+    if (t.free != 0)
     {
-        if (t.entries[i].live) continue;
-        t.entries[i].gen++;
-        t.entries[i].reference = reference;
-        t.entries[i].live = true;
-        t.entries[i].finished = false;
-        t.entries[i].site = site;
-        t.order ~= cast(int) i;
-        return tok(ResourceHandle(cast(int) i, t.entries[i].gen));
+        const i = t.free - 1;
+        t.free = t.rowAt(i).next;
+        return i;
     }
-    // The cap is the leak alarm as much as the budget: a table that FILLS is
-    // a bug surfacing early rather than an OOM three days in. Which of those
-    // two readings applies is the kind's own `on_full`.
-    if (t.cap > 0)
+    static if (N == 0) tuckPush(t.grown, new ResourceRow!T);
+    return t.len++;
+}
+
+/// Is the object `h` was handed out for still there to be used?
+bool resourceOpen(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
+{
+    if (h.slot >= t.len) return false;
+    auto r = t.rowAt(h.slot);
+    return r.state != RowState.Free && r.gen == h.gen;
+}
+
+/// The row `h` names, if its object has not been finished.
+ResourceRow!T* resourceRow(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
+{
+    if (!resourceOpen(t, h))
     {
-        if (t.onFull == RtOnFull.Error)
-            tuckResourceMisuse(t.kind,
-                "table is full and the kind declares `on_full: error`");
-        return tnone!ResourceHandle();
+        import core.stdc.stdlib : exit;
+        tuckSay("TUCK RESOURCE [", t.kind, "]: this handle is already finished (slot ", h.slot, ")");
+        exit(1);
     }
-    ResourceEntry e;
-    e.reference = reference;
-    e.gen = 1;
-    e.live = true;
-    e.site = site;
-    t.entries ~= e;
-    t.order ~= cast(int)(t.entries.length - 1);
-    return tok(ResourceHandle(cast(int)(t.entries.length - 1), 1));
+    return t.rowAt(h.slot);
 }
 
-private size_t rtEntryFor(ref ResourceTable t, ResourceHandle h, string what)
+/// The cap is the leak alarm as much as the budget: a table that FILLS is a bug
+/// surfacing early. Shed load or stop is the kind's own `on_full`.
+private bool resourceRoom(T, size_t N)(ref ResourceTable!(T, N) t)
 {
-    // Every way of being wrong is caught rather than absorbed: out of range,
-    // never handed out, and — the one that matters — a generation that has
-    // moved on, which is a handle held past its finish.
-    //
-    // `what` names the OPERATION, and the message says which slot and which
-    // tenancies — that is the whole diagnosis. Worded exactly as the Nim
-    // runtime words it, so one program reports one thing whichever backend
-    // built it.
-    import std.conv : text;
-    const i = h.slot;
-    if (i < 0 || i >= t.entries.length)
-        tuckResourceMisuse(t.kind,
-            text(what, " of a handle that names no slot (", i, ")"));
-    else if (!t.entries[i].live)
-        tuckResourceMisuse(t.kind,
-            text(what, " of slot ", i, ", which nobody holds"));
-    else if (t.entries[i].gen != h.gen)
-        tuckResourceMisuse(t.kind,
-            text(what, " of a stale handle for slot ", i, ": tenancy ",
-                 h.gen, ", slot is on ", t.entries[i].gen));
-    return cast(size_t) i;
+    // A full table that sweeps lazily closes what is finished first.
+    if (t.cap > 0 && t.count >= t.cap && t.policy == RtResourcePolicy.Lazy) resourceSweep(t);
+    if (t.cap == 0 || t.count < t.cap) return true;
+    if (t.onFull == RtOnFull.Error)
+    {
+        import core.stdc.stdlib : exit;
+        tuckSay("TUCK RESOURCE [", t.kind, "]: table is full (cap ", t.cap,
+                ") and the kind declares `on_full: error`");
+        exit(1);
+    }
+    return false;
 }
 
-/// The only way to reach the OS handle, which is what makes the generation
-/// check unavoidable rather than something a caller can forget.
-long derefResource(ref ResourceTable t, ResourceHandle h)
+/// `v`, held until it is finished; absent when the table is full.
+TuckResult!SlabRef acquireResource(T, size_t N)(ref ResourceTable!(T, N) t, T v,
+                                                string site, ResourceCloser close)
 {
-    return t.entries[rtEntryFor(t, h, "use")].reference;
+    if (!resourceRoom(t)) { tuckDrop(v); return tnone!SlabRef(); }
+    const i = takeRow(t);
+    auto r = t.rowAt(i);
+    r.state = RowState.Open;
+    r.gen++;
+    r.prev = t.last;
+    r.next = 0;
+    r.close = close;
+    r.site = site;
+    r.value = v;
+    if (t.last != 0) t.rowAt(t.last - 1).next = i + 1;
+    t.last = i + 1;
+    t.count++;
+    return tok(SlabRef(i, r.gen));
 }
 
-/// 7.4's mark: release INTENT, not necessarily release. on_finish runs, the
-/// entry is marked, and the generation bumps — under every policy, so the
-/// handle dies AT THE MARK. Only reclamation is policy, which is what makes
-/// durability independent of sweep timing.
-void finishResource(ref ResourceTable t, ResourceHandle h)
+/// Close one object, then give up its row. It is out of the open list first: a
+/// closing fn may itself acquire and finish.
+private void resourceLetGo(T, size_t N)(ref ResourceTable!(T, N) t, int i)
 {
-    const i = rtEntryFor(t, h, "finish");
-    if (t.onFinish !is null) t.onFinish(t.entries[i].reference);
-    t.entries[i].finished = true;
-    t.entries[i].gen++;
+    auto r = t.rowAt(i);
+    if (r.prev != 0) t.rowAt(r.prev - 1).next = r.next;
+    if (r.next != 0) t.rowAt(r.next - 1).prev = r.prev; else t.last = r.prev;
+    if (r.state == RowState.Finished) t.finishedCount--;
+    r.state = RowState.Open;           // for the closing fn, whose handle this is
+    r.close(SlabRef(i, r.gen));
+    tuckDrop(r.value);
+    r.state = RowState.Free;
+    r.next = t.free;
+    t.free = i + 1;
+    t.count--;
+}
+
+/// Close finished objects, up to `sweepBatch` of them (0 = all).
+private void resourceSweep(T, size_t N)(ref ResourceTable!(T, N) t)
+{
+    int left = t.sweepBatch > 0 ? t.sweepBatch : t.len;
+    for (int i = 0; i < t.len && left > 0; i++)
+        if (t.rowAt(i).state == RowState.Finished) { resourceLetGo(t, i); left--; }
+}
+
+/// Every copy of `h` is dead from here on, whatever the policy says about when
+/// the object is closed. A handle finished already is left alone.
+void finishResource(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
+{
+    if (!resourceOpen(t, h)) return;
+    t.rowAt(h.slot).gen++;
+    t.rowAt(h.slot).state = RowState.Finished;
     t.finishedCount++;
     final switch (t.policy)
     {
-        case RtResourcePolicy.Strict:
-            rtReclaim(t, i);
-            break;
+        case RtResourcePolicy.Strict: resourceLetGo(t, cast(int) h.slot); break;
+        // Swept inline, once ~75% of the cap is finished: no thread, no actor.
         case RtResourcePolicy.Lazy:
-            // Sweeping is INLINE — no thread, no background actor. The
-            // trigger lives in the mark itself, so a loop acquiring ten
-            // thousand times against a cap in the thousands never blocks.
-            if (rtWatermarkReached(t)) sweepResources(t);
+            if (t.cap > 0 && t.finishedCount * 4 >= t.cap * 3) resourceSweep(t);
             break;
-        case RtResourcePolicy.Exit:
-            break;
+        case RtResourcePolicy.Exit: break;
     }
 }
 
-/// LIFO in REGISTRATION order: files flush before the directories holding
-/// them close, a TLS session shuts down before the socket under it.
-void closeAllResources(ref ResourceTable t)
-{
-    foreach_reverse (slot; t.order)
-    {
-        const i = cast(size_t) slot;
-        if (!t.entries[i].live) continue;
-        if (!t.entries[i].finished && t.onFinish !is null)
-            t.onFinish(t.entries[i].reference);
-        if (t.onClose !is null) t.onClose(t.entries[i].reference);
-        t.entries[i].live = false;
-        t.entries[i].finished = false;
-        t.entries[i].site = "";
-    }
-    t.order.length = 0;
-    t.finishedCount = 0;
-}
-
-int openResourceCount(ref ResourceTable t)
-{
-    int n = 0;
-    foreach (slot; t.order)
-    {
-        const i = cast(size_t) slot;
-        if (t.entries[i].live && !t.entries[i].finished) n++;
-    }
-    return n;
-}
-
-/// 7.4's OPEN RESOURCES report. Debug builds only — `version(assert)` is on
-/// unless the build passed -release, which is what "debug build" means here —
-/// and silent when there is nothing to say: a report that prints "0" every
-/// run is one people stop reading.
-void reportOpenResources(ref ResourceTable t)
+/// 7.4's OPEN RESOURCES: what is unfinished and WHERE it was acquired, oldest
+/// first. Debug builds only (`version(assert)`), and silent when there is
+/// nothing to say.
+private void reportOpenResources(T, size_t N)(ref ResourceTable!(T, N) t)
 {
     version (assert)
     {
-        const n = openResourceCount(t);
+        const n = t.count - t.finishedCount;
         if (n == 0) return;
         tuckSay("OPEN RESOURCES [", t.kind, "] (", n, "):");
-        foreach (slot; t.order)
-        {
-            const i = cast(size_t) slot;
-            if (t.entries[i].live && !t.entries[i].finished)
-                tuckSay("  slot ", i, " acquired at ", t.entries[i].site);
-        }
+        int i = t.last;
+        while (t.rowAt(i - 1).prev != 0) i = t.rowAt(i - 1).prev;
+        for (; i != 0; i = t.rowAt(i - 1).next)
+            if (t.rowAt(i - 1).state == RowState.Open)
+                tuckSay("  slot ", i - 1, " acquired at ", t.rowAt(i - 1).site);
     }
 }
 
-/// SAY what leaked, then close everything — in that order, since close-all
-/// empties the table and a report after it is always silent.
-void shutdownResources(ref ResourceTable t)
+/// The program's end: say what is still open, then close everything, last
+/// acquired first (a TLS session before the socket under it).
+void shutdownResources(T, size_t N)(ref ResourceTable!(T, N) t)
 {
     reportOpenResources(t);
-    closeAllResources(t);
+    while (t.last != 0) resourceLetGo(t, t.last - 1);
+    static if (N == 0)
+    {
+        foreach (r; t.grown) tuckFreeBlock(cast(void*) r);
+        tuckFreeBlock(cast(void*) t.grown.ptr);
+        t.grown = null;
+        t.len = 0;
+        t.free = 0;
+    }
 }
 
 void tuckPoolMisuse(string what)
@@ -2292,7 +2244,8 @@ R fdRead(R)(long fd, long max)
     if (max <= 0) { r.data = ""; return r; }
     for (;;)
     {
-        if (!tuckReadyNow(fd)) tuckAwaitRead(fd);   // a read here may block
+        // a read here may block
+        if (!tuckReadyNow(fd) && !tuckAwaitRead(fd)) { r.data = ""; return r; }
         auto buf = roomToRead(cast(size_t) max);
         auto n = read(cast(int) fd, buf.ptr, buf.length);
         if (n > 0) { r.data = buf[0 .. n].idup; return r; }
@@ -2310,7 +2263,9 @@ R fdReadWithin(R)(long fd, long max, long timeoutMs)
     if (max <= 0) return tok(tuckRec!(P, "data")(""));
     for (;;)
     {
-        if (!tuckAwaitReadOrTimeout(fd, timeoutMs)) return tnone!P();
+        bool closed;
+        if (!tuckAwaitReadWithin(fd, timeoutMs, closed)) return tnone!P();
+        if (closed) return tok(tuckRec!(P, "data")(""));
         auto buf = roomToRead(cast(size_t) max);
         auto n = read(cast(int) fd, buf.ptr, buf.length);
         if (n > 0) return tok(tuckRec!(P, "data")(buf[0 .. n].idup));
@@ -2331,7 +2286,7 @@ R fdWrite(R)(long fd, string data)
     {
         auto n = write(cast(int) fd, data.ptr + sent, data.length - sent);
         if (n > 0) sent += n;
-        else if (errno == EAGAIN || errno == EWOULDBLOCK) tuckAwaitWrite(fd);
+        else if (errno == EAGAIN || errno == EWOULDBLOCK) { if (!tuckAwaitWrite(fd)) break; }
         else break;
     }
     r.sent = cast(long) sent;
@@ -2340,8 +2295,7 @@ R fdWrite(R)(long fd, string data)
 
 void fdClose(long fd)
 {
-    import core.sys.posix.unistd : close;
-    close(cast(int) fd);
+    tuckCloseFd(fd);
 }
 
 private long statusCode(int st)
@@ -2538,10 +2492,9 @@ void exit(long code)
 // std/random's one shim: the operating system's entropy, as 64 bits.
 R osSeed(R)()
 {
-    import std.random : unpredictableSeed;
-    ulong hi = unpredictableSeed;
-    ulong lo = unpredictableSeed;
-    return tuckRec!(R, "seed")((hi << 32) | lo);
+    ulong seed;
+    tuckEntropy(&seed, seed.sizeof);
+    return tuckRec!(R, "seed")(seed);
 }
 
 // --- std/net — TCP over the reactor -----------------------------------------------
@@ -2640,7 +2593,7 @@ R accept(R)(long fd)
         auto e = errno_.errno;
         if (e != errno_.EAGAIN && e != errno_.EWOULDBLOCK)
             return terr!P(netErrnoCode(e));
-        tuckAwaitRead(fd);
+        if (!tuckAwaitRead(fd)) return terr!P(netErrCode(NetErrKind.Closed));
     }
 }
 
@@ -2725,7 +2678,7 @@ R recv(R)(long fd, long max)
         auto e = errno_.errno;
         if (e != errno_.EAGAIN && e != errno_.EWOULDBLOCK)
             return terr!P(netErrnoCode(e));
-        tuckAwaitRead(fd);
+        if (!tuckAwaitRead(fd)) return terr!P(netErrCode(NetErrKind.Closed));
     }
 }
 
@@ -2743,7 +2696,7 @@ R send(R)(long fd, string data)
         else
         {
             auto e = errno_.errno;
-            if (e == errno_.EAGAIN || e == errno_.EWOULDBLOCK) tuckAwaitWrite(fd);
+            if (e == errno_.EAGAIN || e == errno_.EWOULDBLOCK) { if (!tuckAwaitWrite(fd)) return terr!P(netErrCode(NetErrKind.Closed)); }
             else return terr!P(netErrnoCode(e));
         }
     }
@@ -2811,7 +2764,7 @@ R recvFrom(R)(long fd, long max)
         auto e = errno_.errno;
         if (e != errno_.EAGAIN && e != errno_.EWOULDBLOCK)
             return terr!P(netErrnoCode(e));
-        tuckAwaitRead(fd);
+        if (!tuckAwaitRead(fd)) return terr!P(netErrCode(NetErrKind.Closed));
     }
 }
 
@@ -2839,7 +2792,7 @@ void shutdown(long fd)
 /// Closes an fd. Errors are ignored: there is nothing a caller can do.
 void close(long fd)
 {
-    posixClose(cast(int) fd);
+    tuckCloseFd(fd);
 }
 
 R monoNs(R)()

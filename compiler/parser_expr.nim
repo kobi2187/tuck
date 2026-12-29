@@ -1014,35 +1014,31 @@ proc parseLoopExpr(p: var Parser, sp: Span): Expr =
   Expr(span: sp, kind: exkWhile, whileCond: nil, whileBody: p.parseBlock())
 
 proc parseResourceOp(p: var Parser, sp: Span, op: ExprKind): Expr =
-  ## The two registry operations, spec §7.4 — ONE parser, because they are one
-  ## shape:
+  ## The two registry operations, spec §7.4:
   ##
-  ##     acquire <raw>,    <kind>     # register; yields ?<Kind>Handle
-  ##     finish  <handle>, <kind>     # release intent; yields nothing
+  ##     acquire <object>, <kind>, :<closing fn>   # yields ?<Kind>Handle
+  ##     finish  <handle>, <kind>                  # yields nothing
   ##
-  ## Symmetric by construction rather than by discipline: same keyword
-  ## position, same operand order, same trailing kind name, and one proc that
-  ## cannot let the two drift apart.
-  ##
-  ## `finish` names the kind even though the handle's TYPE already determines
-  ## the table, and that redundancy is the feature: a release is read far more
-  ## often than it is written, and the reader should not have to find the
-  ## declaration of `sock` to learn which registry is touched. The checker
-  ## verifies the two agree (TK-RS04), so the second source of truth cannot
-  ## drift from the first. On `acquire` the kind is not redundant at all — a
-  ## raw fd says nothing about which table it belongs in — which is the
-  ## deeper reason the pair reads the same way.
+  ## `finish` names the kind although the handle's TYPE already says it: a
+  ## release is read far more often than it is written, and the checker holds
+  ## the two together (TK-RS04).
   let word = if op == exkAcquire: "acquire" else: "finish"
-  let operand = if op == exkAcquire: "<raw>" else: "<handle>"
+  let form = if op == exkAcquire: "`acquire <object>, <kind>, :<closing fn>`"
+             else: "`finish <handle>, <kind>`"
   discard p.advance()            # eat the keyword
   let arg = p.parseExpr()
-  discard p.expect(tkComma,
-    "`" & word & "` names the kind too: `" & word & " " & operand & ", <kind>`")
+  discard p.expect(tkComma, "`" & word & "` names the kind too: " & form)
   let kind = p.expectName("Expected a resource kind name after ','").value
-  if op == exkAcquire:
-    Expr(span: sp, kind: exkAcquire, acquireRef: arg, acquireKind: kind)
-  else:
-    Expr(span: sp, kind: exkFinish, finishHandle: arg, finishKind: kind)
+  if op == exkFinish:
+    return Expr(span: sp, kind: exkFinish, finishHandle: arg, finishKind: kind)
+  const Missing = "`acquire` says how the object is closed: `acquire <object>, " &
+    "<kind>, :<closing fn>`. `finish` and the end of the program run that fn. " &
+    "One with nothing to close names an empty fn"
+  discard p.expect(tkComma, Missing)
+  let closer = p.parseQualifiedRef(p.getSpan())
+  if closer == nil: p.reportError(Missing)
+  Expr(span: sp, kind: exkAcquire, acquireRef: arg, acquireKind: kind,
+       acquireCloser: closer)
 
 proc parseDeferExpr(p: var Parser, sp: Span): Expr =
   ## `defer:` then an indented block (spec §7.4) — statements held back until
@@ -1144,7 +1140,7 @@ proc contextualStmt(p: var Parser, sp: Span): Expr =
     if p.peek().kind in {tkIdent, tkLBrace}:
       return p.parseResourceOp(sp, exkFinish)
   of "acquire":
-    if p.peek().kind in {tkIdent, tkLBrace}:
+    if p.peek().kind in {tkIdent, tkLBrace, tkLParen, tkIntLit}:
       return p.parseResourceOp(sp, exkAcquire)
   of "lend", "take": return p.handoverStmt(sp)
   of "restart": return p.restartStmt(sp)

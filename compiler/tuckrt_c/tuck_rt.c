@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <time.h>
+#include <unistd.h>
 #endif
 
 /* --- stopping ----------------------------------------------------------- */
@@ -370,6 +371,41 @@ uint64_t tk_mix(uint64_t x) {
   return z ^ (z >> 31);
 }
 
+/* What table keys are hashed under. A host makes it of this run alone, so
+ * nobody outside can choose keys that collide (#395); a board has no entropy
+ * to ask for. */
+static uint64_t key_seed[2] = {0x736f6d6570736575ULL, 0x646f72616e646f6dULL};
+#ifndef TUCK_METAL
+__attribute__((constructor)) static void seed_keys(void) {
+  key_seed[0] = tk_os_seed();
+  key_seed[1] = tk_os_seed();
+}
+#endif
+uint64_t tk_key_int(uint64_t x) { return tk_mix(x ^ key_seed[0]); }
+
+static void sip_round(uint64_t *v) {
+  v[0] += v[1]; v[2] += v[3];
+  v[1] = tk_rotl(v[1], 13) ^ v[0]; v[3] = tk_rotl(v[3], 16) ^ v[2]; v[0] = tk_rotl(v[0], 32);
+  v[2] += v[1]; v[0] += v[3];
+  v[1] = tk_rotl(v[1], 17) ^ v[2]; v[3] = tk_rotl(v[3], 21) ^ v[0]; v[2] = tk_rotl(v[2], 32);
+}
+static void sip_mix(uint64_t *v, uint64_t word) { v[3] ^= word; sip_round(v); v[0] ^= word; }
+
+/* SipHash-1-3 of `s` under the run's seed. */
+uint64_t tk_key_str(tk_str s) {
+  uint64_t v[4] = {key_seed[0] ^ 0x736f6d6570736575ULL, key_seed[1] ^ 0x646f72616e646f6dULL,
+                   key_seed[0] ^ 0x6c7967656e657261ULL, key_seed[1] ^ 0x7465646279746573ULL};
+  uint64_t word = 0;
+  for (int64_t i = 0; i < s.len; i++) {
+    word |= (uint64_t)(uint8_t)s.p[i] << ((i & 7) * 8);
+    if ((i & 7) == 7) { sip_mix(v, word); word = 0; }
+  }
+  sip_mix(v, word | (uint64_t)s.len << 56);
+  v[2] ^= 0xff;
+  sip_round(v); sip_round(v); sip_round(v);
+  return v[0] ^ v[1] ^ v[2] ^ v[3];
+}
+
 #ifndef TUCK_METAL
 /* --- the system --------------------------------------------------------- */
 #ifndef __ANDROID__
@@ -432,6 +468,35 @@ bool tk_wait(int64_t fd, bool write, int64_t ms) {
     if (now >= end) return false;
     ms = (int64_t)((end - now + 999999u) / 1000000u);
   }
+}
+#ifdef TUCK_THREADS
+static _Thread_local tk_fd_wait *fd_waits[64];   /* by the number's low bits */
+#else
+static tk_fd_wait *fd_waits[64];
+#endif
+void (*tk_wake_hook)(int64_t fd);
+void tk_begin_wait(tk_fd_wait *w, int64_t fd) {
+  tk_fd_wait **head = &fd_waits[fd & 63];
+  *w = (tk_fd_wait){.fd = fd, .next = *head};
+  if (w->next) w->next->prev = w;
+  *head = w;
+}
+void tk_end_wait(tk_fd_wait *w) {
+  if (w->next) w->next->prev = w->prev;
+  if (w->prev) w->prev->next = w->next; else fd_waits[w->fd & 63] = w->next;
+}
+bool tk_wait_open(int64_t fd, bool write) {
+  tk_fd_wait w;
+  tk_begin_wait(&w, fd);
+  tk_wait(fd, write, -1);
+  tk_end_wait(&w);
+  return !w.closed;
+}
+void tk_close_fd(int64_t fd) {
+  for (tk_fd_wait *w = fd_waits[fd & 63]; w; w = w->next)
+    if (w->fd == fd) w->closed = true;
+  if (tk_wake_hook) tk_wake_hook(fd);
+  close((int)fd);
 }
 void tk_offload(void (*fn)(void *), void *arg) {
   if (tk_offload_hook) tk_offload_hook(fn, arg); else fn(arg);

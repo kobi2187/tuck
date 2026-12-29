@@ -66,20 +66,44 @@ proc writesItsArgs(e: Expr): bool =
     if n.kind == exkCall and n.refArgs.len > 0: return true
   false
 
+const Combines = {exkLit, exkBinary, exkUnary, exkCast}
+  ## Nodes that read nothing themselves: their operands do.
+
+proc readsAnew(e: Expr, by: Expr): bool =
+  ## Does `e` read what evaluating `by` may have changed? A local's own name
+  ## only if `by` was handed its address; a field or an element, always.
+  for n in e.nodes:
+    if n.kind == exkVar:
+      if by.writesItsArgs or semLayer.isOwnerField(n): return true
+    elif n.kind notin Combines: return true
+  false
+
+proc overtaken*(es: seq[Expr], i: int): bool =
+  ## Would C be free to evaluate a later operand before `es[i]`, and could
+  ## that be seen? Either the later one does something, or `es[i]` does and
+  ## the later one reads what it left (gcc and ftlc run arguments from the
+  ## right, clang and tcc from the left).
+  let e = es[i]
+  if e == nil or e.isConstText: return false
+  let acts = e.canChange
+  for j in i + 1 .. es.high:
+    let after = es[j]
+    if after == nil: continue
+    if after.canChange:
+      if e.kind != exkVar or after.writesItsArgs: return true
+    elif acts and after.readsAnew(e): return true
+  false
+
 proc genAs*(ctx: var CCodegenCtx, e: Expr, want: Shape): string
 
 proc genOperands*(ctx: var CCodegenCtx, es: seq[Expr], want: seq[Shape]): seq[string] =
   ## The values of `es`, evaluated left to right as Tuck says. C leaves the
   ## order of arguments and of a literal's fields open, so an operand that a
   ## later one could overtake is given a name first.
-  var last = -1
-  for i, e in es:
-    if e != nil and canChange(e): last = i
   for i, e in es:
     let w = if i < want.len: want[i] else: nil
     var text = if w != nil: ctx.genAs(e, w) else: ctx.genCExpr(e)
-    let later = i < last and not e.isConstText
-    if later and (e.kind != exkVar or es[last].writesItsArgs):
+    if es.overtaken(i):
       let s = if w != nil: w else: ctx.shapeFor(e)
       if s.kind != skVoid: text = ctx.temp(s, text)
     result.add text

@@ -496,21 +496,6 @@ ln :: proc(value: f64) -> f64 {
 	return math.ln(value)
 }
 
-// spec 7.4's `on_finish` vocabulary, as real syscalls on the reference. The
-// declaration PICKS one and the emitted table binds it, so there is one
-// mechanism — setResourceHooks overrides the same field, which is the escape
-// hatch for a kind whose reference is not an fd at all.
-//
-// A failed syscall is deliberately not reported: on_finish runs at the MARK,
-// where the program has already said it is done with the handle.
-tuckResFlush :: proc(reference: i64) {
-	linux.fsync(linux.Fd(reference))
-}
-
-tuckResShutdown :: proc(reference: i64) {
-	linux.shutdown(linux.Fd(reference), .RDWR)
-}
-
 tuckResourceMisuse :: proc(table: string, what: string) {
 	// Aborts rather than returning, for the reason tuckPoolMisuse does: a
 	// stale handle that writes to a REUSED slot is the bug 7.4 exists to
@@ -519,20 +504,23 @@ tuckResourceMisuse :: proc(table: string, what: string) {
 	os.exit(1)
 }
 
-reportOpenResources :: proc(t: ^ResourceTable) {
+reportOpenResources :: proc(t: ^ResourceTable($T, $N)) {
 	// 7.4's OPEN RESOURCES report. Every build but a `--release` one, and
 	// silent when there is nothing to say — a report that prints "0" every run
 	// is one people stop reading. (Not ODIN_DEBUG: that asks for `-debug`,
 	// which Tuck does not pass, so nothing was ever reported.)
 	when !TUCK_RELEASE {
-		n := openResourceCount(t)
+		n := t.count - t.finishedCount
 		if n == 0 { return }
 		tuckErrf("OPEN RESOURCES [%s] (%d):\n", t.kind, n)
-		for k in 0 ..< len(t.order) {
-			i := int(t.order[k])
-			if t.entries[i].live && !t.entries[i].finished {
-				tuckErrf("  slot %d acquired at %s\n", i, t.entries[i].site)
+		i := t.last
+		for row_at(t, int(i - 1)).prev != 0 { i = row_at(t, int(i - 1)).prev }
+		for i != 0 {
+			r := row_at(t, int(i - 1))
+			if r.state == .Open {
+				tuckErrf("  slot %d acquired at %s\n", i - 1, r.site)
 			}
+			i = r.next
 		}
 	}
 }
@@ -961,11 +949,16 @@ fileWorker :: proc(arg: rawptr) {
 			r.status = .AccessDenied
 		}
 	case .Remove:
-		if !os.exists(r.path) {
-			r.status = .NotFound
-			return
+		// unlink, as the other runtimes: `os.remove` takes an empty folder
+		// too, and `os.exists` follows a link, so one that points at nothing
+		// could not be removed.
+		cpath := strings.clone_to_cstring(r.path)
+		defer delete(cpath)
+		#partial switch linux.unlink(cpath) {
+		case .NONE:
+		case .ENOENT: r.status = .NotFound
+		case:         r.status = .AccessDenied
 		}
-		if os.remove(r.path) != nil do r.status = .AccessDenied
 	}
 }
 
@@ -1347,7 +1340,7 @@ accept :: proc(fd: int) -> TuckResult(NetFd) {
 		c, err := linux.accept(linux.Fd(fd), &sa, {.NONBLOCK})
 		if err == .NONE do return tok(NetFd{fd = int(c)})
 		if err != .EAGAIN do return terr(NetFd, netErrCode(classifyErrno(err)))
-		tuckAwaitRead(fd)
+		if !tuckAwaitRead(fd) do return terr(NetFd, netErrCode(.Closed))
 	}
 }
 
@@ -1417,7 +1410,7 @@ recv :: proc(fd: int, max: int) -> TuckResult(NetData) {
 			return tok(NetData{data = strings.clone(string(buf[:n]))})
 		}
 		if err != .EAGAIN do return terr(NetData, netErrCode(classifyErrno(err)))
-		tuckAwaitRead(fd)
+		if !tuckAwaitRead(fd) do return terr(NetData, netErrCode(.Closed))
 	}
 }
 
@@ -1434,7 +1427,7 @@ send :: proc(fd: int, data: string) -> TuckResult(NetSent) {
 		if err == .NONE {
 			sent += n
 		} else if err == .EAGAIN {
-			tuckAwaitWrite(fd)
+			if !tuckAwaitWrite(fd) do return terr(NetSent, netErrCode(.Closed))
 		} else {
 			return terr(NetSent, netErrCode(classifyErrno(err)))
 		}
@@ -1486,7 +1479,7 @@ recvFrom :: proc(fd: int, max: int) -> TuckResult(NetPacket) {
 			})
 		}
 		if err != .EAGAIN do return terr(NetPacket, netErrCode(classifyErrno(err)))
-		tuckAwaitRead(fd)
+		if !tuckAwaitRead(fd) do return terr(NetPacket, netErrCode(.Closed))
 	}
 }
 
@@ -1511,7 +1504,7 @@ shutdown :: proc(fd: int) {
 }
 
 close :: proc(fd: int) {
-	linux.close(linux.Fd(fd))
+	tuckCloseFd(fd)
 }
 
 // --- std/sys ---
@@ -1632,7 +1625,7 @@ fdRead :: proc(fd: int, max_: int) -> NetData {
 	buf := make([]u8, max_, context.allocator)
 	defer delete(buf)
 	for {
-		if !tuckReadyNow(fd) do tuckAwaitRead(fd) // a read here may block
+		if !tuckReadyNow(fd) && !tuckAwaitRead(fd) do return NetData{data = ""} // a read here may block
 		n, err := linux.read(linux.Fd(fd), buf[:])
 		if err == .NONE {
 			if n == 0 do return NetData{data = ""}
@@ -1648,7 +1641,9 @@ fdReadWithin :: proc(fd: int, max_: int, timeoutMs: int) -> TuckResult(NetData) 
 	buf := make([]u8, max_, context.allocator)
 	defer delete(buf)
 	for {
-		if !tuckAwaitReadOrTimeout(fd, timeoutMs) do return tnone(NetData)
+		readable, closed := awaitReadWithin(fd, timeoutMs)
+		if closed do return tok(NetData{data = ""})
+		if !readable do return tnone(NetData)
 		n, err := linux.read(linux.Fd(fd), buf[:])
 		if err == .NONE {
 			if n == 0 do return tok(NetData{data = ""})
@@ -1668,7 +1663,7 @@ fdWrite :: proc(fd: int, data: string) -> NetSent {
 		if err == .NONE {
 			sent += n
 		} else if err == .EAGAIN {
-			tuckAwaitWrite(fd)
+			if !tuckAwaitWrite(fd) do break
 		} else {
 			break
 		}
@@ -1677,7 +1672,7 @@ fdWrite :: proc(fd: int, data: string) -> NetSent {
 }
 
 fdClose :: proc(fd: int) {
-	linux.close(linux.Fd(fd))
+	tuckCloseFd(fd)
 }
 
 @(private)
@@ -1830,6 +1825,13 @@ exit :: proc(code: int) {
 
 OsSeed :: struct {
 	seed: u64,
+}
+
+// Before main, or as a library is loaded: this run's own seed for table keys.
+@(init)
+tuckSeedKeys :: proc "contextless" () {
+	context = runtime.default_context()
+	crypto.rand_bytes((^[16]u8)(&tuckKeySeed)[:])
 }
 
 // std/random's one shim: eight bytes of the operating system's entropy.

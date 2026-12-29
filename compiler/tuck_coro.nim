@@ -225,10 +225,14 @@ proc initBackend*() =
   if backendInitialized: return
   backendInitialized = true
 
+proc switchesStacks(): cint {.cdecl, importc: "tuck_switches_stacks".}
+
 proc createBackend*(fn: pointer, stackSize: int, userData: pointer): UnifiedBackend =
   ## Create a new coroutine backend
   if not backendInitialized:
     initBackend()
+  if switchesStacks() == 0:
+    quit("tuck: this program waits on a stack of its own, which ftlc cannot switch to: build it without TUCK_CC=ftlc", 70)
   var desc = mco_desc_init(cast[McoFunc](fn), stackSize.csize_t)
   desc.user_data = userData
   let res = mco_create(addr result.handle, addr desc)
@@ -903,6 +907,29 @@ proc selectReady(loop: EventLoop, timeoutMs: int): seq[ReadyKey] =
   result = loop.selector.select(timeoutMs)
   when defined(tuckLib): tuckGateWoke()
 
+proc endWaiter(loop: EventLoop, fd: int, waiter: IoWaiter): Coroutine =
+  ## The wait on `fd` is over; the coroutine that waited, to be resumed.
+  # read-or-timeout race: whichever side fires cancels the other, and the
+  # timer side records that it won (outcome=true → the caller sees a timeout)
+  let pair = waiter.pairFd
+  if waiter.outcome != nil:
+    waiter.outcome[] = waiter.isTimer
+  result = waiter.coro
+  # unregister this fd and its pair (the loser), and free their waiters:
+  # nothing refers to one once it is out of the table and the selector
+  for f in [fd, pair]:
+    if f >= 0 and loop.waiters.hasKey(f):
+      let w = loop.waiters[f]
+      loop.waiters.del(f)
+      try: loop.selector.unregister(f)
+      except: discard
+      dealloc(cast[pointer](w))
+
+proc wakeWaiter*(loop: EventLoop, fd: int) =
+  ## `fd` is about to be closed: who waits on it goes on now.
+  if loop != nil and loop.waiters.hasKey(fd):
+    ready(loop.endWaiter(fd, loop.waiters[fd]))
+
 proc runOnce*(loop: EventLoop, timeoutMs: int = 100): bool =
   ## Process one batch of I/O events. Returns true if any events were processed.
   ## timeoutMs: How long to wait for events (default 100ms)
@@ -925,23 +952,8 @@ proc runOnce*(loop: EventLoop, timeoutMs: int = 100): bool =
       dbg "[EventLoop] Warning: Waiter for fd ", fd, " is nil!"
       continue
 
-    # read-or-timeout race: whichever side fires cancels the other, and the
-    # timer side records that it won (outcome=true → the caller sees a timeout)
-    let pair = waiter.pairFd
-    if waiter.outcome != nil:
-      waiter.outcome[] = waiter.isTimer
-    let coro = waiter.coro
+    let coro = loop.endWaiter(fd, waiter)
     let coroId = cast[int](coro)
-
-    # unregister this fd and its pair (the loser), and free their waiters:
-    # nothing refers to one once it is out of the table and the selector
-    for f in [fd, pair]:
-      if f >= 0 and loop.waiters.hasKey(f):
-        let w = loop.waiters[f]
-        loop.waiters.del(f)
-        try: loop.selector.unregister(f)
-        except: discard
-        dealloc(cast[pointer](w))
 
     # resume the coroutine exactly once
     if coroId notin resumed:

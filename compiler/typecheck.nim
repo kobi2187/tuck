@@ -163,6 +163,7 @@ export typecheck_state
 import typecheck_flow
 import typecheck_identity       # spec 4.4c `identity:` lines
 import wrapper_match            # `match r:` on a `T?`/`T!`: `ok`, `none`, `err`
+import handle_match             # `match h:` on a resource handle: `Open`, `Closed`
 import variant_is               # `s is Circle`, as the match it stands for
 from parser_stringify import toString
 import typecheck_edges          # spec 4.4b edges that name their fns
@@ -421,17 +422,16 @@ proc sigsAcceptReceiver(tc: TypeChecker, name: string, recvT: Type): bool =
     if tc.takesReceiver(sig, recvT): return true
 
 proc bindPayloadFields(tc: var TypeChecker, fnName: string,
+                       params: seq[Param], argStruct: Expr, sp: Span,
+                       generics: seq[string],
+                       solved: var Table[string, Type]): seq[Expr]
+proc bindPayloadFields(tc: var TypeChecker, fnName: string,
                        params: seq[Param], argStruct: Expr, sp: Span): seq[Expr]
-  ## Forward-declared: the claim passes it runs are defined further down.
-
-proc sameGenericShape(declared, actual: Type): bool =
-  ## Is `actual` an application of the same generic as `declared` (`Seq[int]`
-  ## for `Seq[T]`)? Only then may a method call's receiver solve the fn's type
-  ## parameters; an object member's implicit `self` is not in `params` at all.
-  declared != nil and actual != nil and declared.kind == tkApp and
-    actual.kind == tkApp and declared.base != nil and actual.base != nil and
-    declared.base.kind == tkNamed and actual.base.kind == tkNamed and
-    declared.base.name == actual.base.name
+proc checkGroupBoundsSatisfied(tc: TypeChecker, fnName: string, sig: FnSig,
+                               bindings: var Table[string, Type], sp: Span)
+proc recordCallTypeArgs(tc: TypeChecker, sig: FnSig,
+                        bindings: Table[string, Type], e: Expr)
+  ## Forward-declared: the claim passes they run are defined further down.
 
 proc isSysExit(d: Decl): bool =
   ## Is `d` std/sys's `exit`, the one fn that never returns (#255)? A fn of
@@ -473,18 +473,27 @@ proc synthMethodCall(tc: var TypeChecker, fnName: string, receiver: Expr,
     fail("Type Error: arguments to '" & fnName &
          "' must be a struct literal: {name: value, ...}", argStruct.span)
   let startAt = if receiverFillsFirstParam: 1 else: 0
-  # The receiver names the generics (`xs.push {7}` on a Seq[int] makes T int),
-  # so the payload is bound against the parameters AS THAT TYPE SEES THEM.
+  # The receiver names the generics it can (`xs.push {7}` on a Seq[int] makes T
+  # int), and the payload is bound against the parameters AS THAT TYPE SEES
+  # THEM, naming the rest (`xs.map {f: :size}` makes U what `size` returns).
   var rest = sig.params[startAt .. ^1]
   var solved = initTable[string, Type]()
-  if sig.generics.len > 0 and sig.params.len > 0 and
-     sameGenericShape(sig.params[0].typ, recvT):
+  if sig.generics.len > 0 and receiverFillsFirstParam:
     tc.inferBindings(sig.params[0].typ, recvT, sig.generics, solved, fnName, sp)
     for p in rest.mitems: p.typ = substType(p.typ, solved)
-  let args = @[receiver] & tc.bindPayloadFields(fnName, rest, argStruct, sp)
+  let args = @[receiver] & tc.bindPayloadFields(fnName, rest, argStruct, sp,
+                                                sig.generics, solved)
+  tc.checkGroupBoundsSatisfied(fnName, sig, solved, sp)
   result = Expr(span: sp, kind: exkCall,
                 callee: Expr(span: sp, kind: exkVar, name: fnName), args: args)
+  tc.recordCallTypeArgs(sig, solved, result)
   tc.linkMethodCall(result, fnName, recvT)
+  if receiverFillsFirstParam and (let d = semLayer.declFor(result); d == nil or d.kind != dkTask):
+    # Its arguments stand in the parameters' order already, as those of a call
+    # with a payload do once lowered: said the same way, so that what is known of
+    # one is known of the other (`xs ..push {value: v}` appends in place, #411).
+    result.argsExploded = true
+    setCallParams(semLayer, result, sig.params.mapIt(it.name))
   tc.failIfWritesImmutable(result, semLayer.declFor(result))
   # No `->` is `-> void` (R5). A nil type here read as "unresolved", and
   # `d.turn {step: 2}` on a member with no `->` was "called with arguments
@@ -742,6 +751,29 @@ proc failIfNoLength(tc: TypeChecker, callee: Decl, given: Type, span: Span) =
 proc readsField(tc: var TypeChecker, recvT: Type, fields: seq[FieldDef], e: Expr): bool =
   tc.typeHasField(recvT, fields, e.fieldName) or tc.payloadHere(recvT, e)
 
+proc genericResult(tc: TypeChecker, e: Expr, sig: FnSig, recvT: Type): Type =
+  ## What `names.sort` gives: `sort` says `Seq[T]`, and the receiver says what
+  ## `T` is.
+  if sig.generics.len == 0: return sig.ret
+  var solved = initTable[string, Type]()
+  tc.inferBindings(sig.params[0].typ, recvT, sig.generics, solved, e.fieldName, e.span)
+  tc.checkGroupBoundsSatisfied(e.fieldName, sig, solved, e.span)
+  tc.recordCallTypeArgs(sig, solved, semLayer.call(e))
+  substType(sig.ret, solved)
+
+proc warnIfMemberShadowsFn(tc: TypeChecker, e: Expr, recvT: Type) =
+  ## Nothing to disambiguate downstream: a member emits QUALIFIED on all three
+  ## backends (resolution.memberProcName), so it cannot collide with a
+  ## top-level fn of the same name. What is left is telling the AUTHOR, for
+  ## whom the two spellings still read alike.
+  if e.fieldName notin tc.objectMemberFns or not tc.topLevelFnDecl.hasKey(e.fieldName): return
+  warn(dcTyMemberShadowsFn,
+       "'" & e.fieldName & "' names both " & typeName(recvT) &
+       "'s own member and a top-level fn. The receiver is " &
+       typeName(recvT) & ", so the MEMBER is used here. Write " &
+       "`{...} " & e.fieldName & "` to reach the top-level one.",
+       e.span.line, e.span.col)
+
 proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   ## Postfix application in a fn BODY: `5.ms`, `n.toStr`. `x doSth` and
   ## `{value: x} doSth` are the same call — a bare receiver wraps into the
@@ -783,18 +815,7 @@ proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   # Stamp a real call node so codegen emits `toStr(n)`, not `n.toStr`.
   let callee = Expr(span: e.span, kind: exkVar, name: e.fieldName)
   tc.failIfNoLength(tc.namedFnDecl(e.fieldName, callee), recvT, e.span)
-  # Nothing to disambiguate downstream: a member emits QUALIFIED on all three
-  # backends (resolution.memberProcName), so it cannot collide with a
-  # top-level fn of the same name. What is left is telling the AUTHOR, for
-  # whom the two spellings still read alike.
-  if e.fieldName in tc.objectMemberFns and
-     tc.topLevelFnDecl.hasKey(e.fieldName):
-    warn(dcTyMemberShadowsFn,
-         "'" & e.fieldName & "' names both " & typeName(recvT) &
-         "'s own member and a top-level fn. The receiver is " &
-         typeName(recvT) & ", so the MEMBER is used here. Write " &
-         "`{...} " & e.fieldName & "` to reach the top-level one.",
-         e.span.line, e.span.col)
+  tc.warnIfMemberShadowsFn(e, recvT)
   # Registered as every member call is: a member that changes its object may
   # not run on a `let` or a parameter, and `let r = c.bump` reached it only
   # through here, unregistered (audit O5).
@@ -802,7 +823,7 @@ proc asPostfixApplication(tc: var TypeChecker, e: Expr): Type =
   setCall(semLayer, e, Expr(span: e.span, kind: exkCall, args: @[e.receiver],
                             callee: callee))
   e.endsProgram = tc.isPostfixExit(recvT, callee)
-  sig.ret
+  tc.genericResult(e, sig, recvT)
 
 proc failUninitRead(name: string, t: Type, sp: Span) =
   ## Reading a field the construction never supplied.
@@ -1489,7 +1510,7 @@ proc asSlabOp(tc: var TypeChecker, e: Expr): Type =
   var ret: Type
   if op.get == soNew:
     value = tc.slabNewValue(e, d)
-    let rref = tc.namedType(slabRefName(d.name), e.span)
+    let rref = tc.namedType(refTypeName(d), e.span)
     ret = if d.slabStorage == ssFixed:
             Type(span: e.span, kind: tkApp, args: @[rref],
                  base: Type(span: e.span, kind: tkNamed, name: "?"))
@@ -1521,7 +1542,7 @@ proc asSlabDeref(tc: var TypeChecker, e: Expr, slab: Decl): Type =
       return f.typ
   let refWord = if slab.slabArena != "":
                   arenaRefName(slab.slabArena) & "[" & typeName(slab.slabElem) & "]"
-                else: slabRefName(slab.name)
+                else: refTypeName(slab)
   fail("Type Error: a " & refWord & " names a " &
        typeName(slab.slabElem) & ", which has no field '" & e.fieldName & "'",
        e.span)
@@ -2525,6 +2546,16 @@ proc negatedGuardName(tc: TypeChecker, cond: Expr): string =
   if cond == nil or cond.kind != exkUnary or cond.unaryOp != uoNot: return ""
   tc.okGuardName(cond.operand)
 
+proc branchGives(branch: Expr, t: Type): Type =
+  ## What a branch of type `t` gives its `if`. A block that ends in a step,
+  ## `xs ..push {value: x}`, gives nothing, as `xs = ...` there would: the
+  ## step's own value is the receiver, which beside an assignment read as an
+  ## `if` with one side missing (#402).
+  if branch != nil and branch.kind == exkBlock and branch.stmts.len > 0 and
+     branch.stmts[^1].kind == exkChain:
+    Type(span: branch.span, kind: tkNamed, name: "void")
+  else: t
+
 proc synthBranches(tc: var TypeChecker, e: Expr, guard: string,
                    elseGuard = ""): (Type, Type) =
   ## Both branches from the same entry state; the after-if state is their union.
@@ -2550,7 +2581,7 @@ proc synthBranches(tc: var TypeChecker, e: Expr, guard: string,
   else: tc.varVariants = mergeVariants(thenVariants, tc.varVariants)
   if not elseLeaves:
     tc.joinHoles([thenHoles])
-  (thenT, elseT)
+  (branchGives(e.thenBranch, thenT), branchGives(e.elseBranch, elseT))
 
 proc isNoValue(t: Type): bool =
   ## `void` or `unit`: a statement's type. A call to a `-> void` fn and an
@@ -2606,6 +2637,7 @@ proc settleIs(tc: var TypeChecker, test: Expr) =
   tc.wrapperFieldRead = false
   if isWrapper(t): tc.isWrapperTest(test, t); return
   if isFlexible(t) or tc.matchErrEnums(test.isOf).len > 0: return   # the match says
+  if handleKindOf(t) != "": return                 # and `Open` or `Closed`, of a handle
   let body = tc.resolve(t)
   if body == nil or body.kind != tkSum:
     fail(dcTyIsTest, "`" & test.toString() & "` asks which variant a sum holds, but `" &
@@ -3137,13 +3169,23 @@ proc synthWrapperMatch(tc: var TypeChecker, e: Expr, subjT: Type): Type =
   fillIdsIn(e)
   tc.synthIf(e)
 
+proc asTestMatch(tc: var TypeChecker, e: Expr, subjT: Type): Type =
+  ## A match that stands for a test: on a `T?`/`T!`, or on a resource handle.
+  if isWrapper(subjT): return tc.synthWrapperMatch(e, subjT)
+  let kind = handleKindOf(subjT)
+  if kind == "": return nil
+  e[] = handleTest(e, subjT, kind)[]
+  fillIdsIn(e)
+  tc.synthIf(e)
+
 proc synthMatch(tc: var TypeChecker, e: Expr): Type =
   ## A match types every arm to one type, then checks it covers its subject.
   # Matching on a name asks what it is; it does not pass the value on.
   tc.wrapperFieldRead = e.subject != nil and e.subject.kind == exkVar
   let subjT = tc.synthesize(e.subject)
   tc.wrapperFieldRead = false
-  if isWrapper(subjT): return tc.synthWrapperMatch(e, subjT)
+  let tested = tc.asTestMatch(e, subjT)
+  if e.kind != exkMatch: return tested          # it is that test now
   failIfRecordArm(e)
   failIfNoneArm(e, subjT)
   if subjT != nil and subjT.kind == tkNamed and
@@ -4235,6 +4277,20 @@ proc desugarGroupBoundParams(tc: var TypeChecker, m: Module) =
       d.fnGenericBounds.add(names)
       p.typ = tc.namedType(freshName, p.typ.span)
 
+proc constructedAs(tc: TypeChecker, v: Expr, t: Type): Expr
+
+proc constructInPlace(tc: var TypeChecker, v: Expr, t: Type) =
+  ## `hs ..push {value: {name: "a"}}` on a `Seq[Header]`: the literal is a
+  ## `Header`'s construction. `push` says `T`, so only this call knows which
+  ## type that is; each backend printed an anonymous record (#397).
+  if v.kind != exkStruct: return
+  let literal = Expr()
+  literal[] = v[]
+  let built = tc.constructedAs(literal, t)
+  if built == literal: return
+  v[] = built[]
+  discard tc.synthesize(v)
+
 proc checkNamedField(tc: var TypeChecker, fnName: string, p: Param,
                      af: ArgField, e: Expr) =
   ## One payload field against the param that claimed it.
@@ -4253,7 +4309,9 @@ proc checkNamedField(tc: var TypeChecker, fnName: string, p: Param,
          tc.howTheyDiffer(af.typ, p.typ), af.span)
   # `T` may have turned out to be a `S?` (`push` on a `Seq[S?]`).
   let v = payloadFieldExpr(e, af.name)
-  if v != nil: tc.markIfPlainIntoOptional(v, af.typ, p.typ)
+  if v != nil:
+    tc.markIfPlainIntoOptional(v, af.typ, p.typ)
+    tc.constructInPlace(v, p.typ)
   tc.failIfAnonymousForNamed(payloadFieldExpr(e, af.name), af.typ, p.typ, what)
   tc.failIfCalleeReadsHole(fnName, p.name, af)
 
@@ -4342,7 +4400,9 @@ proc claimByType(tc: var TypeChecker, fnName: string, params: seq[Param],
     resolved[pi] = argFields[candidate].name
 
 proc bindPayloadFields(tc: var TypeChecker, fnName: string,
-                       params: seq[Param], argStruct: Expr, sp: Span): seq[Expr] =
+                       params: seq[Param], argStruct: Expr, sp: Span,
+                       generics: seq[string],
+                       solved: var Table[string, Type]): seq[Expr] =
   ## The method form's payload (`b.grow {...}`, `s ..withPort {...}`), bound
   ## to `params` by the same passes as any call — subset, then by name, then
   ## by type — and answered as one value per param, in param order.
@@ -4351,6 +4411,9 @@ proc bindPayloadFields(tc: var TypeChecker, fnName: string,
   ## param BY TYPE was reported missing there while the same payload bound
   ## against a top-level fn (#20). It skipped what checkNamedField does per
   ## field, too: the interface wrap and the uninitialised-field read.
+  ##
+  ## `solved` holds what the receiver made of the fn's `generics`; the payload's
+  ## fields add what they name.
   var argFields: seq[ArgField]
   if argStruct != nil:
     var hints = initTable[string, Type]()
@@ -4358,6 +4421,13 @@ proc bindPayloadFields(tc: var TypeChecker, fnName: string,
     tc.withFieldHints(hints):
       for f in argStruct.fields:
         argFields.add((f.name, tc.synthFieldValue(f), f.value.span))
+  var params = params
+  if generics.len > 0:
+    for p in params.mitems:
+      for af in argFields:
+        if af.name == p.name:
+          tc.inferBindings(p.typ, af.typ, generics, solved, fnName, af.span)
+    for p in params.mitems: p.typ = substType(p.typ, solved)
   # The claim passes read the payload off a call's single argument.
   let call = Expr(span: sp, kind: exkCall,
                   args: (if argStruct != nil: @[argStruct] else: @[]))
@@ -4371,6 +4441,12 @@ proc bindPayloadFields(tc: var TypeChecker, fnName: string,
       fail("Type Error: call to '" & fnName & "' is missing required field '" &
            p.name & ": " & typeName(p.typ) & "'", sp)
     result.add payloadFieldExpr(call, resolved[pi])
+
+proc bindPayloadFields(tc: var TypeChecker, fnName: string,
+                       params: seq[Param], argStruct: Expr, sp: Span): seq[Expr] =
+  ## ...for a member with no generics of its own.
+  var solved = initTable[string, Type]()
+  tc.bindPayloadFields(fnName, params, argStruct, sp, @[], solved)
 
 proc checkPayloadCall(tc: var TypeChecker, fnName: string, sig: FnSig, e: Expr,
                       bindings: var Table[string, Type]) =
@@ -5987,6 +6063,11 @@ proc noteDroppedResult(tc: var TypeChecker, s: Expr, last: Type) =
   ## A dropped fallible result in statement position: the policy decides.
   ## strict collects it as an error (ALL sites reported at the end);
   ## continue/exit mark the site so codegen routes it to the handler.
+  if tc.currentDecl != nil and tc.currentDecl.kind == dkFn and
+     tc.currentDecl.closes != "":
+    # A closing fn's error: nobody is left to answer it but `on unhandled`.
+    setShortcut(semLayer, s, callKey(s.callee) & " closing a " & tc.currentDecl.closes)
+    return
   let site = tc.currentFn & " line " & $s.span.line
   if tc.errPolicy in ["continue", "exit"]:
     setShortcut(semLayer, s, site)
@@ -6817,27 +6898,50 @@ proc synthDiscard(tc: var TypeChecker, e: Expr): Type =
     discard tc.synthesize(e.discardVal)
   unitType(e.span)
 
+proc fitCloser(tc: var TypeChecker, d: Decl) =
+  ## The fn made for a closing fn (resource_cells): the object goes where that
+  ## fn takes it, and the made fn has its effects.
+  let call = d.fnBody.stmts[0]
+  let written = callKey(call.callee)
+  let slab = semLayer.slabNames.getOrDefault(kindSlabName(d.closes), nil)
+  if not tc.fnSigs.hasKey(written):
+    fail(dcRsBadCloser, "`" & written & "`, which is to close a " & d.closes &
+         ", is not a declared function" & spellingHint(written), d.span)
+  let sig = tc.sigOfCallByName(written)
+  let elem = typeName(slab.slabElem)
+  let wants = "a closing fn takes the object and gives nothing back, or an " &
+              "error: `fn " & written & "({it: " & elem & "}) -> void! [io, error: E]`"
+  if sig.params.len != 1 or not tc.compatible(slab.slabElem, sig.params[0].typ):
+    fail(dcRsBadCloser, "`" & written & "` cannot close a " & d.closes &
+         ", which holds a " & elem & ": " & wants, d.span)
+  let gives = if isWrapper(sig.ret): sig.ret.args[0] else: sig.ret
+  if gives != nil and not (gives.kind == tkNamed and gives.name in ["void", "unit"]):
+    fail(dcRsBadCloser, "`" & written & "` gives back " & typeName(sig.ret) &
+         ", which nothing would read: " & wants, d.span)
+  call.args[0].fields[0].name = sig.params[0].name
+  d.fnEffects = sig.effects
+  d.fnResourceKinds = sig.resources
+
 proc synthAcquire(tc: var TypeChecker, e: Expr): Type =
-  ## `acquire <raw>, <kind>` (spec §7.4) — register the OS handle an extern
-  ## just produced, and get the kind's own handle back.
-  ##
-  ## The exact mirror of `finish`: same shape, same argument order, same
-  ## checked kind name. Acquire takes a RAW number in and yields a typed
-  ## handle; finish takes a typed handle and yields nothing. The pair is what
-  ## keeps the raw fd out of Tuck code entirely — it exists between the
-  ## extern's return and this statement, and nowhere else.
+  ## `acquire <object>, <kind>, :<closing fn>` (spec §7.4): the kind's table
+  ## holds the object, and the handle that comes back reaches it (asSlabDeref).
   ##
   ## Exhaustion is ABSENCE, so the result is `?<Kind>Handle`: the caller
   ## decides what a full table means, exactly as §7.2's pool already does.
-  ## (A kind declaring `on_full: error` aborts instead and never returns, but
-  ## the TYPE is the same — the policy does not change the shape.)
-  let rt = tc.synthesize(e.acquireRef)
-  if rt != nil and rt.kind == tkNamed and rt.name != "Unknown" and
-     not isNumeric(rt):
+  ## (A kind declaring `on_full: error` stops instead, but the TYPE is the
+  ## same: the policy does not change the shape.)
+  let slab = semLayer.slabNames.getOrDefault(kindSlabName(e.acquireKind), nil)
+  let elem = slab.slabElem
+  if e.acquireRef.kind == exkStruct and tc.slabHoldsRecord(slab):
+    e.acquireRef = constructElement(e.acquireRef, elem)
+  var got: Type
+  tc.withExpected(elem):
+    got = tc.synthesize(e.acquireRef)
+  if not tc.compatible(got, elem):
     fail(dcRsNotRaw,
-         "`acquire` takes the RAW OS handle an extern produced — a number — " &
-         "but this is a " & rt.name,
-         e.span)
+         "'" & e.acquireKind & "' holds a " & typeName(elem) &
+         ", but this is a " & typeName(got), e.span)
+  discard tc.synthesize(e.acquireCloser)
   let handle = tc.namedType(resourceHandleName(e.acquireKind), e.span)
   Type(span: e.span, kind: tkApp, args: @[handle],
        base: Type(span: e.span, kind: tkNamed, name: "?"))
@@ -7252,6 +7356,9 @@ proc synthesizeKind(tc: var TypeChecker, e: Expr): Type =
   of exkDefer: tc.synthDefer(e)
   of exkAcquire: tc.synthAcquire(e)
   of exkFinish: tc.synthFinish(e)
+  of exkHandleOpen:
+    discard tc.synthesize(e.openHandle)
+    Type(span: e.span, kind: tkNamed, name: "bool")
   of exkQualified, exkImport: tc.synthQualified(e)
   of exkOrdinal:
     # Built by lowering, after checking, so a checked tree never holds one.
@@ -7786,6 +7893,7 @@ proc checkFnDecl(tc: var TypeChecker, d: Decl) =
                     elif d.isMocked: ppStop
                     else: tc.planFor(d.fnReturnType)
     if not d.isMocked: tc.warnMadeUp(d.name, d.fnReturnType, d.span)
+  if d.closes != "": tc.fitCloser(d)
   checkFallibleNeedsIo(d.name, d.fnReturnType, d.fnEffects, d.span)
   tc.currentErrTypes = d.fnErrorTypes
   tc.currentBounds = initTable[string, seq[Type]]()

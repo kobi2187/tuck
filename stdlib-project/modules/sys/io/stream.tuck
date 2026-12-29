@@ -7,7 +7,8 @@
 #
 # Streams are values, so every operation hands back the advanced stream beside
 # what it produced, and the caller re-binds it. A source that has nothing left
-# answers an empty chunk.
+# answers an empty chunk; one that could not be read or written says so, and
+# every algorithm here passes that on.
 #
 # This module owns the contracts, the algorithms written against them, and the
 # two in-memory providers (`MemReader`, `MemWriter`) the checks use. Providers
@@ -18,11 +19,17 @@ import encoding
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
+# What may go wrong under a stream. The end of one is no error: it is an empty
+# chunk. A stream that failed is done with.
+type StreamError:
+  | ReadFailed
+  | WriteFailed
+
 group Source:
-  fn pull({self: Self, max: int}) -> {next: Self, data: Seq[u8]} [io]
+  fn pull({self: Self, max: int}) -> !{next: Self, data: Seq[u8]} [io, error: StreamError]
 
 group Sink:
-  fn put({self: Self, data: Seq[u8]}) -> Self [io]
+  fn put({self: Self, data: Seq[u8]}) -> !Self [io, error: StreamError]
 
 # What an algorithm hands back: the advanced stream and what was read.
 type Read[S]:
@@ -44,7 +51,7 @@ fn memWriter() -> MemWriter:
   let empty: Seq[u8] = []
   return {bytes: empty} MemWriter
 
-fn pull({self: MemReader, max: int}) -> {next: MemReader, data: Seq[u8]}:
+fn pull({self: MemReader, max: int}) -> !{next: MemReader, data: Seq[u8]} [io, error: StreamError]:
   var out: Seq[u8] = []
   var at = self.pos
   for at < self.bytes.len and out.len < max:
@@ -53,7 +60,7 @@ fn pull({self: MemReader, max: int}) -> {next: MemReader, data: Seq[u8]}:
   let advanced = {bytes: self.bytes, pos: at} MemReader
   return {next: advanced, data: out}
 
-fn put({self: MemWriter, data: Seq[u8]}) -> MemWriter:
+fn put({self: MemWriter, data: Seq[u8]}) -> !MemWriter [io, error: StreamError]:
   var all = self.bytes
   for i in 0 .. data.len - 1:
     all = {items: all, value: data[i]} push
@@ -61,58 +68,60 @@ fn put({self: MemWriter, data: Seq[u8]}) -> MemWriter:
 
 # --- algorithms over the groups ----------------------------------------------------
 # Everything up to `limit` bytes (the rest stays in the stream).
-fn readAll[S: Source]({s: S, limit: int}) -> Read[S] [io]:
+fn readAll[S: Source]({s: S, limit: int}) -> !Read[S] [io, error: StreamError]:
   var stream = s
   var out: Seq[u8] = []
-  var more = true
-  for more:
-    let want = limit - out.len
-    if want <= 0:
-      more = false
-    else:
-      let chunk = {self: stream, max: want} pull
-      stream = chunk.next
-      if chunk.data.len == 0:
-        more = false
-      for i in 0 .. chunk.data.len - 1:
-        out = {items: out, value: chunk.data[i]} push
+  for out.len < limit:
+    let chunk = {self: stream, max: limit - out.len} pull
+    if not chunk.ok:
+      err chunk.err
+    stream = chunk.value.next
+    if chunk.value.data.len == 0:
+      break
+    for b in chunk.value.data:
+      out ..push {value: b}
   return {next: stream, data: out} Read
 
 # Exactly `n` bytes; none when the stream ends first.
-fn readExactly[S: Source]({s: S, n: int}) -> Read[S]? [io]:
+fn readExactly[S: Source]({s: S, n: int}) -> !?Read[S] [io, error: StreamError]:
   let got = {s: s, limit: n} readAll
-  if got.data.len != n:
+  if not got.ok:
+    err got.err
+  if got.value.data.len != n:
     return none
-  return got
+  return got.value
 
 # One line, without its `\n` (and a `\r` before it); none at the end of the
 # stream. A last line with no line end still counts.
-fn readLine[S: Source]({s: S}) -> Read[S]? [io]:
+fn readLine[S: Source]({s: S}) -> !?Read[S] [io, error: StreamError]:
   var stream = s
   var out: Seq[u8] = []
   var sawAny = false
-  var done = false
-  for not done:
+  for true:
     let chunk = {self: stream, max: 1} pull
-    stream = chunk.next
-    if chunk.data.len == 0:
-      done = true
-    else:
-      sawAny = true
-      if chunk.data[0] == 10:
-        done = true
-      else:
-        out = {items: out, value: chunk.data[0]} push
+    if not chunk.ok:
+      err chunk.err
+    stream = chunk.value.next
+    if chunk.value.data.len == 0:
+      break
+    sawAny = true
+    if chunk.value.data[0] == 10:
+      break
+    out ..push {value: chunk.value.data[0]}
   if not sawAny:
     return none
-  if out.len > 0 and out[out.len - 1] == 13:
-    var trimmed: Seq[u8] = []
-    for i in 0 .. out.len - 2:
-      trimmed = {items: trimmed, value: out[i]} push
-    out = trimmed
-  return {next: stream, data: out} Read
+  let kept = {bytes: out} withoutReturn
+  return {next: stream, data: kept} Read
 
-fn writeAll[K: Sink]({k: K, data: Seq[u8]}) -> K [io]:
+fn withoutReturn({bytes: Seq[u8]}) -> Seq[u8]:
+  if bytes.len == 0 or bytes[bytes.len - 1] != 13:
+    return bytes
+  var out: Seq[u8] = []
+  for i in 0 ..< bytes.len - 1:
+    out ..push {value: bytes[i]}
+  return out
+
+fn writeAll[K: Sink]({k: K, data: Seq[u8]}) -> !K [io, error: StreamError]:
   return {self: k, data: data} put
 
 # The result of copying: both streams advanced, and how many bytes moved.
@@ -122,26 +131,24 @@ type Copied[A, B]:
   moved: int
 
 # Up to `limit` bytes from `src` into `dst`, a chunk at a time.
-fn copyTo[A: Source, B: Sink]({src: A, dst: B, limit: int}) -> Copied[A, B] [io]:
+fn copyTo[A: Source, B: Sink]({src: A, dst: B, limit: int}) -> !Copied[A, B] [io, error: StreamError]:
   var source = src
   var target = dst
   var moved = 0
-  var more = true
-  for more:
-    let want = limit - moved
-    if want <= 0:
-      more = false
-    else:
-      var size = want
-      if size > 4096:
-        size = 4096
-      let chunk = {self: source, max: size} pull
-      source = chunk.next
-      if chunk.data.len == 0:
-        more = false
-      else:
-        target = {self: target, data: chunk.data} put
-        moved = moved + chunk.data.len
+  for moved < limit:
+    let left = limit - moved
+    let size = if left > 4096: 4096 else: left
+    let chunk = {self: source, max: size} pull
+    if not chunk.ok:
+      err chunk.err
+    source = chunk.value.next
+    if chunk.value.data.len == 0:
+      break
+    let written = {self: target, data: chunk.value.data} put
+    if not written.ok:
+      err written.err
+    target = written.value
+    moved += chunk.value.data.len
   return {src: source, dst: target, moved: moved} Copied
 
 # --- checks ---------------------------------------------------------------------
@@ -149,64 +156,77 @@ fn checkReader() -> int [io]:
   let raw = {t: "hello world"} bytesOf
   let r = {bytes: raw} memReader
   let a = {self: r, max: 5} pull
-  if {bytes: a.data} fromBytes != "hello":
+  if not a.ok:
     return 1
-  let b = {self: a.next, max: 100} pull
-  if {bytes: b.data} fromBytes != " world":
+  if a.value.data.fromBytes != "hello":
     return 2
-  let c = {self: b.next, max: 10} pull
-  if c.data.len != 0:
+  let b = {self: a.value.next, max: 100} pull
+  if not b.ok:
     return 3
-  return checkAlgorithms
+  if b.value.data.fromBytes != " world":
+    return 4
+  let c = {self: b.value.next, max: 10} pull
+  if not c.ok:
+    return 5
+  return if c.value.data.len != 0: 6 else: 0
+
+# Every line of `r`, joined by `|`; "!" when a read failed.
+fn linesJoined({r: MemReader}) -> str [io]:
+  var parts: Seq[str] = []
+  var at = r
+  for true:
+    let line = {s: at} readLine
+    match line:
+      err: return "!"
+      none: return {parts: parts, sep: "|"} joinStr
+      ok:
+        let text = line.value.data.fromBytes
+        parts ..push {value: text}
+        at = line.value.next
+  return "!"
 
 fn checkAlgorithms() -> int [io]:
   let raw = {t: "alpha\nbeta\r\ngamma"} bytesOf
   let r = {bytes: raw} memReader
-  let l1 = {s: r} readLine
-  if not l1.ok:
+  if {r: r} linesJoined != "alpha|beta|gamma":
     return 10
-  if {bytes: l1.value.data} fromBytes != "alpha":
-    return 11
-  let l2 = {s: l1.value.next} readLine
-  if not l2.ok:
-    return 12
-  if {bytes: l2.value.data} fromBytes != "beta":
-    return 13
-  let l3 = {s: l2.value.next} readLine
-  if not l3.ok:
-    return 14
-  if {bytes: l3.value.data} fromBytes != "gamma":
-    return 15
-  let l4 = {s: l3.value.next} readLine
-  if l4.ok:
-    return 16
   let all = {s: r, limit: 8} readAll
-  if all.data.len != 8:
-    return 17
-  let rest = {s: all.next, limit: 100} readAll
-  if rest.data.len != 9:
-    return 18
+  if not all.ok:
+    return 11
+  if all.value.data.len != 8:
+    return 12
+  let rest = {s: all.value.next, limit: 100} readAll
+  if not rest.ok:
+    return 13
+  if rest.value.data.len != 9:
+    return 14
   let exact = {s: r, n: 100} readExactly
-  if exact.ok:
-    return 19
-  return checkCopy
+  match exact:
+    err: return 15
+    none: return 0
+    ok: return 16
 
 fn checkCopy() -> int [io]:
   let raw = {t: "stream me"} bytesOf
   let src = {bytes: raw} memReader
   let dst = memWriter
   let done = {src: src, dst: dst, limit: 1000} copyTo
-  if done.moved != 9:
+  if not done.ok:
     return 20
-  if {bytes: done.dst.bytes} fromBytes != "stream me":
+  if done.value.moved != 9 or done.value.dst.bytes.fromBytes != "stream me":
     return 21
   let part = {src: src, dst: dst, limit: 4} copyTo
-  if {bytes: part.dst.bytes} fromBytes != "stre":
+  if not part.ok:
     return 22
-  let w = {k: dst, data: raw} writeAll
-  if w.bytes.len != 9:
+  if part.value.dst.bytes.fromBytes != "stre":
     return 23
-  return 0
+  let w = {k: dst, data: raw} writeAll
+  if not w.ok:
+    return 24
+  return if w.value.bytes.len != 9: 25 else: 0
 
 fn main() -> int [io]:
-  return checkReader
+  for code in [checkReader, checkAlgorithms, checkCopy]:
+    if code != 0:
+      return code
+  return 0

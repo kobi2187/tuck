@@ -15,7 +15,7 @@ type NetError:
   | Refused        # nothing listening, or the peer rejected the connection
   | AddressInUse   # another process holds that port
   | Unreachable    # no route, or the address does not resolve
-  | Closed         # the peer hung up mid-operation
+  | Closed         # the connection was closed, by the peer or by this program
   | IoFailed       # anything else the OS reported
 
 extern:

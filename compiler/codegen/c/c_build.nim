@@ -4,7 +4,7 @@
 # build is one TinyCC run, which takes milliseconds; `--release` is clang's
 # (or gcc's) optimiser.
 import std/[os, strutils]
-import ../../actor_mode
+import ../../[actor_mode, ftlc]
 import ./c_emit
 
 proc firstOnPath(names: openArray[string]): string =
@@ -12,10 +12,11 @@ proc firstOnPath(names: openArray[string]): string =
     if result == "": result = findExe(name)
 
 proc cCompiler*(release: bool): string =
-  ## The C compiler to use, or "" when there is none. `TUCK_CC` names one.
+  ## The C compiler to use, or "" when there is none. `TUCK_CC` names one (FTLC
+  ## is asked first, by the driver, for a development build: ftlc.nim).
   ## `release`: not TinyCC, which has no optimiser, no thread-local variables
   ## and no way to hide a symbol.
-  let wanted = getEnv("TUCK_CC")
+  let wanted = wantedCC()
   if wanted != "": return findExe(wanted)
   if release: firstOnPath(["clang", "gcc", "cc"])
   else: firstOnPath(["tcc", "clang", "gcc", "cc"])
@@ -57,13 +58,15 @@ proc actorDefines(p: CFile): string =
     result.add " -DTUCK_BATCH -DTUCK_BATCH_COUNT=" & $actorPolicy.batchCount &
       " -DTUCK_BATCH_TIMEOUT_MS=" & $actorPolicy.batchTimeoutMs
 
+const Optimised = " -O3 -fno-strict-aliasing -fwrapv"
+  ## Tuck defines what C leaves open: a value may be read through another type's
+  ## pointer (a Seq's elements), and signed arithmetic wraps where the type says so.
+
 proc optimiseFlags(cc: string, release, native: bool): string =
   if release:
-    # Tuck defines what C leaves open: a value may be read through another
-    # type's pointer (a Seq's elements), and signed arithmetic wraps where the
-    # type says so.
-    result = " -O3 -DTUCK_RELEASE -fno-strict-aliasing -fwrapv"
+    result = Optimised & " -DTUCK_RELEASE"
     if native: result.add " -march=native"
+  elif cc.extractFilename == "ftlc": result = Optimised   # 25 ms more than its -O0
   elif not cc.extractFilename.startsWith("tcc"): result = " -O0 -fwrapv"
 
 proc cBuildCommand*(p: CFile, src, bin: string, release, native, noInvariants: bool,
