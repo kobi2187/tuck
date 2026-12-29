@@ -128,7 +128,7 @@ proc kernelExit(ctx: var CCodegenCtx, m: Module): string =
   "void NimMain(void) {}\nvoid tuck_kmod_exit(void) {" &
     (if f == nil: "" else: " " & ctx.requestFn(ctx.lookupIn(ctx.prog.entry, f.name),
                                              initTable[string, Type]()) & "(); ") &
-    ctx.grownTablesAtUnload() & "}\n"
+    ctx.tablesAtUnload() & "}\n"
 
 proc genBoardMain(ctx: var CCodegenCtx, m: Module, mainFn: Decl, mains, boot: string,
                   handler: bool): string =

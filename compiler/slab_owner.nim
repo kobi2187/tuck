@@ -81,16 +81,20 @@ proc ownerOf(d: Decl): string =
   if d.kind == dkArena: d.arenaOwner else: d.slabOwner
 
 proc kindWord(d: Decl): string =
-  if d.kind == dkArena: "arena" elif d.slabArena != "": "arena" else: "slab"
+  if d.kind == dkArena or d.slabArena != "": "arena"
+  elif d.slabKind != "": "resource kind"
+  else: "slab"
 
 proc shownName(d: Decl): string =
   ## A slab by its name; an arena's slab by its arena's.
-  if d.kind == dkSlab and d.slabArena != "": d.slabArena else: d.name
+  if d.kind == dkSlab and d.slabArena != "": d.slabArena
+  elif d.kind == dkSlab and d.slabKind != "": d.slabKind
+  else: d.name
 
 proc refWord(d: Decl): string =
   if d.kind == dkArena: arenaRefName(d.name) & "[T]"
   elif d.slabArena != "": arenaRefName(d.slabArena) & "[" & typeName(d.slabElem) & "]"
-  else: slabRefName(d.name)
+  else: refTypeName(d)
 
 proc ownerWord(owner: string): string =
   if owner == "": "main's thread" else: "actor '" & owner & "'"
@@ -192,6 +196,12 @@ proc touchesAt(n: Expr, f: var Facts) =
     let arena = semLayer.arenaNames.getOrDefault(n.receiver.refName, nil)
     if arena != nil:
       f.touches.add Touch(slab: arena, site: n, what: arena.name & ".reset")
+  let (kept, word) =                    # a resource kind's table (#408)
+    if n.kind == exkAcquire: (n.acquireSlab, "acquire")
+    elif n.kind == exkFinish: (n.finishSlab, "finish")
+    else: (nil, "")
+  if kept != nil and slabNamed(kept.refName) != nil:
+    f.touches.add Touch(slab: slabNamed(kept.refName), site: n, what: word)
   let deref = semLayer.slabDerefOf(n)
   if deref != nil:
     f.touches.add Touch(slab: deref, site: n, what: "." & n.fieldName &

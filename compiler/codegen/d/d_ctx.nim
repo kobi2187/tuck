@@ -312,7 +312,7 @@ proc dTypeIn*(ctx: var DCodegenCtx, t: Type, mode: TypeMode): string =
     elif isPoolHandleType(ctx.module, t.name) or
          isImportedPoolHandle(ctx.module, ctx.realModules, t.name): "rt.PoolHandle"
     elif slabOfRefType(t.name) != nil: "rt.SlabRef"
-    elif isImportedResourceHandle(ctx.module, ctx.realModules, t.name): "rt.ResourceHandle"
+    elif isImportedResourceHandle(ctx.module, ctx.realModules, t.name): "rt.SlabRef"
     elif constOrigin(ctx.module, ctx.realModules, t.name) != NoModule:
       # An Array size naming an imported const (R11, A33).
       ctx.pkgQualifierD(constOrigin(ctx.module, ctx.realModules, t.name)) & t.name

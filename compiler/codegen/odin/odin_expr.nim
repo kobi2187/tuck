@@ -98,10 +98,11 @@ proc odinExprDispatch(ctx: var OdinCodegenCtx, e: Expr): string =
   of exkDefer: ctx.genDefer(e, ind)
   of exkFinish:
     "rt.finishResource(&" & ctx.resourceTable(e.finishKind) & ", " &
-      ctx.genOdinExpr(e.finishHandle) & ")"
+      ctx.odinSlab(e.finishSlab.refName) & ", " & ctx.genOdinExpr(e.finishHandle) & ")"
   of exkAcquire:
-    "rt.acquireResource(&" & ctx.resourceTable(e.acquireKind) & ", i64(" &
-      ctx.genOdinExpr(e.acquireRef) & "), " & escape(acquireSite(e, ctx.moduleName)) & ")"
+    "rt.acquireResource(&" & ctx.resourceTable(e.acquireKind) & ", " &
+      ctx.odinSlab(e.acquireSlab.refName) & ", " & ctx.genOdinExpr(e.acquireRef) & ", " &
+      escape(acquireSite(e, ctx.moduleName)) & ", " & ctx.genOdinExpr(e.acquireCloser) & ")"
   of exkImport: ""  # imports are declarations, never expression position
   of exkOrdinal: ctx.genOrdinal(e)
   of exkIfaceCall: ctx.genIfaceCall(e)

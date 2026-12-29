@@ -26,10 +26,8 @@ proc genDResourceTables*(d: Decl): string =
   ## mutable state is thread-local by default, and a registry is the process's
   ## handle table, not one thread's.
   for k in d.resKinds:
-    result.add("alias " & resourceHandleName(k.name) & " = rt.ResourceHandle;\n")
-    let onFin = rtOnFinishProc(k.onFinish)
+    result.add("alias " & resourceHandleName(k.name) & " = rt.SlabRef;\n")
     result.add("__gshared rt.ResourceTable " & resourceTableName(k.name) &
                " = {kind: " & escape(k.name) & ", cap: " & $k.cap &
                ", policy: " & dPolicyName(k.policy) & ", onFull: " &
-               dOnFullName(k.onFull) & ", sweepBatch: " & $k.sweepBatch &
-               (if onFin == "": "" else: ", onFinish: &rt." & onFin) & "};\n")
+               dOnFullName(k.onFull) & ", sweepBatch: " & $k.sweepBatch & "};\n")

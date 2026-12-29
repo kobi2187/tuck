@@ -26,7 +26,7 @@ import std/[tables, sets, strutils, algorithm, hashes]
 from name_prefix import ActorWaits
 import ast, ast_ops, ast_query, resolution, modules
 from codegen_common import actorOnFull, OnFull
-from concurrency import helperDecls
+from concurrency import helperDecls, waitingKinds
 
 type
   PauseKind* = enum
@@ -92,6 +92,8 @@ type
                                    ## --actors:single they run as frames
     helperIds*: HashSet[NodeId] ## fns that may wait and have no frame: a
                                 ## call to one runs on a helper stack
+    waitingKinds*: HashSet[string] ## resource kinds a closing fn of which
+                                   ## may wait: `finish` runs on a helper
     frameIds*: HashSet[NodeId] ## the frame decls (tasks and fns), by id:
                                ## what codegen reads under stackless
 
@@ -226,12 +228,21 @@ proc callSite(a: Analysis, i: int, c: Expr, callee: Decl): seq[PauseSite] =
 proc sendPauses(a: Analysis, n: Expr): bool =
   n.sendActor in a.actors and actorOnFull(a.actors[n.sendActor]) == ofWait
 
+proc closerPauses(a: Analysis, kind: string): bool =
+  ## Does any closing fn of this resource kind wait? The table picks one at
+  ## run time, so `finish` is a call resolved only then.
+  for i, b in a.bodies:
+    if b.decl != nil and b.decl.kind == dkFn and b.decl.closes == kind and
+       a.pauses.getOrDefault(i): return true
+
 proc nodeSite(a: Analysis, n: Expr): seq[PauseSite] =
   ## The pause a node that is not a call makes, if any.
   case n.kind
   of exkSelect: result.add site(pkSelect, n, "select")
   of exkSend:
     if a.sendPauses(n): result.add site(pkSend, n, n.sendActor & "." & n.sendHandler)
+  of exkFinish:
+    if a.closerPauses(n.finishKind): result.add site(pkOpaque, n, "finish " & n.finishKind)
   of exkField:
     if n.receiver != nil and n.receiver.kind == exkActorRef and n.fieldName in ActorWaits:
       result.add site(pkActorWait, n, n.receiver.refName & "." & n.fieldName)
@@ -413,6 +424,9 @@ proc planFrames*(res: Resolution, prog: seq[LoadedModule]): FramePlan =
   a.collect(prog)
   for i in 0 ..< a.bodies.len: a.scanCalls(i)
   a.settle()
+  for i, b in a.bodies:
+    if b.decl != nil and b.decl.kind == dkFn and b.decl.closes != "" and
+       a.pauses.getOrDefault(i): result.waitingKinds.incl b.decl.closes
   let reach = a.reachable()
   for i in 0 ..< a.bodies.len:
     if i in reach: a.place(result, i)
@@ -489,6 +503,7 @@ proc mayWait*(res: Resolution, m: Module, n: Expr): bool =
   ## on a helper stack: the frame has none to park on.
   case n.kind
   of exkSelect, exkSend: true
+  of exkFinish: n.finishKind in waitingKinds
   of exkIfaceCall: res.dispatchMayWait(m, n)
   else:
     if isActorWait(n): return true

@@ -27,13 +27,11 @@ proc genOdinResourceTables*(d: Decl, ind: string): string =
   ## package-level initializer, for the same reason: the knobs ARE the
   ## declaration, and the runtime sizes a capped table on first acquire.
   for k in d.resKinds:
-    result.add(ind & resourceHandleName(k.name) & " :: rt.ResourceHandle\n")
-    let onFin = rtOnFinishProc(k.onFinish)
+    result.add(ind & resourceHandleName(k.name) & " :: rt.SlabRef\n")
     result.add(ind & resourceTableName(k.name) & ": rt.ResourceTable = {kind = " &
                escape(k.name) & ", cap = " & $k.cap & ", policy = " &
                odinPolicyName(k.policy) & ", onFull = " &
-               odinOnFullName(k.onFull) & ", sweepBatch = " & $k.sweepBatch &
-               (if onFin == "": "" else: ", onFinish = rt." & onFin) & "}\n")
+               odinOnFullName(k.onFull) & ", sweepBatch = " & $k.sweepBatch & "}\n")
 
 proc genOdinPool*(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
   ## spec 7.2: one package-level instance; acquire/release are the runtime's

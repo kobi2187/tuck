@@ -18,12 +18,23 @@ transitionTo_tuckˑtypeˑNetState :: proc(self: ^tuckˑtypeˑNetState, target: t
 	self^ = target
 }
 
-NetHandle :: rt.ResourceHandle
+tuckˑtypeˑSocket :: struct {
+	fd: int,
+	sent: int,
+}
+
+NetHandle :: rt.SlabRef
 tuckRes_net: rt.ResourceTable = {kind = "net", cap = 10000, policy = .Lazy, onFull = .Error, sweepBatch = 100}
-FileHandle :: rt.ResourceHandle
-tuckRes_file: rt.ResourceTable = {kind = "file", cap = 8, policy = .Strict, onFull = .Absent, sweepBatch = 0, onFinish = rt.tuckResFlush}
-UdpHandle :: rt.ResourceHandle
+FileHandle :: rt.SlabRef
+tuckRes_file: rt.ResourceTable = {kind = "file", cap = 8, policy = .Strict, onFull = .Absent, sweepBatch = 0}
+UdpHandle :: rt.SlabRef
 tuckRes_udp: rt.ResourceTable = {kind = "udp", cap = 0, policy = .Lazy, onFull = .Absent, sweepBatch = 0}
+
+tuckˑslabˑNetHandleCells := rt.SlabFixed(tuckˑtypeˑSocket, 10000){name = "net handle"}
+
+tuckˑslabˑFileHandleCells := rt.SlabFixed(int, 8){name = "file handle"}
+
+tuckˑslabˑUdpHandleCells := rt.SlabChunked(tuckˑtypeˑSocket){name = "udp handle"}
 
 tuck_unhandled :: proc(code: u32, site: string) {
 	rt.tuckReportUnhandled(code, site)
@@ -38,9 +49,22 @@ tuckˑfnˑrawOpenUdp :: proc(p0: $T0) -> int {
 	return {}
 }
 
+tuckˑfnˑrawClose :: proc(p0: $T0) {
+	rt.tuckPending("rawClose", true, false)
+}
 
-tuckˑfnˑopenUdp :: proc (port: u16) -> rt.TuckResult(UdpHandle) {
-  return rt.acquireResource(&tuckRes_udp, i64(tuckˑfnˑrawOpenUdp(port)), "47-resource-registry:78")
+
+tuckˑfnˑcloseSocket :: proc (s: tuckˑtypeˑSocket) {
+  tuckˑfnˑrawClose(s.fd)
+}
+
+tuckˑfnˑopenUdp :: proc (port: u16) -> rt.TuckResult(rt.SlabRef) {
+  tuckˑvˑfd := tuckˑfnˑrawOpenUdp(port)
+  return rt.acquireResource(&tuckRes_udp, &tuckˑslabˑUdpHandleCells, tuckˑtypeˑSocket{fd = tuckˑvˑfd, sent = 0}, "47-resource-registry:94", tuckˑfnˑcloseSocket_closes_udp)
+}
+
+tuckˑfnˑcount :: proc (sock: rt.SlabRef, bytes: int) {
+  rt.tuckSlabCell(&tuckˑslabˑUdpHandleCells, sock).value.sent = rt.tuckArith(rt.tuckSlabCell(&tuckˑslabˑUdpHandleCells, sock).value.sent, bytes, .Add, .Trap, "int")
 }
 
 tuckˑfnˑwithScratch :: proc (n: int) -> int {
@@ -55,9 +79,10 @@ tuckˑfnˑserve :: proc (port: u16) -> int {
   tuckˑvˑsock := tuckˑfnˑopenUdp(port)
   if (tuckˑvˑsock.status == .Ok) {
       defer {
-        rt.finishResource(&tuckRes_udp, tuckˑvˑsock.value)
+        rt.finishResource(&tuckRes_udp, &tuckˑslabˑUdpHandleCells, tuckˑvˑsock.value)
       }
-      return 1
+      tuckˑfnˑcount(tuckˑvˑsock.value, 1)
+      return rt.tuckSlabCell(&tuckˑslabˑUdpHandleCells, tuckˑvˑsock.value).value.sent
   }
   return 0
 }
@@ -66,12 +91,26 @@ tuckˑfnˑmain :: proc () -> int {
   return tuckˑfnˑwithScratch(16)
 }
 
+tuckˑfnˑcloseSocket_closes_udp :: proc (h: rt.SlabRef) {
+  tuckˑfnˑcloseSocket(rt.tuckSlabCell(&tuckˑslabˑUdpHandleCells, h).value)
+  rt.tuckSlabFree(&tuckˑslabˑUdpHandleCells, h)
+}
+
+tuckSlabsRelease :: proc() {
+	when rt.TUCK_TRACK {
+		rt.tuckSlabRelease(&tuckˑslabˑNetHandleCells)
+		rt.tuckSlabRelease(&tuckˑslabˑFileHandleCells)
+		rt.tuckSlabRelease(&tuckˑslabˑUdpHandleCells)
+	}
+}
+
 main :: proc() {
 	context.allocator = rt.tuckTrackAllocator()
 	mainRc := tuckˑfnˑmain()
 	rt.shutdownResources(&tuckRes_udp)
 	rt.shutdownResources(&tuckRes_file)
 	rt.shutdownResources(&tuckRes_net)
+	tuckSlabsRelease()
 	rt.tuckTrackCheck()
 	os.exit(mainRc)
 }

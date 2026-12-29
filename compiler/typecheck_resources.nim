@@ -167,6 +167,13 @@ proc mergeKnobs(into: var ResourceKindDef, site: ResourceKindDef) =
   ## is not a default an app could know better: it is what the wrapped service
   ## DOES, and letting a second site restate it differently is precisely what
   ## naming the type instead of inlining it was meant to prevent.
+  if site.elem != nil:
+    if into.elem != nil:
+      fail(dcRsDuplicateKind,
+           "resource kind '" & into.name & "': what it holds is said twice. " &
+           "One module writes `" & into.name & " = <Type>`; another may set " &
+           "its knobs (`" & into.name & " [cap: 8]`)", site.span)
+    into.elem = site.elem
   for knob in site.given:
     if knob == rkStates and rkStates in into.given:
       fail(dcRsDuplicateKind,
@@ -180,7 +187,6 @@ proc mergeKnobs(into: var ResourceKindDef, site: ResourceKindDef) =
     of rkCap:        into.cap = site.cap
     of rkPolicy:     into.policy = site.policy
     of rkOnFull:     into.onFull = site.onFull
-    of rkOnFinish:   into.onFinish = site.onFinish
     of rkSweepBatch: into.sweepBatch = site.sweepBatch
     of rkStates:
       into.statesType = site.statesType
@@ -310,6 +316,11 @@ proc checkOpKinds(e: Expr, kinds: ResourceKinds) =
          "`" & op.word & "` names the kind '" & op.kind & "', but no " &
          "`resources:` block declares it",
          e.span)
+  if op.word != "" and kinds[op.kind].elem == nil:
+    fail(dcRsHoldsNothing,
+         "resource kind '" & op.kind & "' does not say what it holds, so " &
+         "there is nothing to " & op.word & ". Fix: write `" & op.kind &
+         " = <Type>` in its `resources:` block", e.span)
   for c in e.children: checkOpKinds(c, kinds)
 
 proc checkOpSites*(mods: seq[tuple[name, path: string, m: Module]],
@@ -356,5 +367,11 @@ proc checkResources*(mods: seq[tuple[name, path: string, m: Module]]):
   ## that emit from it do not collect it a second time.
   resolveKindCounts(mods)
   result = collectResourceKinds(mods)
+  for (_, _, m) in mods:                # a cap is the objects' room too
+    for d in m.decls(dkSlab):
+      let cap = if d.slabKind in result: result[d.slabKind].cap else: 0
+      if cap > 0:
+        d.slabStorage = ssFixed
+        d.slabCount = cap
   checkMarkedKinds(mods, result)
   checkOpSites(mods, result)

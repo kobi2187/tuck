@@ -144,7 +144,7 @@ proc collectSlabSigs*(tc: var TypeChecker, d: Decl) =
   ## The reference type is PER SLAB — a `NodesRef` is not an `EdgesRef` — so
   ## handing one slab's reference to another is a type error, made nominal by
   ## `distinctNames` exactly as a pool handle's is.
-  let rref = tc.namedType(slabRefName(d.name), d.span)
+  let rref = tc.namedType(refTypeName(d), d.span)
   let void = Type(span: d.span, kind: tkNamed, name: "void")
   let r = Param(name: "r", typ: rref, span: d.span)
   for (op, params, ret) in [
@@ -157,8 +157,8 @@ proc collectSlabSigs*(tc: var TypeChecker, d: Decl) =
     tc.setFnSig(d.name & "." & op, (params, ret, newSeq[string](),
                                     newSeq[EffectMarker](), newSeq[string](),
                                     newSeq[string]()))
-  tc.typeDecls[slabRefName(d.name)] = Type(span: d.span, kind: tkRecord, fields: @[])
-  tc.distinctNames.incl(slabRefName(d.name))
+  tc.typeDecls[refTypeName(d)] = Type(span: d.span, kind: tkRecord, fields: @[])
+  tc.distinctNames.incl(refTypeName(d))
 
 proc collectArenaRefType*(tc: var TypeChecker, d: Decl) =
   ## An arena's reference type, `<Arena>Ref[T]` (slab proposal §9): generic

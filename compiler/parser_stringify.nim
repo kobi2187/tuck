@@ -217,7 +217,8 @@ proc toString*(e: Expr): string =
   of exkAbsent:
     return "none"
   of exkAcquire:
-    return "acquire " & optToString(e.acquireRef) & ", " & e.acquireKind
+    return "acquire " & optToString(e.acquireRef) & ", " & e.acquireKind & ", " &
+      optToString(e.acquireCloser)
   of exkFinish:
     return "finish " & optToString(e.finishHandle) & ", " & e.finishKind
   of exkActorRef, exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef, exkMixinRef,

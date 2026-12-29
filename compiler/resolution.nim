@@ -257,6 +257,17 @@ proc slabRefName*(slab: string): string =
   ## one place so the checker and every backend spell it alike.
   slab & "Ref"
 
+proc kindSlabName*(kind: string): string =
+  ## The slab the compiler makes for a resource kind's objects
+  ## (resource_cells). Its reference type is the kind's handle, so a handle
+  ## reads and changes its object as a slab's reference does.
+  kind[0].toUpperAscii & kind[1 .. ^1] & "HandleCells"
+
+proc refTypeName*(slab: Decl): string =
+  ## The type a slab hands out: `<Slab>Ref`, or a resource kind's handle.
+  if slab.slabKind != "": slab.slabKind[0].toUpperAscii & slab.slabKind[1 .. ^1] & "Handle"
+  else: slabRefName(slab.name)
+
 proc isPoolHandleType*(m: Module, name: string): bool =
   ## Is this the handle type of some pool declared in this module?
   ##
@@ -375,19 +386,6 @@ proc acquireSite*(e: Expr, moduleName: string): string =
   ## moduleName for error-code hashing, so all three can answer the other
   ## half the same way.
   (if moduleName.len > 0: moduleName else: "?") & ":" & $e.span.line
-
-proc rtOnFinishProc*(f: ResourceOnFinish): string =
-  ## The runtime proc a declared `on_finish` binds to, or "" for none.
-  ##
-  ## ONE mechanism: the declaration PICKS a callback rather than setting a flag
-  ## the runtime then switches on, so `setResourceHooks` overriding it writes
-  ## the same field and the two cannot disagree. Here rather than in a backend
-  ## because the answer is backend-neutral — all three runtimes name these
-  ## procs identically, which is what keeps them one vocabulary.
-  case f
-  of rfNone: ""
-  of rfFlush: "tuckResFlush"
-  of rfShutdown: "tuckResShutdown"
 
 proc ensureId*(e: Expr) =
   ## Nodes minted after the parse boundary (checker-synthesized calls) have
@@ -746,6 +744,8 @@ proc slabOfRefType*(name: string): Decl =
   ## references map the same way on every backend.
   if name.len > 3 and name.endsWith("Ref"):
     result = semLayer.slabNames.getOrDefault(name[0 ..< name.len - 3], nil)
+  elif name.endsWith("Handle"):        # a resource kind's
+    result = semLayer.slabNames.getOrDefault(name & "Cells", nil)
 
 var cloneReach*: Table[string, HashSet[string]]
   ## Caller module -> the `owner::name` fns its clones call that the caller

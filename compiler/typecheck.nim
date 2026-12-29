@@ -1503,7 +1503,7 @@ proc asSlabOp(tc: var TypeChecker, e: Expr): Type =
   var ret: Type
   if op.get == soNew:
     value = tc.slabNewValue(e, d)
-    let rref = tc.namedType(slabRefName(d.name), e.span)
+    let rref = tc.namedType(refTypeName(d), e.span)
     ret = if d.slabStorage == ssFixed:
             Type(span: e.span, kind: tkApp, args: @[rref],
                  base: Type(span: e.span, kind: tkNamed, name: "?"))
@@ -1535,7 +1535,7 @@ proc asSlabDeref(tc: var TypeChecker, e: Expr, slab: Decl): Type =
       return f.typ
   let refWord = if slab.slabArena != "":
                   arenaRefName(slab.slabArena) & "[" & typeName(slab.slabElem) & "]"
-                else: slabRefName(slab.name)
+                else: refTypeName(slab)
   fail("Type Error: a " & refWord & " names a " &
        typeName(slab.slabElem) & ", which has no field '" & e.fieldName & "'",
        e.span)
@@ -6045,6 +6045,11 @@ proc noteDroppedResult(tc: var TypeChecker, s: Expr, last: Type) =
   ## A dropped fallible result in statement position: the policy decides.
   ## strict collects it as an error (ALL sites reported at the end);
   ## continue/exit mark the site so codegen routes it to the handler.
+  if tc.currentDecl != nil and tc.currentDecl.kind == dkFn and
+     tc.currentDecl.closes != "":
+    # A closing fn's error: nobody is left to answer it but `on unhandled`.
+    setShortcut(semLayer, s, callKey(s.callee) & " closing a " & tc.currentDecl.closes)
+    return
   let site = tc.currentFn & " line " & $s.span.line
   if tc.errPolicy in ["continue", "exit"]:
     setShortcut(semLayer, s, site)
@@ -6875,27 +6880,50 @@ proc synthDiscard(tc: var TypeChecker, e: Expr): Type =
     discard tc.synthesize(e.discardVal)
   unitType(e.span)
 
+proc fitCloser(tc: var TypeChecker, d: Decl) =
+  ## The fn made for a closing fn (resource_cells): the object goes where that
+  ## fn takes it, and the made fn has its effects.
+  let call = d.fnBody.stmts[0]
+  let written = callKey(call.callee)
+  let slab = semLayer.slabNames.getOrDefault(kindSlabName(d.closes), nil)
+  if not tc.fnSigs.hasKey(written):
+    fail(dcRsBadCloser, "`" & written & "`, which is to close a " & d.closes &
+         ", is not a declared function" & spellingHint(written), d.span)
+  let sig = tc.sigOfCallByName(written)
+  let elem = typeName(slab.slabElem)
+  let wants = "a closing fn takes the object and gives nothing back, or an " &
+              "error: `fn " & written & "({it: " & elem & "}) -> void! [io, error: E]`"
+  if sig.params.len != 1 or not tc.compatible(slab.slabElem, sig.params[0].typ):
+    fail(dcRsBadCloser, "`" & written & "` cannot close a " & d.closes &
+         ", which holds a " & elem & ": " & wants, d.span)
+  let gives = if isWrapper(sig.ret): sig.ret.args[0] else: sig.ret
+  if gives != nil and not (gives.kind == tkNamed and gives.name in ["void", "unit"]):
+    fail(dcRsBadCloser, "`" & written & "` gives back " & typeName(sig.ret) &
+         ", which nothing would read: " & wants, d.span)
+  call.args[0].fields[0].name = sig.params[0].name
+  d.fnEffects = sig.effects
+  d.fnResourceKinds = sig.resources
+
 proc synthAcquire(tc: var TypeChecker, e: Expr): Type =
-  ## `acquire <raw>, <kind>` (spec §7.4) — register the OS handle an extern
-  ## just produced, and get the kind's own handle back.
-  ##
-  ## The exact mirror of `finish`: same shape, same argument order, same
-  ## checked kind name. Acquire takes a RAW number in and yields a typed
-  ## handle; finish takes a typed handle and yields nothing. The pair is what
-  ## keeps the raw fd out of Tuck code entirely — it exists between the
-  ## extern's return and this statement, and nowhere else.
+  ## `acquire <object>, <kind>, :<closing fn>` (spec §7.4): the kind's table
+  ## holds the object, and the handle that comes back reaches it (asSlabDeref).
   ##
   ## Exhaustion is ABSENCE, so the result is `?<Kind>Handle`: the caller
   ## decides what a full table means, exactly as §7.2's pool already does.
-  ## (A kind declaring `on_full: error` aborts instead and never returns, but
-  ## the TYPE is the same — the policy does not change the shape.)
-  let rt = tc.synthesize(e.acquireRef)
-  if rt != nil and rt.kind == tkNamed and rt.name != "Unknown" and
-     not isNumeric(rt):
+  ## (A kind declaring `on_full: error` stops instead, but the TYPE is the
+  ## same: the policy does not change the shape.)
+  let slab = semLayer.slabNames.getOrDefault(kindSlabName(e.acquireKind), nil)
+  let elem = slab.slabElem
+  if e.acquireRef.kind == exkStruct and tc.slabHoldsRecord(slab):
+    e.acquireRef = constructElement(e.acquireRef, elem)
+  var got: Type
+  tc.withExpected(elem):
+    got = tc.synthesize(e.acquireRef)
+  if not tc.compatible(got, elem):
     fail(dcRsNotRaw,
-         "`acquire` takes the RAW OS handle an extern produced — a number — " &
-         "but this is a " & rt.name,
-         e.span)
+         "'" & e.acquireKind & "' holds a " & typeName(elem) &
+         ", but this is a " & typeName(got), e.span)
+  discard tc.synthesize(e.acquireCloser)
   let handle = tc.namedType(resourceHandleName(e.acquireKind), e.span)
   Type(span: e.span, kind: tkApp, args: @[handle],
        base: Type(span: e.span, kind: tkNamed, name: "?"))
@@ -7844,6 +7872,7 @@ proc checkFnDecl(tc: var TypeChecker, d: Decl) =
                     elif d.isMocked: ppStop
                     else: tc.planFor(d.fnReturnType)
     if not d.isMocked: tc.warnMadeUp(d.name, d.fnReturnType, d.span)
+  if d.closes != "": tc.fitCloser(d)
   checkFallibleNeedsIo(d.name, d.fnReturnType, d.fnEffects, d.span)
   tc.currentErrTypes = d.fnErrorTypes
   tc.currentBounds = initTable[string, seq[Type]]()

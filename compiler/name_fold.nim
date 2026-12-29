@@ -194,7 +194,8 @@ proc generatedTypeNames(m: Module): Table[string, string] =
     if d == nil or isImportedCopy(d): continue
     case d.kind
     of dkPool: result[poolHandleName(d.name)] = "pool " & d.name
-    of dkSlab: result[slabRefName(d.name)] = "slab " & d.name
+    of dkSlab:
+      if d.slabKind == "": result[slabRefName(d.name)] = "slab " & d.name
     of dkArena: result[arenaRefName(d.name)] = "arena " & d.name
     of dkResources:
       for k in d.resKinds: result[resourceHandleName(k.name)] = "resource kind " & k.name

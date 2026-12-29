@@ -361,29 +361,6 @@ when not defined(freestanding):
   from std/posix import nil
 import ./tuck_async
 
-# spec 7.4's `on_finish` vocabulary, as real syscalls on the entry's reference.
-#
-# Defined HERE rather than beside the registry above because both need posix,
-# which this file only reaches at this point. The declaration picks one of
-# these by name and the emitted table binds it, so there is ONE mechanism —
-# `setResourceHooks` still overrides, which is the escape hatch for a kind
-# whose reference is not an fd at all.
-#
-# A failed syscall is deliberately not reported: `on_finish` runs at the MARK,
-# where the program has already said it is done with the handle, and there is
-# nothing left to do about an error nobody asked for. The close-all path and
-# the OPEN RESOURCES report are where an unfinished resource surfaces.
-proc tuckResFlush*(reference: int64) {.nimcall.} =
-  ## `file: flush` — the durability half of finishing, which is exactly why
-  ## §7.4 splits marking from reclamation: a write-heavy loop under `lazy` has
-  ## already hit the disk by the time anything is evicted.
-  discard posix.fsync(cint(reference))
-
-proc tuckResShutdown*(reference: int64) {.nimcall.} =
-  ## the net case — both directions, so a peer sees the close immediately
-  ## rather than when the fd is finally reclaimed.
-  discard posix.shutdown(posix.SocketHandle(reference), cint(posix.SHUT_RDWR))
-
 template posixRead(fd: cint, buf: pointer, n: int): int =
   ## stdin's raw read, spelled explicitly so it cannot be confused with
   ## syncio's buffered readLine (which must never run on the worker).

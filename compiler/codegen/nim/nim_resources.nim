@@ -36,13 +36,11 @@ proc genResourceTables*(d: Decl): string =
   ## emitted signature say what it holds, and it is what an extern binding
   ## names in its return type.
   for k in d.resKinds:
-    result.add("type " & resourceHandleName(k.name) & "* = ResourceHandle\n")
-    let onFin = rtOnFinishProc(k.onFinish)
+    result.add("type " & resourceHandleName(k.name) & "* = SlabRef\n")
     result.add("var " & resourceTableName(k.name) & "* = ResourceTable(kind: " &
                escape(k.name) & ", cap: " & $k.cap & ", policy: " &
                rtPolicyName(k.policy) & ", onFull: " & rtOnFullName(k.onFull) &
-               ", sweepBatch: " & $k.sweepBatch &
-               (if onFin == "": "" else: ", onFinish: " & onFin) & ")\n")
+               ", sweepBatch: " & $k.sweepBatch & ")\n")
 
 proc genPoolDecl*(d: Decl): string =
   ## spec 7.2: one static instance; acquire/release are the rt's generic

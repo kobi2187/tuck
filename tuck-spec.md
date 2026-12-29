@@ -2173,10 +2173,12 @@ library declares its own kind the same way a module declares its error enums:
 
 ```tuck
 resources:
-  net  [cap: 10_000, policy: lazy, on_full: error, sweep_batch: 100]
-  file [cap: 8, on_finish: flush]
-  udp                     # no cap: unbounded, seq-backed
+  net  = Socket [cap: 10_000, policy: lazy, on_full: error, sweep_batch: 100]
+  file = File [cap: 8]
+  udp  = Socket           # no cap: unbounded
 ```
+
+Each kind says what its table HOLDS, as `slab Nodes = Node` does.
 
 The knobs constrain each other, so this is one COHERENT combination rather
 than a menu to pick from freely: `sweep_batch` sizes the watermark sweep, and
@@ -2191,14 +2193,32 @@ budget, and on hosted servers the explicit shed-load point (the
 `worker_connections` knob, in the language). The cap is also the leak alarm:
 a table that fills is a bug surfacing early, not an OOM three days in.
 
-**Handles, not refs.** User code never holds the resource — it holds an opaque
-handle: a plain value (slot index + generation counter), copyable, comparable,
-an ordinary value (§7.1). The actual ref lives in the registry entry, in the runtime
-layer, alongside its generation and an `isFinished` flag. A stale handle
-(generation mismatch) is a caught runtime error,
-never a write to the wrong file — the fd-reuse bug class is closed by
-construction. Internally the registry is the pool machinery of §7.2: slot
-array, occupancy bitmask, O(1) acquire and release.
+**The table holds objects; the program holds handles** (ruled 2026-12-29).
+`acquire` puts an object in the table with the fn that closes it, and answers
+with an opaque handle: a plain value (cell + generation), freely copied, every
+copy reaching the one object (§7.1):
+
+```tuck
+type File:
+  fd: int
+  unsaved: str
+
+fn closeFile({f: File}) -> void! [io, error: IoError]
+```
+
+```tuck-rejected
+let h = acquire f, file, :closeFile   # object, kind, closing fn: always all three
+h.value.unsaved = "..."               # the one object, seen through every copy
+finish h.value, file
+```
+
+The closing fn is named where the object is made, so whoever finishes it need
+not know how. It takes the object as it is by then, and may write out what is
+unsaved, count, or finish another handle the object holds. A kind with nothing
+to close names an empty fn. A stale handle is a caught error, never a use of
+the wrong file: the fd-reuse bug class is closed by construction. Internally a
+kind's table is a slab (§7.3) plus who is open, acquired where, and closed by
+which fn. It is main's, as a slab is: an actor reaching it is refused.
 
 **Acquire sites** are marked in the effects bracket, on extern signatures and
 plain functions alike, and are declared exactly like effects (§3.7 —
@@ -2212,26 +2232,25 @@ fn open({port: u16}) -> UdpSocket! [io, resource: udp]
 An unknown kind in `[resource: k]` is a compile error, same as an undeclared
 error enum.
 
-**`defer` is release intent, not release.** At scope end the defer block marks
-the entry `isFinished: true`, runs the kind's `on_finish` action, and bumps the
-generation — the handle dies *at mark time*, so use-after-defer is a caught
-stale-handle error under every policy, and buggy code behaves identically in
-all modes. Whether the OS handle actually closes there is the declared policy
-(mirroring the `errors` declaration, §4.9):
+**`finish` ends the object**, normally from a `defer:`. Every copy of the
+handle is dead at once, under every policy, and the closing fn runs exactly
+once. When it runs is the declared policy (mirroring the `errors` declaration,
+§4.9):
 
-- **strict** — close at scope end. Deterministic; the embedded/debug default.
-- **lazy** — mark only. Finished entries are reclaimed by a sweep when the
-  table passes a watermark (~75% of cap), on memory pressure, or at cap.
-- **exit** — close-all only at program end.
+- **strict** — at the `finish`. Deterministic; the embedded/debug default.
+- **lazy** — at a sweep, once the table passes a watermark (~75% of cap).
+- **exit** — at the program's end.
 
-**finish vs reclaim.** Marking and closing are split so durability never
-depends on sweep timing: `on_finish` (per kind — `file: flush`, net:
-shutdown, default: none) runs at mark time, always; reclaiming the fd itself
-may be lazy. A write-heavy loop under lazy policy loses no data.
+An error the closing fn returns goes to the program's `on unhandled` handler,
+and the object is finished whatever it said: the language does not try again.
+A closing fn that should retry does so itself, and a program that must not lose
+data saves first and finishes when that worked. A second `finish` is a compile
+error where the checker sees it, and does nothing where it does not; any other
+use of a finished handle is a compile error, or stops the program.
 
 **Sweeping is inline — no thread, no background actor.** The trigger lives in
-the defer-release code itself: setting `isFinished` also checks (in lazy mode)
-whether the table has reached the watermark, and if so evicts synchronously
+`finish` itself: it also checks (in lazy mode)
+whether the table has reached the watermark, and if so closes synchronously
 right there — all finished entries, or in user-specified batches
 (`sweep_batch: 100`). So eviction happens mid-loop, deterministically, inside
 the mark: a loop acquiring 10,000 times against a cap in the thousands never
@@ -2244,7 +2263,7 @@ or shutdown) runs in LIFO registration order:
 files flush before their directories close, TLS shuts down before its socket.
 
 **Static tracking.** The checker verifies scope-locally that every acquire
-ends in exactly one of: a defer mark, or an escape into the registry (storing
+ends in exactly one of: a `finish`, or an escape into the registry (storing
 or returning the handle). Escape is always sound — the registry guarantees
 close-at-exit — so no whole-program alias analysis is needed; the global table
 is the safety net that makes the local analysis sufficient. There is no
@@ -2266,12 +2285,16 @@ the unbuilt together would be dishonest:
   `OPEN RESOURCES` report and close-all at exit. `defer` landed with it, as a
   general statement on all three backends.
 - **The registry surface is spelled** (ruled 2026-09-14) as a symmetric pair,
-  `acquire <raw>, <kind>` and `finish <handle>, <kind>` — one parser builds
-  both. Acquire takes the raw OS handle an extern produced and yields
-  `?<Kind>Handle`; finish takes a typed handle and yields nothing. The raw fd
-  exists between the extern's return and the acquire and nowhere else. The
-  kind is named on both and checked on both, so finishing into the wrong
+  `acquire <object>, <kind>, :<closing fn>` and `finish <handle>, <kind>` — one
+  parser builds both. Acquire yields `?<Kind>Handle`; finish yields nothing.
+  The kind is named on both and checked on both, so finishing into the wrong
   registry is a compile error rather than a runtime one.
+- **The table holds the object and closes it** (2026-12-29, on all four
+  backends, boards and kernel modules). Until then it held one raw number and
+  closed nothing (#406); the `on_finish: flush | shutdown` knob went with it,
+  since only the closing fn knows which field is the descriptor.
+- **Not built yet:** `match h:` asking whether a handle is still open, and
+  requiring that question of a lent handle after a wait.
 - **A kind may NAME a PROTOCOL** beyond live/finished (ruled 2026-09-14):
   `db [cap: 4096, states: DbState]`, where `DbState` is a sealed sum type with
   a `transitions:` block — a database connection moving
@@ -2295,13 +2318,13 @@ the unbuilt together would be dishonest:
   rather than a false rejection, and the generation check catches it.
 - **A kind may be declared by more than one site, one knob each** (ruled
   2026-09-14). The library that wraps the service declares its protocol and
-  what closing means; the app declares how many and under which policy, a
+  what the table holds; the app declares how many and under which policy, a
   deployment question no library can answer. The rule is per KNOB, and a later
   site OVERRIDES an earlier one: a library ships a working default and the app
   deploying it knows its own box. That is not file order — modules are
   dep-first, so "later" means the importer overrides the imported, and adding
-  an unrelated import cannot move the answer. `states` is the exception and
-  refuses a second setting: a protocol is what the wrapped service DOES, not a
+  an unrelated import cannot move the answer. `states` and the held type
+  are the exceptions and refuse a second setting: a protocol is what the wrapped service DOES, not a
   default an app could know better. Coherence (`on_full` needs a `cap`,
   `sweep_batch` needs `policy: lazy`) is therefore checked on what the
   overrides LEFT: a library's `[on_full: error]` is incoherent alone and

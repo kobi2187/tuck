@@ -4,14 +4,18 @@
 import console
 
 resources:
-  pin   [cap: 2, policy: strict]
-  timer [policy: lazy]
+  pin = int   [cap: 2, policy: strict]
+  timer = int [policy: lazy]
+
+# Nothing to give back: the table only counts them.
+fn closeIt({n: int}) -> void:
+  return
 
 fn openPin({n: int}) -> ?PinHandle [resource: pin]:
-  return acquire n, pin
+  return acquire n, pin, :closeIt
 
 fn openTimer({n: int}) -> ?TimerHandle [resource: timer]:
-  return acquire n, timer
+  return acquire n, timer, :closeIt
 
 fn usePin({n: int}) -> bool [resource: pin]:
   let p = {n: n} openPin

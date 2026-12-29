@@ -1020,15 +1020,6 @@ proc resourceOnFullFromName*(name: string, dest: var ResourceOnFull): bool =
   of "error":  dest = rofError;  true
   else: false
 
-proc resourceOnFinishFromName*(name: string, dest: var ResourceOnFinish): bool =
-  ## The on-finish behaviour a `resources:` knob value names (`none`, `flush`,
-  ## `shutdown`); false for any other word.
-  case name
-  of "none":     dest = rfNone;     true
-  of "flush":    dest = rfFlush;    true
-  of "shutdown": dest = rfShutdown; true
-  else: false
-
 proc applyResourceAttrs(p: var Parser, k: var ResourceKindDef,
                         attrs: seq[TypeAttr]) =
   ## Each knob, by name. Split from parseResourceKind so the three jobs that
@@ -1050,11 +1041,10 @@ proc applyResourceAttrs(p: var Parser, k: var ResourceKindDef,
                       "absent or error, got '" & a.value & "'",
                       a.span.line, a.span.col)
     of "on_finish":
-      k.given.incl(rkOnFinish); k.knobSpan[rkOnFinish] = a.span
-      if not resourceOnFinishFromName(a.value, k.onFinish):
-        p.reportError("resource kind '" & k.name & "': on_finish must be " &
-                      "none, flush or shutdown, got '" & a.value & "'",
-                      a.span.line, a.span.col)
+      p.reportError("resource kind '" & k.name & "': there is no on_finish — " &
+                    "the closing fn does all the closing takes (`acquire f, " &
+                    k.name & ", :closeIt`), so flush or shut down in it",
+                    a.span.line, a.span.col)
     of "states":
       k.given.incl(rkStates); k.knobSpan[rkStates] = a.span
       # The library's type, named not restated. Checked in
@@ -1071,8 +1061,23 @@ proc applyResourceAttrs(p: var Parser, k: var ResourceKindDef,
     else:
       p.reportError("resource kind '" & k.name & "': unknown attribute '" &
                     a.name & "'. A kind takes cap, policy, on_full, " &
-                    "on_finish, sweep_batch and states.",
+                    "sweep_batch and states.",
                     a.span.line, a.span.col)
+proc parseHeldType(p: var Parser): Type =
+  ## The type after `file =`, up to the knobs: a name, `mod::Name` or
+  ## `Name[T]`. The knobs' bracket is not a type's attribute list: it holds
+  ## words (`[on_full: error]`) that one refuses.
+  let knobs = p.current().kind == tkIdent and p.peek().kind == tkLBracket and
+              p.peek(3).kind == tkColon
+  if knobs: Type(span: p.getSpan(), kind: tkNamed, name: p.advance().value)
+  elif p.current().kind == tkIdent and p.peek().kind == tkColonColon and
+       p.peek(2).kind == tkIdent:
+    let sp = p.getSpan()
+    let home = p.advance().value
+    discard p.advance()
+    Type(span: sp, kind: tkNamed, name: home & "::" & p.advance().value)
+  else: p.parseType()
+
 proc parseResourceKind(p: var Parser, dflt: ResourcePolicy): ResourceKindDef =
   ## One line of a `resources:` block: a kind name and its optional knobs.
   ## The knobs ride in the ordinary `[a: 1, b: c]` attribute bracket every
@@ -1081,6 +1086,9 @@ proc parseResourceKind(p: var Parser, dflt: ResourcePolicy): ResourceKindDef =
   let sp = p.getSpan()
   result = ResourceKindDef(name: p.expectName("Expected a resource kind name").value,
                            policy: dflt, span: sp)
+  if p.current().kind == tkAssign:      # `file = File`: what the table holds
+    discard p.advance()
+    result.elem = p.parseHeldType()
   var attrs: seq[TypeAttr]
   p.parseResourceAttrs(attrs)
   p.applyResourceAttrs(result, attrs)

@@ -89,26 +89,19 @@ type
                ## a table that fills is a bug surfacing early, and a program
                ## that would rather die than shed load says so here
 
-  ResourceOnFinish* = enum
-    ## What runs at the MARK, always, under every policy — the half of
-    ## finishing that is split from reclamation so durability never depends on
-    ## sweep timing. A closed vocabulary: the runtime can only perform actions
-    ## it knows, and a kind needing something else binds its own callback.
-    rfNone      ## nothing beyond the mark itself (the default)
-    rfFlush     ## fsync the handle — §7.4's `file: flush`
-    rfShutdown  ## shutdown(fd, RDWR) — §7.4's net case
-
   ResourceKnob* = enum
     ## One tunable on a kind, tracked so a kind can be declared in more than
     ## one place without either site silently winning. `policy` counts as
     ## given only when a kind NAMES it — the block-level default does not,
     ## or a block default would collide with every app that tunes one kind.
-    rkCap, rkPolicy, rkOnFull, rkOnFinish, rkSweepBatch, rkStates
+    rkCap, rkPolicy, rkOnFull, rkSweepBatch, rkStates
 
   ResourceKindDef* = object
     ## One line of a `resources:` block — a kind of OS handle and the knobs
     ## its registry table runs under.
     name*: string
+    elem*: Type           ## `file = File`: what the table holds; nil when
+                          ## this site only sets knobs
     cap*: int             ## 0 = unbounded (seq-backed); >0 = the static array
                           ## bound, which is also the leak alarm §7.4 wants
     capText*: string      ## the source spelling, when it is not a literal —
@@ -117,7 +110,6 @@ type
     sweepText*: string    ## same, for sweep_batch
     policy*: ResourcePolicy
     onFull*: ResourceOnFull
-    onFinish*: ResourceOnFinish
     sweepBatch*: int      ## 0 = evict every finished entry; >0 = that many
     statesType*: string   ## `states: DbState` — the NAME of a sealed sum type
                           ## whose transitions are this kind's protocol.
@@ -883,10 +875,14 @@ type
     of exkValidate:
       validated*: Expr  # the value to re-check; its TYPE names the invariants
     of exkAcquire:
-      acquireRef*: Expr     # the raw OS handle to register
+      acquireRef*: Expr     # the object the table is to hold
+      acquireCloser*: Expr  # the fn that closes it: `:name` as written, then
+                            # the fn made from it (resource_cells)
+      acquireSlab*: Expr    # the slab holding this kind's objects
       acquireKind*: string  # the kind whose table it goes into, as written
     of exkFinish:
       finishHandle*: Expr   # the handle being released
+      finishSlab*: Expr     # the slab holding this kind's objects
       finishKind*: string   # the kind it belongs to, as written
     of exkCombinator:
       comb*: CombKind
@@ -1135,6 +1131,8 @@ type
                                ## main's thread (slab proposal §7; slab_owner)
       slabArena*: string       ## the arena this is the slab of, for one element
                                ## type; "" for a declared slab (typecheck)
+      slabKind*: string        ## the resource kind whose objects this holds
+                               ## (resource_cells); "" for a declared slab
       slabCost*: int           ## an arena's slab: what one `new` charges the
                                ## arena's `[size: N]`, in bytes (type_size)
     of dkArena:
@@ -1175,6 +1173,8 @@ type
                                      ## the same reason fnErrorTypes sits
                                      ## beside it rather than inside it
       fnBody*: Expr
+      closes*: string   # made from an acquire's closing fn: the kind it
+                        # closes (resource_cells); "" for every other fn
       isPending*: bool  # declared in a `pending:` block; body is nil
       isMocked*: bool   # a `--mock` stub: an extern the build stands in for
       pendingPlan*: PendingPlan # what the stub does when reached (the checker's)

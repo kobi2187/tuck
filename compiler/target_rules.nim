@@ -2,7 +2,7 @@
 # (`tuck ch --board:NAME`, `--target:linux-kmod`), at the line that asks for it.
 # Without this the host compiler said it, or a linker, about generated code.
 #
-#   TK-TG01  a runtime fn, a ping, a timer or an `on_finish` that needs what the
+#   TK-TG01  a runtime fn, a ping or a timer that needs what the
 #            target lacks (`run_target.RuntimeNeeds`)
 #   TK-KN01  floating point: the kernel does not save FPU state on entry,
 #            so the module is compiled without SSE or x87 at all
@@ -109,14 +109,9 @@ proc judgeDecl(j: var Judge, d: Decl) =
         "): a kernel driver has no vector table. Fix: " &
         "request the interrupt from the kernel (request_irq, " &
         "IoConnectInterruptEx) behind an extern", d.span)
-  of dkResources:
-    for k in d.resKinds:
-      if k.onFinish != rfNone and target.lacks(fcProcesses):
-        refuse(dcTgLacks, "`on_finish` of '" & k.name & "' calls the operating system, and " &
-               "there is none " & target.name & ". Fix: do it before `finish`", d.span)
   of dkType, dkObject, dkRegistry, dkPool, dkSlab, dkArena, dkFn, dkMixin, dkExtern,
      dkPending, dkActor, dkTask, dkExpr, dkConst, dkDevice, dkSystem, dkFulfils,
-     dkStaticAssert, dkErrors, dkImport, dkSelect, dkFnSig, dkSatisfies, dkInterface,
+     dkStaticAssert, dkErrors, dkResources, dkImport, dkSelect, dkFnSig, dkSatisfies, dkInterface,
      dkGroup, dkPublic, dkWhen: discard
 
 proc checkTarget*(res: Resolution, mods: seq[tuple[path: string, m: Module]]) =

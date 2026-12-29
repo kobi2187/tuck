@@ -85,12 +85,18 @@ uint32_t tk_pool_cell(const tk_pool *p, tk_ref h, const char *what);
 uint32_t tk_pool_fill(tk_pool *p, tk_ref h, const char *what);
 
 /* --- resources (spec 7.4) ------------------------------------------------- */
+/* When the closing fn runs: at `finish`, at a sweep, at the program's end. The
+ * objects are a slab's cells, and a handle is a reference to one
+ * (compiler/resource_cells.nim); the table says who is open, in what order,
+ * acquired where, and which fn closes each. */
 enum { TK_STRICT, TK_LAZY, TK_AT_EXIT };
+typedef void (*tk_closer)(tk_ref h);   /* closes the object, frees its cell */
 typedef struct {
-  int64_t ref;           /* the OS handle */
+  tk_ref h;              /* reaches the object: the handle, until `finish` */
+  tk_closer close;
   const char *site;      /* where it was acquired */
-  uint32_t gen;          /* changes when it is finished: the handle dies there */
-  bool live, finished;
+  int32_t prev, next;    /* acquired before and after it, plus one */
+  bool finished;         /* and not closed yet */
 } tk_held;
 typedef struct {
   const char *kind;
@@ -98,16 +104,14 @@ typedef struct {
   uint8_t policy;
   bool full_is_error;
   int32_t batch;         /* a sweep's; 0: all it finds */
-  void (*on_finish)(int64_t ref);
-  tk_held *held;
-  int32_t *order;        /* as acquired; closed last to first */
-  int32_t len, room, orders, finished;
+  tk_held *held;         /* one per cell */
+  int32_t room, last, count, finished;
 } tk_resources;
-bool tk_acquire(tk_resources *t, int64_t ref, const char *site, tk_ref *r);
-void tk_finish(tk_resources *t, tk_ref h);
+bool tk_resource_room(const tk_resources *t);
+void tk_hold(tk_resources *t, tk_ref h, const char *site, tk_closer close);
+/* Every copy of `h` is stale from here on. */
+void tk_finish(tk_resources *t, tk_ref h, tk_cell *c);
 void tk_resources_close(tk_resources *t);
-void tk_res_flush(int64_t ref);
-void tk_res_shutdown(int64_t ref);
 
 /* --- `fn memo` with no size: every result so far, by its arguments --------- */
 typedef struct { uint64_t *rows; int64_t len, cap; } tk_memo;

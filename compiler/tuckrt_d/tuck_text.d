@@ -84,7 +84,7 @@ private template isAnyOf(T)
 
 private void putStruct(T)(ref char[] o, ref T v)
 {
-    static if (is(T == rt.SlabRef) || is(T == rt.PoolHandle) || is(T == rt.ResourceHandle))
+    static if (is(T == rt.SlabRef) || is(T == rt.PoolHandle))
     {
         tuckPut(o, "<ref ");
         putNumber(o, v.slot);

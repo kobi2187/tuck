@@ -70,10 +70,13 @@ fn main() -> int [fulfils: board]:
 
 const Slots = """
 resources:
-  slot [cap: 2]
+  slot = int [cap: 2]
+
+fn closeFd({fd: int}) -> void:
+  return
 
 fn take({fd: int}) -> ?SlotHandle [resource: slot]:
-  return acquire fd, slot
+  return acquire fd, slot, :closeFd
 
 fn use({h: SlotHandle}) -> int:
   return 1
@@ -16041,10 +16044,13 @@ import pool
 import store
 
 resources:
-  file
+  file = int
+
+fn closeFd({fd: int}) -> void:
+  return
 
 fn own({fd: int}) -> ?FileHandle [resource: file]:
-  return acquire fd, file
+  return acquire fd, file, :closeFd
 
 fn ends({h: StoreHandle}) -> int:
   finish h, store
@@ -16065,19 +16071,25 @@ fn main() -> int:
   t.addFile "pool.tuck", """
 import deep
 
+fn closeFd({fd: int}) -> void:
+  return
+
 fn opened({fd: int}) -> ?DeepHandle [resource: deep]:
-  return acquire fd, deep
+  return acquire fd, deep, :closeFd
 """
   t.addFile "deep.tuck", """
 resources:
-  deep
+  deep = int
 """
   t.addFile "store.tuck", """
 resources:
-  store
+  store = int
+
+fn closeFd({fd: int}) -> void:
+  return
 
 fn direct({fd: int}) -> ?StoreHandle [resource: store]:
-  return acquire fd, store
+  return acquire fd, store, :closeFd
 """
   t.hostRuns "A395: a library's kind is used by the app, and closed at the end", 5,
              "file[\\s\\S]*deep"

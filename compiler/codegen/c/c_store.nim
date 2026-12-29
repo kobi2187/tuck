@@ -198,12 +198,6 @@ proc genCPoolOp*(ctx: var CCodegenCtx, e: Expr): string =
 
 # --- resources -----------------------------------------------------------------------------
 
-proc onFinish(f: ResourceOnFinish): string =
-  case f
-  of rfNone: "0"
-  of rfFlush: "tk_res_flush"
-  of rfShutdown: "tk_res_shutdown"
-
 proc policyTag(p: ResourcePolicy): string =
   case p
   of rpStrict: "TK_STRICT"
@@ -218,32 +212,42 @@ proc genCResourceTables*(ctx: var CCodegenCtx, d: Decl) =
     # Without an OS a cap is memory the image sets aside, not a first allocation.
     var room = ""
     if bareBuild() and k.cap > 0:
-      ctx.prog.globals.add "static tk_held " & table & "ˑheld[" & $k.cap & "];\n" &
-        "static int32_t " & table & "ˑorder[" & $k.cap & "];\n"
-      room = ", .held = " & table & "ˑheld, .order = " & table & "ˑorder, .room = " & $k.cap
+      ctx.prog.globals.add "static tk_held " & table & "ˑheld[" & $k.cap & "];\n"
+      room = ", .held = " & table & "ˑheld, .room = " & $k.cap
     ctx.prog.globals.add "static tk_resources " & table & " = {.kind = " &
       cString(k.name) & ", .cap = " & $k.cap & ", .policy = " & policyTag(k.policy) &
-      ", .full_is_error = " & $(k.onFull == rofError) & ", .batch = " & $k.sweepBatch &
-      ", .on_finish = " & onFinish(k.onFinish) & room & "};\n"
+      ", .full_is_error = " & $(k.onFull == rofError) & ", .batch = " & $k.sweepBatch & room & "};\n"
 
 proc genCFinish*(ctx: var CCodegenCtx, e: Expr): string =
-  "tk_finish(&" & resourceTableName(e.finishKind) & ", " & ctx.genCExpr(e.finishHandle) & ")"
+  ## A handle finished already is left alone.
+  let u = ctx.slabUse(e.finishSlab.refName)
+  let r = ctx.refText(e.finishHandle)
+  ctx.line("if (tk_slab_live(&" & u.name & ", " & r & ", " & u.cellArgs & ")) tk_finish(&" &
+    resourceTableName(e.finishKind) & ", " & r & ", tk_slab_at(&" & u.name & ", " & r &
+    ".slot, " & u.cellArgs & "));")
 
 proc genCAcquire*(ctx: var CCodegenCtx, e: Expr): string =
-  let handle = ctx.temp(ctx.shapeOf(Type(kind: tkNamed, name: "i64")),
-                        "(int64_t)(" & ctx.genCExpr(e.acquireRef) & ")")
+  ## The object, held until it is finished; dropped when the table is full.
+  let u = ctx.slabUse(e.acquireSlab.refName)
+  let v = ctx.temp(u.elem, ctx.genAs(e.acquireRef, u.elem))
+  let table = resourceTableName(e.acquireKind)
+  let closer = ctx.genCExpr(e.acquireCloser)
   let r = ctx.temp(ctx.shapeOf(Type(kind: tkNamed, name: "tk_ref")), "{0}")
-  let ok = ctx.temp(ctx.shapeOf(Type(kind: tkNamed, name: "bool")),
-    "tk_acquire(&" & resourceTableName(e.acquireKind) & ", " & handle & ", " &
-    cString(acquireSite(e, ctx.moduleName)) & ", &" & r & ")")
-  "(" & ctx.shapeFor(e).c & "){.status = " & ok & " ? TK_OK : TK_ABSENT, .value = " & r & "}"
+  let c = ctx.fresh()
+  ctx.line(u.cell & " *" & c & " = tk_resource_room(&" & table & ") ? tk_slab_new(&" & u.name &
+    ", " & u.cellArgs & ", &" & r & ") : 0;")
+  let lost = ctx.dropStmt(u.elem, v)
+  ctx.line("if (" & c & ") { " & c & "->v = " & v & "; tk_hold(&" & table & ", " & r & ", " &
+    cString(acquireSite(e, ctx.moduleName)) & ", " & closer & "); }" &
+    (if lost == "": "" else: " else " & lost))
+  "(" & ctx.shapeFor(e).c & "){.status = " & c & " ? TK_OK : TK_ABSENT, .value = " & r & "}"
 
-proc grownTablesAtUnload*(ctx: CCodegenCtx): string =
-  ## A kernel module gives back the tables that grew: one with a cap is static.
+proc tablesAtUnload*(ctx: CCodegenCtx): string =
+  ## A kernel module closes what is still open, and gives back what grew.
   for m in ctx.prog.mods:
     for d in m.decls(dkResources):
       for k in d.resKinds:
-        if k.cap == 0: result.add "tk_resources_close(&" & resourceTableName(k.name) & "); "
+        result.add "tk_resources_close(&" & resourceTableName(k.name) & "); "
 
 proc storesAtExit*(ctx: var CCodegenCtx, m: Module): string =
   ## What the end of the program does to them: close the resources, then report

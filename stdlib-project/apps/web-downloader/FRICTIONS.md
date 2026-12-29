@@ -27,31 +27,21 @@ the budget is visible at every level rather than buried in the pool.
 
 ## Where it fought — ranked by how much it cost
 
-### 1. A registry handle cannot give back its raw descriptor
+### 1. A registry handle could not give back its raw descriptor — resolved
 
-The worst one, and the same gap as #45's DMA case.
+The worst one, and the same gap as #45's DMA case: the table held a number the
+program could not read back, so the raw `sock` was carried beside its handle by
+hand, and nothing stopped a stale use of it.
 
-`acquire` returns an opaque `ConnHandle`. Every syscall needs the `int`, and
-`on select`'s `read <fd>` needs it too. There is no sanctioned way from handle
-to descriptor, so the program carries both:
+**Since 2026-12-29** the table holds the object and the handle reaches it, so
+the descriptor is read through the tenancy check:
 
 ```tuck
-let sock = {host: host, port: port} dial   # the raw fd, kept by hand
-let fd = acquire sock, conn                # the registry's handle
+let link = acquire {sock: sock} Conn, conn, :closeConn
+let fd = link.value.sock
 ```
 
-`examples/47` states the intended property outright — the raw fd *"exists
-between the extern's return and this line and nowhere else"*. That holds for a
-resource you only ever close. It does not hold for one you **read from**, which
-is most of them. A socket, a file, a device node: the whole point is to do IO
-on it after registering it.
-
-Keeping both defeats the guarantee: the raw `sock` outlives the handle's
-tenancy and nothing stops a stale use of it.
-
-**Wanted:** a checked accessor — `fd.value.raw`, or `read fd.value` teaching
-`select` about handles — so the descriptor is reachable *through* the tenancy
-check rather than around it.
+`finish` closes it too, which it never did before (#406).
 
 ### 2. A `select` arm is one expression on one line
 

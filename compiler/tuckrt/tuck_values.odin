@@ -1300,7 +1300,7 @@ isAnyOf :: proc(name: string, s: runtime.Type_Info_Struct) -> bool {
 putStruct :: proc(o: ^[dynamic]u8, p: rawptr, id: typeid, name: string, s: runtime.Type_Info_Struct) {
 	if elem := edgeElem(s); elem != nil {
 		putValue(o, (^rawptr)(p)^, elem)
-	} else if id == typeid_of(SlabRef) || id == typeid_of(PoolHandle) || id == typeid_of(ResourceHandle) {
+	} else if id == typeid_of(SlabRef) || id == typeid_of(PoolHandle) {
 		putText(o, "<ref ")
 		putPlain(o, (^u32)(p)^)
 		putText(o, ".")

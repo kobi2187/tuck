@@ -9,6 +9,56 @@ Read §7.4 first. Nothing here re-states it.
 
 ---
 
+## The table holds the object (2026-12-29)
+
+**This supersedes what the sections below say about raw descriptors and
+`on_finish`**, which are kept as the record of why the rest is as it is.
+
+The first design registered one raw number and gave back a ticket. The number
+was all the table knew, so `finish` never closed anything (#406): the only
+things a kind could ask for were `fsync` and `shutdown` on that number. And
+code that had to READ the socket kept the descriptor beside the handle, by
+hand, which is the number the registry was meant to hide (#392).
+
+```tuck
+type File:
+  fd: int
+  unsaved: str
+
+resources:
+  file = File [cap: 100]
+```
+
+- `acquire f, file, :closeFile`: the object, the kind, the fn that closes it.
+- The handle reaches the object: `h.fd`, `h.unsaved = ...`.
+- `finish h, file`: the handle is dead, and `closeFile` runs on the object once.
+
+| Question | Answer (the owner's) |
+|---|---|
+| Is the closing fn optional? | No. A kind with nothing to close names an empty fn |
+| A closure over local state? | No: a `:fn` reference. What closing needs is in the object |
+| The closing fn fails | its error goes to `on unhandled`; the handle is dead whatever it said |
+| Does the language retry? | No. The closing fn may; what must not be lost is saved before `finish` |
+| A second `finish` | TK-RS13 where seen, else nothing |
+| Any other use after it | TK-RS14 where seen, else the program stops |
+| Whose is the table? | main's, as a slab is: TK-AC08 (#408) |
+
+**How.** `compiler/resource_cells.nim` writes it out as Tuck, before names are
+resolved: a slab of the objects, whose reference type is the kind's handle, and
+for each closing fn one that takes a handle, passes the object on and frees the
+cell. So field access, staleness, ownership and the actor rule are the slab's,
+on every backend. The runtime's table is a list threaded through the slab's
+cell numbers (who is open, in which order, acquired where, closed by what), the
+same in all four runtimes.
+
+`finish` may run any closing fn of its kind, so a stackless task runs one on a
+helper stack when any of them may wait (`frames.waitingKinds`).
+
+Not built yet: `match h:` with `Open` / `Closed`, and asking it again of a lent
+handle after a wait.
+
+---
+
 ## 0. What the spec left open
 
 Four questions had to be answered before any code. The spec is the authority on
@@ -29,9 +79,9 @@ resources:
 
 ```tuck
 resources [policy: lazy]:      # the default for every kind below
-  net  [cap: 10_000, on_full: error, sweep_batch: 100]
-  file [cap: 8, on_finish: flush, policy: strict]   # ...overridden here
-  udp
+  net  = Socket [cap: 10_000, on_full: error, sweep_batch: 100]
+  file = File [cap: 8, policy: strict]   # ...overridden here
+  udp  = Socket
 ```
 
 Per-kind subsumes global, so nothing is lost, and it is the form the issue
@@ -113,8 +163,8 @@ type DbState:
 ```tuck
 # the resources block — it knows how many, and how they close
 resources:
-  file [cap: 8, on_finish: flush]      # no protocol — unchanged, zero ceremony
-  db   [cap: 4096, states: DbState]
+  file = File [cap: 8]                 # no protocol — unchanged, zero ceremony
+  db   = Conn [cap: 4096, states: DbState]
 ```
 
 **The two halves are decoupled because they have different owners.** A
@@ -184,7 +234,7 @@ type DbState:
     Open -> Closed
 
 resources:
-  db [states: DbState, on_finish: flush]
+  db = Conn [states: DbState]
 ```
 
 ```tuck
@@ -206,8 +256,7 @@ traversal artifact. Adding an unrelated import does not move the answer. Two
 modules that neither import the other are the one genuinely ambiguous case,
 and it resolves by load order.
 
-No taxonomy has to be written down either. Nothing declares `cap` app-only or
-`on_finish` library-only; whoever knows the answer writes it, and whoever is
+No taxonomy has to be written down either. Nothing declares `cap` app-only; whoever knows the answer writes it, and whoever is
 closer to the deployment wins.
 
 **`states` is the exception, and refuses rather than overrides.** A protocol is
@@ -401,14 +450,19 @@ member call's.
 **Ruled (2026-09-14): a symmetric pair of statements, each naming its kind.**
 
 ```tuck
+type Socket:
+  fd: int
+
 resources:
-  udp [cap: 64, on_finish: shutdown]
+  udp = Socket [cap: 64]
 
 pending:
   fn rawOpenUdp({port: u16}) -> int [io]
+  fn closeSocket({s: Socket}) -> void [io]
 
 fn openUdp({port: u16}) -> ?UdpHandle [io, resource: udp]:
-  return acquire {port: port} rawOpenUdp, udp     # register; yields ?UdpHandle
+  let fd = {port: port} rawOpenUdp
+  return acquire {fd: fd} Socket, udp, :closeSocket    # yields ?UdpHandle
 
 fn serve({port: u16}) -> int [io, resource: udp]:
   let sock = {port: port} openUdp
@@ -421,7 +475,7 @@ fn serve({port: u16}) -> int [io, resource: udp]:
 
 |  | operand | yields |
 |---|---|---|
-| `acquire <raw>, <kind>` | the RAW OS handle an extern produced — a number | `?<Kind>Handle` |
+| `acquire <object>, <kind>, :<closing fn>` | the object, and the fn that closes it | `?<Kind>Handle` |
 | `finish <handle>, <kind>` | the kind's own handle type | nothing |
 
 **One parser builds both** (`parser_expr.parseResourceOp`). Same keyword
@@ -480,7 +534,8 @@ the first time a line moved.
 |---|---|---|---|
 | the named kind is declared | TK-RS01 | `typecheck_resources`, whole-program | kinds are an open set; a module may acquire into a kind an import declared |
 | `finish`'s kind matches the handle | TK-RS04 | `synthFinish`, per module | needs a synthesized type |
-| `acquire`'s operand is a raw number | TK-RS05 | `synthAcquire`, per module | same; acquiring a `<Kind>Handle` would register one handle twice |
+| `acquire`'s object is what the kind holds | TK-RS05 | `synthAcquire`, per module | same; a kind that says nothing is TK-RS15 |
+| the closing fn takes that object, and gives back nothing | TK-RS16 | `fitCloser`, per module | needs the fn's signature |
 
 `synthFinish` reads the RAW synthesized type, never a `resolve`d one:
 resolving follows a named type to its body, and every kind's handle is the same
@@ -499,9 +554,5 @@ same — policy does not change shape.
 - **`on_full: error`** needs the kind to name an error enum to raise. It
   parses and reaches the declaration; the table currently treats a full capped
   kind as absence, which is §7.4's stated behaviour for the default.
-- **`on_finish: flush`** likewise reaches the declaration. What `flush` MEANS
-  for a kind is the `onFinish` callback its library binds, since the runtime
-  cannot know: flushing a file, a socket and a TLS session are three different
-  syscalls.
 - **A sweeper actor** stays what §7.4 calls it — "a possible opt-in once
   actors land", never a requirement. The inline sweep needs no thread.

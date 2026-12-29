@@ -1,101 +1,154 @@
-## The resource registry's RUNTIME semantics — spec §7.4 — asserted against
-## each of the three runtimes in its own language.
+## The resource registry's semantics — spec §7.4 — as a program sees them, the
+## same list on every backend: strict/lazy/exit, the inline watermark, the end
+## of the program closing newest first, the handle that dies at `finish`.
 ##
-## Why not through a Tuck program, like every other suite: there is no
-## Tuck-level acquire surface yet (docs/resources.md §2 says why, and why
-## inventing one ahead of the spec would be the wrong move). These rules are
-## what §7.4 is actually made of — strict/lazy/exit, the inline watermark,
-## LIFO close-all, the generation bump that kills a handle at its mark — so
-## leaving them unpinned until that surface exists would mean shipping the
-## whole registry unverified.
-##
-## The three programs assert the IDENTICAL list. That is the point: three
-## runtimes, one behaviour. A change that drifts one of them fails here
-## naming which.
-##
-## Registered as a non-quick suite: each arm compiles and runs a real program.
+## This suite used to drive each runtime's table in its own language, because
+## there was no `acquire` in Tuck yet. Since the table holds objects and closes
+## them (2026-12-29, #406) a program can observe every rule, on C as well.
 
-import std/[os, strutils, osproc]
 import ../harness
 
-const NimCheck = "tests/rt_resources/nim_check.nim"
-const OdinDir  = "tests/rt_resources/odin"
-const DCheck   = "tests/rt_resources/d_check.d"
+const Kinds = """
+import console str seq
 
-proc reportArm(t: var T, backend: string, idx: int) =
-  ## One runtime's verdict. The program prints its own PASS/FAIL lines and
-  ## exits non-zero if any failed, so this reports the WHOLE arm — and on a
-  ## failure passes the program's output through, since that output names the
-  ## rule that broke.
-  if t.phase == pCollect: return
-  if t.wasSkipped(idx):
-    t.skip backend & ": the registry behaves as §7.4 specifies"
-    return
-  let (rc, outp) = t.resultOf(idx)
-  if rc == 0:
-    t.ok backend & ": the registry behaves as §7.4 specifies (" &
-        $outp.count("PASS") & " rules)"
-  else:
-    t.no backend & ": the registry behaves as §7.4 specifies", outp.strip()
+type File:
+  fd: int
+
+fn closeFile({f: File}) -> void [io]:
+  let n = f.fd toStr
+  {text: "close " + n} printLine
+
+fn say({n: int}) -> void [io]:
+  let s = n toStr
+  {text: "at " + s} printLine
+"""
 
 proc run*(t: var T) =
-  ## Registers the resource runtime's semantics, asserted against each of the
-  ## three runtimes in its own language.
-  # --- Nim -----------------------------------------------------------------
-  # Always available: it is what builds the compiler.
-  let nimIdx = t.needCmd(@["nim", "c", "--hints:off", "--mm:none", "-d:useMalloc", "-r",
-                           "-o:" & (t.dir / "nim_rt_check"),
-                           t.root / NimCheck], verb = vBuild)
-  t.reportArm("Nim", nimIdx)
+  ## Registers the registry's rules, each as one program on every backend.
+  t.src Kinds & """
+resources:
+  file = File [cap: 8]
 
-  # --- Odin ----------------------------------------------------------------
-  # `odin run` takes a DIRECTORY and needs the runtime package beside the
-  # program, so the tuckrt copy is staged between the two — which is exactly
-  # the shape needCmdAfter exists for.
-  let odinExe = findOdin()
-  if odinExe.len > 0:
-    let odinOut = t.dir / "odin_rt"
-    let src = t.root / OdinDir
-    let rtSrc = t.root / "compiler" / "tuckrt"
-    let stage = proc (dir: string) =
-      createDir(odinOut)
-      copyFile(src / "main.odin", odinOut / "main.odin")
-      copyDir(rtSrc, odinOut / "tuckrt")
-    # No dependency to wait on — stage immediately and run. needCmd plus a
-    # prep step is needCmdAfter's shape, so it rides the Nim arm as the dep:
-    # if Nim's own check cannot even build, the Odin one tells us nothing new.
-    let odinIdx = t.needCmdAfter(@[odinExe, "run", odinOut,
-                                   "-out:" & (t.dir / "odin_rt_check")],
-                                 nimIdx, stage, odinOut, verb = vBuild)
-    t.reportArm("Odin", odinIdx)
-  elif t.phase == pReport:
-    if getEnv("TUCK_REQUIRE_ODIN") == "1":
-      t.no "Odin: the registry behaves as §7.4 specifies",
-           "odin not found and TUCK_REQUIRE_ODIN=1"
-    else:
-      t.skip "Odin: the registry behaves as §7.4 specifies"
+fn main() -> int [io]:
+  let a = acquire {fd: 100} File, file, :closeFile
+  if a.ok:
+    {n: a.value.fd} say
+    finish a.value, file
+  {n: 1} say
+  let b = acquire {fd: 101} File, file, :closeFile
+  if b.ok:
+    finish b.value, file
+  return 0
+"""
+  t.hostRuns "strict: the object is reached by its handle, and closed at `finish`", 0,
+             "at 100\nclose 100\nat 1\nclose 101\n"
 
-  # --- D -------------------------------------------------------------------
-  let dmdExe = findDmd()
-  if dmdExe.len > 0:
-    # `-i` and the runtime's own directory on the include path; `-run` must
-    # come last, with the source right after it.
-    #
-    # minicoro.a rides along for the same reason harness.hostBuilds passes it:
-    # tuck_rt.d re-exports tuck_coro.d, so ANY program touching the D runtime
-    # pulls in the coroutine engine and needs the C object to link against.
-    # Without it the check died in the LINKER — "undefined reference to
-    # mco_create" — which reads like a resources defect and is not one.
-    let dOut = t.dir / "d_rt_check"
-    let dIdx = t.needCmd(@[dmdExe, "-i",
-                           "-I" & (t.root / "compiler" / "tuckrt_d"),
-                           t.root / "compiler" / "tuckrt" / "minicoro.a",
-                           "-of=" & dOut, "-run", t.root / DCheck],
-                         verb = vBuild)
-    t.reportArm("D", dIdx)
-  elif t.phase == pReport:
-    if getEnv("TUCK_REQUIRE_D") == "1":
-      t.no "D: the registry behaves as §7.4 specifies",
-           "dmd not found and TUCK_REQUIRE_D=1"
-    else:
-      t.skip "D: the registry behaves as §7.4 specifies"
+  t.src Kinds & """
+resources:
+  net = File [cap: 4, policy: lazy]
+
+fn open({fd: int}) -> NetHandle? [resource: net]:
+  return acquire {fd: fd} File, net, :closeFile
+
+fn end({h: NetHandle}) -> void [resource: net]:
+  finish h, net
+
+fn main() -> int [io]:
+  var open4: Seq[NetHandle] = []
+  for i in 0 .. 3:
+    let h = {fd: i} open
+    if h.ok:
+      open4 ..push {value: h.value}
+  let fifth = {fd: 9} open
+  if fifth.ok:
+    return 1
+  {h: open4[0]} end
+  {h: open4[1]} end
+  {n: 2} say
+  {h: open4[2]} end
+  {n: 3} say
+  let again = {fd: 10} open
+  if again.ok:
+    {h: open4[0]} end
+    {n: again.value.fd} say
+  return 0
+"""
+  t.hostRuns "lazy: a full table is absence, and the sweep runs inside the finish that reaches 3 of 4", 0,
+             "at 2\nclose 0\nclose 1\nclose 2\nat 3\nat 10\n[\\s\\S]*close 10\nclose 3\n"
+
+  t.src Kinds & """
+resources:
+  net = File [cap: 4, policy: lazy, sweep_batch: 1]
+
+fn main() -> int [io]:
+  for i in 1 .. 4:
+    let h = acquire {fd: i} File, net, :closeFile
+    if h.ok:
+      finish h.value, net
+  {n: 0} say
+  return 0
+"""
+  t.hostRuns "a sweep closes `sweep_batch` at a time", 0,
+             "^close 1\nclose 4\nat 0\nclose 3\nclose 2\n"
+
+  t.src Kinds & """
+resources:
+  sock = File [policy: exit]
+
+fn main() -> int [io]:
+  for i in 1 .. 20:
+    let h = acquire {fd: i} File, sock, :closeFile
+    if h.ok:
+      if h.value.fd == 7:
+        {n: 7} say
+  return 0
+"""
+  t.hostRuns "a table with no cap grows, and the end closes it newest first", 0,
+             "at 7\n[\\s\\S]*close 20\nclose 19\n[\\s\\S]*close 2\nclose 1\n"
+
+  t.src """
+import console
+
+resources:
+  file = int [cap: 4, policy: exit]
+
+fn closeIt({n: int}) -> void:
+  return
+
+fn main() -> int [io]:
+  let a = acquire 1, file, :closeIt
+  let b = acquire 2, file, :closeIt
+  let c = acquire 3, file, :closeIt
+  if a.ok:
+    finish a.value, file
+  if not b.ok:
+    return 1
+  if not c.ok:
+    return 2
+  return 0
+"""
+  t.hostRuns "the report lists only what was never finished, oldest first, with its site", 0,
+             "OPEN RESOURCES \\[file\\] \\(2\\):\n  slot 1 acquired at t:11\n  slot 2 acquired at t:12\n"
+
+  t.src Kinds & """
+resources:
+  sock = File [cap: 1]
+
+fn end({h: SockHandle}) -> void [io, resource: sock]:
+  finish h, sock
+
+fn main() -> int [io]:
+  let a = acquire {fd: 1} File, sock, :closeFile
+  if not a.ok:
+    return 1
+  let old = [a.value]
+  {h: a.value} end
+  let b = acquire {fd: 2} File, sock, :closeFile
+  if b.ok:
+    {h: old[0]} end
+    {n: b.value.fd} say
+    {n: old[0].fd} say
+  return 0
+"""
+  t.hostRuns "a handle whose slot was given to another object reaches neither", 1,
+             "close 1\nat 2\n"

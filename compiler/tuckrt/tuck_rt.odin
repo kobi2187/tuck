@@ -496,21 +496,6 @@ ln :: proc(value: f64) -> f64 {
 	return math.ln(value)
 }
 
-// spec 7.4's `on_finish` vocabulary, as real syscalls on the reference. The
-// declaration PICKS one and the emitted table binds it, so there is one
-// mechanism — setResourceHooks overrides the same field, which is the escape
-// hatch for a kind whose reference is not an fd at all.
-//
-// A failed syscall is deliberately not reported: on_finish runs at the MARK,
-// where the program has already said it is done with the handle.
-tuckResFlush :: proc(reference: i64) {
-	linux.fsync(linux.Fd(reference))
-}
-
-tuckResShutdown :: proc(reference: i64) {
-	linux.shutdown(linux.Fd(reference), .RDWR)
-}
-
 tuckResourceMisuse :: proc(table: string, what: string) {
 	// Aborts rather than returning, for the reason tuckPoolMisuse does: a
 	// stale handle that writes to a REUSED slot is the bug 7.4 exists to
@@ -525,14 +510,16 @@ reportOpenResources :: proc(t: ^ResourceTable) {
 	// is one people stop reading. (Not ODIN_DEBUG: that asks for `-debug`,
 	// which Tuck does not pass, so nothing was ever reported.)
 	when !TUCK_RELEASE {
-		n := openResourceCount(t)
+		n := t.count - t.finishedCount
 		if n == 0 { return }
 		tuckErrf("OPEN RESOURCES [%s] (%d):\n", t.kind, n)
-		for k in 0 ..< len(t.order) {
-			i := int(t.order[k])
-			if t.entries[i].live && !t.entries[i].finished {
-				tuckErrf("  slot %d acquired at %s\n", i, t.entries[i].site)
+		i := t.last
+		for t.held[i - 1].prev != 0 { i = t.held[i - 1].prev }
+		for i != 0 {
+			if !t.held[i - 1].finished {
+				tuckErrf("  slot %d acquired at %s\n", i - 1, t.held[i - 1].site)
 			}
+			i = t.held[i - 1].next
 		}
 	}
 }

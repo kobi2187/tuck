@@ -119,6 +119,7 @@ import compiler/proptest
 import compiler/verbose
 import compiler/backend_prepare
 import compiler/resolve_refs
+import compiler/resource_cells
 import compiler/c_sources
 import compiler/name_fold   # M17: names Nim folds to one
 
@@ -1457,6 +1458,7 @@ proc checkProgram(path: string, needBodies = false,
       dieSemanticError(path, err)
     hoistSatisfierData(result)   # a satisfier the interface's module cannot see (A27)
     injectImportedTypes(result)  # imported types are visible unqualified
+    makeResourceCells(result)    # each resource kind's slab and closing fns
     composeImportedMixins(result)  # `+ Mixin` from another module (A29)
     # Whole-program, cross-module (a type's visibility depends on OTHER
     # modules' imports) — no per-module hook to time individually.
@@ -2331,6 +2333,7 @@ when isMainModule:
         qualifyCollidingTypes(loaded)
         hoistSatisfierData(loaded)
         injectImportedTypes(loaded)
+        makeResourceCells(loaded)
         if stageStr == "inject-types":
           dumpTree(mods, fmt)
         else:
@@ -2442,6 +2445,7 @@ when isMainModule:
       let plan = planFrames(semLayer, prog)
       frameDecls = plan.frameIds
       helperDecls = plan.helperIds
+      waitingKinds = plan.waitingKinds
       pureActorDecls = plan.pureActorIds
       frameScc = plan.sccOf
       if framesStatic and plan.heapReasons.len > 0:

@@ -293,7 +293,7 @@ proc odinType*(ctx: var OdinCodegenCtx, t: Type): string =
     if builtin != "": return builtin
     if slabOfRefType(t.name) != nil: return "rt.SlabRef"
     if poolOfHandleType(t.name) != nil: return "rt.PoolHandle"
-    if isImportedResourceHandle(ctx.module, ctx.realModules, t.name): return "rt.ResourceHandle"
+    if isImportedResourceHandle(ctx.module, ctx.realModules, t.name): return "rt.SlabRef"
     ctx.odinNamedFallback(t)
   of tkTuple: ctx.odinTupleType(t)
   of tkApp:

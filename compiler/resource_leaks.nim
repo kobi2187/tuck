@@ -167,7 +167,7 @@ proc use(w: var Walk, h: string, s: Env, e: Expr, what: string) =
   if hDone in st:
     fail(dcRsUsedAfterFinish, "'" & h & "' " & (if st == {hDone}: "is" else: "can be") &
       " finished here (a " & w.kindOf[h] & " handle), so it cannot be " & what &
-      ": a finished handle's slot may already belong to another. Fix: finish it " &
+      ": its object is closed. Fix: finish it " &
       "after its last use", e.span)
 
 proc finishFlow(w: var Walk, e: Expr, s: Env): Env =
@@ -177,9 +177,8 @@ proc finishFlow(w: var Walk, e: Expr, s: Env): Env =
   let st = s.hs[h]
   if hDone in st:
     fail(dcRsFinishedTwice, "'" & h & "' " & (if st == {hDone}: "is" else: "can be") &
-      " finished already, and is finished again here: the second finish would " &
-      "release a slot that may already belong to another " & w.kindOf[h] &
-      " handle. Fix: finish it once, on every path (a `defer:` right after the " &
+      " finished already, and is finished again here: a " & w.kindOf[h] &
+      " is closed once. Fix: finish it once, on every path (a `defer:` right after the " &
       "`if " & h & ".ok:` guard)", e.span)
   result.hs[h] = {hDone}
 
