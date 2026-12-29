@@ -1382,6 +1382,8 @@ struct ResourceTable
 /// surfacing early. Shed load or stop is the kind's own `on_full`.
 private bool resourceRoom(ref ResourceTable t)
 {
+    // A full table that sweeps lazily closes what is finished first.
+    if (t.cap > 0 && t.count >= t.cap && t.policy == RtResourcePolicy.Lazy) resourceSweep(t);
     if (t.cap == 0 || t.count < t.cap) return true;
     if (t.onFull == RtOnFull.Error)
     {

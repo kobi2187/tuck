@@ -2183,7 +2183,8 @@ Three things to know:
 - **The three policies differ only in WHEN the closing fn runs.** The handle
   dies at `finish` under all of them, so buggy code behaves the same way in
   every mode. `strict` closes there; `lazy` at a ~75% watermark sweep, INLINE,
-  from inside a `finish` — no thread, no actor; `exit` at the program's end,
+  from inside a `finish`, or from an `acquire` that finds the
+  table full — no thread, no actor; `exit` at the program's end,
   newest first.
 
 At exit a debug build prints `OPEN RESOURCES (n)` — what was never finished,
@@ -2207,8 +2208,8 @@ fn openUdp({port: u16}) -> ?UdpHandle [io, resource: udp]:
 `acquire <object>, <kind>, :<closing fn>`: the closing fn is always named, by
 a plain `:name`, and takes the object as it is when it is closed (TK-RS16 if it
 does not fit). A kind with nothing to close names an empty fn. Exhaustion is
-absence, so the result is `?<Kind>Handle`; the closing fn does not run for an
-object that was not taken. The acquire *site* is filled in by the compiler,
+absence, so the result is `?<Kind>Handle`; an object that was not taken is still
+the caller's, and its closing fn does not run. The acquire *site* is filled in by the compiler,
 which is what lets the leak report say where a handle came from.
 
 **`finish` releases — and names the kind:**

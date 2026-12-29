@@ -2238,7 +2238,8 @@ once. When it runs is the declared policy (mirroring the `errors` declaration,
 §4.9):
 
 - **strict** — at the `finish`. Deterministic; the embedded/debug default.
-- **lazy** — at a sweep, once the table passes a watermark (~75% of cap).
+- **lazy** — at a sweep, once the table passes a watermark (~75% of cap), or when
+  an `acquire` finds it full.
 - **exit** — at the program's end.
 
 An error the closing fn returns goes to the program's `on unhandled` handler,

@@ -107,7 +107,7 @@ typedef struct {
   tk_held *held;         /* one per cell */
   int32_t room, last, count, finished;
 } tk_resources;
-bool tk_resource_room(const tk_resources *t);
+bool tk_resource_room(tk_resources *t);
 void tk_hold(tk_resources *t, tk_ref h, const char *site, tk_closer close);
 /* Every copy of `h` is stale from here on. */
 void tk_finish(tk_resources *t, tk_ref h, tk_cell *c);

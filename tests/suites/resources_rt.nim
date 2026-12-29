@@ -78,6 +78,39 @@ fn main() -> int [io]:
 
   t.src Kinds & """
 resources:
+  net = File [cap: 4, policy: lazy]
+
+fn open({fd: int}) -> NetHandle? [resource: net]:
+  return acquire {fd: fd} File, net, :closeFile
+
+fn main() -> int [io]:
+  let a = {fd: 1} open
+  let b = {fd: 2} open
+  let c = {fd: 3} open
+  let d = {fd: 4} open
+  if a.ok:
+    finish a.value, net
+  {n: 1} say
+  let e = {fd: 5} open
+  if not e.ok:
+    return 1
+  {n: 2} say
+  let f = {fd: 6} open
+  if f.ok:
+    return 2
+  if not b.ok:
+    return 3
+  if not c.ok:
+    return 4
+  if not d.ok:
+    return 5
+  return 0
+"""
+  t.hostRuns "a full lazy table closes what is finished before it refuses, and never the refused object", 0,
+             "at 1\nclose 1\nat 2\n[\\s\\S]*close 5\nclose 4\nclose 3\nclose 2\n"
+
+  t.src Kinds & """
+resources:
   net = File [cap: 4, policy: lazy, sweep_batch: 1]
 
 fn main() -> int [io]:

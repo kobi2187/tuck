@@ -41,6 +41,7 @@ resources:
 | Does the language retry? | No. The closing fn may; what must not be lost is saved before `finish` |
 | A second `finish` | TK-RS13 where seen, else nothing |
 | Any other use after it | TK-RS14 where seen, else the program stops |
+| The table is full | `acquire` answers absent and the object stays the caller's, unclosed. A lazy table closes its finished objects first |
 | Whose is the table? | main's, as a slab is: TK-AC08 (#408) |
 
 **How.** `compiler/resource_cells.nim` writes it out as Tuck, before names are

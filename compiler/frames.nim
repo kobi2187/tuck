@@ -243,6 +243,8 @@ proc nodeSite(a: Analysis, n: Expr): seq[PauseSite] =
     if a.sendPauses(n): result.add site(pkSend, n, n.sendActor & "." & n.sendHandler)
   of exkFinish:
     if a.closerPauses(n.finishKind): result.add site(pkOpaque, n, "finish " & n.finishKind)
+  of exkAcquire:                       # a full lazy table sweeps first
+    if a.closerPauses(n.acquireKind): result.add site(pkOpaque, n, "acquire " & n.acquireKind)
   of exkField:
     if n.receiver != nil and n.receiver.kind == exkActorRef and n.fieldName in ActorWaits:
       result.add site(pkActorWait, n, n.receiver.refName & "." & n.fieldName)
@@ -504,6 +506,7 @@ proc mayWait*(res: Resolution, m: Module, n: Expr): bool =
   case n.kind
   of exkSelect, exkSend: true
   of exkFinish: n.finishKind in waitingKinds
+  of exkAcquire: n.acquireKind in waitingKinds
   of exkIfaceCall: res.dispatchMayWait(m, n)
   else:
     if isActorWait(n): return true

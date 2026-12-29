@@ -1108,28 +1108,12 @@ type
     last: int32          ## the newest, plus one; closed first at the end
     count, finishedCount: int
 
-proc hasRoom(t: ResourceTable): bool =
-  ## The cap is the leak alarm as much as the budget: a table that FILLS is a
-  ## bug surfacing early. Shed load or stop is the kind's own `on_full`.
-  result = t.cap == 0 or t.count < t.cap
-  if not result and t.onFull == rtoError:
-    tuckStop("TUCK RESOURCE [" & t.kind & "]: table is full (cap " & $t.cap &
-             ") and the kind declares `on_full: error`")
-
 proc hold(t: var ResourceTable, h: SlabRef, site: string, close: ResourceCloser) =
   while t.held.len <= int(h.slot): t.held.add ResourceHeld()
   t.held[h.slot] = ResourceHeld(h: h, close: close, site: site, prev: t.last)
   if t.last != 0: t.held[t.last - 1].next = int32(h.slot) + 1
   t.last = int32(h.slot) + 1
   t.count.inc
-
-proc acquireResource*[S, T](t: var ResourceTable, s: var S, v: sink T, site: string,
-                            close: ResourceCloser): TuckResult[SlabRef] =
-  ## `v`, held until it is finished; absent when the table is full.
-  if not t.hasRoom: return tnone[SlabRef]()
-  let h = s.slabFill(s.slabTake(), v)
-  t.hold(h, site, close)
-  tok(h)
 
 proc letGo(t: var ResourceTable, i: int) =
   ## Close one object. It is out of the table's lists first: a closing fn may
@@ -1151,6 +1135,24 @@ proc sweep(t: var ResourceTable) =
     if t.held[i].finished:
       t.letGo(i)
       left.dec
+
+proc hasRoom(t: var ResourceTable): bool =
+  ## The cap is the leak alarm as much as the budget: a table that FILLS is a
+  ## bug surfacing early. Shed load or stop is the kind's own `on_full`.
+  ## A full table that sweeps lazily closes what is finished first.
+  if t.cap > 0 and t.count >= t.cap and t.policy == rtLazy: t.sweep()
+  result = t.cap == 0 or t.count < t.cap
+  if not result and t.onFull == rtoError:
+    tuckStop("TUCK RESOURCE [" & t.kind & "]: table is full (cap " & $t.cap &
+             ") and the kind declares `on_full: error`")
+
+proc acquireResource*[S, T](t: var ResourceTable, s: var S, v: sink T, site: string,
+                            close: ResourceCloser): TuckResult[SlabRef] =
+  ## `v`, held until it is finished; absent when the table is full.
+  if not t.hasRoom: return tnone[SlabRef]()
+  let h = s.slabFill(s.slabTake(), v)
+  t.hold(h, site, close)
+  tok(h)
 
 proc finishResource*[S](t: var ResourceTable, s: var S, h: SlabRef) =
   ## Every copy of `h` is stale from here on, whatever the policy says about

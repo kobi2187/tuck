@@ -46,6 +46,8 @@ ResourceTable :: struct {
 resource_room :: proc(t: ^ResourceTable) -> bool {
 	// The cap is the leak alarm as much as the budget: a table that FILLS is a
 	// bug surfacing early. Shed load or stop is the kind's own `on_full`.
+	// A full table that sweeps lazily closes what is finished first.
+	if t.cap > 0 && t.count >= t.cap && t.policy == .Lazy do resource_sweep(t)
 	if t.cap == 0 || t.count < t.cap do return true
 	if t.onFull == .Error {
 		tuckResourceMisuse(t.kind, tuckWords("table is full (cap ", t.cap,

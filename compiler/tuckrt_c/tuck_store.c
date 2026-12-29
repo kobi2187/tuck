@@ -122,7 +122,10 @@ uint32_t tk_pool_fill(tk_pool *p, tk_ref h, const char *what) {
 }
 
 /* --- resources ------------------------------------------------------------ */
-bool tk_resource_room(const tk_resources *t) {
+static void sweep(tk_resources *t);
+/* A full table that sweeps lazily closes what is finished first. */
+bool tk_resource_room(tk_resources *t) {
+  if (t->cap > 0 && t->count >= t->cap && t->policy == TK_LAZY) sweep(t);
   if (t->cap == 0 || t->count < t->cap) return true;
   if (t->full_is_error) {
     tk_say("TUCK RESOURCE ["); tk_say(t->kind);
