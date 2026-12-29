@@ -373,7 +373,7 @@ proc lowerExpr(res: Resolution, e: Expr, m: Module) =
      exkDiscard, exkTripleDot, exkEnter, exkStateIs, exkHandover, exkShareRef, exkRestart, exkImport, exkSend, exkSelect, exkCombinator,
      exkActorRef,
      exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef, exkSlabRef, exkArenaRef, exkMixinRef, exkCritical, exkDefer,
-     exkFinish, exkAcquire, exkOrdinal, exkValidate, exkIfaceCall,
+     exkFinish, exkHandleOpen, exkAcquire, exkOrdinal, exkValidate, exkIfaceCall,
      exkIfaceIs, exkLatestIs, exkIs, exkIfacePayload, exkWrapOk, exkAbsent, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset,
      exkAppend, exkCopy, exkDrop, exkReset, exkProbe, exkEmpty:
     discard

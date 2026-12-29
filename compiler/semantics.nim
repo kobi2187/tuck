@@ -369,19 +369,28 @@ proc checkIsrSends(d: Decl) =
         "takes a lock an interrupted thread may hold. Fix: set a flag or ring " &
         "buffer that a task drains, or drop [irq_safe]"), n.span)
 
+proc cellsTouched(n: Expr): string =
+  ## The cells `n` reaches, in a pool, a slab or a resource kind's table, or "".
+  if semLayer.hasCall(n) and semLayer.call(n).kind in {exkSlabOp, exkPoolOp}:
+    return "a slab's or pool's cells"
+  if n.kind in {exkAcquire, exkFinish, exkHandleOpen}: return "a resource kind's table"
+  let through = semLayer.slabDerefOf(n)
+  if through != nil:
+    return (if through.kind == dkSlab and through.slabKind != "": "a resource kind's table"
+            else: "a slab's cells") & ", through a handle"
+  ""
+
 proc sharedStateTouched(n: Expr): string =
   ## What shared state `n` reaches, or "": an actor (its fields, `alive`,
-  ## `waitUntil`, a send), a pool, a slab, a register, the registry. A `[pure]`
-  ## fn reaches none of it (TK-EF12, audit E6); the restriction call rule sees
-  ## calls only, and these are not calls.
+  ## `waitUntil`, a send), a pool, a slab, a resource kind's table, a register,
+  ## the registry. A `[pure]` fn reaches none of it (TK-EF12, audit E6); the
+  ## restriction call rule sees calls only, and these are not calls.
   if n.kind == exkSend: return "a send to actor '" & n.sendActor & "'"
   if n.kind == exkActorRef: return "actor '" & n.refName & "', whose state its own thread changes"
   if n.kind == exkPoolRef: return "pool '" & n.refName & "'"
   if n.kind == exkRegisterRef: return "register '" & n.refName & "'"
   if n.kind == exkRegistryRef: return "registry '" & n.refName & "'"
-  if semLayer.hasCall(n) and semLayer.call(n).kind in {exkSlabOp, exkPoolOp}:
-    return "a slab's or pool's cells"
-  ""
+  cellsTouched(n)
 
 proc isWaitUntil(n: Expr): bool =
   ## `Actor.waitUntil {pred}`: blocks the caller until the predicate holds.
@@ -851,7 +860,7 @@ proc stateNames(m: Module): HashSet[string] =
 proc touchesState(d: Decl, state: HashSet[string]): bool =
   for n in d.fnBody.nodes:
     case n.kind
-    of exkSend, exkAcquire, exkFinish, exkSelect: return true
+    of exkSend, exkAcquire, exkFinish, exkHandleOpen, exkSelect: return true
     of exkVar: (if n.name in state: return true)
     else: discard
 

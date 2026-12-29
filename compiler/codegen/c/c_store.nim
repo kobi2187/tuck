@@ -246,6 +246,10 @@ proc genCFinish*(ctx: var CCodegenCtx, e: Expr): string =
   ctx.line("tk_finish(&" & ctx.tableFor(e.finishKind).name & ", " &
            ctx.genCExpr(e.finishHandle) & ");")
 
+proc genCHandleOpen*(ctx: var CCodegenCtx, e: Expr): string =
+  "tk_resource_open(&" & ctx.tableFor(e.openKind).name & ", " &
+    ctx.genCExpr(e.openHandle) & ")"
+
 proc genCAcquire*(ctx: var CCodegenCtx, e: Expr): string =
   ## The object, held until it is finished; dropped when the table is full.
   let u = ctx.tableFor(e.acquireKind)

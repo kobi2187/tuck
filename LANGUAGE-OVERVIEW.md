@@ -2251,6 +2251,8 @@ narrows it.
 - **Returning it, storing it, or passing it to a fn that takes it over**
   (finishes, stores, returns or passes it on; a body-less one declaring
   `[keeps: p]`) hands it on; passing it to any other fn lends it for the call.
+- **Asking a kept handle**: `match h:` with `Open:` and `Closed:` arms, or `if h
+  is Open:`, says whether its object is still there to be used.
 
 `defer: finish h.value, kind` right after the `if h.ok:` guard is the idiom:
 a `defer:` runs when its block ends, on every path out of it.

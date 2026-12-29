@@ -1567,3 +1567,47 @@ fn main() -> int:
   return {fd: 1} viaDefer + {fd: 2} handedOn
 """
   t.checkSilent "a finished, handed-on or returned handle is not", "TK-RS12"
+
+  const matched = """
+type File:
+  fd: int
+
+resources:
+  file = File [cap: 4]
+
+fn closeFile({f: File}) -> void:
+  return
+
+"""
+  t.src matched & """
+fn a({h: FileHandle}) -> int:
+  return match h:
+    Open: h.fd
+"""
+  t.badCheck "a match on a handle covers `Open` and `Closed`", "TK-RS17"
+  t.src matched & """
+fn a({h: FileHandle}) -> int:
+  return match h:
+    Open: h.fd
+    Shut: 0
+"""
+  t.badCheck "...and names nothing else", "TK-RS17"
+  t.src matched & """
+fn a({h: FileHandle}) -> int:
+  return match h:
+    Open: 1
+    Closed: h.fd
+"""
+  t.badCheck "the `Closed:` arm cannot read the object", "TK-RS14"
+  t.src matched & """
+fn a({h: FileHandle}) -> int:
+  finish h, file
+  if h is Open:
+    return h.fd
+  return 0
+"""
+  t.checkSilent "an `Open` arm after `finish` owes no `finish`", "TK-RS12"
+  for touch in ["finish h, file\n  return 1", "return h.fd",
+                "return match h:\n    Open: 1\n    Closed: 0"]:
+    t.src matched & "\nfn a({h: FileHandle}) -> int [pure]:\n  " & touch & "\n"
+    t.badCheck "a [pure] fn reaches no table: " & touch[0 .. 7], "TK-EF12"

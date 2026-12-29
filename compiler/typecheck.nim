@@ -163,6 +163,7 @@ export typecheck_state
 import typecheck_flow
 import typecheck_identity       # spec 4.4c `identity:` lines
 import wrapper_match            # `match r:` on a `T?`/`T!`: `ok`, `none`, `err`
+import handle_match             # `match h:` on a resource handle: `Open`, `Closed`
 import variant_is               # `s is Circle`, as the match it stands for
 from parser_stringify import toString
 import typecheck_edges          # spec 4.4b edges that name their fns
@@ -2636,6 +2637,7 @@ proc settleIs(tc: var TypeChecker, test: Expr) =
   tc.wrapperFieldRead = false
   if isWrapper(t): tc.isWrapperTest(test, t); return
   if isFlexible(t) or tc.matchErrEnums(test.isOf).len > 0: return   # the match says
+  if handleKindOf(t) != "": return                 # and `Open` or `Closed`, of a handle
   let body = tc.resolve(t)
   if body == nil or body.kind != tkSum:
     fail(dcTyIsTest, "`" & test.toString() & "` asks which variant a sum holds, but `" &
@@ -3167,13 +3169,23 @@ proc synthWrapperMatch(tc: var TypeChecker, e: Expr, subjT: Type): Type =
   fillIdsIn(e)
   tc.synthIf(e)
 
+proc asTestMatch(tc: var TypeChecker, e: Expr, subjT: Type): Type =
+  ## A match that stands for a test: on a `T?`/`T!`, or on a resource handle.
+  if isWrapper(subjT): return tc.synthWrapperMatch(e, subjT)
+  let kind = handleKindOf(subjT)
+  if kind == "": return nil
+  e[] = handleTest(e, subjT, kind)[]
+  fillIdsIn(e)
+  tc.synthIf(e)
+
 proc synthMatch(tc: var TypeChecker, e: Expr): Type =
   ## A match types every arm to one type, then checks it covers its subject.
   # Matching on a name asks what it is; it does not pass the value on.
   tc.wrapperFieldRead = e.subject != nil and e.subject.kind == exkVar
   let subjT = tc.synthesize(e.subject)
   tc.wrapperFieldRead = false
-  if isWrapper(subjT): return tc.synthWrapperMatch(e, subjT)
+  let tested = tc.asTestMatch(e, subjT)
+  if e.kind != exkMatch: return tested          # it is that test now
   failIfRecordArm(e)
   failIfNoneArm(e, subjT)
   if subjT != nil and subjT.kind == tkNamed and
@@ -7344,6 +7356,9 @@ proc synthesizeKind(tc: var TypeChecker, e: Expr): Type =
   of exkDefer: tc.synthDefer(e)
   of exkAcquire: tc.synthAcquire(e)
   of exkFinish: tc.synthFinish(e)
+  of exkHandleOpen:
+    discard tc.synthesize(e.openHandle)
+    Type(span: e.span, kind: tkNamed, name: "bool")
   of exkQualified, exkImport: tc.synthQualified(e)
   of exkOrdinal:
     # Built by lowering, after checking, so a checked tree never holds one.

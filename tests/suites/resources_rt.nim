@@ -43,6 +43,55 @@ fn main() -> int [io]:
   t.hostRuns "strict: the object is reached by its handle, and closed at `finish`", 0,
              "at 100\nclose 100\nat 1\nclose 101\n"
 
+  t.src """
+import console str seq
+type File:
+  fd: int
+  name: str
+resources:
+  file = File [cap: 4]
+  net = File [policy: lazy]
+fn closeFile({f: File}) -> void [io]:
+  {text: "close " + f.name} printLine
+fn say({h: FileHandle}) -> int [io]:
+  match h:
+    Open: {text: "open " + h.name} printLine
+    Closed: {text: "closed"} printLine
+  return match h:
+    Closed: 0
+    _: h.fd
+fn endIt({h: NetHandle}) -> void [resource: net]:
+  finish h, net
+fn main() -> int [io]:
+  let word = "a" + "b"
+  let a = acquire {fd: 7, name: word} File, file, :closeFile
+  if not a.ok:
+    return 1
+  var kept: Seq[FileHandle] = [a.value]
+  let one = {h: kept[0]} say
+  finish kept[0], file
+  let two = {h: kept[0]} say
+  let b = acquire {fd: 9, name: word + "c"} File, file, :closeFile
+  if not b.ok:
+    return 2
+  if kept[0] is Open:
+    return 3
+  let c = b.value
+  if c is Open:
+    {text: "still " + c.name} printLine
+    finish c, file
+  let n = acquire {fd: 1, name: "n"} File, net, :closeFile
+  if n.ok:
+    let m = n.value
+    {h: m} endIt
+  let open3 = c is Open
+  if open3:
+    return 4
+  return one + two
+"""
+  t.hostRuns "`match h:` and `h is Open` ask the table", 7,
+             "open ab\nclose ab\nclosed\nstill abc\nclose abc\nclose n\n"
+
   t.src Kinds & """
 resources:
   net = File [cap: 4, policy: lazy]

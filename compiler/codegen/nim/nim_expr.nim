@@ -134,6 +134,8 @@ proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
   of exkSelect: ctx.genExprSelect(e)
   of exkCritical: ctx.genCritical(e, ind)
   of exkDefer: ctx.genDefer(e, ind)
+  of exkHandleOpen:
+    "resourceOpen(" & resourceTableName(e.openKind) & ", " & ctx.genExpr(e.openHandle) & ")"
   of exkFinish:
     "finishResource(" & resourceTableName(e.finishKind) & ", " &
       ctx.genExpr(e.finishHandle) & ")"

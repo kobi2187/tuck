@@ -470,6 +470,8 @@ type
                  # an extern produced and returns `?<Kind>Handle`, so the raw
                  # fd never reaches Tuck code and the table is written in the
                  # module that declares it.
+    exkHandleOpen # `match h:` with `Open`/`Closed` on a resource handle: is its
+                 # row open? Made by the checker (handle_match), never parsed.
     exkFinish    # `finish <handle>, <kind>` — spec §7.4's release INTENT.
                  # The kind is named rather than inferred from the handle's
                  # type: the type already decides the table, so naming it is
@@ -879,6 +881,9 @@ type
       acquireCloser*: Expr  # the fn that closes it: `:name` as written, then
                             # the fn made from it (resource_cells)
       acquireKind*: string  # the kind whose table it goes into, as written
+    of exkHandleOpen:
+      openHandle*: Expr
+      openKind*: string     # the resource kind whose table answers
     of exkFinish:
       finishHandle*: Expr   # the handle being released
       finishKind*: string   # the kind it belongs to, as written

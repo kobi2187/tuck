@@ -182,6 +182,8 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
   of exkSelect: ctx.genDSelect(e)
   of exkCritical: ctx.genDCritical(e)
   of exkDefer: ctx.genDDefer(e)
+  of exkHandleOpen:
+    "rt.resourceOpen(" & ctx.resourceTable(e.openKind) & ", " & ctx.genDExpr(e.openHandle) & ")"
   of exkFinish:
     "rt.finishResource(" & ctx.resourceTable(e.finishKind) & ", " &
       ctx.genDExpr(e.finishHandle) & ")"

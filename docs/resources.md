@@ -59,8 +59,18 @@ each backend prints its table for that declaration.
 `finish` may run any closing fn of its kind, so a stackless task runs one on a
 helper stack when any of them may wait (`frames.waitingKinds`).
 
-Not built yet: `match h:` with `Open` / `Closed`, and asking it again of a lent
-handle after a wait.
+**Asking.** Whoever keeps a handle may ask whether its object is still open:
+
+```tuck
+match h:
+  Open: {text: h.name} printLine
+  Closed: {text: "gone"} printLine
+```
+
+The arms are `Open` and `Closed`, or `_` for the one not named (TK-RS17), and
+`if h is Open:` asks the same. In the `Closed:` arm the object cannot be read
+(TK-RS14). It is a test of the table's row and nothing else: a state of the
+object itself is its own type's, matched on its field.
 
 ---
 

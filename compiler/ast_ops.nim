@@ -375,6 +375,7 @@ iterator childSlots*(e: Expr): var Expr =
       yield e.acquireCloser
     of exkFinish:
       yield e.finishHandle
+    of exkHandleOpen: yield e.openHandle
     of exkOrdinal: yield e.ordinalOf
     of exkValidate: yield e.validated
     of exkIfaceCall:

@@ -88,6 +88,7 @@ proc cExprDispatch(ctx: var CCodegenCtx, e: Expr): string =
   of exkSlabOp: ctx.genCSlabOp(e)
   of exkSlabCell: ctx.genCSlabCell(e)
   of exkFinish: ctx.genCFinish(e)
+  of exkHandleOpen: ctx.genCHandleOpen(e)
   of exkAcquire: ctx.genCAcquire(e)
   of exkMixinRef, exkRegisterRef, exkRegistryRef, exkPoolRef, exkSlabRef,
      exkArenaRef, exkActorRef: e.refName
@@ -142,7 +143,7 @@ proc cStmtDispatch(ctx: var CCodegenCtx, s: Expr) =
      exkActorRef, exkRegisterRef, exkBufferRef, exkHandover, exkEnter, exkShareRef, exkStateIs,
      exkRegistryRef, exkLatestIs, exkPoolRef, exkPoolOp, exkSlabRef,
      exkSlabOp, exkSlabCell, exkArenaRef, exkMixinRef,
-     exkFinish, exkAcquire, exkProbe:
+     exkFinish, exkHandleOpen, exkAcquire, exkProbe:
     ctx.genValue(s)
 
 proc cStmtRouted(ctx: var CCodegenCtx, s: Expr) =

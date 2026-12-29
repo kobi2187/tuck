@@ -199,6 +199,7 @@ proc touchesAt(n: Expr, f: var Facts) =
   let (kept, word) =                    # a resource kind's table (#408)
     if n.kind == exkAcquire: (slabNamed(kindSlabName(n.acquireKind)), "acquire")
     elif n.kind == exkFinish: (slabNamed(kindSlabName(n.finishKind)), "finish")
+    elif n.kind == exkHandleOpen: (slabNamed(kindSlabName(n.openKind)), "match")
     else: (nil, "")
   if kept != nil: f.touches.add Touch(slab: kept, site: n, what: word)
   let deref = semLayer.slabDerefOf(n)
@@ -456,8 +457,9 @@ proc checkPayloads(s: Scan, a: Decl) =
         "actor '" & a.name & "''s handler '" & h.name & "' takes " &
         holds & " — a reference cannot be sent: it names a cell in " &
         kindWord(slabs[0]) & " '" & shownName(slabs[0]) & "', which only " &
-        ownerWord(ownerOf(slabs[0])) & " touches. Send the value (`" &
-        shownName(slabs[0]) & ".get {r}`) instead",
+        ownerWord(ownerOf(slabs[0])) & " touches. Send " &
+        (if slabs[0].kind == dkSlab and slabs[0].slabKind != "": "the fields the actor needs"
+         else: "the value (`" & shownName(slabs[0]) & ".get {r}`)") & " instead",
         p.span)
 
 proc checkFields(s: Scan, a: Decl) =

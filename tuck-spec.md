@@ -2221,6 +2221,16 @@ is one global per kind, a row per object, and a handle is a plain value naming
 a row: it is copied and passed on freely, and nothing is owned or lent. The
 table is main's: an actor reaching it is refused.
 
+Whoever keeps a handle may ask whether its object is still open, by a match
+whose arms are `Open` and `Closed` (or `_` for the one not named), or by `h is
+Open`:
+
+```tuck
+match h:
+  Open: h.unsaved = "..."
+  Closed: {text: "gone"} printLine
+```
+
 **Acquire sites** are marked in the effects bracket, on extern signatures and
 plain functions alike, and are declared exactly like effects (§3.7 —
 explicit, not inferred; a fn returning a resource it did not finish must

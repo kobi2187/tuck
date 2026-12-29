@@ -96,6 +96,8 @@ proc odinExprDispatch(ctx: var OdinCodegenCtx, e: Expr): string =
   of exkSelect: ctx.genOdinSelect(e, ind)
   of exkCritical: ctx.genOdinCritical(e, ind)
   of exkDefer: ctx.genDefer(e, ind)
+  of exkHandleOpen:
+    "rt.resourceOpen(&" & ctx.resourceTable(e.openKind) & ", " & ctx.genOdinExpr(e.openHandle) & ")"
   of exkFinish:
     "rt.finishResource(&" & ctx.resourceTable(e.finishKind) & ", " &
       ctx.genOdinExpr(e.finishHandle) & ")"

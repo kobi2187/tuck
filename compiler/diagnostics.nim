@@ -312,6 +312,7 @@ type
     dcRsUsedAfterFinish = "TK-RS14"     ## a use of a handle that can be finished
     dcRsHoldsNothing = "TK-RS15"        ## acquire or finish of a kind that names no type
     dcRsBadCloser = "TK-RS16"           ## a closing fn that cannot close what the kind holds
+    dcRsHandleArm = "TK-RS17"           ## a match on a handle whose arms are not `Open` and `Closed`
     dcScNoStateData = "TK-SC01"         ## a field read or written where the value can be in a state without it
     dcScStateNotTaken = "TK-SC02"       ## an argument that can be in a state the param does not take
     dcScStateNotReturned = "TK-SC03"    ## a value returned in a state the signature does not name
@@ -1671,6 +1672,12 @@ proc ruleExplanation(d: DiagCode): string =
     "error, which goes to the program's `on unhandled`: `fn closeFile({f: " &
     "File}) -> void! [io, error: IoError]`. A kind with nothing to close names " &
     "an empty fn."
+  of dcRsHandleArm:
+    "A `match` on a resource handle asks one thing: is the object it names " &
+    "still open? So its arms are `Open` and `Closed`, or `_` for the one not " &
+    "named: `match h:` with `Open: h.name` and `Closed: \"gone\"`. `if h is " &
+    "Open:` asks the same. What state the object itself is in is a matter of " &
+    "its own type, matched on a field: `match h.state:`."
   of dcRsBadEdge:
     "A `transitions:` edge inside a `resources:` kind must name states that " &
     "kind declares (spec §7.4, §4.4). Fix: check the spelling, or add the " &

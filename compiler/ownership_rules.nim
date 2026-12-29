@@ -169,6 +169,7 @@ proc kindUses(res: Resolution, e: Expr): seq[ChildUse] =
   of exkAcquire:
     @[(e.acquireRef, uSink), (e.acquireCloser, uNone)]
   of exkFinish: @[(e.finishHandle, uBorrow)]
+  of exkHandleOpen: @[(e.openHandle, uBorrow)]
   of exkOrdinal: @[(e.ordinalOf, uBorrow)]
   of exkValidate: @[(e.validated, uBorrow)]
   of exkIfaceCall: dispatchUses(e)

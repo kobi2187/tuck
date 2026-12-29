@@ -247,6 +247,9 @@ proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
   of exkFinish: result = w.finishFlow(e, s)
   of exkAssign: result = w.assignFlow(e, s)
   of exkCall: result = w.callFlow(e, s)
+  of exkHandleOpen:                              # a test, not a use
+    if named(e.openHandle, s) != "": return s
+    result = w.flowChildren(e, s)
   of exkStruct, exkList, exkSend: result = w.storeFlow(e, s)
   of exkField:
     let h = named(e.receiver, s)
@@ -287,8 +290,21 @@ proc okTest(cond: Expr, s: Env): (string, bool) =
     return (c.receiver.name, negated)
   ("", false)
 
+proc openTest(cond: Expr, s: Env): (Env, Env) =
+  ## `match h:` — open in the `Open:` arm, whatever was finished before it;
+  ## finished in the `Closed:` one.
+  let h = named(cond.openHandle, s)
+  if h == "": return (s, s)
+  var yes = s
+  var no = s
+  let st = s.hs[h]
+  yes.hs[h] = if st == {hDone}: {hAbsent} else: st - {hDone}   # an arm never taken owes nothing
+  no.hs[h] = {hDone}
+  (yes, no)
+
 proc narrowIf(w: var Walk, cond: Expr, s: Env): (Env, Env) =
   ## `if h.ok:` — the then-branch holds it, the else-branch does not.
+  if cond != nil and cond.kind == exkHandleOpen: return openTest(cond, s)
   let (h, negated) = okTest(cond, s)
   if h == "": return (s, s)
   var yes = s
