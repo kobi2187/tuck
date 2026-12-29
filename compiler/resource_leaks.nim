@@ -72,6 +72,7 @@ proc sameAs(a, b: Env): bool =
 proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env
 proc narrowIf(w: var Walk, cond: Expr, s: Env): (Env, Env)
 proc atExit(w: var Walk, s: Env, line: int)
+proc loopEntry(w: var Walk, loop: Expr, s: Env): Env
 proc onReturn(w: var Walk, val: Expr, s: Env): Env
 
 # --- which values are handles ------------------------------------------------
@@ -260,6 +261,19 @@ proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
   else:
     handled = false
     result = s
+
+proc loopEntry(w: var Walk, loop: Expr, s: Env): Env =
+  ## A `for`'s variable is bound anew each time round: what a former round, or an
+  ## earlier variable of that name, did to its handle is not about this one.
+  result = s
+  if loop.iter == nil or loop.iter.kind notin {pkVar, pkBind}: return
+  let name = loop.iter.name
+  let elem = seqElem(w.res.typeFor(loop.iterable))
+  let kind = handleKind(elem, w.kinds)
+  result.hs.del name
+  if kind != "":
+    w.bindHandle(name, kind, 0)                  # the list's: not reported at exit
+    result.hs[name] = if elem.optional: {hOpen, hAbsent} else: {hOpen}
 
 proc okTest(cond: Expr, s: Env): (string, bool) =
   ## `h.ok` -> (h, false); `not h.ok` -> (h, true); else ("", _).

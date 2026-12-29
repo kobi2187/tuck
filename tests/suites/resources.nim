@@ -13,7 +13,7 @@ proc closingFns(t: var T) =
   ## The table holds the OBJECT, and `finish` closes it (#406, #392). Ruled
   ## 2026-12-29; docs/resources.md.
   const file = """
-import console str
+import console seq str
 
 errors [policy: continue]:
   on unhandled({code: u32, site: str}):
@@ -63,6 +63,43 @@ fn main() -> int [io]:
 """
   t.hostRuns "finish closes the object as it is now, once, whoever holds the handle", 0,
                "close 1 \\[one!\\]\\nclose 2 \\[\\]\\n(TUCK [^\\n]*\\n)*closeFile closing a file\\n(TUCK [^\\n]*\\n)*end\\n"
+
+  t.src file & """
+resources:
+  file = File
+
+fn open({fd: int}) -> FileHandle? [resource: file]:
+  return acquire {fd: fd, unsaved: ""} File, file, :closeFile
+
+fn main() -> int [io]:
+  var held: Seq[FileHandle] = []
+  for i in 3 .. 5:
+    let h = {fd: i} open
+    if h.ok:
+      held ..push {value: h.value}
+  var sum = 0
+  for h in held:
+    sum = sum + h.fd
+    finish h, file
+  return sum
+"""
+  t.hostRuns "a loop's variable is a new handle each time round", 12, "close 3 .*\\nclose 4 .*\\nclose 5"
+
+  t.src file & """
+resources:
+  file = File
+
+fn endAll({held: Seq[FileHandle]}) -> int [resource: file]:
+  var sum = 0
+  for h in held:
+    finish h, file
+    sum = sum + h.fd
+  return sum
+
+fn main() -> int:
+  return 0
+"""
+  t.badCheck "...and one finished in its round is not read after", "TK-RS14"
 
   t.src file & """
 resources:

@@ -1405,7 +1405,7 @@ private int takeRow(T, size_t N)(ref ResourceTable!(T, N) t)
         t.free = t.rowAt(i).next;
         return i;
     }
-    static if (N == 0) t.grown ~= new ResourceRow!T;
+    static if (N == 0) tuckPush(t.grown, new ResourceRow!T);
     return t.len++;
 }
 
@@ -1534,6 +1534,14 @@ void shutdownResources(T, size_t N)(ref ResourceTable!(T, N) t)
 {
     reportOpenResources(t);
     while (t.last != 0) resourceLetGo(t, t.last - 1);
+    static if (N == 0)
+    {
+        foreach (r; t.grown) tuckFreeBlock(cast(void*) r);
+        tuckFreeBlock(cast(void*) t.grown.ptr);
+        t.grown = null;
+        t.len = 0;
+        t.free = 0;
+    }
 }
 
 void tuckPoolMisuse(string what)
