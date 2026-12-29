@@ -277,7 +277,7 @@ proc accept*(fd: int): TuckResult[tuple[fd: int]] =
     let e = osLastError().int32
     if e != posix.EAGAIN and e != posix.EWOULDBLOCK:
       return netErr[tuple[fd: int]](classifyErrno())
-    tuckAwaitRead(fd)
+    if not tuckAwaitRead(fd): return netErr[tuple[fd: int]](nekClosed)
 
 proc connect*(host: string, port: int): TuckResult[tuple[fd: int]] =
   ## Non-blocking connect: the syscall returns posix.EINPROGRESS immediately and the
@@ -355,7 +355,7 @@ proc recv*(fd: int, max: int): TuckResult[tuple[data: string]] =
     let e = osLastError().int32
     if e != posix.EAGAIN and e != posix.EWOULDBLOCK:
       return netErr[tuple[data: string]](classifyErrno())
-    tuckAwaitRead(fd)
+    if not tuckAwaitRead(fd): return netErr[tuple[data: string]](nekClosed)
 
 proc send*(fd: int, data: string): TuckResult[tuple[sent: int]] =
   ## Sends ALL of it, suspending on write-readiness whenever the kernel buffer
@@ -372,7 +372,7 @@ proc send*(fd: int, data: string): TuckResult[tuple[sent: int]] =
     else:
       let e = osLastError().int32
       if e == posix.EAGAIN or e == posix.EWOULDBLOCK:
-        tuckAwaitWrite(fd)
+        if not tuckAwaitWrite(fd): return netErr[tuple[sent: int]](nekClosed)
       else:
         return netErr[tuple[sent: int]](classifyErrno())
   tok((sent: sent))
@@ -419,7 +419,7 @@ proc recvFrom*(fd: int, max: int): TuckResult[Datagram] =
     let e = osLastError().int32
     if e != posix.EAGAIN and e != posix.EWOULDBLOCK:
       return netErr[Datagram](classifyErrno())
-    tuckAwaitRead(fd)
+    if not tuckAwaitRead(fd): return netErr[Datagram](nekClosed)
 
 proc sendTo*(fd: int, host: string, port: int, data: string): TuckResult[tuple[sent: int]] =
   ## One packet, and never a wait: what the system has no room for is lost.
@@ -442,7 +442,7 @@ proc shutdown*(fd: int) =
 
 proc close*(fd: int) =
   ## Closes an fd. Errors are ignored: there is nothing a caller can do.
-  discard posix.close(cint(fd))
+  tuckCloseFd(fd)
 
 proc runCommand*(line: string): int =
   ## Runs `line` through the shell, output going where the program's own
@@ -540,7 +540,8 @@ proc fdRead*(fd: int, max: int): tuple[data: string] =
   ## closed it).
   if max <= 0: return (data: "")
   while true:
-    if not tuckReadyNow(fd): tuckAwaitRead(fd)   # a read here may block
+    # a read here may block
+    if not tuckReadyNow(fd) and not tuckAwaitRead(fd): return (data: "")
     let n = posix.read(cint(fd), roomToRead(max), max)
     if n > 0: return (data: arrived(n))
     if n == 0: return (data: "")
@@ -552,8 +553,10 @@ proc fdReadWithin*(fd: int, max: int, timeoutMs: int): TuckResult[tuple[data: st
   ## the end of the stream.
   if max <= 0: return tok((data: ""))
   while true:
-    if not tuckAwaitReadOrTimeout(fd, timeoutMs):
+    var closed = false
+    if not tuckAwaitReadWithin(fd, timeoutMs, closed):
       return tnone[tuple[data: string]]()
+    if closed: return tok((data: ""))
     let n = posix.read(cint(fd), roomToRead(max), max)
     if n > 0: return tok((data: arrived(n)))
     if n == 0: return tok((data: ""))
@@ -569,13 +572,13 @@ proc fdWrite*(fd: int, data: string): tuple[sent: int] =
     if n > 0:
       sent += n
     elif posix.errno == posix.EAGAIN or posix.errno == posix.EWOULDBLOCK:
-      tuckAwaitWrite(fd)
+      if not tuckAwaitWrite(fd): break
     else:
       break
   (sent: sent)
 
 proc fdClose*(fd: int) =
-  discard posix.close(cint(fd))
+  tuckCloseFd(fd)
 
 proc statusCode(st: cint): int =
   if (st and 0x7f) == 0: int((st shr 8) and 0xff)

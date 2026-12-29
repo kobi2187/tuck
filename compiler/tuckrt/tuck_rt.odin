@@ -1340,7 +1340,7 @@ accept :: proc(fd: int) -> TuckResult(NetFd) {
 		c, err := linux.accept(linux.Fd(fd), &sa, {.NONBLOCK})
 		if err == .NONE do return tok(NetFd{fd = int(c)})
 		if err != .EAGAIN do return terr(NetFd, netErrCode(classifyErrno(err)))
-		tuckAwaitRead(fd)
+		if !tuckAwaitRead(fd) do return terr(NetFd, netErrCode(.Closed))
 	}
 }
 
@@ -1410,7 +1410,7 @@ recv :: proc(fd: int, max: int) -> TuckResult(NetData) {
 			return tok(NetData{data = strings.clone(string(buf[:n]))})
 		}
 		if err != .EAGAIN do return terr(NetData, netErrCode(classifyErrno(err)))
-		tuckAwaitRead(fd)
+		if !tuckAwaitRead(fd) do return terr(NetData, netErrCode(.Closed))
 	}
 }
 
@@ -1427,7 +1427,7 @@ send :: proc(fd: int, data: string) -> TuckResult(NetSent) {
 		if err == .NONE {
 			sent += n
 		} else if err == .EAGAIN {
-			tuckAwaitWrite(fd)
+			if !tuckAwaitWrite(fd) do return terr(NetSent, netErrCode(.Closed))
 		} else {
 			return terr(NetSent, netErrCode(classifyErrno(err)))
 		}
@@ -1479,7 +1479,7 @@ recvFrom :: proc(fd: int, max: int) -> TuckResult(NetPacket) {
 			})
 		}
 		if err != .EAGAIN do return terr(NetPacket, netErrCode(classifyErrno(err)))
-		tuckAwaitRead(fd)
+		if !tuckAwaitRead(fd) do return terr(NetPacket, netErrCode(.Closed))
 	}
 }
 
@@ -1504,7 +1504,7 @@ shutdown :: proc(fd: int) {
 }
 
 close :: proc(fd: int) {
-	linux.close(linux.Fd(fd))
+	tuckCloseFd(fd)
 }
 
 // --- std/sys ---
@@ -1625,7 +1625,7 @@ fdRead :: proc(fd: int, max_: int) -> NetData {
 	buf := make([]u8, max_, context.allocator)
 	defer delete(buf)
 	for {
-		if !tuckReadyNow(fd) do tuckAwaitRead(fd) // a read here may block
+		if !tuckReadyNow(fd) && !tuckAwaitRead(fd) do return NetData{data = ""} // a read here may block
 		n, err := linux.read(linux.Fd(fd), buf[:])
 		if err == .NONE {
 			if n == 0 do return NetData{data = ""}
@@ -1641,7 +1641,9 @@ fdReadWithin :: proc(fd: int, max_: int, timeoutMs: int) -> TuckResult(NetData) 
 	buf := make([]u8, max_, context.allocator)
 	defer delete(buf)
 	for {
-		if !tuckAwaitReadOrTimeout(fd, timeoutMs) do return tnone(NetData)
+		readable, closed := awaitReadWithin(fd, timeoutMs)
+		if closed do return tok(NetData{data = ""})
+		if !readable do return tnone(NetData)
 		n, err := linux.read(linux.Fd(fd), buf[:])
 		if err == .NONE {
 			if n == 0 do return tok(NetData{data = ""})
@@ -1661,7 +1663,7 @@ fdWrite :: proc(fd: int, data: string) -> NetSent {
 		if err == .NONE {
 			sent += n
 		} else if err == .EAGAIN {
-			tuckAwaitWrite(fd)
+			if !tuckAwaitWrite(fd) do break
 		} else {
 			break
 		}
@@ -1670,7 +1672,7 @@ fdWrite :: proc(fd: int, data: string) -> NetSent {
 }
 
 fdClose :: proc(fd: int) {
-	linux.close(linux.Fd(fd))
+	tuckCloseFd(fd)
 }
 
 @(private)

@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <time.h>
+#include <unistd.h>
 #endif
 
 /* --- stopping ----------------------------------------------------------- */
@@ -467,6 +468,35 @@ bool tk_wait(int64_t fd, bool write, int64_t ms) {
     if (now >= end) return false;
     ms = (int64_t)((end - now + 999999u) / 1000000u);
   }
+}
+#ifdef TUCK_THREADS
+static _Thread_local tk_fd_wait *fd_waits[64];   /* by the number's low bits */
+#else
+static tk_fd_wait *fd_waits[64];
+#endif
+void (*tk_wake_hook)(int64_t fd);
+void tk_begin_wait(tk_fd_wait *w, int64_t fd) {
+  tk_fd_wait **head = &fd_waits[fd & 63];
+  *w = (tk_fd_wait){.fd = fd, .next = *head};
+  if (w->next) w->next->prev = w;
+  *head = w;
+}
+void tk_end_wait(tk_fd_wait *w) {
+  if (w->next) w->next->prev = w->prev;
+  if (w->prev) w->prev->next = w->next; else fd_waits[w->fd & 63] = w->next;
+}
+bool tk_wait_open(int64_t fd, bool write) {
+  tk_fd_wait w;
+  tk_begin_wait(&w, fd);
+  tk_wait(fd, write, -1);
+  tk_end_wait(&w);
+  return !w.closed;
+}
+void tk_close_fd(int64_t fd) {
+  for (tk_fd_wait *w = fd_waits[fd & 63]; w; w = w->next)
+    if (w->fd == fd) w->closed = true;
+  if (tk_wake_hook) tk_wake_hook(fd);
+  close((int)fd);
 }
 void tk_offload(void (*fn)(void *), void *arg) {
   if (tk_offload_hook) tk_offload_hook(fn, arg); else fn(arg);

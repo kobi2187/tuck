@@ -2244,7 +2244,8 @@ R fdRead(R)(long fd, long max)
     if (max <= 0) { r.data = ""; return r; }
     for (;;)
     {
-        if (!tuckReadyNow(fd)) tuckAwaitRead(fd);   // a read here may block
+        // a read here may block
+        if (!tuckReadyNow(fd) && !tuckAwaitRead(fd)) { r.data = ""; return r; }
         auto buf = roomToRead(cast(size_t) max);
         auto n = read(cast(int) fd, buf.ptr, buf.length);
         if (n > 0) { r.data = buf[0 .. n].idup; return r; }
@@ -2262,7 +2263,9 @@ R fdReadWithin(R)(long fd, long max, long timeoutMs)
     if (max <= 0) return tok(tuckRec!(P, "data")(""));
     for (;;)
     {
-        if (!tuckAwaitReadOrTimeout(fd, timeoutMs)) return tnone!P();
+        bool closed;
+        if (!tuckAwaitReadWithin(fd, timeoutMs, closed)) return tnone!P();
+        if (closed) return tok(tuckRec!(P, "data")(""));
         auto buf = roomToRead(cast(size_t) max);
         auto n = read(cast(int) fd, buf.ptr, buf.length);
         if (n > 0) return tok(tuckRec!(P, "data")(buf[0 .. n].idup));
@@ -2283,7 +2286,7 @@ R fdWrite(R)(long fd, string data)
     {
         auto n = write(cast(int) fd, data.ptr + sent, data.length - sent);
         if (n > 0) sent += n;
-        else if (errno == EAGAIN || errno == EWOULDBLOCK) tuckAwaitWrite(fd);
+        else if (errno == EAGAIN || errno == EWOULDBLOCK) { if (!tuckAwaitWrite(fd)) break; }
         else break;
     }
     r.sent = cast(long) sent;
@@ -2292,8 +2295,7 @@ R fdWrite(R)(long fd, string data)
 
 void fdClose(long fd)
 {
-    import core.sys.posix.unistd : close;
-    close(cast(int) fd);
+    tuckCloseFd(fd);
 }
 
 private long statusCode(int st)
@@ -2591,7 +2593,7 @@ R accept(R)(long fd)
         auto e = errno_.errno;
         if (e != errno_.EAGAIN && e != errno_.EWOULDBLOCK)
             return terr!P(netErrnoCode(e));
-        tuckAwaitRead(fd);
+        if (!tuckAwaitRead(fd)) return terr!P(netErrCode(NetErrKind.Closed));
     }
 }
 
@@ -2676,7 +2678,7 @@ R recv(R)(long fd, long max)
         auto e = errno_.errno;
         if (e != errno_.EAGAIN && e != errno_.EWOULDBLOCK)
             return terr!P(netErrnoCode(e));
-        tuckAwaitRead(fd);
+        if (!tuckAwaitRead(fd)) return terr!P(netErrCode(NetErrKind.Closed));
     }
 }
 
@@ -2694,7 +2696,7 @@ R send(R)(long fd, string data)
         else
         {
             auto e = errno_.errno;
-            if (e == errno_.EAGAIN || e == errno_.EWOULDBLOCK) tuckAwaitWrite(fd);
+            if (e == errno_.EAGAIN || e == errno_.EWOULDBLOCK) { if (!tuckAwaitWrite(fd)) return terr!P(netErrCode(NetErrKind.Closed)); }
             else return terr!P(netErrnoCode(e));
         }
     }
@@ -2762,7 +2764,7 @@ R recvFrom(R)(long fd, long max)
         auto e = errno_.errno;
         if (e != errno_.EAGAIN && e != errno_.EWOULDBLOCK)
             return terr!P(netErrnoCode(e));
-        tuckAwaitRead(fd);
+        if (!tuckAwaitRead(fd)) return terr!P(netErrCode(NetErrKind.Closed));
     }
 }
 
@@ -2790,7 +2792,7 @@ void shutdown(long fd)
 /// Closes an fd. Errors are ignored: there is nothing a caller can do.
 void close(long fd)
 {
-    posixClose(cast(int) fd);
+    tuckCloseFd(fd);
 }
 
 R monoNs(R)()

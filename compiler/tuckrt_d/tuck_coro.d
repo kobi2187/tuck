@@ -435,13 +435,59 @@ private void unwatch(int fd, bool isTimer)
     if (isTimer) close(fd);
 }
 
+/// A WAIT ON A DESCRIPTOR, marked on the waiting stack. A close by this thread marks
+/// each wait on that number and wakes it: the kernel tells epoll nothing of a close.
+/// What was woken asks its own mark and leaves the number alone, which may be
+/// another connection's by then.
+private struct FdWait
+{
+    int fd;
+    bool closed;
+    FdWait* prev, next;
+}
+
+private FdWait*[64] fdWaits;        // by the number's low bits
+
+private void beginWait(FdWait* w, int fd)
+{
+    w.fd = fd;
+    auto head = &fdWaits[fd & 63];
+    w.next = *head;
+    if (w.next !is null) w.next.prev = w;
+    *head = w;
+}
+
+private void endWait(FdWait* w)
+{
+    if (w.next !is null) w.next.prev = w.prev;
+    if (w.prev !is null) w.prev.next = w.next;
+    else fdWaits[w.fd & 63] = w.next;
+}
+
+/// Closes `fd`, and wakes who waits on it in this thread.
+void tuckCloseFd(long fd)
+{
+    immutable ifd = cast(int) fd;
+    bool waited;
+    for (auto w = fdWaits[ifd & 63]; w !is null; w = w.next)
+        if (w.fd == ifd) w.closed = waited = true;
+    if (waited && gLoop.inited)
+    {
+        auto parked = gLoop.waiters.find(ifd);
+        auto c = parked is null ? null : parked.coro;
+        unwatch(ifd, false);
+        if (c !is null) schedule(c);
+    }
+    close(ifd);
+}
+
 /// An [io] call may be made from any fn that declares the effect, not only a
 /// task (ruled 2026-10-22). Main is not a coroutine and cannot park, so it
 /// LENDS its thread to the scheduler — ready tasks, the reactor, timers —
 /// until its own `fd` is ready (true) or `timeoutMs` passes (false; negative:
 /// never), the way awaitResult waits for a task. Written out the same in
 /// tuck_async.nim, which explains it.
-private bool tuckLendUntil(int fd, bool write, long timeoutMs)
+private bool tuckLendUntil(int fd, bool write, long timeoutMs, FdWait* w = null)
 {
     import core.sys.posix.poll : pollfd, poll, POLLIN, POLLOUT;
     import core.time : MonoTime;
@@ -458,6 +504,7 @@ private bool tuckLendUntil(int fd, bool write, long timeoutMs)
     pollfd pfd = pollfd(fd, write ? POLLOUT : POLLIN, 0);
     for (;;)
     {
+        if (w !is null && w.closed) return true;
         pfd.revents = 0;
         if (poll(&pfd, 1, 0) > 0) return true;
         immutable spent = (MonoTime.currTime - start).total!"msecs";
@@ -485,25 +532,24 @@ bool tuckReadyNow(long fd)
     return poll(&p, 1, 0) > 0;
 }
 
-/// Suspend until `fd` is readable.
-void tuckAwaitRead(long fd)
-{
-    initLoop();
-    auto ifd = cast(int) fd;
-    if (activeCoroutine is null) { tuckLendUntil(ifd, false, -1); return; }
-    if (!watchFd(ifd, false)) return;
-    parkCurrent(ifd, false);
-    unwatch(ifd, false);
-}
+/// Suspend until `fd` is readable. False: it was closed meanwhile.
+bool tuckAwaitRead(long fd) { return awaitFd(cast(int) fd, false); }
 
-void tuckAwaitWrite(long fd)
+bool tuckAwaitWrite(long fd) { return awaitFd(cast(int) fd, true); }
+
+private bool awaitFd(int fd, bool write)
 {
     initLoop();
-    auto ifd = cast(int) fd;
-    if (activeCoroutine is null) { tuckLendUntil(ifd, true, -1); return; }
-    if (!watchFd(ifd, true)) return;
-    parkCurrent(ifd, true);
-    unwatch(ifd, false);
+    FdWait w;
+    beginWait(&w, fd);
+    scope (exit) endWait(&w);
+    if (activeCoroutine is null) tuckLendUntil(fd, write, -1, &w);
+    else if (watchFd(fd, write))
+    {
+        parkCurrent(fd, false);
+        if (!w.closed) unwatch(fd, false);
+    }
+    return !w.closed;
 }
 
 /// Cooperative sleep: suspend this coroutine for `ms`, driven by the reactor.
@@ -525,10 +571,20 @@ void tuckSleep(long ms)
 /// registered would later wake a coroutine that has moved on.
 bool tuckAwaitReadOrTimeout(long fd, long timeoutMs)
 {
+    bool closed;
+    return tuckAwaitReadWithin(fd, timeoutMs, closed);
+}
+
+/// The same, and whether `fd` was closed meanwhile, which ends the wait too.
+bool tuckAwaitReadWithin(long fd, long timeoutMs, out bool closed)
+{
     if (tuckReadyNow(fd)) return true;
     initLoop();
-    if (activeCoroutine is null) return tuckLendUntil(cast(int) fd, false, timeoutMs);
     auto rfd = cast(int) fd;
+    FdWait w;
+    beginWait(&w, rfd);
+    scope (exit) { endWait(&w); closed = w.closed; }
+    if (activeCoroutine is null) return tuckLendUntil(rfd, false, timeoutMs, &w);
     if (!watchFd(rfd, false)) return false;
     int tfd;
     if (!armTimer(tfd, timeoutMs))
@@ -545,8 +601,8 @@ bool tuckAwaitReadOrTimeout(long fd, long timeoutMs)
 
     // Exactly one side fired and was removed by runOnce; whichever is still
     // registered lost the race.
-    bool readable = (gLoop.waiters.find(rfd) is null);
-    unwatch(rfd, false);
+    bool readable = w.closed || gLoop.waiters.find(rfd) is null;
+    if (!w.closed) unwatch(rfd, false);
     unwatch(tfd, true);
     return readable;
 }

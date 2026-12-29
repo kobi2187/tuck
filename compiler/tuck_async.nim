@@ -200,7 +200,39 @@ when defined(tuckLib):
         break
     tuckLibEnter()
 
-proc tuckLendUntil(fd: int, events: cshort, timeoutMs: int): bool =
+# A WAIT ON A DESCRIPTOR, marked on the waiting stack. A close by this thread marks
+# each wait on that number and wakes it: the kernel tells epoll nothing of a close.
+# What was woken asks its own mark and leaves the number alone, which may be
+# another connection's by then.
+type FdWait = object
+  fd: int
+  closed: bool
+  prev, next: ptr FdWait
+
+var fdWaits {.threadvar.}: array[64, ptr FdWait]     ## by the number's low bits
+
+proc beginWait(w: ptr FdWait, fd: int) =
+  w.fd = fd
+  w.next = fdWaits[fd and 63]
+  if w.next != nil: w.next.prev = w
+  fdWaits[fd and 63] = w
+
+proc endWait(w: ptr FdWait) =
+  if w.next != nil: w.next.prev = w.prev
+  if w.prev != nil: w.prev.next = w.next
+  else: fdWaits[w.fd and 63] = w.next
+
+proc tuckCloseFd*(fd: int) =
+  ## Closes `fd`, and wakes who waits on it in this thread.
+  var w = fdWaits[fd and 63]
+  while w != nil:
+    if w.fd == fd: w.closed = true
+    w = w.next
+  wakeWaiter(globalEventLoop, fd)
+  discard tuckposix.close(cint(fd))
+
+proc tuckLendUntil(fd: int, events: cshort, timeoutMs: int,
+                   w: ptr FdWait = nil): bool =
   ## Run the scheduler until `fd` has `events` (true) or `timeoutMs` passes
   ## (false; a negative timeout never passes).
   let start = tuckMonoNs()
@@ -210,6 +242,7 @@ proc tuckLendUntil(fd: int, events: cshort, timeoutMs: int): bool =
       if tuckSlDriving > 0: tuckSlCannotPark()
       return waitOutside(p, timeoutMs)
   while true:
+    if w != nil and w.closed: return true
     p.revents = 0
     if tuckposix.poll(addr p, 1, 0) > 0: return true
     let spent = int((tuckMonoNs() - start) div 1_000_000)
@@ -232,22 +265,41 @@ proc tuckReadyNow*(fd: TuckFd): bool =
   var p = tuckposix.TPollfd(fd: cint(fd), events: tuckposix.POLLIN)
   tuckposix.poll(addr p, 1, 0) > 0
 
-proc tuckAwaitRead*(fd: TuckFd) =
+proc tuckAwaitRead*(fd: TuckFd): bool {.discardable.} =
   ## Suspend the current task until `fd` is readable (an [io] yield point).
-  if running() == nil: discard tuckLendUntil(fd.int, tuckposix.POLLIN, -1)
+  ## False: it was closed meanwhile.
+  var w: FdWait
+  beginWait(addr w, fd.int)
+  if running() == nil: discard tuckLendUntil(fd.int, tuckposix.POLLIN, -1, addr w)
   else: threadLoop().waitForRead(fd)
+  endWait(addr w)
+  not w.closed
 
-proc tuckAwaitWrite*(fd: TuckFd) =
-  ## Suspend the current task until `fd` is writable.
-  if running() == nil: discard tuckLendUntil(fd.int, tuckposix.POLLOUT, -1)
+proc tuckAwaitWrite*(fd: TuckFd): bool {.discardable.} =
+  ## Suspend the current task until `fd` is writable. False: it was closed.
+  var w: FdWait
+  beginWait(addr w, fd.int)
+  if running() == nil: discard tuckLendUntil(fd.int, tuckposix.POLLOUT, -1, addr w)
   else: threadLoop().waitForWrite(fd)
+  endWait(addr w)
+  not w.closed
+
+proc tuckAwaitReadWithin*(fd: TuckFd, timeoutMs: int, closed: var bool): bool =
+  ## tuckAwaitReadOrTimeout, and whether `fd` was closed meanwhile, which ends
+  ## the wait too.
+  if tuckReadyNow(fd): return true
+  var w: FdWait
+  beginWait(addr w, fd.int)
+  result = if running() == nil: tuckLendUntil(fd.int, tuckposix.POLLIN, timeoutMs, addr w)
+           else: threadLoop().waitForReadOrTimeout(fd, timeoutMs)
+  endWait(addr w)
+  closed = w.closed
 
 proc tuckAwaitReadOrTimeout*(fd: TuckFd, timeoutMs: int): bool =
   ## Suspend until `fd` is readable OR timeoutMs elapses. true = readable,
   ## false = timed out. The operation-timeout primitive (spec §9.3).
-  if tuckReadyNow(fd): return true
-  if running() == nil: tuckLendUntil(fd.int, tuckposix.POLLIN, timeoutMs)
-  else: threadLoop().waitForReadOrTimeout(fd, timeoutMs)
+  var closed = false
+  tuckAwaitReadWithin(fd, timeoutMs, closed)
 
 proc tuckSleep*(ms: int) =
   ## Cooperative sleep: suspend this coroutine for `ms`, driven by the reactor.

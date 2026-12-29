@@ -257,6 +257,7 @@ Each fix is at the root of its class, pinned in `tests/suites/known_bugs.nim`
 | `xs ..push {value: v}` copied the whole Seq each time, on every backend (#411) | A439 | A method-style call says its arguments are in the parameters' order, as a lowered payload call does, so the append rule sees it; A439 in `known_bugs` |
 | A `for`'s handle was refused as finished (TK-RS14) when an earlier variable had its name | A440 | `flow_walk`'s `loopEntry`: the variable is a new one each round; `resources` suite |
 | `[pure]` let a resource kind's `acquire` and `finish` through, and a field read through a slab's reference or a resource handle | A441 | `semantics.cellsTouched` asks both (TK-EF12); `resources` suite |
+| A task waiting on a socket its own program closed waited for ever, on every backend | A442 | `close` marks and wakes each wait of its thread on that number, whose call answers `Closed`; `task_select` suite |
 | GitHub #243 recursive fields are keyed by variant and field, so a plain field of the same name is not boxed | A235 | |
 | GitHub #245 a bare payload finds its field inside a generic fn | A236 | |
 | GitHub #254 a member called with no payload is the receiver's, not the caller's own member of that name | A237 | |
