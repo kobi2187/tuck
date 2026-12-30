@@ -1903,7 +1903,8 @@ one file for all four backends): read-only pages for what C reads, fresh pages
 for what it writes, an unmapped page on each side, all access gone when the
 call returns. A write past the room, a write to the input, a step back past
 the start or a pointer used after the call is stopped by the processor at that
-access; a length past the room brings back no bytes. `compiler/extern_bufs.nim`
+access, with a line naming the buffer, its fn and what C did; a length past
+the room brings back no bytes. `compiler/extern_bufs.nim`
 checks a declaration (`TK-PA24`); a board or kernel module is refused
 (`TK-TG01`); `tests/suites/guarded_buffers.nim` holds a C library that
 misbehaves each way, on every backend. `std.compress` binds libzstd this way.

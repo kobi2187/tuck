@@ -2056,7 +2056,9 @@ Behind it the runtime maps each buffer for that call alone: what C reads is a
 copy in read-only pages, what it writes is fresh pages, and an unmapped page
 lies on each side. So the processor stops C at its first byte past a buffer,
 at a write to what it only reads, and (the pages lose all access when the
-call returns) at a later use of a pointer it kept. The bytes come back as a
+call returns) at a later use of a pointer it kept, and names the buffer:
+`` tuck: guarded buffer `dst` of ZSTD_compress (512 bytes): C reached past its
+end, at byte 512 `` (a fault anywhere else is left as it was). The bytes come back as a
 copy of the length C reported, and only if it fits the room. `length:` is
 `result`, or the written buffer's size parameter, which C then writes through
 its address (zlib's `uLongf *destLen`). One buffer at most is written; each

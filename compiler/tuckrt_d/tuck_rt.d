@@ -158,18 +158,21 @@ struct TuckRegion {
     long mapped;
 }
 
-extern (C) private TuckRegion tk_region_in(const(ubyte)* p, long n);
-extern (C) private TuckRegion tk_region_out(long n);
+extern (C) private TuckRegion tk_region_in(const(ubyte)* p, long n, const(char)* fn, const(char)* buf);
+extern (C) private TuckRegion tk_region_out(long n, const(char)* fn, const(char)* buf);
 extern (C) private int tk_region_fits(TuckRegion r, ulong length);
 extern (C) private void tk_region_drop(TuckRegion r);
 
-/// A copy of `bytes`, in read-only pages: what C reads.
-TuckRegion tuckRegionIn(const(ubyte)[] bytes) {
-    return tk_region_in(bytes.length ? bytes.ptr : null, cast(long) bytes.length);
+/// A copy of `bytes`, in read-only pages: what C reads. `fn` and `buf`
+/// (literals, so NUL-ended) name it in the message a fault in its pages gives.
+TuckRegion tuckRegionIn(const(ubyte)[] bytes, const(char)* fn, const(char)* buf) {
+    return tk_region_in(bytes.length ? bytes.ptr : null, cast(long) bytes.length, fn, buf);
 }
 
 /// Zeroed room for `room` bytes: what C writes.
-TuckRegion tuckRegionOut(long room) { return tk_region_out(room); }
+TuckRegion tuckRegionOut(long room, const(char)* fn, const(char)* buf) {
+    return tk_region_out(room, fn, buf);
+}
 
 /// The `length` bytes C wrote, copied out, or none when that length does not
 /// fit the room it was given.

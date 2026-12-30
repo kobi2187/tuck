@@ -16,20 +16,21 @@ TuckRegion :: struct {
 
 @(default_calling_convention = "c", private)
 foreign tkregion {
-	tk_region_in :: proc(p: [^]u8, n: i64) -> TuckRegion ---
-	tk_region_out :: proc(n: i64) -> TuckRegion ---
+	tk_region_in :: proc(p: [^]u8, n: i64, fn, buf: cstring) -> TuckRegion ---
+	tk_region_out :: proc(n: i64, fn, buf: cstring) -> TuckRegion ---
 	tk_region_fits :: proc(r: TuckRegion, length: u64) -> i32 ---
 	tk_region_drop :: proc(r: TuckRegion) ---
 }
 
-// A copy of `bytes`, in read-only pages: what C reads.
-tuckRegionIn :: proc(bytes: [dynamic]u8) -> TuckRegion {
-	return tk_region_in(len(bytes) == 0 ? nil : raw_data(bytes), i64(len(bytes)))
+// A copy of `bytes`, in read-only pages: what C reads. `fn` and `buf`
+// (literals) name it in the message a fault in its pages gives.
+tuckRegionIn :: proc(bytes: [dynamic]u8, fn, buf: cstring) -> TuckRegion {
+	return tk_region_in(len(bytes) == 0 ? nil : raw_data(bytes), i64(len(bytes)), fn, buf)
 }
 
 // Zeroed room for `room` bytes: what C writes.
-tuckRegionOut :: proc(room: int) -> TuckRegion {
-	return tk_region_out(i64(room))
+tuckRegionOut :: proc(room: int, fn, buf: cstring) -> TuckRegion {
+	return tk_region_out(i64(room), fn, buf)
 }
 
 // The `length` bytes C wrote, copied out, or none when that length does not

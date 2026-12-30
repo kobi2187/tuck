@@ -127,8 +127,9 @@ proc guardedOdinParam(ctx: var OdinCodegenCtx, m: Decl, p: Param,
   ## with what the wrapper does for it.
   let role = bufRole(p.typ)
   if role != "":
-    let fill = if role == "BufRead": "rt.tuckRegionIn(" & p.name & ")"
-               else: "rt.tuckRegionOut(" & p.name & ")"
+    let names = ", \"" & m.name & "\", \"" & p.name & "\")"   # for a fault's message
+    let fill = if role == "BufRead": "rt.tuckRegionIn(" & p.name & names
+               else: "rt.tuckRegionOut(" & p.name & names
     prelude.add("\ttuckˑgˑ" & p.name & " := " & fill)
     args.add("tuckˑgˑ" & p.name & ".start")
     after.add("\trt.tuckRegionDrop(tuckˑgˑ" & p.name & ")")

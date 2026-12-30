@@ -22,12 +22,13 @@ type GuardedCall = object
   ## the call, its arguments, and the lines that drop the pages after it.
   rawParams, prelude, args, after: seq[string]
 
-proc guardedBuffer(g: var GuardedCall, p: Param) =
+proc guardedBuffer(g: var GuardedCall, m: Decl, p: Param) =
   ## A buffer: its pages mapped before the call, C given their start.
   let role = bufRole(p.typ)
   g.rawParams.add(p.name & ": ptr uint8")
-  let fill = if role == "BufRead": "tuckRegionIn(" & p.name & ")"
-             else: "tuckRegionOut(" & p.name & ")"
+  let names = ", \"" & m.name & "\", \"" & p.name & "\")"   # for a fault's message
+  let fill = if role == "BufRead": "tuckRegionIn(" & p.name & names
+             else: "tuckRegionOut(" & p.name & names
   g.prelude.add("  let tuckˑgˑ" & p.name & " = " & fill)
   g.args.add("tuckˑgˑ" & p.name & ".start")
   g.after.add("  tuckRegionDrop(tuckˑgˑ" & p.name & ")")
@@ -70,7 +71,7 @@ proc genGuardedNim*(m: Decl): string =
   let retStr = if ret.returnsNothing: "void" else: genType(ret)
   var g: GuardedCall
   for p in m.externRawParams:
-    if bufRole(p.typ) != "": g.guardedBuffer(p)
+    if bufRole(p.typ) != "": g.guardedBuffer(m, p)
     else: g.guardedOther(m, p)
   result = "proc " & raw & "(" & g.rawParams.join(", ") & "): " & retStr &
            " {.importc: \"" & cName & "\", header: \"" & m.externHeader & "\".}\n"

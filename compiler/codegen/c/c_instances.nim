@@ -136,8 +136,8 @@ proc asForeign(ctx: var CCodegenCtx, f: FnEntry): string =
 
 const RegionDecls = """
 typedef struct { uint8_t *base; uint8_t *start; int64_t size, mapped; } tk_region;
-tk_region tk_region_in(const uint8_t *p, int64_t n);
-tk_region tk_region_out(int64_t n);
+tk_region tk_region_in(const uint8_t *p, int64_t n, const char *fn, const char *buf);
+tk_region tk_region_out(int64_t n, const char *fn, const char *buf);
 int tk_region_fits(tk_region r, uint64_t length);
 void tk_region_drop(tk_region r);
 """
@@ -150,8 +150,9 @@ proc guardedCParam(ctx: var CCodegenCtx, d: Decl, p: Param,
   let role = bufRole(p.typ)
   let g = "tuckˑgˑ" & cName(p.name)
   if role != "":
-    let fill = if role == "BufRead": "tk_region_in(" & cName(p.name) & ".p, " & cName(p.name) & ".len)"
-               else: "tk_region_out(" & cName(p.name) & ")"
+    let names = ", \"" & d.name & "\", \"" & p.name & "\")"   # for a fault's message
+    let fill = if role == "BufRead": "tk_region_in(" & cName(p.name) & ".p, " & cName(p.name) & ".len" & names
+               else: "tk_region_out(" & cName(p.name) & names
     prelude.add("  tk_region " & g & " = " & fill & ";")
     args.add(g & ".start")
     after.add("  tk_region_drop(" & g & ");")
