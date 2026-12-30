@@ -52,7 +52,10 @@ void tuckLeakMark() {
         // used (measured: 16 bytes at a program's first array literal). That
         // is not the program's, so every size is used once, and freed, before
         // the baseline is taken.
-        foreach (n; [1, 2, 3, 4, 8, 16, 24, 48, 100, 300, 1000, 4000]) {
+        // Every size class there is, up to 2 KB (dmd 2.112's bins: 16 ... 816,
+        // 1024, 1360, 2048), and one past it.
+        foreach (n; [1, 2, 3, 4, 8, 16, 24, 48, 60, 100, 170, 300, 360, 500, 700,
+                     1000, 1300, 2000, 4000]) {
             auto w = new ubyte[](n); tuckFreeBlock(cast(void*) w.ptr);
             auto v = new long[](n); tuckFreeBlock(cast(void*) v.ptr);
         }
@@ -1375,6 +1378,15 @@ struct ResourceRow(T)
 /// The registry for one resource kind, and its objects, a row each. A handle is
 /// a plain value, the row's number and which tenancy of the row it was handed
 /// out for, so one kept past its object's life is caught, not followed.
+///
+/// ONE TABLE FOR THE WHOLE PROGRAM (ruled 2026-12-30): main, actors and library
+/// code acquire into it and finish from it, each on its own thread. What
+/// changes the table is done under its lock, and only that: a closing fn runs
+/// with the lock let go, since it may wait, and may itself acquire and finish.
+/// Reading an object through a handle takes no lock: the handle has one owner,
+/// and a row never moves.
+enum ResourceChunks = 28;   /// a growing table's: 8 << 27 rows in the last
+
 struct ResourceTable(T, size_t N)
 {
     string kind;
@@ -1383,8 +1395,11 @@ struct ResourceTable(T, size_t N)
     RtOnFull onFull; /// only consulted when `cap` > 0
     int sweepBatch;  /// 0 = close every finished one; >0 = that many
     static if (N > 0) ResourceRow!T[N] fixed;
-    else ResourceRow!T*[] grown;   /// a row never moves
-    int len;         /// rows used so far
+    /// chunk k holds 8 << k rows. A row never moves, and nothing here is ever
+    /// reallocated
+    else ResourceRow!T*[ResourceChunks] chunks;
+    int lock;        /// ATOMIC: 1 while a thread changes the table
+    int len;         /// ATOMIC: rows used so far
     int free;        /// the first free one, plus one
     int last;        /// the newest open one, plus one; closed first at the end
     int count, finishedCount;
@@ -1392,27 +1407,58 @@ struct ResourceTable(T, size_t N)
     ResourceRow!T* rowAt(size_t i) @trusted
     {
         static if (N > 0) return fixed.ptr + i;
-        else return grown.ptr[i];
+        else
+        {
+            const k = chunkOf(i);
+            return chunks[k] + (i - 8 * ((size_t(1) << k) - 1));
+        }
+    }
+
+    void lockTable() @trusted
+    {
+        import core.atomic : cas, pause;
+        while (!cas(cast(shared int*) &lock, 0, 1)) pause();
+    }
+
+    void unlockTable() @trusted
+    {
+        import core.atomic : atomicStore, MemoryOrder;
+        atomicStore!(MemoryOrder.rel)(*cast(shared int*) &lock, 0);
     }
 }
 
-/// A row to fill: a freed one first, else one more.
+/// Which chunk row `i` of a growing table is in.
+private size_t chunkOf(size_t i)
+{
+    import core.bitop : bsr;
+    return bsr((i >> 3) + 1);
+}
+
+/// A row to fill: a freed one first, else one more. The table is locked.
 private int takeRow(T, size_t N)(ref ResourceTable!(T, N) t)
 {
+    import core.atomic : atomicStore, MemoryOrder;
     if (t.free != 0)
     {
         const i = t.free - 1;
         t.free = t.rowAt(i).next;
         return i;
     }
-    static if (N == 0) tuckPush(t.grown, new ResourceRow!T);
-    return t.len++;
+    const i = t.len;
+    static if (N == 0)
+    {
+        const k = chunkOf(i);
+        if (i == 8 * ((1 << k) - 1)) t.chunks[k] = (new ResourceRow!T[](8 << k)).ptr;
+    }
+    atomicStore!(MemoryOrder.rel)(*cast(shared int*) &t.len, i + 1);
+    return i;
 }
 
 /// Is the object `h` was handed out for still there to be used?
 bool resourceOpen(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
 {
-    if (h.slot >= t.len) return false;
+    import core.atomic : atomicLoad, MemoryOrder;
+    if (h.slot >= atomicLoad!(MemoryOrder.acq)(*cast(shared int*) &t.len)) return false;
     auto r = t.rowAt(h.slot);
     return r.state != RowState.Free && r.gen == h.gen;
 }
@@ -1450,6 +1496,8 @@ private bool resourceRoom(T, size_t N)(ref ResourceTable!(T, N) t)
 TuckResult!SlabRef acquireResource(T, size_t N)(ref ResourceTable!(T, N) t, T v,
                                                 string site, ResourceCloser close)
 {
+    t.lockTable();
+    scope (exit) t.unlockTable();
     if (!resourceRoom(t)) { tuckDrop(v); return tnone!SlabRef(); }
     const i = takeRow(t);
     auto r = t.rowAt(i);
@@ -1466,8 +1514,9 @@ TuckResult!SlabRef acquireResource(T, size_t N)(ref ResourceTable!(T, N) t, T v,
     return tok(SlabRef(i, r.gen));
 }
 
-/// Close one object, then give up its row. It is out of the open list first: a
-/// closing fn may itself acquire and finish.
+/// Close one object, then give up its row. Called with the table locked, and
+/// returns with it locked; the closing fn runs with the lock let go. The row is
+/// out of the open list first, so nobody else closes it meanwhile.
 private void resourceLetGo(T, size_t N)(ref ResourceTable!(T, N) t, int i)
 {
     auto r = t.rowAt(i);
@@ -1475,8 +1524,10 @@ private void resourceLetGo(T, size_t N)(ref ResourceTable!(T, N) t, int i)
     if (r.next != 0) t.rowAt(r.next - 1).prev = r.prev; else t.last = r.prev;
     if (r.state == RowState.Finished) t.finishedCount--;
     r.state = RowState.Open;           // for the closing fn, whose handle this is
+    t.unlockTable();
     r.close(SlabRef(i, r.gen));
     tuckDrop(r.value);
+    t.lockTable();
     r.state = RowState.Free;
     r.next = t.free;
     t.free = i + 1;
@@ -1495,6 +1546,8 @@ private void resourceSweep(T, size_t N)(ref ResourceTable!(T, N) t)
 /// the object is closed. A handle finished already is left alone.
 void finishResource(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
 {
+    t.lockTable();
+    scope (exit) t.unlockTable();
     if (!resourceOpen(t, h)) return;
     t.rowAt(h.slot).gen++;
     t.rowAt(h.slot).state = RowState.Finished;
@@ -1532,13 +1585,17 @@ private void reportOpenResources(T, size_t N)(ref ResourceTable!(T, N) t)
 /// acquired first (a TLS session before the socket under it).
 void shutdownResources(T, size_t N)(ref ResourceTable!(T, N) t)
 {
+    t.lockTable();
+    scope (exit) t.unlockTable();
     reportOpenResources(t);
     while (t.last != 0) resourceLetGo(t, t.last - 1);
     static if (N == 0)
     {
-        foreach (r; t.grown) tuckFreeBlock(cast(void*) r);
-        tuckFreeBlock(cast(void*) t.grown.ptr);
-        t.grown = null;
+        foreach (ref c; t.chunks)
+        {
+            if (c !is null) tuckFreeBlock(cast(void*) c);
+            c = null;
+        }
         t.len = 0;
         t.free = 0;
     }

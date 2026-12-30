@@ -276,7 +276,8 @@ fn main() -> int:
   # "## Partial — Resource registry ... MISSING: §7.4's static
   # acquire-must-finish check". Built 2026-10-27 as a warning (TK-RS12), the
   # build-time twin of the OPEN RESOURCES report at exit: a handle whose only
-  # use is `.ok`.
+  # use is `.ok`. An error since 2026-12-30: a handle is handed over exactly
+  # once, on every path (TK-TR06).
   t.src """
 resources:
   conn = int [cap: 4]
@@ -289,7 +290,7 @@ fn closeFd({fd: int}) -> void:
 
 fn leak({port: int}) -> int [io, resource: conn]:
   let raw = {port: port} dial
-  let h = acquire raw, conn, :closeFd
+  let @h = acquire raw, conn, :closeFd
   if h.ok:
     return 1
   return 0
@@ -297,7 +298,7 @@ fn leak({port: int}) -> int [io, resource: conn]:
 fn main() -> int:
   return 0
 """
-  t.quietly: t.checkSays "§7.4: an acquire never finished is reported", "TK-RS12"
+  t.quietly: t.badCheck "§7.4: an acquire never finished is reported", "TK-TR06.*would be lost"
   t.featureDone "§7.4: an acquire never finished is reported"
 
 proc registryItems(t: var T) =

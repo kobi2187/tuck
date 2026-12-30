@@ -1072,6 +1072,18 @@ proc tuckSlabReport*[S](s: S) =
 # The table holds the objects themselves, a row each. A handle is a plain value,
 # the row's number and which tenancy of the row it was handed out for, so one
 # kept past its object's life is caught, not followed.
+#
+# ONE TABLE FOR THE WHOLE PROGRAM (ruled 2026-12-30): main, actors and library
+# code acquire into it and finish from it, each on its own thread. What changes
+# the table (a row taken or given back, the open list, the counts) is done under
+# its lock, and only that: a closing fn runs with the lock let go, since it may
+# wait, and may itself acquire and finish. Reading an object through a handle
+# takes no lock. The handle has one owner, so no other thread uses that row; and
+# a row never moves, so the read needs nothing from the rest of the table.
+
+const ResourceChunks = 28
+  ## Chunks a growing table may have: 8 shl 27 rows in the last, far past any
+  ## process's descriptors.
 
 type
   RtResourcePolicy* = enum
@@ -1111,34 +1123,53 @@ type
     onFull*: RtOnFull    ## only consulted when `cap` > 0
     sweepBatch*: int     ## 0 = close every finished one; >0 = that many
     fixed: array[N, ResourceRow[T]]
-    grown: seq[ptr ResourceRow[T]]   ## a row never moves
-    len: int             ## rows used so far
+    chunks: array[ResourceChunks, ptr UncheckedArray[ResourceRow[T]]]
+                         ## a table that grows: chunk k holds 8 shl k rows. A row
+                         ## never moves, and nothing here is ever reallocated
+    lock: int32          ## ATOMIC: 1 while a thread changes the table
+    len: int             ## ATOMIC: rows used so far
     free: int32          ## the first free one, plus one
     last: int32          ## the newest open one, plus one; closed first at the end
     count, finishedCount: int
 
+proc chunkOf(i: int): (int, int) {.inline.} =
+  ## Which chunk row `i` of a growing table is in, and where in it.
+  let k = fastLog2(i shr 3 + 1)
+  (k, i - 8 * ((1 shl k) - 1))
+
 {.push boundChecks: off.}
 proc rowAt[T; N: static int](t: ResourceTable[T, N], i: int): ptr ResourceRow[T] {.inline.} =
   when N > 0: unsafeAddr t.fixed[i]
-  else: t.grown[i]
+  else:
+    let (k, at) = chunkOf(i)
+    addr t.chunks[k][at]
 {.pop.}
 
+proc lockTable[T; N: static int](t: var ResourceTable[T, N]) {.inline.} =
+  when not defined(freestanding):      # a board has one thread
+    while atomicExchangeN(addr t.lock, 1'i32, ATOMIC_ACQUIRE) != 0: cpuRelax()
+
+proc unlockTable[T; N: static int](t: var ResourceTable[T, N]) {.inline.} =
+  when not defined(freestanding): atomicStoreN(addr t.lock, 0'i32, ATOMIC_RELEASE)
+
 proc takeRow[T; N: static int](t: var ResourceTable[T, N]): int =
-  ## A row to fill: a freed one first, else one more.
+  ## A row to fill: a freed one first, else one more. The table is locked.
   if t.free != 0:
     result = int(t.free) - 1
     t.free = t.rowAt(result).next
   else:
     result = t.len
     when N == 0:
-      t.grown.add cast[ptr ResourceRow[T]](
-        slabAlloc(t.kind, sizeof(ResourceRow[T]), "TUCK RESOURCE"))
-    t.len.inc
+      let (k, at) = chunkOf(result)
+      if at == 0:
+        t.chunks[k] = cast[ptr UncheckedArray[ResourceRow[T]]](
+          slabAlloc(t.kind, (8 shl k) * sizeof(ResourceRow[T]), "TUCK RESOURCE"))
+    atomicStoreN(addr t.len, result + 1, ATOMIC_RELEASE)
 
 proc resourceOpen*[T; N: static int](t: ResourceTable[T, N], h: SlabRef): bool =
   ## Is the object `h` was handed out for still there to be used?
-  int(h.slot) < t.len and t.rowAt(int(h.slot)).state != rowFree and
-    t.rowAt(int(h.slot)).gen == h.gen
+  int(h.slot) < atomicLoadN(unsafeAddr t.len, ATOMIC_ACQUIRE) and
+    t.rowAt(int(h.slot)).state != rowFree and t.rowAt(int(h.slot)).gen == h.gen
 
 proc resourceRow*[T; N: static int](t: ResourceTable[T, N], h: SlabRef): ptr ResourceRow[T] {.inline.} =
   ## The row `h` names, if its object has not been finished.
@@ -1148,16 +1179,19 @@ proc resourceRow*[T; N: static int](t: ResourceTable[T, N], h: SlabRef): ptr Res
   t.rowAt(int(h.slot))
 
 proc letGo[T; N: static int](t: var ResourceTable[T, N], i: int) =
-  ## Close one object, then give up its row. It is out of the open list first: a
-  ## closing fn may itself acquire and finish.
+  ## Close one object, then give up its row. Called with the table locked, and
+  ## returns with it locked; the closing fn runs with the lock let go. The row
+  ## is out of the open list first, so nobody else closes it meanwhile.
   let r = t.rowAt(i)
   if r.prev != 0: t.rowAt(r.prev - 1).next = r.next
   if r.next != 0: t.rowAt(r.next - 1).prev = r.prev
   else: t.last = r.prev
   if r.state == rowFinished: t.finishedCount.dec
   r.state = rowOpen                    # for the closing fn, whose handle this is
+  t.unlockTable()
   r.close(SlabRef(slot: uint32(i), gen: r.gen))
   tuckDrop(r.value)
+  t.lockTable()
   r.state = rowFree
   r.next = t.free
   t.free = int32(i) + 1
@@ -1185,7 +1219,10 @@ proc hasRoom[T; N: static int](t: var ResourceTable[T, N]): bool =
 proc acquireResource*[T; N: static int](t: var ResourceTable[T, N], v: sink T, site: string,
                                         close: ResourceCloser): TuckResult[SlabRef] =
   ## `v`, held until it is finished; absent when the table is full.
-  if not t.hasRoom: return tnone[SlabRef]()
+  t.lockTable()
+  if not t.hasRoom:
+    t.unlockTable()
+    return tnone[SlabRef]()
   let i = t.takeRow()
   let r = t.rowAt(i)
   r.state = rowOpen
@@ -1198,11 +1235,14 @@ proc acquireResource*[T; N: static int](t: var ResourceTable[T, N], v: sink T, s
   if t.last != 0: t.rowAt(t.last - 1).next = int32(i) + 1
   t.last = int32(i) + 1
   t.count.inc
-  tok(SlabRef(slot: uint32(i), gen: r.gen))
+  result = tok(SlabRef(slot: uint32(i), gen: r.gen))
+  t.unlockTable()
 
 proc finishResource*[T; N: static int](t: var ResourceTable[T, N], h: SlabRef) =
   ## Every copy of `h` is dead from here on, whatever the policy says about
   ## when the object is closed. A handle finished already is left alone.
+  t.lockTable()
+  defer: t.unlockTable()
   if not t.resourceOpen(h): return
   let i = int(h.slot)
   t.rowAt(i).gen.inc
@@ -1232,8 +1272,10 @@ proc reportOpenResources[T; N: static int](t: ResourceTable[T, N]) =
 proc shutdownResources*[T; N: static int](t: var ResourceTable[T, N]) =
   ## The program's end: say what is still open, then close everything, last
   ## acquired first (a TLS session before the socket under it).
+  t.lockTable()
   t.reportOpenResources()
   while t.last != 0: t.letGo(t.last - 1)
+  t.unlockTable()
 
 import std/atomics
 when not defined(freestanding):

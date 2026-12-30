@@ -18,17 +18,17 @@ fn openTimer({n: int}) -> ?TimerHandle [resource: timer]:
   return acquire n, timer, :closeIt
 
 fn usePin({n: int}) -> bool [resource: pin]:
-  let p = {n: n} openPin
+  let @p = {n: n} openPin
   if not p.ok:
     return false
-  finish p.value, pin
+  finish @p.value, pin
   return true
 
 fn useTimer({n: int}) -> bool [resource: timer]:
-  let t = {n: n} openTimer
+  let @t = {n: n} openTimer
   if not t.ok:
     return false
-  finish t.value, timer
+  finish @t.value, timer
   return true
 
 fn main() -> int [io, resource: pin, resource: timer]:

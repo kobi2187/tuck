@@ -173,6 +173,10 @@ You do not unpack a struct into local variables. If you need a field, you access
 it via `.fieldName` on the flowing struct or the bound variable. The struct flows
 as a whole.
 
+The one exception is a value that is handed over (4.4d): `let {under: @u, key:
+k} = @t` takes it apart, because a part of it can be handed on only once the
+whole is gone (ruled 2026-12-30). A value that is copied is never taken apart.
+
 ### 2.3 Postfix Invocation vs. Mutation
 
 The object is the struct — the object's state. A fn operates on it. Calls
@@ -1018,13 +1022,67 @@ in 4.4b.
 `T.V [unsafe]` is taken to carry it over. The line promises nothing of two objects
 made with equal values, and relates no two types.
 
-### 4.4d Moving a Whole Thing — `takeOut` and `@`
+### 4.4d Moving a Whole Thing — `takeOut`, `[handover]` and `@`
 
 ```
 binding    := ('let' | 'var') '@'? name (':' type)? '=' expr
 hand-over  := '@' name | '@' name '.' 'value'
 let-go     := 'discard' '@' name | '@' name 'discard'
+type-attr  := 'handover'
+consuming  := 'for' '@' name 'in' '@' name ':' block
+take-apart := ('let' | 'var') '{' field ':' '@'? name (',' field ':' '@'? name)* '}' '=' expr
 ```
+
+Tuck has three kinds of value (ruled 2026-12-30). Most are **copied**: a value
+is its own, and passing it on gives the receiver one of its own. A cell of a
+slab is **shared** through its references (§7.3), and is there for the shapes
+that need it rather than encouraged. A value that stands for one thing in the
+world, an open connection or a resource handle, is **handed over**: it is never
+copied, and has one holder. Its type says so with `[handover]`:
+
+```tuck
+type Conn [handover]:
+  fd: int
+
+let @c = {fd: 3} Conn            # bound with @
+let n = c.fd                     # the plain name only looks
+Keeper send take {c: @c}         # handed over; `c` is not yours any more
+```
+
+Every resource handle (`FileHandle`, §7.4) is handed over, and so is a record,
+sum, tuple or container that holds one; such a type is declared `[handover]`
+where it is declared (TK-TR07), so a reader sees it at a glance. A value that is
+handed over follows the rules below for what `takeOut` gives, plus three:
+
+- `@` binds it, and `let @b = @a` moves it; `let b = a` would copy it.
+- Once handed over, the name may not be looked at either: whoever has it may be
+  using it.
+- A parameter of such a type is in the fn's hand when its body hands it over
+  (`@p`), and its callers then write `@x`; otherwise the fn only looks, and its
+  callers write `x`. A task, and an `on` handler that owns its message, keeps
+  what it is given.
+
+Three forms hand over what holds such values (ruled 2026-12-30):
+
+```tuck
+fn closeAll({hs: Seq[FileHandle]}) -> void [resource: file]:
+  for @h in @hs:                  # the list is handed over, and each element
+    finish @h, file               # once a round: a round that does not loses it
+
+fn closeTls({t: Tls}) -> void [resource: sock]:
+  let {under: @u, key: k} = @t    # a record taken apart: `t` is gone; each part
+  finish @u, sock                 # handed over is named with `@`, each copied part
+                                  # without; a part handed over left out is refused
+
+actor Door:
+  waiting: ?ConnHandle            # an actor's field of one is `?T`
+  on arrive({h: ConnHandle}):
+    let @old = @waiting           # handed over: `none` is left in the field
+    waiting = @h                  # stored where it is known to be empty
+```
+
+`discard @h` lets a value go. For a resource handle the object stays in its
+table, open, and the end of the program closes and reports it (§7.4).
 
 `{items: xs, index: i} takeOut` gives the element at `i` of a `Seq[T?]` as a `T?`
 and leaves `none` there; the length does not change. An index out of range is a
@@ -1092,7 +1150,8 @@ type EthernetFrame [packed, align: 2]:
 ```
 
 **Available type attributes:** `packed`, `align: N`, `sealed`,
-`saturating`, `wrapping`, `trapping` (invariants are a block inside the type
+`saturating`, `wrapping`, `trapping`, `handover` (moved, never copied: 4.4d)
+(invariants are a block inside the type
 body, not an attribute — §4.7)
 
 **Available field attributes:** `big_endian`, `little_endian`, `volatile`
@@ -1951,7 +2010,8 @@ values, copyable and comparable.
 | the resource registry | an open file, socket or similar | §7.4 |
 
 Two copies of a handle name the same cell. That is the one designed place
-where two names reach the same data, and it is visible in the type. A handle
+where two names reach the same data, and it is visible in the type. A resource
+handle is the exception: it is `[handover]` (4.4d), so it has one holder. A handle
 whose cell was freed is stale; using one is a caught runtime error (slot index
 plus generation counter, §7.3, §7.4).
 
@@ -2207,9 +2267,9 @@ fn closeFile({f: File}) -> void! [io, error: IoError]
 ```
 
 ```tuck-rejected
-let h = acquire f, file, :closeFile   # object, kind, closing fn: always all three
-h.value.unsaved = "..."               # the one object, seen through every copy
-finish h.value, file
+let @h = acquire f, file, :closeFile  # object, kind, closing fn: always all three
+h.value.unsaved = "..."               # the one object, in one hand
+finish @h.value, file                 # handed back to the table
 ```
 
 The closing fn is named where the object is made, so whoever finishes it need
@@ -2217,9 +2277,15 @@ not know how. It takes the object as it is by then, and may write out what is
 unsaved, count, or finish another handle the object holds. A kind with nothing
 to close names an empty fn. A stale handle is a caught error, never a use of
 the wrong file: the fd-reuse bug class is closed by construction. The table
-is one global per kind, a row per object, and a handle is a plain value naming
-a row: it is copied and passed on freely, and nothing is owned or lent. The
-table is main's: an actor reaching it is refused.
+is one global per kind for the whole program, a row per object: main, actors
+and library code all acquire into it and finish from it, and the runtime locks
+what changes it. A handle is a plain value naming a row, unrelated to anything
+the object holds (a socket's number is a field of the object). A handle is
+`[handover]` (4.4d): it is never copied, it is in one hand at a time, and it
+is handed over exactly once on every path, by `finish`, a store, a send, a
+return or `discard @h`. A path that never does is refused, and so is a look at
+it after it is handed over. Sent to an actor it is the actor's, so two threads
+never use one object (ruled 2026-12-30).
 
 Whoever keeps a handle may ask whether its object is still open, by a match
 whose arms are `Open` and `Closed` (or `_` for the one not named), or by `h is

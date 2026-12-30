@@ -80,15 +80,17 @@ proc ownerOf(d: Decl): string =
   ## Whose a slab or an arena is: an actor's name, "" for main's thread.
   if d.kind == dkArena: d.arenaOwner else: d.slabOwner
 
+proc isResourceCells(d: Decl): bool =
+  ## A resource kind's table, which every owner may use.
+  d.kind == dkSlab and d.slabKind != ""
+
 proc kindWord(d: Decl): string =
   if d.kind == dkArena or d.slabArena != "": "arena"
-  elif d.slabKind != "": "resource kind"
   else: "slab"
 
 proc shownName(d: Decl): string =
   ## A slab by its name; an arena's slab by its arena's.
   if d.kind == dkSlab and d.slabArena != "": d.slabArena
-  elif d.kind == dkSlab and d.slabKind != "": d.slabKind
   else: d.name
 
 proc refWord(d: Decl): string =
@@ -189,21 +191,19 @@ proc touchesAt(n: Expr, f: var Facts) =
   let stamped = semLayer.call(n)
   if n.kind == exkField and stamped != nil and stamped.kind == exkSlabOp:
     let slab = slabNamed(stamped.slabRef.refName)
-    if slab != nil:
+    if slab != nil and not isResourceCells(slab):   # a closing fn reads its object
       f.touches.add Touch(slab: slab, site: n,
                           what: shownName(slab) & "." & n.fieldName)
   if n.kind == exkField and stamped != nil and stamped.kind == exkArenaReset:
     let arena = semLayer.arenaNames.getOrDefault(n.receiver.refName, nil)
     if arena != nil:
       f.touches.add Touch(slab: arena, site: n, what: arena.name & ".reset")
-  let (kept, word) =                    # a resource kind's table (#408)
-    if n.kind == exkAcquire: (slabNamed(kindSlabName(n.acquireKind)), "acquire")
-    elif n.kind == exkFinish: (slabNamed(kindSlabName(n.finishKind)), "finish")
-    elif n.kind == exkHandleOpen: (slabNamed(kindSlabName(n.openKind)), "match")
-    else: (nil, "")
-  if kept != nil: f.touches.add Touch(slab: kept, site: n, what: word)
+  # A resource kind's table is the program's, not one owner's: main, actors and
+  # library code all use it, and the runtime locks what changes it (ruled
+  # 2026-12-30). What keeps two threads off one object is that a handle has one
+  # owner at a time (resource_leaks, TK-RS18).
   let deref = semLayer.slabDerefOf(n)
-  if deref != nil:
+  if deref != nil and not isResourceCells(deref):
     f.touches.add Touch(slab: deref, site: n, what: "." & n.fieldName &
                         " through a " & refWord(deref))
 
@@ -426,7 +426,8 @@ proc slabsIn(s: Scan, t: Type, seen: var HashSet[string],
   if t.kind == tkNamed:
     let slab = slabOfRefType(t.name)
     if slab != nil:
-      if slab notin found: found.add slab
+      # a resource handle may be sent: the actor owns it from then on
+      if slab notin found and not isResourceCells(slab): found.add slab
     elif t.name notin seen:
       seen.incl t.name
       for f in s.typeNamed(t.name): s.slabsIn(f.typ, seen, found)
@@ -457,9 +458,8 @@ proc checkPayloads(s: Scan, a: Decl) =
         "actor '" & a.name & "''s handler '" & h.name & "' takes " &
         holds & " — a reference cannot be sent: it names a cell in " &
         kindWord(slabs[0]) & " '" & shownName(slabs[0]) & "', which only " &
-        ownerWord(ownerOf(slabs[0])) & " touches. Send " &
-        (if slabs[0].kind == dkSlab and slabs[0].slabKind != "": "the fields the actor needs"
-         else: "the value (`" & shownName(slabs[0]) & ".get {r}`)") & " instead",
+        ownerWord(ownerOf(slabs[0])) & " touches. Send the value (`" &
+        shownName(slabs[0]) & ".get {r}`) instead",
         p.span)
 
 proc checkFields(s: Scan, a: Decl) =

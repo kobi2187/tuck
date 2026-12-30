@@ -88,7 +88,23 @@ uint32_t tk_pool_fill(tk_pool *p, tk_ref h, const char *what);
 /* A kind's table holds its objects, a row each: the program's own struct, of a
  * tk_row and the object. A handle is a plain value, the row's number and which
  * tenancy of the row it was handed out for, so one kept past its object's life
- * is caught, not followed. */
+ * is caught, not followed.
+ *
+ * ONE TABLE FOR THE WHOLE PROGRAM (ruled 2026-12-30): main, actors and library
+ * code acquire into it and finish from it, each on its own thread. What changes
+ * the table is done under its lock, and only that: a closing fn runs with the
+ * lock let go, since it may wait, and may itself acquire and finish. Reading an
+ * object through a handle takes no lock: the handle has one owner, and a row
+ * never moves. */
+enum { TK_CHUNKS = 28 };   /* a growing table's: 8 << 27 rows in the last */
+/* TinyCC builds only programs with one thread (c_build.cBuildCommand), and a
+ * board has one: neither needs the table's lock, nor an atomic `len`. */
+#if defined __TINYC__ || defined TUCK_METAL
+#define TK_ONE_THREAD 1
+#define TK_LEN(t) ((t)->len)
+#else
+#define TK_LEN(t) __atomic_load_n(&(t)->len, __ATOMIC_SEQ_CST)
+#endif
 enum { TK_STRICT, TK_LAZY, TK_AT_EXIT };        /* when the closing fn runs */
 enum { TK_ROW_FREE, TK_ROW_OPEN, TK_ROW_FINISHED };   /* finished: not closed yet */
 typedef void (*tk_closer)(tk_ref h);   /* closes the object in row `h` */
@@ -109,18 +125,33 @@ typedef struct {
   size_t z;              /* the size of a row */
   void (*drop)(void *row);   /* frees what the object owns; 0: it owns nothing */
   char *fixed;           /* a capped kind's rows, the program's own array */
-  tk_row **grown;        /* another's: a row never moves */
-  int32_t room, len, free, last, count, finished;
+  char *chunks[TK_CHUNKS];   /* another's: chunk k holds 8 << k rows, and a row
+                              * never moves */
+  int32_t lock;          /* ATOMIC: 1 while a thread changes the table */
+  int32_t len;           /* ATOMIC: rows used so far */
+  int32_t free, last, count, finished;
 } tk_resources;
 /* A row to put the object in, and its handle; NULL when the table is full. */
 void *tk_acquire(tk_resources *t, const char *site, tk_closer close, tk_ref *h);
+static inline int tk_chunk_of(uint32_t i) {   /* which chunk row `i` is in */
+#if defined(__GNUC__) && !defined(__TINYC__)
+  return 31 - __builtin_clz((i >> 3) + 1);
+#else
+  int k = 0;
+  for (uint32_t j = (i >> 3) + 1; j > 1; j >>= 1) k++;
+  return k;
+#endif
+}
 static inline tk_row *tk_row_at(const tk_resources *t, int32_t i) {
-  return t->fixed ? (tk_row *)(t->fixed + (size_t)i * t->z) : t->grown[i];
+  int k;
+  if (t->fixed) return (tk_row *)(t->fixed + (size_t)i * t->z);
+  k = tk_chunk_of((uint32_t)i);
+  return (tk_row *)(t->chunks[k] + (size_t)(i - 8 * ((1 << k) - 1)) * t->z);
 }
 /* Is the object `h` was handed out for still there to be used? */
 static inline bool tk_resource_open(const tk_resources *t, tk_ref h) {
   tk_row *r;
-  if (h.slot >= (uint32_t)t->len) return false;
+  if (h.slot >= (uint32_t)TK_LEN(t)) return false;
   r = tk_row_at(t, (int32_t)h.slot);
   return r->state != TK_ROW_FREE && r->gen == h.gen;
 }

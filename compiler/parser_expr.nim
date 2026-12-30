@@ -328,7 +328,7 @@ proc parsePrimaryExpr(p: var Parser): Expr =
     return Expr(span: sp, kind: exkVar, name: name)
   of tkAt:
     discard p.advance()
-    let name = p.expectName("Expected the name of what was taken out after `@`").value
+    let name = p.expectName("Expected the name of what is handed over after `@`").value
     return Expr(span: sp, kind: exkVar, name: name, handsOver: true)
   of tkLBrace:
     if p.isStructLiteral():
@@ -836,6 +836,47 @@ proc parseSelectExpr(p: var Parser): Expr =
   discard p.expect(tkDedent)
   return Expr(span: sp, kind: exkSelect, selArms: arms)
 
+var partsCounter = 0
+
+proc parseDestructure(p: var Parser, mutable: bool): seq[Expr] =
+  ## `let {under: @u, key: k} = @t` (spec 4.4d, ruled 2026-12-30): a value
+  ## that is handed over, taken apart. It means three plain bindings,
+  ##
+  ##     let @tuckParts1 = @t           # parts: under, key
+  ##     let @u = @tuckParts1.under
+  ##     let k = tuckParts1.key
+  ##
+  ## so nothing after the parser learns a new shape; `taken.nim` asks that
+  ## each handed-over field of `t` is named, with `@`.
+  let sp = p.getSpan()
+  discard p.advance()
+  discard p.expect(tkLBrace)
+  inc partsCounter
+  let whole = "tuckParts" & $partsCounter
+  var binds: seq[Expr]
+  var fields: seq[string]
+  while p.current().kind != tkRBrace:
+    let fsp = p.getSpan()
+    let field = p.expectName("Expected the name of a field to take out").value
+    discard p.expect(tkColon)
+    let marked = p.current().kind == tkAt
+    if marked: discard p.advance()
+    let name = p.expectName("Expected the name the field is bound to").value
+    fields.add field
+    binds.add Expr(span: fsp, kind: exkAssign, isDecl: true, isMutable: mutable,
+                   takes: marked, target: Expr(span: fsp, kind: exkVar, name: name),
+                   assignVal: Expr(span: fsp, kind: exkField, fieldName: field,
+                                   receiver: Expr(span: fsp, kind: exkVar, name: whole,
+                                                  handsOver: marked)))
+    if p.current().kind != tkComma: break
+    discard p.advance()
+  discard p.expect(tkRBrace)
+  discard p.expect(tkAssign)
+  result.add Expr(span: sp, kind: exkAssign, isDecl: true, takes: true,
+                  assignVal: p.parseExpr(), parts: fields,
+                  target: Expr(span: sp, kind: exkVar, name: whole))
+  result.add binds
+
 proc parseBinding(p: var Parser, sp: Span, mutable: bool): Expr =
   ## `let name = value` / `var name = value`.
   discard p.advance()
@@ -976,8 +1017,10 @@ proc parseMatchExpr(p: var Parser, sp: Span): Expr =
   Expr(span: sp, kind: exkMatch, subject: subject, arms: arms)
 
 proc isIterationForm(p: Parser): bool =
-  ## `for` iterates iff the lookahead is `ident in` or `ident, ident in`;
-  ## anything else after `for` is a while-style condition expression.
+  ## `for` iterates iff the lookahead is `ident in`, `@ident in` or
+  ## `ident, ident in`; anything else after `for` is a while-style condition.
+  if p.current().kind == tkAt:
+    return p.peek(1).kind == tkIdent and p.peek(2).kind == tkIn
   p.current().kind == tkIdent and
     (p.peek(1).kind == tkIn or
      (p.peek(1).kind == tkComma and p.peek(2).kind == tkIdent and
@@ -1000,12 +1043,14 @@ proc parseForExpr(p: var Parser, sp: Span): Expr =
     discard p.expect(tkColon)
     return Expr(span: sp, kind: exkWhile, whileCond: cond,
                 whileBody: p.parseBlock())
+  let consumes = p.current().kind == tkAt     # `for @h in @hs:`
+  if consumes: discard p.advance()
   let iter = p.parseLoopVars()
   discard p.expect(tkIn)
   let iterable = p.parseExpr()
   discard p.expect(tkColon)
   Expr(span: sp, kind: exkFor, iter: iter, iterable: iterable,
-       body: p.parseBlock())
+       body: p.parseBlock(), consumes: consumes)
 
 proc parseLoopExpr(p: var Parser, sp: Span): Expr =
   ## `loop:` — a while with no condition.
@@ -1125,7 +1170,7 @@ proc contextualStmt(p: var Parser, sp: Span): Expr =
   ##
   ## The gates:
   ##   `defer`   + `:`            — it opens a block and nothing else does
-  ##   `acquire` / `finish` + a NAME or `{` — Tuck calls are postfix
+  ##   `acquire` / `finish` + a NAME, `@` or `{` — Tuck calls are postfix
   ##                               (`{payload} fn`), so two bare identifiers in
   ##                               a row are not an expression in any other
   ##                               construct. `return finish` and `finish + 1`
@@ -1137,10 +1182,10 @@ proc contextualStmt(p: var Parser, sp: Span): Expr =
   of "critical":
     if p.peek().kind == tkColon: return p.parseCriticalExpr(sp)
   of "finish":
-    if p.peek().kind in {tkIdent, tkLBrace}:
+    if p.peek().kind in {tkIdent, tkLBrace, tkAt}:
       return p.parseResourceOp(sp, exkFinish)
   of "acquire":
-    if p.peek().kind in {tkIdent, tkLBrace, tkLParen, tkIntLit}:
+    if p.peek().kind in {tkIdent, tkLBrace, tkLParen, tkIntLit, tkAt}:
       return p.parseResourceOp(sp, exkAcquire)
   of "lend", "take": return p.handoverStmt(sp)
   of "restart": return p.restartStmt(sp)
@@ -1267,7 +1312,10 @@ proc parseBlock*(p: var Parser): Expr =
     if p.current().kind == tkNewline:
       discard p.advance()
       continue
-    stmts.add(p.parseStatementExpr())
+    if p.current().kind in {tkLet, tkVar} and p.peek(1).kind == tkLBrace:
+      stmts.add p.parseDestructure(mutable = p.current().kind == tkVar)
+    else:
+      stmts.add(p.parseStatementExpr())
     if p.current().kind == tkNewline:
       discard p.advance()
   discard p.expect(tkDedent)

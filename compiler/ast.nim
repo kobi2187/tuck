@@ -728,6 +728,7 @@ type
     of exkFor:
       iter*: Pattern
       iterable*, body*: Expr
+      consumes*: bool          # `for @h in @hs:` hands each element over (§4.4d)
       fillTargets*: seq[Expr]  # prepared only (append_fill): the Seqs this
                                # counted loop pushes to once per iteration;
                                # each backend reserves them before the loop
@@ -740,6 +741,11 @@ type
       target*, assignVal*: Expr
       isDecl*: bool     # true for `let x = ...` / `var x = ...`
       takes*: bool      # `let @x = ...`: what `takeOut` gives (§4.4d)
+      parts*: seq[string]  # `let {under: @u, key: k} = @t` (§4.4d): the parser
+                           # binds `@t` to a `tuckPartsN` with these fields
+                           # named, then each part to its name by a `let` of
+                           # its own; the checker asks that every handed-over
+                           # field is among them
       dropsOld*: bool   # prepared only (ownership_nodes): the target's old
                         # value is released after the new one is built and
                         # before it is stored — drop-and-replace (rules D and

@@ -9026,62 +9026,63 @@ fn run() -> int [fulfils: app]:
     "TK-SY15.*publish"
   t.bugFixed "A198: an item taken out of a collection is checked against its protocol"
 
-  # A199: a resource handle finished on one branch only (TK-RS12 looks for a
-  # handle whose only use is `.ok`, on no path).
+  # A199: a resource handle finished on one branch only. A handle is handed
+  # over exactly once on every path (TK-TR06, ruled 2026-12-30), so it is an
+  # error now, no longer TK-RS12's warning.
   t.src Slots & """
 fn oneBranch({fd: int, c: bool}) -> int [resource: slot]:
-  let h = {fd: fd} take
+  let @h = {fd: fd} take
   if h.ok:
     if c:
-      finish h.value, slot
+      finish @h.value, slot
     return 1
   return 0
 
 fn main() -> int:
   return {fd: 1, c: true} oneBranch
 """
-  t.quietly: t.checkSays "A199: a handle finished on one branch only is reported", "TK-RS12"
+  t.quietly: t.badCheck "A199: a handle finished on one branch only is reported", "TK-TR06.*would be lost"
   t.bugFixed "A199: a handle finished on one branch only is reported"
 
   # A200: ...and one left open by an early return.
   t.src Slots & """
 fn early({fd: int, c: bool}) -> int [resource: slot]:
-  let h = {fd: fd} take
+  let @h = {fd: fd} take
   if h.ok:
     if c:
       return {h: h.value} use
-    finish h.value, slot
+    finish @h.value, slot
   return 0
 
 fn main() -> int:
   return {fd: 1, c: true} early
 """
-  t.quietly: t.checkSays "A200: a handle left open by an early return is reported", "TK-RS12"
+  t.quietly: t.badCheck "A200: a handle left open by an early return is reported", "TK-TR06.*would be lost"
   t.bugFixed "A200: a handle left open by an early return is reported"
 
   # A201: a handle finished twice passes the check; the run stops with
   # "TUCK RESOURCE [slot]: finish of slot 0, which nobody holds".
   t.src Slots & """
 fn twice({fd: int}) -> int [resource: slot]:
-  let h = {fd: fd} take
+  let @h = {fd: fd} take
   if h.ok:
-    finish h.value, slot
-    finish h.value, slot
+    finish @h.value, slot
+    finish @h.value, slot
   return 0
 
 fn main() -> int:
   return {fd: 1} twice
 """
-  t.quietly: t.badCheck "A201: a handle finished twice is refused", "TK-RS"
+  t.quietly: t.badCheck "A201: a handle finished twice is refused", "TK-RS13"
   t.bugFixed "A201: a handle finished twice is refused"
 
   # A202: a handle used after it is finished passes, and nothing at run
   # time notices either.
   t.src Slots & """
 fn after({fd: int}) -> int [resource: slot]:
-  let h = {fd: fd} take
+  let @h = {fd: fd} take
   if h.ok:
-    finish h.value, slot
+    finish @h.value, slot
     return {h: h.value} use
   return 0
 
@@ -16053,19 +16054,24 @@ fn own({fd: int}) -> ?FileHandle [resource: file]:
   return acquire fd, file, :closeFd
 
 fn ends({h: StoreHandle}) -> int:
-  finish h, store
+  finish @h, store
   return 5
 
 fn main() -> int:
-  let kept = {fd: 7} opened
-  let mine = {fd: 9} own
-  let done = {fd: 8} direct
-  if not kept.ok:
+  let @kept = {fd: 7} opened
+  let @mine = {fd: 9} own
+  let @done = {fd: 8} direct
+  let oks = [kept.ok, mine.ok]
+  discard @kept                 # let go: the end closes these
+  discard @mine
+  if not oks[0]:
+    discard @done
     return 1
-  if not mine.ok:
+  if not oks[1]:
+    discard @done
     return 2
   if done.ok:
-    return {h: done.value} ends
+    return {h: @done.value} ends
   return 3
 """
   t.addFile "pool.tuck", """

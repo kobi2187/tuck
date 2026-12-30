@@ -42,19 +42,41 @@ resources:
 | A second `finish` | TK-RS13 where seen, else nothing |
 | Any other use after it | TK-RS14 where seen, else the program stops |
 | The table is full | `acquire` answers absent and the object stays the caller's, unclosed. A lazy table closes its finished objects first |
-| May the handle be copied, passed on, kept? | Freely: it is a value. What is asked at each use is whether the object is still open |
-| Whose is the table? | main's: TK-AC08 (#408) |
+| May the handle be copied, passed on, kept? | Passed on and kept, yes; copied, no. It is `[handover]`: bound with `@`, given away as `@h` exactly once on every path (TK-TR06). A type holding one is `[handover]` too (TK-TR07) |
+| Kept in a list, a record, an actor? | A list is emptied by `for @h in @hs:`, a record taken apart by `let {conn: @c} = @s`, an actor's field is `?T` and `@conn` leaves `none` |
+| Left open on purpose? | `discard @h`: the object stays in the table, and the end of the program closes and reports it |
+| Whose is the table? | the program's: one per kind, used by main, actors and library code alike (ruled 2026-12-30) |
+| May a handle be sent to an actor? | Yes, as `@h`, and it is the actor's from then on: a look at it after the send is TK-TR06 |
 
 **How.** One global table per kind, with a row per object: the object, the fn that
 closes it, where it was acquired, and whether it is open or finished. A handle is
 a plain value: the row's number, and a count that tells one tenant of the row from
-the next. Nothing is owned or lent, and nobody but the runtime touches the table.
+the next. It is handed over, never copied, and nobody but the runtime touches the
+table.
 `acquire` copies the object into a free row; a field through the handle is a field
 of that row; `finish` marks the row, and closing it runs the fn on the object
 there, then frees the row. The four runtimes hold the same table. In the compiler
 `resource_cells.nim` declares it, as a slab with `slabKind` set, because the rules
-for a field through a handle and for actors are the ones a slab's reference has;
-each backend prints its table for that declaration.
+for a field through a handle are the ones a slab's reference has; each backend
+prints its table for that declaration. Unlike a slab it belongs to no one actor
+(`slab_owner.isResourceCells`).
+
+**Threads.** Main and each actor may run on threads of their own, and all of them
+use the one table. What changes it (`acquire` taking a row, `finish` and the
+closing that follows) is done under the table's lock, a short spin, and only
+that: the closing fn runs with the lock let go, since it may wait, and may itself
+acquire and finish. A table that grows does so in chunks (chunk k holds 8 << k
+rows) that never move, so reading an object through a handle takes no lock. A
+board, and a C program built by TinyCC, has one thread and takes no lock.
+
+Reading needs none because a handle has one user at a time. It is `[handover]`
+(spec 4.4d): there is no copy of it, in a record, a list or another name, so the
+compiler need not follow copies. One sent to an actor is the actor's, and the
+sender has handed it over (TK-TR06). This closed #415, where a copy kept in a
+record that stayed behind was still usable. Since no copy exists, a stale handle
+cannot be made in checked code; the runtime's check stays, as the backstop for a
+handle that comes from C or a `--lib` caller, and `match h:`'s `Closed` arm is
+what reads it.
 
 `finish` may run any closing fn of its kind, so a stackless task runs one on a
 helper stack when any of them may wait (`frames.waitingKinds`).

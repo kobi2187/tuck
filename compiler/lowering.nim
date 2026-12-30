@@ -43,6 +43,7 @@ import lowering_optional    # a plain T into a ?T place is wrapped; T? fields st
 import lowering_saturating  # a chain stored into a [saturating] type is clamped once
 import lowering_conversions # one node for every numeric conversion
 import lowering_match_binds # a binding match arm becomes a catch-all
+import lowering_handover    # `@field` reads the field and leaves `none`
 import call_args           # which payload field feeds which param
 import options
 import tables
@@ -557,6 +558,9 @@ proc lowerModule*(res: Resolution, m: Module, real: ModuleMap) =
   # After lowerExpr, as the chain-fed-call hoisting it absorbed always ran:
   # a step's call is the checker's, already in the shape the emitters print.
   lowerChains(res, m)
+  # `@conn` on an actor's `?T` field becomes a read of it and a store of
+  # `none` (lowering_handover). After the chains, whose steps are statements.
+  lowerFieldHandovers(res, m)
   # An argument that reads the variable a changing member is called on is
   # copied into a `let` before the statement (lowering_alias, A23): after
   # the line above, which turned `..` steps into calls; before interface

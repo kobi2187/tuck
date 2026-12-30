@@ -2176,10 +2176,20 @@ Three things to know:
   follows. A kind declared twice is TK-RS02 — its cap and policy belong to one
   table, so two blocks cannot both own it.
 - **The table holds the object; you hold a handle.** A `UdpHandle` is a small
-  ticket, freely copied. `h.sent = 5` changes the one object, for every copy.
+  ticket, and it is `[handover]`: never copied, in one hand at a time, bound
+  with `let @h = acquire ...` and given away as `@h`, exactly once on every
+  path (`finish @h.value, udp`, a send, a store, a return, `discard @h`).
+  `h.sent = 5` changes the one object. A list of them is emptied by `for @h in
+  @hs:`, a record holding one is taken apart by `let {conn: @c} = @s` (the one
+  destructuring Tuck has), and an actor keeps one in a `?T` field, which
+  `@conn` leaves `none`.
   A handle whose object is gone is a caught error rather than a write to the
   wrong file, which closes the fd-reuse bug class by construction. Two kinds'
   handles are different types.
+- **One table per kind, for the whole program.** Main, actors and library code
+  all use it, each on its own thread (the runtime locks what changes it). A
+  handle sent to an actor is the actor's from then on: the sender has handed it
+  over, and may not even look at it again (TK-TR06).
 - **The three policies differ only in WHEN the closing fn runs.** The handle
   dies at `finish` under all of them, so buggy code behaves the same way in
   every mode. `strict` closes there; `lazy` at a ~75% watermark sweep, INLINE,
