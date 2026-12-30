@@ -230,14 +230,17 @@ fn main() -> int [io]:
   var total = 0.0
   for s in all:
     total = total + ({s: s} area)
-  let w = {path: "cc_out.txt", content: "hello"} writeFile
+  # beside the binary: the builds of this program run at once, from one folder
+  let me = exePath
+  let file = me.path + ".out"
+  let w = {path: file, content: "hello"} writeFile
   if not w.ok: return 1
-  let r = {path: "cc_out.txt"} readFile
+  let r = {path: file} readFile
   if r.ok:
     if r.value.content != "hello": return 2
-  let gone = {path: "cc_out.txt"} removeFile
+  let gone = {path: file} removeFile
   if not gone.ok: return 3
-  let missing = {path: "cc_out.txt"} readFile
+  let missing = {path: file} readFile
   if missing.ok: return 4
   if ({line: "exit 3"} runCommand) != 3: return 5
   return total ~int
