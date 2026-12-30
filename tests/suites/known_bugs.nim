@@ -9080,7 +9080,7 @@ fn main() -> int:
   # time notices either.
   t.src Slots & """
 fn after({fd: int}) -> int [resource: slot]:
-  let h = {fd: fd} take
+  let @h = {fd: fd} take
   if h.ok:
     finish @h.value, slot
     return {h: h.value} use
@@ -16058,15 +16058,20 @@ fn ends({h: StoreHandle}) -> int:
   return 5
 
 fn main() -> int:
-  let kept = {fd: 7} opened
-  let mine = {fd: 9} own
-  let done = {fd: 8} direct
-  if not kept.ok:
+  let @kept = {fd: 7} opened
+  let @mine = {fd: 9} own
+  let @done = {fd: 8} direct
+  let oks = [kept.ok, mine.ok]
+  discard @kept                 # let go: the end closes these
+  discard @mine
+  if not oks[0]:
+    discard @done
     return 1
-  if not mine.ok:
+  if not oks[1]:
+    discard @done
     return 2
   if done.ok:
-    return {h: done.value} ends
+    return {h: @done.value} ends
   return 3
 """
   t.addFile "pool.tuck", """

@@ -55,7 +55,7 @@ fn main() -> int [io]:
   let two = [copy, a.value]
   for h in two:
     {h: h} hangUp
-  let b = {fd: 2} open
+  let @b = {fd: 2} open
   if b.ok:
     finish @b.value, file
   "end" printLine
@@ -74,7 +74,7 @@ fn open({fd: int}) -> FileHandle? [resource: file]:
 fn main() -> int [io]:
   var held: Seq[FileHandle] = []
   for i in 3 .. 5:
-    let h = {fd: i} open
+    let @h = {fd: i} open
     if h.ok:
       held ..push {value: h.value}
   var sum = 0
@@ -114,10 +114,12 @@ fn main() -> int [io]:
       "finished" printLine
   let @n = acquire {fd: 8, unsaved: ""} File, net, :closeFile
   let @m = acquire {fd: 9, unsaved: ""} File, net, :closeFile
-  if not m.ok:
-    return 1
+  let mOk = m.ok
+  discard @m                    # let go: the end closes it
   if n.ok:
     finish @n.value, net
+  if not mOk:
+    return 1
   "end" printLine
   return 0
 """
@@ -927,11 +929,14 @@ fn log({fd: int}) -> ?FileHandle [resource: file]:
   return acquire fd, file, :closeFd
 
 fn main() -> int:
-  let s = {fd: 7} socket
-  let f = {fd: 8} log
-  if not s.ok:
+  let @s = {fd: 7} socket
+  let @f = {fd: 8} log
+  let oks = [s.ok, f.ok]
+  discard @s                    # let go unfinished: the end reports them
+  discard @f
+  if not oks[0]:
     return 1
-  if not f.ok:
+  if not oks[1]:
     return 2
   return 0
 """
@@ -1086,7 +1091,7 @@ pending:
   fn openUdp({port: u16}) -> UdpHandle [io, resource: udp]
 
 fn serve({port: u16}) -> int [io, resource: udp]:
-  let sock = {port: port} openUdp
+  let @sock = {port: port} openUdp
   finish @sock, file
   return 0
 
@@ -1103,7 +1108,7 @@ resources:
   udp
 
 fn main() -> int:
-  let h = {} UdpHandle
+  let @h = {} UdpHandle
   finish @h, tcp
   return 0
 """
@@ -1197,7 +1202,7 @@ fn take({fd: int}) -> ?SlotHandle [resource: slot]:
   return acquire fd, slot, :closeFd
 
 fn main() -> int:
-  let a = {fd: 1} take
+  let @a = {fd: 1} take
   finish @a.value, slot
   return 0
 """
@@ -1395,7 +1400,7 @@ fn take({fd: int}) -> ?DbHandle [resource: db]:
   return acquire fd, db, :closeFd
 
 fn main() -> int:
-  let h = {fd: 3} take
+  let @h = {fd: 3} take
   if h.ok:
     finish @h.value, db
     return 17
@@ -1448,7 +1453,7 @@ type Light:
 import dblib
 
 fn main() -> int:
-  let h = {fd: 3} connect
+  let @h = {fd: 3} connect
   if h.ok:
     finish @h.value, db
     return 17
@@ -1481,7 +1486,7 @@ fn connect({fd: int}) -> ?DbHandle [resource: db]:
 import dblib2
 
 fn main() -> int [resource: db2]:
-  let h = {fd: 3} connect2
+  let @h = {fd: 3} connect2
   if h.ok:
     finish @h.value, db2
     return 17
@@ -1514,7 +1519,7 @@ resources:
   db [cap: 4096, policy: lazy, sweep_batch: 64]
 
 fn main() -> int:
-  let h = {fd: 3} connect
+  let @h = {fd: 3} connect
   if h.ok:
     finish @h.value, db
     return 17
@@ -1559,7 +1564,7 @@ resources:
   db [cap: 4096, policy: lazy]
 
 fn main() -> int:
-  let h = {fd: 3} connect
+  let @h = {fd: 3} connect
   if h.ok:
     finish @h.value, db
     return 17

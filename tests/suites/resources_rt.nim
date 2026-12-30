@@ -76,7 +76,7 @@ fn main() -> int [io]:
     return 2
   if kept[0] is Open:
     return 3
-  let c = b.value
+  let @c = b.value
   if c is Open:
     {text: "still " + c.name} printLine
     finish @c, file
@@ -133,25 +133,33 @@ fn open({fd: int}) -> NetHandle? [resource: net]:
   return acquire {fd: fd} File, net, :closeFile
 
 fn main() -> int [io]:
-  let a = {fd: 1} open
-  let b = {fd: 2} open
-  let c = {fd: 3} open
-  let d = {fd: 4} open
+  let @a = {fd: 1} open
+  let @b = {fd: 2} open
+  let @c = {fd: 3} open
+  let @d = {fd: 4} open
+  let oks = [b.ok, c.ok, d.ok]
+  discard @b                    # let go: the end closes these
+  discard @c
+  discard @d
   if a.ok:
     finish @a.value, net
   {n: 1} say
-  let e = {fd: 5} open
-  if not e.ok:
+  let @e = {fd: 5} open
+  let eOk = e.ok
+  discard @e
+  if not eOk:
     return 1
   {n: 2} say
-  let f = {fd: 6} open
-  if f.ok:
+  let @f = {fd: 6} open
+  let fOk = f.ok
+  discard @f
+  if fOk:
     return 2
-  if not b.ok:
+  if not oks[0]:
     return 3
-  if not c.ok:
+  if not oks[1]:
     return 4
-  if not d.ok:
+  if not oks[2]:
     return 5
   return 0
 """
@@ -183,6 +191,7 @@ fn main() -> int [io]:
     if h.ok:
       if h.value.fd == 7:
         {n: 7} say
+    discard @h                  # let go: the table closes it at the end
   return 0
 """
   t.hostRuns "a table with no cap grows, and the end closes it newest first", 0,
@@ -203,9 +212,13 @@ fn main() -> int [io]:
   let @c = acquire 3, file, :closeIt
   if a.ok:
     finish @a.value, file
-  if not b.ok:
+  let bOk = b.ok
+  let cOk = c.ok
+  discard @b                    # let go unfinished: the report names them
+  discard @c
+  if not bOk:
     return 1
-  if not c.ok:
+  if not cOk:
     return 2
   return 0
 """
@@ -256,14 +269,17 @@ fn main() -> int [io]:
       a.value.unsaved = a.value.unsaved + "z"
       if i > 3:
         finish @a.value, file
+      else:
+        discard @a              # let go: the table closes it at the end
   let s = "a" + "b"
   let u = "c" + "d"
   let @one = acquire s, tiny, :closeStr
   let @two = acquire u, tiny, :closeStr
-  if two.ok:
-    return 1
   if one.ok:
     finish @one.value, tiny
+  if two.ok:
+    finish @two.value, tiny
+    return 1
   return 0
 """
   t.odinTracked "what a table's objects own is freed: when closed, and when refused by a full table", 0
@@ -381,7 +397,7 @@ fn main() -> int [io]:
   let @h = acquire {id: 7, log: "opened by main"} Conn, conn, :hangUp
   if not h.ok:
     return 1
-  Keeper send take {h: h.value}
+  Keeper send take {h: @h.value}
   Keeper.waitUntil {pred: :finished}
   return 0
 """
