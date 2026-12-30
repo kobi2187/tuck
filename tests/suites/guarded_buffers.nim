@@ -139,13 +139,13 @@ proc guarantee(t: var T) =
         script.add "grep -qF " & quoteShell(says) & " said || { echo \"" & dir & " " & arg &
           " does not name its buffer:\"; cat said; exit 1; }; "
   # No core dumps from the cases that fault. Where the kernel pipes them to a
-  # helper (systemd-coredump, apport), `ulimit -c 0` is not obeyed and every
+  # helper (systemd-coredump on CI), `ulimit -c 0` is not obeyed and every
   # page reserved is written, untouched ones as zeros: the 6-8 GiB the Odin
-  # and D runtimes reserve outlasted the 10s timeout on CI. A limit of 1 is
-  # the one value a piped dump refuses, and too small for a file one.
-  let noCores = "ulimit -c 1 2>/dev/null; "
-  let r = t.needCmd(@["sh", "-c", "cd " & t.curDir & " && " & noCores & script & "echo ok"],
-                    verb = vRun)
+  # and D runtimes reserve (#420) outlasted the 10s timeout. A limit of one
+  # BYTE is the value a piped dump refuses, and too small for a file one;
+  # `prlimit` sets it, where the shell's `ulimit -c` counts 512-byte blocks.
+  let r = t.needCmd(@["prlimit", "--core=1", "sh", "-c", "cd " & t.curDir & " && " & script &
+                      "echo ok"], verb = vRun)
   if t.phase == pCollect: return
   let name = "a C fn that " & Cases.mapIt(it[2]).join("; that ")
   if t.skippedCmd(r): t.skip "guarded buffers on Nim, Odin, D and C"; return
