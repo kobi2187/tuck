@@ -1065,11 +1065,13 @@ handed over follows the rules below for what `takeOut` gives, plus three:
 Three forms hand over what holds such values (ruled 2026-12-30):
 
 ```tuck
-for @h in @hs:                    # the list is handed over, and each element
-  finish @h, file                 # once a round: a round that does not loses it
+fn closeAll({hs: Seq[FileHandle]}) -> void [resource: file]:
+  for @h in @hs:                  # the list is handed over, and each element
+    finish @h, file               # once a round: a round that does not loses it
 
-let {under: @u, key: k} = @t      # a record taken apart: `t` is gone; each part
-finish @u, sock                   # handed over is named with `@`, each copied part
+fn closeTls({t: Tls}) -> void [resource: sock]:
+  let {under: @u, key: k} = @t    # a record taken apart: `t` is gone; each part
+  finish @u, sock                 # handed over is named with `@`, each copied part
                                   # without; a part handed over left out is refused
 
 actor Door:
