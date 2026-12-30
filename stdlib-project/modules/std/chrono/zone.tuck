@@ -1,29 +1,406 @@
 # std.chrono (module `zone`) — time zones, on the operating system's tz database.
 #
 # Zone rules (offsets, daylight saving, the history of both) are data that
-# changes by decree, so they are not written here: the shim
-# (shim/zone_shim.{nim,odin,d}) asks libc, which reads /usr/share/zoneinfo. It
-# answers three things about a zone at an instant: the offset in force, whether
-# it is daylight time, and the abbreviation. EVERYTHING else is calendar
-# arithmetic on those, in Tuck: converting an instant to wall-clock time in a
-# zone, and the harder direction, a wall-clock reading to an instant, where a
-# daylight-saving change makes a time that happens twice (autumn) or never
-# (spring). That case is reported, not guessed.
+# changes by decree, so they are not written here: they are read from the tz
+# database, /usr/share/zoneinfo, a file per zone in the TZif format (RFC 8536).
+# This module reads that file itself, in Tuck: the transitions it lists, the
+# local time types they switch between, and the POSIX rule at its end that
+# says what happens after the last listed transition (`EST5EDT,M3.2.0,M11.1.0`).
+# `loadZone` reads a zone once; asking it about an instant is pure.
+#
+# EVERYTHING else is calendar arithmetic on those: converting an instant to
+# wall-clock time in a zone, and the harder direction, a wall-clock reading to
+# an instant, where a daylight-saving change makes a time that happens twice
+# (autumn) or never (spring). That case is reported, not guessed.
 import seq
 import str
 import text
 import chrono
+import fs
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
-extern [impl: nim "./shim/zone_shim", odin "./shim", d "./shim/zone_shim", c "./shim/zone_shim"]:
-  fn tzOffsetAt({zone: str, epochSec: int}) -> int [io: sys]
-  fn tzIsDst({zone: str, epochSec: int}) -> int [io: sys]
-  fn tzAbbrev({zone: str, epochSec: int}) -> Seq[u8] [io: sys]
+# One local time type of a zone: its offset east of UTC, whether it is
+# daylight time, and its abbreviation.
+type Kind:
+  offsetSec: int
+  daylight: bool
+  abbrev: str
 
-# What the answer for an unknown zone is, in the shim.
-fn noZone() -> int:
-  return 999999
+# A day in a POSIX rule: `Jn` (1..365, never Feb 29), `n` (0..365) or `Mm.w.d`
+# (day d, 0 is Sunday, of week w, 5 the last, of month m); `secs` local
+# seconds into that day.
+type RuleDay:
+  form: int          # 0 Jn, 1 n, 2 Mm.w.d
+  n: int
+  month: int
+  week: int
+  weekday: int
+  secs: int
+
+# The rule after the last transition: standard time, and daylight time between
+# `start` and `stop` when `hasDst`.
+type Rule:
+  std: Kind
+  dst: Kind
+  hasDst: bool
+  start: RuleDay
+  stop: RuleDay
+
+type Zone:
+  times: Seq[int]    # the transitions, seconds since the epoch, ascending
+  kindAt: Seq[int]   # the kind each one switches to
+  kinds: Seq[Kind]
+  hasRule: bool
+  rule: Rule
+
+# --- reading bytes -----------------------------------------------------------
+
+fn byteOf({t: str, at: int}) -> int:
+  let b = {t: t, index: at} byteAt
+  return b ^int
+
+# A big-endian signed integer of `n` bytes at `at`. The first byte carries the
+# sign, so no step overflows.
+fn signedAt({t: str, at: int, n: int}) -> int:
+  var v = {t: t, at: at} byteOf
+  if v >= 128:
+    v = v - 256
+  for i in 1 .. n - 1:
+    let next = {t: t, at: at + i} byteOf
+    v = v * 256 + next
+  return v
+
+fn countAt({t: str, at: int}) -> int:
+  return {t: t, at: at, n: 4} signedAt
+
+# The text from `at` up to the first NUL, or the end.
+fn cText({t: str, at: int}) -> str:
+  var out: Seq[u8] = []
+  var i = at
+  let size = {t: t} byteCount
+  for i < size and {t: t, at: i} byteOf != 0:
+    let b = {t: t, index: i} byteAt
+    out ..push {value: b}
+    i = i + 1
+  return {bytes: out} fromBytes
+
+fn blankKind() -> Kind:
+  return {offsetSec: 0, daylight: false, abbrev: "UTC"} Kind
+
+fn blankDay() -> RuleDay:
+  return {form: 1, n: 0, month: 0, week: 0, weekday: 0, secs: 0} RuleDay
+
+fn blankRule() -> Rule:
+  let k = blankKind
+  let d = blankDay
+  return {std: k, dst: k, hasDst: false, start: d, stop: d} Rule
+
+# --- the POSIX rule at the end of the file --------------------------------------
+
+# A cursor over the rule's text.
+type Cur:
+  t: str
+  at: int
+
+fn peek({c: Cur}) -> int:
+  if c.at >= {t: c.t} byteCount:
+    return 0
+  return {t: c.t, at: c.at} byteOf
+
+fn skip({c: Cur}) -> Cur:
+  return {t: c.t, at: c.at + 1} Cur
+
+fn digitHere({c: Cur}) -> bool:
+  let b = {c: c} peek
+  return b >= 48 and b <= 57
+
+fn alphaHere({c: Cur}) -> bool:
+  let b = {c: c} peek
+  return (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+
+type Named:
+  name: str
+  next: Cur
+
+type Number:
+  value: int
+  next: Cur
+
+type Clock:
+  secs: int
+  next: Cur
+
+type DayAt:
+  day: RuleDay
+  next: Cur
+
+# A name: letters, or anything between `<` and `>` (`<+09>`).
+fn ruleName({c: Cur}) -> Named?:
+  var out: Seq[u8] = []
+  var cur = c
+  let quoted = {c: cur} peek == 60
+  if quoted:
+    cur = {c: cur} skip
+  for (quoted and {c: cur} peek != 62 and {c: cur} peek != 0) or ((not quoted) and {c: cur} alphaHere):
+    let b = {t: cur.t, index: cur.at} byteAt
+    out ..push {value: b}
+    cur = {c: cur} skip
+  if quoted:
+    if {c: cur} peek != 62:
+      return none
+    cur = {c: cur} skip
+  if out.len == 0:
+    return none
+  let name = {bytes: out} fromBytes
+  return {name: name, next: cur} Named
+
+fn number({c: Cur}) -> Number:
+  var v = 0
+  var cur = c
+  for {c: cur} digitHere:
+    v = v * 10 + {c: cur} peek - 48
+    cur = {c: cur} skip
+  return {value: v, next: cur} Number
+
+# `[+-]hh[:mm[:ss]]` in seconds; none when no digit is there.
+fn clock({c: Cur}) -> Clock?:
+  var sign = 1
+  var cur = c
+  let first = {c: cur} peek
+  if first == 45 or first == 43:
+    if first == 45:
+      sign = 0 - 1
+    cur = {c: cur} skip
+  if not ({c: cur} digitHere):
+    return none
+  let h = {c: cur} number
+  var secs = h.value * 3600
+  cur = h.next
+  if {c: cur} peek == 58:
+    let afterH = {c: cur} skip
+    let m = {c: afterH} number
+    secs = secs + m.value * 60
+    cur = m.next
+    if {c: cur} peek == 58:
+      let afterM = {c: cur} skip
+      let sec = {c: afterM} number
+      secs = secs + sec.value
+      cur = sec.next
+  return {secs: sign * secs, next: cur} Clock
+
+# `,Jn[/time]`, `,n[/time]` or `,Mm.w.d[/time]`.
+fn ruleDay({c: Cur}) -> DayAt?:
+  if {c: c} peek != 44:
+    return none
+  var cur = {c: c} skip
+  var day = blankDay
+  let lead = {c: cur} peek
+  if lead == 77:
+    let atM = {c: cur} skip
+    let m = {c: atM} number
+    let atW = {c: m.next} skip
+    let w = {c: atW} number
+    let atD = {c: w.next} skip
+    let d = {c: atD} number
+    day = {form: 2, n: 0, month: m.value, week: w.value, weekday: d.value, secs: 7200} RuleDay
+    cur = d.next
+  else:
+    var form = 1
+    if lead == 74:
+      form = 0
+      cur = {c: cur} skip
+    let n = {c: cur} number
+    day = {form: form, n: n.value, month: 0, week: 0, weekday: 0, secs: 7200} RuleDay
+    cur = n.next
+  if {c: cur} peek == 47:
+    let atT = {c: cur} skip
+    let at = {c: atT} clock
+    if not at.ok:
+      return none
+    day = {form: day.form, n: day.n, month: day.month, week: day.week,
+           weekday: day.weekday, secs: at.value.secs} RuleDay
+    cur = at.value.next
+  return {day: day, next: cur} DayAt
+
+# `std offset [dst [offset] [,start,stop]]`. A POSIX offset is WEST of UTC.
+fn parseRule({t: str}) -> Rule?:
+  let c = {t: t, at: 0} Cur
+  let stdName = {c: c} ruleName
+  if not stdName.ok:
+    return none
+  let stdOff = {c: stdName.value.next} clock
+  if not stdOff.ok:
+    return none
+  let std = {offsetSec: 0 - stdOff.value.secs, daylight: false, abbrev: stdName.value.name} Kind
+  let dstName = {c: stdOff.value.next} ruleName
+  if not dstName.ok:
+    let only = blankRule
+    return {std: std, dst: std, hasDst: false, start: only.start, stop: only.stop} Rule
+  var cur = dstName.value.next
+  var dstOffset = std.offsetSec + 3600
+  let given = {c: cur} clock
+  if given.ok:
+    dstOffset = 0 - given.value.secs
+    cur = given.value.next
+  let dst = {offsetSec: dstOffset, daylight: true, abbrev: dstName.value.name} Kind
+  let start = {c: cur} ruleDay
+  if not start.ok:
+    return none
+  let stop = {c: start.value.next} ruleDay
+  if not stop.ok:
+    return none
+  return {std: std, dst: dst, hasDst: true, start: start.value.day, stop: stop.value.day} Rule
+
+# The instant, in UTC seconds, a rule day falls on in `year`, for a clock that
+# reads `offsetSec` east of UTC then.
+fn ruleInstant({d: RuleDay, year: int, offsetSec: int}) -> int:
+  let jan1 = {year: year, month: 1, day: 1} daysFromCivil
+  var days = jan1 + d.n
+  if d.form == 0:
+    days = jan1 + d.n - 1
+    if ({year: year} isLeap) and d.n >= 60:
+      days = days + 1
+  if d.form == 2:
+    let first = {year: year, month: d.month, day: 1} daysFromCivil
+    let wd = {a: first + 4, b: 7} floorMod
+    var dom = 1 + {a: d.weekday - wd, b: 7} floorMod + (d.week - 1) * 7
+    let last = {year: year, month: d.month} daysInMonth
+    for dom > last:
+      dom = dom - 7
+    days = first + dom - 1
+  return days * 86400 + d.secs - offsetSec
+
+fn ruleAt({r: Rule, epochSec: int}) -> Kind:
+  if not r.hasDst:
+    return r.std
+  let local = {a: epochSec + r.std.offsetSec, b: 86400} floorDiv
+  let year = {days: local} civilFromDays
+  let y = {d: year} yearOf
+  let begins = {d: r.start, year: y, offsetSec: r.std.offsetSec} ruleInstant
+  let ends = {d: r.stop, year: y, offsetSec: r.dst.offsetSec} ruleInstant
+  if begins < ends:
+    if epochSec >= begins and epochSec < ends:
+      return r.dst
+    return r.std
+  if epochSec >= ends and epochSec < begins:
+    return r.std
+  return r.dst
+
+# --- the TZif file -----------------------------------------------------------
+
+# A zone's name may not leave the database: no absolute path, no `..`.
+fn nameOk({zone: str}) -> bool:
+  if {t: zone} byteCount == 0:
+    return false
+  let lead = {t: zone, at: 0} byteOf
+  if lead == 47 or lead == 58:
+    return false
+  return not ({t: zone, what: ".."} has)
+
+type Block:
+  zone: Zone
+  after: int
+
+# One data block: the counts at `at`, the transitions of `width` bytes each.
+fn readBlock({t: str, at: int, width: int}) -> Block?:
+  let size = {t: t} byteCount
+  if at + 44 > size:
+    return none
+  let isUt = {t: t, at: at + 20} countAt
+  let isStd = {t: t, at: at + 24} countAt
+  let leaps = {t: t, at: at + 28} countAt
+  let count = {t: t, at: at + 32} countAt
+  let types = {t: t, at: at + 36} countAt
+  let chars = {t: t, at: at + 40} countAt
+  let timesAt = at + 44
+  let kindAt = timesAt + count * width
+  let typesAt = kindAt + count
+  let charsAt = typesAt + types * 6
+  let after = charsAt + chars + leaps * (width + 4) + isStd + isUt
+  if after > size or types < 1:
+    return none
+  var times: Seq[int] = []
+  var which: Seq[int] = []
+  for i in 0 .. count - 1:
+    let b = {t: t, at: timesAt + i * width, n: width} signedAt
+    times ..push {value: b}
+    let b = {t: t, at: kindAt + i} byteOf
+    which ..push {value: b}
+  var kinds: Seq[Kind] = []
+  for i in 0 .. types - 1:
+    let k = typesAt + i * 6
+    let off = {t: t, at: k, n: 4} signedAt
+    let dst = {t: t, at: k + 4} byteOf
+    let index = {t: t, at: k + 5} byteOf
+    let name = {t: t, at: charsAt + index} cText
+    let b = {offsetSec: off, daylight: dst != 0, abbrev: name} Kind
+    kinds ..push {value: b}
+  let z = {times: times, kindAt: which, kinds: kinds, hasRule: false, rule: blankRule} Zone
+  return {zone: z, after: after} Block
+
+# The rule between the newlines that end a version 2+ file.
+fn footer({t: str, at: int}) -> str:
+  let size = {t: t} byteCount
+  if at >= size or {t: t, at: at} byteOf != 10:
+    return ""
+  var out: Seq[u8] = []
+  var i = at + 1
+  for i < size and {t: t, at: i} byteOf != 10:
+    let b = {t: t, index: i} byteAt
+    out ..push {value: b}
+    i = i + 1
+  return {bytes: out} fromBytes
+
+fn parseZone({t: str}) -> Zone?:
+  if {t: t} byteCount < 44 or not ({t: t, prefix: "TZif"} startsWith):
+    return none
+  let first = {t: t, at: 0, width: 4} readBlock
+  if not first.ok:
+    return none
+  if {t: t, at: 4} byteOf == 0:
+    return first.value.zone
+  let second = {t: t, at: first.value.after, width: 8} readBlock
+  if not second.ok:
+    return none
+  let z = second.value.zone
+  let tail = {t: t, at: second.value.after} footer
+  if {t: tail} byteCount == 0:
+    return z
+  let rule = {t: tail} parseRule
+  if not rule.ok:
+    return z
+  return {times: z.times, kindAt: z.kindAt, kinds: z.kinds, hasRule: true, rule: rule.value} Zone
+
+# The zone named `zone` in the tz database; absent for an unknown one.
+fn loadZone({zone: str}) -> Zone? [io: fs]:
+  if not ({zone: zone} nameOk):
+    return none
+  let file = {path: "/usr/share/zoneinfo/" + zone} readFile
+  if not file.ok:
+    return none
+  return {t: file.value.content} parseZone
+
+# The local time type in force in `z` at `epochSec`.
+fn kindOf({z: Zone, epochSec: int}) -> Kind:
+  let n = z.times.len
+  if n == 0 or epochSec >= z.times[n - 1]:
+    if z.hasRule:
+      return {r: z.rule, epochSec: epochSec} ruleAt
+    if n == 0:
+      return z.kinds[0]
+    return z.kinds[z.kindAt[n - 1]]
+  if epochSec < z.times[0]:
+    return z.kinds[0]
+  var lo = 0
+  var hi = n - 1
+  for hi - lo > 1:
+    let mid = (lo + hi) /i 2
+    if z.times[mid] <= epochSec:
+      lo = mid
+    else:
+      hi = mid
+  return z.kinds[z.kindAt[lo]]
 
 type ZonedTime:
   atMs: int          # the instant, ms since the epoch
@@ -42,38 +419,42 @@ type Resolved:
   moment: ZonedTime
   fit: Fit
 
-fn knownZone({zone: str}) -> bool [io: sys]:
-  return {zone: zone, epochSec: 0} tzOffsetAt != 999999
+fn knownZone({zone: str}) -> bool [io: fs]:
+  let z = {zone: zone} loadZone
+  return z.ok
+
+# The wall-clock reading in `z` at the instant `atMs`.
+fn zonedAt({z: Zone, atMs: int}) -> ZonedTime:
+  let secs = {a: atMs, b: 1000} floorDiv
+  let k = {z: z, epochSec: secs} kindOf
+  let local = {atMs: atMs + k.offsetSec * 1000} fromUnixMs
+  return {atMs: atMs, offsetSec: k.offsetSec, daylight: k.daylight, abbrev: k.abbrev,
+          local: local} ZonedTime
 
 # The wall-clock reading in `zone` at the instant `atMs`; absent for an unknown zone.
-fn inZone({atMs: int, zone: str}) -> ZonedTime? [io: sys]:
-  let secs = {a: atMs, b: 1000} floorDiv
-  let off = {zone: zone, epochSec: secs} tzOffsetAt
-  if off == 999999:
+fn inZone({atMs: int, zone: str}) -> ZonedTime? [io: fs]:
+  let z = {zone: zone} loadZone
+  if not z.ok:
     return none
-  let dst = {zone: zone, epochSec: secs} tzIsDst
-  let ab = {zone: zone, epochSec: secs} tzAbbrev
-  let name = {bytes: ab} fromBytes
-  let local = {atMs: atMs + off * 1000} fromUnixMs
-  return {atMs: atMs, offsetSec: off, daylight: dst == 1, abbrev: name, local: local} ZonedTime
+  return {z: z.value, atMs: atMs} zonedAt
 
-# The instant at which `local` is the wall-clock reading in `zone`. Two offsets
+fn offsetAt({z: Zone, atMs: int}) -> int:
+  let secs = {a: atMs, b: 1000} floorDiv
+  let k = {z: z, epochSec: secs} kindOf
+  return k.offsetSec
+
+# The instant at which `local` is the wall-clock reading in `z`. Two offsets
 # bracket any change (the one in force a day before and a day after); the
 # reading is Exact when exactly one of them reproduces it, Ambiguous when both
 # do, Skipped when neither does.
-fn resolve({local: DateTime, zone: str}) -> Resolved? [io: sys]:
+fn resolveIn({local: DateTime, z: Zone}) -> Resolved:
   let asUtc = {moment: local, offsetSec: 0} toUnixMs
-  let guessSec = {a: asUtc, b: 1000} floorDiv
-  let before = {zone: zone, epochSec: guessSec - 86400} tzOffsetAt
-  let after = {zone: zone, epochSec: guessSec + 86400} tzOffsetAt
-  if before == 999999 or after == 999999:
-    return none
+  let before = {z: z, atMs: asUtc - 86400000} offsetAt
+  let after = {z: z, atMs: asUtc + 86400000} offsetAt
   let c1 = asUtc - before * 1000
   let c2 = asUtc - after * 1000
-  let s1 = {a: c1, b: 1000} floorDiv
-  let s2 = {a: c2, b: 1000} floorDiv
-  let seen1 = {zone: zone, epochSec: s1} tzOffsetAt
-  let seen2 = {zone: zone, epochSec: s2} tzOffsetAt
+  let seen1 = {z: z, atMs: c1} offsetAt
+  let seen2 = {z: z, atMs: c2} offsetAt
   let ok1 = seen1 == before
   let ok2 = seen2 == after
   var pick = c1
@@ -85,15 +466,16 @@ fn resolve({local: DateTime, zone: str}) -> Resolved? [io: sys]:
       pick = c2
   elif ok2:
     pick = c2
-  elif ok1:
-    pick = c1
-  else:
+  elif not ok1:
     fit = Fit.Skipped
-    pick = c1
-  let z = {atMs: pick, zone: zone} inZone
+  let moment = {z: z, atMs: pick} zonedAt
+  return {moment: moment, fit: fit} Resolved
+
+fn resolve({local: DateTime, zone: str}) -> Resolved? [io: fs]:
+  let z = {zone: zone} loadZone
   if not z.ok:
     return none
-  return {moment: z.value, fit: fit} Resolved
+  return {local: local, z: z.value} resolveIn
 
 # --- self-check --------------------------------------------------------------
 
@@ -117,7 +499,7 @@ fn same({a: Fit, b: Fit}) -> bool:
   let y = {f: b} fitCode
   return x == y
 
-fn checkOffsets() -> int [io: sys]:
+fn checkOffsets() -> int [io: fs]:
   # 2024-01-15 12:00:00 UTC and 2024-07-15 12:00:00 UTC
   let winter = 1705320000000
   let summer = 1721044800000
@@ -151,9 +533,38 @@ fn checkOffsets() -> int [io: sys]:
   let escape = {atMs: winter, zone: "../etc/passwd"} inZone
   if escape.ok:
     return 11
+  # the southern hemisphere: Sydney is on daylight time in January
+  let syd = {atMs: winter, zone: "Australia/Sydney"} inZone
+  if not syd.ok:
+    return 12
+  if syd.value.offsetSec != 39600 or not syd.value.daylight or syd.value.abbrev != "AEDT":
+    return 13
+  let sydJuly = {atMs: summer, zone: "Australia/Sydney"} inZone
+  if not sydJuly.ok:
+    return 14
+  if sydJuly.value.offsetSec != 36000 or sydJuly.value.abbrev != "AEST":
+    return 14
+  # past every listed transition, the rule at the file's end decides:
+  # 2100-07-01 12:00 UTC is BST, 2100-01-01 is GMT
+  let farSummer = {atMs: 4118126400000, zone: "Europe/London"} inZone
+  if not farSummer.ok:
+    return 15
+  if farSummer.value.offsetSec != 3600 or farSummer.value.abbrev != "BST":
+    return 15
+  let farWinter = {atMs: 4102488000000, zone: "Europe/London"} inZone
+  if not farWinter.ok:
+    return 16
+  if farWinter.value.offsetSec != 0 or farWinter.value.daylight:
+    return 16
+  # before daylight time was in its rules: New York in 1900 is EST
+  let old = {atMs: 0 - 2208945600000, zone: "America/New_York"} inZone
+  if not old.ok:
+    return 17
+  if old.value.offsetSec != 0 - 18000:
+    return 17
   return 0
 
-fn checkResolve() -> int [io: sys]:
+fn checkResolve() -> int [io: fs]:
   # an ordinary summer reading in New York: 12:00 EDT = 16:00 UTC
   let noon = {y: 2024, mo: 7, d: 15, h: 12, mi: 0} wallClock
   let plain = {local: noon, zone: "America/New_York"} resolve
@@ -185,7 +596,7 @@ fn checkResolve() -> int [io: sys]:
     return 28
   return 0
 
-fn main() -> int [io: sys]:
+fn main() -> int [io: fs]:
   let a = checkOffsets
   if a != 0:
     return a

@@ -85,6 +85,23 @@ ends it explicitly.
 * A whole number in JSON is a `JInt`, exact to the ends of an i64 (#396).
 * Table keys are hashed under a seed of each run (#395); `hash` is the stable one.
 
+## Fewer shims: what Tuck can do itself, it does (owner, 2026-12-30)
+
+This moves the line below, drawn on 2026-11-08.
+
+* **`std.chrono`'s zones are Tuck.** `loadZone` reads the tz database's TZif
+  file for a zone itself (RFC 8536: the transitions, the local time types, and
+  the POSIX rule after the last transition); asking a loaded zone about an
+  instant is pure. It agrees with Python's `zoneinfo` on 1600 instants from
+  1900 to 2200 in eight zones, on every backend. It replaced a shim per backend
+  that went through libc's `TZ` variable, so zone lookups no longer run one at
+  a time. Its fns read files now, `[io: fs]` where they said `[io: sys]`.
+* **A C library's fns are declared, not wrapped.** `std.math` takes libm's
+  `floor`, `atan2`, `hypot` and the rest straight from `<math.h>`
+  (`extern [c, header: "math.h", lib: "m"]`): one declaration, every backend.
+  What is left of its shim is the four float <-> bits casts, which C has no fn
+  for.
+
 ## Where the line falls: shim, or native Tuck (owner's ruling, 2026-11-08)
 
 * **Algorithm-heavy modules are shims over a vetted C library**: `std.crypto`

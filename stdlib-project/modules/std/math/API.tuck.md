@@ -33,7 +33,7 @@ pending:
   fn sinOf({x: f64}) -> f64
   fn cosOf({x: f64}) -> f64
 
-  # the rest of C's <math.h> every language ships, from the platform's libm
+  # the rest of C's <math.h> every language ships, from the platform's libm, declared from <math.h>
   fn fmodOf({a: f64, b: f64}) -> f64?        # truncated, the sign of `a`; none for b == 0
   fn floorOf({x: f64}) -> f64
   fn ceilOf({x: f64}) -> f64
