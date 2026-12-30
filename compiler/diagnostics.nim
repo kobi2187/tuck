@@ -313,6 +313,7 @@ type
     dcRsHoldsNothing = "TK-RS15"        ## acquire or finish of a kind that names no type
     dcRsBadCloser = "TK-RS16"           ## a closing fn that cannot close what the kind holds
     dcRsHandleArm = "TK-RS17"           ## a match on a handle whose arms are not `Open` and `Closed`
+    dcRsUsedAfterSend = "TK-RS18"       ## a use of a handle that can have been sent to an actor
     dcScNoStateData = "TK-SC01"         ## a field read or written where the value can be in a state without it
     dcScStateNotTaken = "TK-SC02"       ## an argument that can be in a state the param does not take
     dcScStateNotReturned = "TK-SC03"    ## a value returned in a state the signature does not name
@@ -1720,6 +1721,12 @@ proc ruleExplanation(d: DiagCode): string =
     "refused; where it cannot (two copies of one handle), the second finish " &
     "does nothing. Fix: finish it once, on every path — a `defer:` right after " &
     "the `if h.ok:` guard does."
+  of dcRsUsedAfterSend:
+    "A handle sent to an actor is the actor's from then on: it uses the object " &
+    "and finishes it. The sender gives it up, so two threads never use one " &
+    "object. Using it after the send, on some path, is refused. Fix: send it " &
+    "after the sender's last use, or send the values the actor needs and keep " &
+    "the handle."
   of dcRsUsedAfterFinish:
     "A handle that can be finished on some path here is read, passed or stored. " &
     "Its object is closed, and a use the compiler cannot see stops the program. " &

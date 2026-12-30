@@ -239,7 +239,9 @@ resources:
 """
   t.badCheck "what a kind holds is said once", "TK-RS02"
 
-  # #408: the table is main's, as a slab is.
+  # #408, ruled again 2026-12-30: ONE table for the whole program. An actor
+  # acquires into it and finishes from it as main does; the runtime locks what
+  # changes the table.
   t.src """
 resources:
   file = int
@@ -258,7 +260,94 @@ fn main() -> int:
   Worker send go {x: 1}
   return 0
 """
-  t.badCheck "an actor may not use main's table (#408)", "TK-AC08"
+  t.okCheck "an actor uses the program's one table, as main does (#408)"
+
+  # A handle sent to an actor is the actor's: the sender gives it up.
+  let keeper = """
+type Conn:
+  id: int
+resources:
+  conn = Conn
+fn hangUp({c: Conn}) -> void:
+  return
+actor Keeper:
+  n: int = 0
+  on take({h: ConnHandle}) [resource: conn]:
+    finish h, conn
+"""
+  t.src keeper & """
+fn main() -> int [resource: conn]:
+  let h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  let id = h.value.id
+  Keeper send take {h: h.value}
+  return id
+"""
+  t.okCheck "a handle may be sent to an actor, which finishes it"
+  t.src keeper & """
+fn main() -> int [resource: conn]:
+  let h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  Keeper send take {h: h.value}
+  return h.value.id
+"""
+  t.badCheck "...and the sender may not use it after the send", "TK-RS18.*sent to actor 'Keeper'"
+  t.src keeper & """
+fn main() -> int [resource: conn]:
+  let h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  if h.value.id > 3:
+    Keeper send take {h: h.value}
+  finish h.value, conn
+  return 0
+"""
+  t.badCheck "...nor finish it where it can have been sent", "TK-RS18.*can have been sent"
+  t.src keeper & """
+fn main() -> int [resource: conn]:
+  let h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  Keeper send take {h: h.value}
+  Keeper send take {h: h.value}
+  return 0
+"""
+  t.badCheck "...nor send it twice", "TK-RS18.*cannot be sent"
+  t.src keeper & """
+fn main() -> int [resource: conn]:
+  let h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  let a = h.value
+  let b = a
+  Keeper send take {h: a}
+  return b.id
+"""
+  t.badCheck "...nor use another name for it", "TK-RS18.*'b' was sent"
+  t.src keeper & """
+fn give({h: ConnHandle}) -> void [resource: conn]:
+  Keeper send take {h: h}
+fn main() -> int [resource: conn]:
+  let h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  {h: h.value} give
+  return h.value.id
+"""
+  t.badCheck "...nor use it after a fn that sends it", "TK-RS18.*sent to actor 'Keeper'"
+  t.src keeper & """
+type Wrap:
+  c: ConnHandle
+fn main() -> int [resource: conn]:
+  let h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  let w = {c: h.value} Wrap
+  return w.c.id
+"""
+  t.checkSilent "a record built of a handle holds it on: not reported as never finished", "TK-RS12"
 
 proc run*(t: var T) =
   ## Registers the resource-registry checker assertions: `resources:` blocks,

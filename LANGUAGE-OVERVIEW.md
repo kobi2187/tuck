@@ -2180,6 +2180,10 @@ Three things to know:
   A handle whose object is gone is a caught error rather than a write to the
   wrong file, which closes the fd-reuse bug class by construction. Two kinds'
   handles are different types.
+- **One table per kind, for the whole program.** Main, actors and library code
+  all use it, each on its own thread (the runtime locks what changes it). A
+  handle sent to an actor is the actor's from then on: the sender may not use it
+  again, by any name (TK-RS18).
 - **The three policies differ only in WHEN the closing fn runs.** The handle
   dies at `finish` under all of them, so buggy code behaves the same way in
   every mode. `strict` closes there; `lazy` at a ~75% watermark sweep, INLINE,

@@ -13,6 +13,9 @@
 #     can already be finished is TK-RS13 (an error: the run stops there);
 #   * a use of a handle that can be finished — read, passed, stored — is
 #     TK-RS14 (an error: a finished slot may already belong to someone else);
+#   * sending it to an actor gives it to the actor (ruled 2026-12-30): any use
+#     after that, finishing included, is TK-RS18, so two threads never use one
+#     object;
 #   * returning it, storing it, or passing it to a fn that takes it over (one
 #     that finishes, stores, returns or passes it on itself; a body-less one
 #     that declares `[keeps: p]`) hands it on; passing it to any other fn
@@ -30,12 +33,13 @@ import ast, ast_ops, ast_query, resolution, diagnostics, flow_walk, typecheck_ut
 from ownership_rules import payloadOf
 
 type
-  HState = enum hOpen, hAbsent, hDone, hMoved
+  HState = enum hOpen, hAbsent, hDone, hMoved, hSent
   HStates = set[HState]
 
   Env = object
     dead: bool
     hs: Table[string, HStates]      ## each handle in scope
+    aka: Table[string, string]      ## an old name -> the handle it was renamed to
 
   Walk = object
     fs: FlowState[Env]
@@ -48,6 +52,9 @@ type
     finishedSomewhere: HashSet[string]
     warned: HashSet[string]
     takes: Table[string, bool]      ## memo: "fn\0param" takes the handle over
+    sends: Table[string, string]    ## memo: "fn\0param" -> the actor it sends it to
+    sentTo: Table[string, string]   ## handle -> the actor it can have been sent to
+    sending: string                 ## the actor whose message is being walked
 
 proc deadOf(t: typedesc[Env]): Env = Env(dead: true)
 proc isDead(s: Env): bool = s.dead
@@ -56,14 +63,15 @@ proc join(a, b: Env): Env =
   ## Union; a handle missing on one side was not bound there: as good as absent.
   if a.dead: return b
   if b.dead: return a
-  result = Env()
+  result = Env(aka: b.aka)
+  for k, v in a.aka: result.aka[k] = v
   for k, v in a.hs: result.hs[k] = v + b.hs.getOrDefault(k, {hAbsent})
   for k, v in b.hs:
     if k notin result.hs: result.hs[k] = v + {hAbsent}
 
 proc sameAs(a, b: Env): bool =
   if a.dead or b.dead: return a.dead == b.dead
-  if a.hs.len != b.hs.len: return false
+  if a.hs.len != b.hs.len or a.aka.len != b.aka.len: return false
   for k, v in a.hs:
     if b.hs.getOrDefault(k) != v: return false
   true
@@ -91,12 +99,18 @@ proc optional(t: Type): bool =
   t != nil and t.kind == tkApp and t.base != nil and t.base.kind == tkNamed and
     t.base.name in ["?", "!?"]
 
+proc tracked(name: string, s: Env): string =
+  ## The handle `name` is, under the name it was renamed to, or "".
+  if name in s.hs: return name
+  let now = s.aka.getOrDefault(name)
+  if now in s.hs: now else: ""
+
 proc named(e: Expr, s: Env): string =
   ## The handle `e` is (`h` or `h.value`), or "".
   if e == nil or s.dead: return ""
-  if e.kind == exkVar and e.name in s.hs: return e.name
+  if e.kind == exkVar: return tracked(e.name, s)
   if e.kind == exkField and e.fieldName == "value" and e.receiver != nil and
-     e.receiver.kind == exkVar and e.receiver.name in s.hs: return e.receiver.name
+     e.receiver.kind == exkVar: return tracked(e.receiver.name, s)
 
 # --- does a fn take a handle parameter over? -------------------------------
 
@@ -126,14 +140,45 @@ proc passesOn(w: var Walk, n: Expr, p: string): bool =
   for f in payload.fields:
     if f.value.isParam(p) and w.takesParam(callee, f.name): return true
 
+proc sendsParam(w: var Walk, d: Decl, p: string): string
+
+proc sentIn(w: var Walk, n: Expr, p: string): string =
+  ## The actor node `n` sends the handle `p` to: in its message, or by a fn
+  ## that sends it. "" when it does not.
+  if n.kind == exkSend and n.sendPayload != nil:
+    for x in n.sendPayload.nodes:
+      if x.isParam(p): return n.sendActor
+  if n.kind != exkCall: return ""
+  let payload = payloadOf(n)
+  let callee = w.res.calleeDecl(w.m, n)
+  if payload == nil or callee == nil: return ""
+  for f in payload.fields:
+    if f.value.isParam(p):
+      let to = w.sendsParam(callee, f.name)
+      if to != "": return to
+
+proc sendsParam(w: var Walk, d: Decl, p: string): string =
+  ## The actor a fn sends its handle parameter `p` to, on some path, or "".
+  if d == nil or d.fnBody == nil: return ""
+  let key = $d.id.uint32 & "\0" & d.name & "\0" & p
+  if key in w.sends: return w.sends[key]
+  w.sends[key] = ""                            # asked again while answering: not sent
+  var to = ""
+  for n in d.fnBody.nodes:
+    to = w.sentIn(n, p)
+    if to != "": break
+  w.sends[key] = to
+  to
+
 proc handsOn(w: var Walk, n: Expr, p: string): bool =
-  ## Does node `n` finish, return, store or pass on the handle `p`?
+  ## Does node `n` finish, return, store, send or pass on the handle `p`?
   case n.kind
   of exkFinish: n.finishHandle.isParam(p)
   of exkReturn: n.returnVal.isParam(p)
   of exkStruct, exkList: storesParam(n, p)
   of exkAssign: not n.isDecl and n.assignVal.isParam(p)
   of exkCall: w.passesOn(n, p)
+  of exkSend: w.sentIn(n, p) != ""
   else: false
 
 proc takesParam(w: var Walk, d: Decl, p: string): bool =
@@ -162,8 +207,19 @@ proc warnOnce(w: var Walk, key: string, msg: string, line, col: int) =
   w.warned.incl key
   warn(dcRsUnfinished, msg, line, col)
 
+proc unsent(w: var Walk, h: string, s: Env, e: Expr, what: string) =
+  ## TK-RS18: `h` can have been sent to an actor, whose it is now.
+  let st = s.hs[h]
+  if hSent notin st: return
+  fail(dcRsUsedAfterSend, "'" & h & "' " & (if st == {hSent}: "was" else: "can have been") &
+    " sent to actor '" & w.sentTo.getOrDefault(h) & "', whose it is from then on, so it " &
+    "cannot be " & what & " here. Fix: send it after the last use, or send the " &
+    "values the actor needs and keep the handle", e.span)
+
 proc use(w: var Walk, h: string, s: Env, e: Expr, what: string) =
-  ## A use of `h` that needs it open: TK-RS14 when it can be finished.
+  ## A use of `h` that needs it open: TK-RS14 when it can be finished, TK-RS18
+  ## when it can have been sent.
+  w.unsent(h, s, e, what)
   let st = s.hs[h]
   if hDone in st:
     fail(dcRsUsedAfterFinish, "'" & h & "' " & (if st == {hDone}: "is" else: "can be") &
@@ -175,6 +231,7 @@ proc finishFlow(w: var Walk, e: Expr, s: Env): Env =
   result = s
   let h = named(e.finishHandle, s)
   if h == "": return w.flowChildren(e, s)
+  w.unsent(h, s, e, "finished")
   let st = s.hs[h]
   if hDone in st:
     fail(dcRsFinishedTwice, "'" & h & "' " & (if st == {hDone}: "is" else: "can be") &
@@ -187,17 +244,25 @@ proc bindHandle(w: var Walk, name: string, kind: string, line: int) =
   w.kindOf[name] = kind
   w.lineOf[name] = line
 
+proc renamed(w: var Walk, src, to: string, s: Env): Env =
+  ## `let t = h.value`: the handle is `t` from here on, and `h`, or an older
+  ## name of it, still means it.
+  result = s
+  result.hs[to] = s.hs[src]
+  result.hs.del src
+  for old, now in s.aka:
+    if now == src: result.aka[old] = to
+  result.aka[src] = to
+  if src in w.sentTo: w.sentTo[to] = w.sentTo[src]
+  w.bindHandle(to, w.kindOf[src], w.lineOf[src])
+
 proc assignFlow(w: var Walk, e: Expr, s: Env): Env =
   let v = e.assignVal
   if e.isDecl and e.target != nil and e.target.kind == exkVar:
     let src = named(v, s)
     if src != "":                                # `let t = h.value`: a rename
       w.use(src, s, v, "read")
-      result = s
-      result.hs[e.target.name] = s.hs[src]
-      result.hs.del src
-      w.bindHandle(e.target.name, w.kindOf[src], w.lineOf[src])
-      return
+      return w.renamed(src, e.target.name, s)
     result = w.flow(v, s)
     let t = if v != nil and v.kind == exkAcquire: nil else: w.res.typeFor(v)
     let kind = if v != nil and v.kind == exkAcquire: v.acquireKind
@@ -215,9 +280,26 @@ proc assignFlow(w: var Walk, e: Expr, s: Env): Env =
     return
   result = w.flowChildren(e, s)
 
+proc storeFlow(w: var Walk, e: Expr, s: Env): Env =
+  ## A handle put in a record, a list or a message is handed on; in a message,
+  ## to the actor.
+  result = s
+  for c in e.children:
+    let h = named(c, result)
+    if h == "":
+      result = w.flow(c, result)
+    elif w.sending != "":
+      w.use(h, result, c, "sent")
+      result.hs[h] = {hSent}
+      w.sentTo[h] = w.sending
+    else:
+      w.use(h, result, c, "stored")
+      result.hs[h] = {hMoved}
+
 proc callFlow(w: var Walk, e: Expr, s: Env): Env =
   ## A handle passed to a fn that takes it over is handed on; to any other,
-  ## lent for the call.
+  ## lent for the call. One a record is built of is stored in it.
+  if isRecordConstruction(w.m, e): return w.storeFlow(e.args[0], s)
   let payload = payloadOf(e)
   if payload == nil: return w.flowChildren(e, s)
   let callee = w.res.calleeDecl(w.m, e)
@@ -227,19 +309,24 @@ proc callFlow(w: var Walk, e: Expr, s: Env): Env =
     if h == "":
       result = w.flow(f.value, result)
       continue
+    if w.sending != "":                          # built into a message: sent
+      w.use(h, result, f.value, "sent")
+      result.hs[h] = {hSent}
+      w.sentTo[h] = w.sending
+      continue
     w.use(h, result, f.value, "passed on")
-    if callee != nil and w.takesParam(callee, f.name): result.hs[h] = {hMoved}
+    if callee == nil: continue
+    let to = w.sendsParam(callee, f.name)
+    if to != "":                                 # a fn that sends it on
+      result.hs[h] = {hSent}
+      w.sentTo[h] = to
+    elif w.takesParam(callee, f.name): result.hs[h] = {hMoved}
 
-proc storeFlow(w: var Walk, e: Expr, s: Env): Env =
-  ## A handle put in a record, a list or a message is handed on.
-  result = s
-  for c in e.children:
-    let h = named(c, result)
-    if h == "":
-      result = w.flow(c, result)
-    else:
-      w.use(h, result, c, "stored")
-      result.hs[h] = {hMoved}
+proc sendFlow(w: var Walk, e: Expr, s: Env): Env =
+  let outer = w.sending
+  w.sending = e.sendActor
+  result = w.storeFlow(e, s)
+  w.sending = outer
 
 proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
   handled = true
@@ -250,7 +337,8 @@ proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
   of exkHandleOpen:                              # a test, not a use
     if named(e.openHandle, s) != "": return s
     result = w.flowChildren(e, s)
-  of exkStruct, exkList, exkSend: result = w.storeFlow(e, s)
+  of exkStruct, exkList: result = w.storeFlow(e, s)
+  of exkSend: result = w.sendFlow(e, s)
   of exkField:
     let h = named(e.receiver, s)
     if h != "" and e.fieldName in ["ok", "none?", "err?"]: return s          # a test, not a use
@@ -341,6 +429,7 @@ proc checkFn(w: var Walk, d: Decl) =
   var s = Env()
   w.kindOf.clear
   w.lineOf.clear
+  w.sentTo.clear
   w.finishedSomewhere.clear
   w.fnName = d.name
   for n in d.fnBody.nodes:                       # what some path finishes

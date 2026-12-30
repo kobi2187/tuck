@@ -2217,9 +2217,13 @@ not know how. It takes the object as it is by then, and may write out what is
 unsaved, count, or finish another handle the object holds. A kind with nothing
 to close names an empty fn. A stale handle is a caught error, never a use of
 the wrong file: the fd-reuse bug class is closed by construction. The table
-is one global per kind, a row per object, and a handle is a plain value naming
-a row: it is copied and passed on freely, and nothing is owned or lent. The
-table is main's: an actor reaching it is refused.
+is one global per kind for the whole program, a row per object: main, actors
+and library code all acquire into it and finish from it, and the runtime locks
+what changes it. A handle is a plain value naming a row, unrelated to anything
+the object holds (a socket's number is a field of the object). On one thread it
+is copied and passed on freely. Sent to an actor it is the actor's: the sender
+gives it up, and a use of it after the send, by any name or through a fn that
+sends it, is refused (TK-RS18), so two threads never use one object.
 
 Whoever keeps a handle may ask whether its object is still open, by a match
 whose arms are `Open` and `Closed` (or `_` for the one not named), or by `h is
