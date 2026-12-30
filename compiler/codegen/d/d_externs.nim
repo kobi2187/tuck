@@ -3,7 +3,7 @@
 # Foreign code: C bindings, C types, forwarders to runtime and impl fns, extern and `mixin` blocks.
 
 import std/[strutils, sets, tables, sequtils]
-import ../../[ast, ast_query, codegen_common]
+import ../../[ast, ast_query, codegen_common, extern_bufs]
 import ./d_ctx, ./d_expr
 import ./d_fns
 
@@ -55,6 +55,66 @@ proc genDCBinding*(ctx: var DCodegenCtx, mem: Decl): string =
                else: ""
   "extern (C)" & mangle & " " & retStr & " " & mem.name & "(" &
     params.join(", ") & ");\n"
+
+proc guardedDParam(ctx: var DCodegenCtx, m: Decl, p: Param,
+                   prelude, args, after: var seq[string]): string =
+  ## One of a guarded C fn's own parameters, as its prototype takes it, with
+  ## what the wrapper does for it.
+  let role = bufRole(p.typ)
+  if role != "":
+    let fill = if role == "BufRead": "rt.tuckRegionIn(" & p.name & ")"
+               else: "rt.tuckRegionOut(" & p.name & ")"
+    prelude.add("    auto tuckˑgˑ" & p.name & " = " & fill & ";")
+    args.add("tuckˑgˑ" & p.name & ".start")
+    after.add("    rt.tuckRegionDrop(tuckˑgˑ" & p.name & ");")
+    return (if role == "BufRead": "const(ubyte)* " else: "ubyte* ") & p.name
+  let t = ctx.dType(p.typ)
+  let owner = m.sizeOwner(p.name)
+  if owner == "":
+    args.add(p.name)
+  elif m.lengthByAddress and p.name == m.externLength:
+    prelude.add("    " & t & " tuckˑgˑlength = cast(" & t & ") tuckˑgˑ" & owner & ".size;")
+    args.add("&tuckˑgˑlength")
+    return t & "* " & p.name
+  else:
+    args.add("cast(" & t & ") tuckˑgˑ" & owner & ".size")
+  t & " " & p.name
+
+proc genGuardedD*(ctx: var DCodegenCtx, mem: Decl): string =
+  ## A C fn taking a guarded buffer (extern_bufs): its prototype under a name
+  ## of its own, and the fn Tuck calls, which maps each buffer for the call,
+  ## passes C the pointers and sizes, takes back the bytes C wrote when their
+  ## length fits, and drops the pages.
+  let raw = "tuckˑrawˑ" & mem.name
+  let cName = if mem.externEmit != "": mem.externEmit else: mem.name
+  let ret = mem.externRawReturn
+  if mem.externLib != "":
+    ctx.cLibs.incl(if mem.externLib.endsWith(".c"):
+                     mem.externLib[0 ..< mem.externLib.len - 2] & ".o"
+                   else: mem.externLib)
+  var rawParams, prelude, args, after: seq[string]
+  for p in mem.externRawParams:
+    rawParams.add(ctx.guardedDParam(mem, p, prelude, args, after))
+  let retStr = if ret.returnsNothing: "void" else: ctx.dType(ret)
+  result = "extern (C) pragma(mangle, \"" & cName & "\") " & retStr & " " & raw & "(" &
+           rawParams.join(", ") & ");\n"
+  var shown: seq[string]
+  for p in mem.fnParams: shown.add(ctx.dType(p.typ) & " " & p.name)
+  let shownRet = if mem.fnReturnType.returnsNothing: "void" else: ctx.dType(mem.fnReturnType)
+  result.add shownRet & " " & mem.name & "(" & shown.join(", ") & ") {\n"
+  result.add prelude.join("\n") & "\n"
+  let call = raw & "(" & args.join(", ") & ");"
+  result.add(if ret.returnsNothing: "    " & call & "\n" else: "    auto tuckˑgˑanswer = " & call & "\n")
+  if mem.externGives != "":
+    let length = if mem.lengthByAddress: "cast(ulong) tuckˑgˑlength" else: "cast(ulong) tuckˑgˑanswer"
+    result.add "    " & shownRet & " tuckˑgˑout;\n"
+    result.add "    tuckˑgˑout." & mem.externGives & " = rt.tuckRegionTake(tuckˑgˑ" &
+               mem.externGives & ", " & length & ");\n"
+    if not ret.returnsNothing: result.add "    tuckˑgˑout.result = tuckˑgˑanswer;\n"
+  result.add after.join("\n") & "\n"
+  if mem.externGives != "": result.add "    return tuckˑgˑout;\n"
+  elif not ret.returnsNothing: result.add "    return tuckˑgˑanswer;\n"
+  result.add "}\n"
 
 proc externShapeArg*(ctx: var DCodegenCtx, ret: Type, retStr: string): string =
   ## A record-returning extern hands the runtime the shape to FILL, as a
@@ -123,6 +183,7 @@ proc genDExternFwd*(ctx: var DCodegenCtx, mem: Decl): string =
   let todo = dExternTodo(mem)
   if todo != "": return todo
   # A C-header extern binds a real symbol rather than forwarding to tuck_rt.
+  if mem.isGuarded: return ctx.genGuardedD(mem)
   if mem.externHeader != "": return ctx.genDCBinding(mem)
   # The app supplies it (`--lib`): the library entry defines it.
   if mem.name in libHostImports: return ""

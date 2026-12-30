@@ -1,11 +1,9 @@
 /* C impl module for std.compress, the twin of compress_shim.nim. DEFLATE, zlib
- * and gzip are zlib's; Zstandard is libzstd's. What uncompresses answers a
+ * and gzip are zlib's (Zstandard is declared in compress.tuck). What uncompresses answers a
  * leading 1 and the bytes, or a single 0. */
 #include "tuck_shim.h"
 #include <zlib.h>
-#include <zstd.h>
 #pragma comment(lib, "z")
-#pragma comment(lib, "zstd")
 
 static const uint8_t failed[1] = {0};
 static int window_bits(int64_t format) { return format == 0 ? -15 : format == 1 ? 15 : 31; }
@@ -62,24 +60,5 @@ tk_seq tuck_zUncompress(int64_t format, tk_seq data, int64_t limit) {
   if (rc != Z_STREAM_END || total > limit) return fail(&out);
   ((uint8_t *)out.p)[0] = 1;
   out.len = total + 1;
-  return out;
-}
-tk_seq tuck_zstdCompress(int64_t level, tk_seq data) {
-  size_t cap = ZSTD_compressBound((size_t)data.len), n;
-  tk_seq out = room((int64_t)cap + 1);
-  n = ZSTD_compress(out.p, cap, data.p, (size_t)data.len, (int)level);
-  if (ZSTD_isError(n)) tk_seq_free(&out);
-  else out.len = (int64_t)n;
-  return out;
-}
-tk_seq tuck_zstdDecompress(tk_seq data, int64_t limit) {
-  unsigned long long size = ZSTD_getFrameContentSize(data.p, (size_t)data.len);
-  tk_seq out = {0, 0, 0};
-  size_t n;
-  if (size >= INT32_MAX || (int64_t)size > limit) return fail(&out);
-  out = room((int64_t)size + 1);
-  n = ZSTD_decompress((uint8_t *)out.p + 1, (size_t)size, data.p, (size_t)data.len);
-  if (ZSTD_isError(n) || n != size) return fail(&out);
-  ((uint8_t *)out.p)[0] = 1;
   return out;
 }

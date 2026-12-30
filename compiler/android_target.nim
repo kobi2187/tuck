@@ -158,10 +158,15 @@ proc androidMinicoro*(abi: AndroidAbi, vendor, dest: string): bool =
             "#define MINICORO_IMPL\n#include \"minicoro.h\"\n")
   removeFile(dest)   # llvm-ar adds to an archive that exists
   let obj = work / "minicoro.o"
+  # ...and the pages of a guarded buffer, as the host's archive has them
+  let region = vendor.parentDir.parentDir / "tuckrt_c" / "tuck_region.c"
+  let regionObj = work / "tuck_region.o"
   execShellCmd(quoteShell(ndkClang(ndk, abi)) & " -O2 -fPIC -c -I" & quoteShell(vendor) &
                " " & quoteShell(work / "minicoro.c") & " -o " & quoteShell(obj)) == 0 and
+    execShellCmd(quoteShell(ndkClang(ndk, abi)) & " -O2 -fPIC -std=c11 -c " &
+                 quoteShell(region) & " -o " & quoteShell(regionObj)) == 0 and
     execShellCmd(quoteShell(ndkBin(ndk) / "llvm-ar") & " rcs " & quoteShell(dest) & " " &
-                 quoteShell(obj)) == 0
+                 quoteShell(obj) & " " & quoteShell(regionObj)) == 0
 
 # --- D (docs/android/DESIGN.md step 9) -------------------------------------
 # D reaches Android through LDC alone (dmd has no ARM or Android target).

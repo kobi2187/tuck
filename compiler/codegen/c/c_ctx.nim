@@ -79,6 +79,7 @@ type
     modPaths*: Table[ModuleId, string]   ## each module's file
     lib*: JsonNode                  ## the `--lib` interface, nil for a program
     usesSys*, usesStore*, usesNet*, usesTask*: bool   ## which runtime files it needs
+    usesRegion*: bool               ## a C fn takes a guarded buffer (tuck_region.c)
     awaitsSignals*: bool
     usesStack*: bool                ## a statement or an actor runs on a helper stack
     frames*: Table[string, CFrame]  ## by C name

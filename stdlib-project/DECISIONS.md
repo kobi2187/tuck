@@ -105,6 +105,12 @@ This moves the line below, drawn on 2026-11-08.
   read as each other. Every bit pattern is a value of both, so they are total
   and safe, and there is no general cast. Each backend prints them inline: a
   Nim `cast`, an Odin `transmute`, a C union, a D read of its own parameter.
+* **libzstd is declared, its bytes in guarded buffers** (`BufRead`,
+  `BufWrite`, tuck-spec 7.1): `std.compress` calls `ZSTD_compress` and
+  `ZSTD_decompress` directly, and the runtime maps what each reads and writes
+  for that call alone, so libzstd cannot write past its room, into its input,
+  or keep a pointer. zlib stays a shim: its `z_stream` keeps pointers between
+  calls by design, which a guarded buffer refuses.
 
 ## Where the line falls: shim, or native Tuck (owner's ruling, 2026-11-08)
 

@@ -1207,6 +1207,15 @@ type
                                  # in place: each must be a `var` place, and a
                                  # member passing `self` there changes its
                                  # object (audit O1b, O1c)
+      externGives*: string  # [gives: dst] — the `Buf [writes]` parameter whose
+                            # bytes a guarded C fn gives back (extern_bufs)
+      externLength*: string # [length: result] or [length: destLen] — where its
+                            # length comes from: the C result, or the size
+                            # parameter, passed by address
+      externRawParams*: seq[Param] # a guarded C fn's own parameters, `Buf`s and
+                                   # sizes as C takes them; empty = not guarded.
+                                   # fnParams are the ones Tuck calls it with
+      externRawReturn*: Type # and its own result, before `gives` adds the bytes
       externLib*: string    # extern [c, header: "zlib.h", lib: "z"] — the C
                             # library to link. Nim emits {.passL: "-lz".};
                             # Odin emits `foreign import z "system:z"`.

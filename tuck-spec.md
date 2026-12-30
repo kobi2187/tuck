@@ -2035,6 +2035,37 @@ expression that obtained it (`TK-TY07`, `TK-TY08`). This is not merely an FFI
 convention: it is what keeps the no-aliasing guarantee true at the one place
 the language cannot see the other side of.
 
+**Bytes cross to C in guarded buffers** (ruled 2026-12-30). A C fn that reads
+or writes bytes declares each buffer with the parameter that carries its size,
+and says how its bytes come back:
+
+```tuck
+extern [c, header: "zstd.h", lib: "zstd"]:
+  fn ZSTD_compress({dst: BufWrite [size: dstCapacity], dstCapacity: usize,
+                    src: BufRead [size: srcSize], srcSize: usize,
+                    compressionLevel: i32}) -> usize [gives: dst, length: result]
+
+fn small({data: Seq[u8], room: int}) -> Seq[u8]:
+  let r = {dst: room, src: data, compressionLevel: 3} ZSTD_compress
+  return r.dst
+```
+
+Tuck calls it with the bytes to read and the room to write, never a pointer
+or a size: the sizes are filled in, and the call gives `{result, dst}`.
+Behind it the runtime maps each buffer for that call alone: what C reads is a
+copy in read-only pages, what it writes is fresh pages, and an unmapped page
+lies on each side. So the processor stops C at its first byte past a buffer,
+at a write to what it only reads, and (the pages lose all access when the
+call returns) at a later use of a pointer it kept. The bytes come back as a
+copy of the length C reported, and only if it fits the room. `length:` is
+`result`, or the written buffer's size parameter, which C then writes through
+its address (zlib's `uLongf *destLen`). One buffer at most is written; each
+`size:` names an integer parameter used by that buffer alone (`TK-PA24`). A
+board and a kernel module map no pages, and are refused (`TK-TG01`). What a
+guarded buffer cannot stop is C writing through some other pointer of its own;
+an interface that keeps pointers between calls (zlib's `z_stream`) is not one
+it can describe, and stays behind `extern [impl: ...]`.
+
 **How Tuck reaches the machine.** Three mechanisms, all declared:
 - `extern [impl: nim "...", odin "...", d "...", c "..."]` binds each backend's own
   library;

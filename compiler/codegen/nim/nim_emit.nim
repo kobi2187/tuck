@@ -6,7 +6,7 @@
 # (`emitNim`) — imported by tuck.nim; genDecl (nim_decl.nim) and, below it,
 # genExpr (nim_expr.nim) sit beneath this in the import order.
 import std/[strutils, tables, sets]
-import ../../[ast, resolution, ast_query, codegen_common, name_prefix]
+import ../../[ast, resolution, ast_query, codegen_common, name_prefix, extern_bufs]
 import ./nim_ctx, ./nim_decl
 
 proc genDeclsOfKind*(ctx: var CodegenCtx, m: Module, kinds: set[DeclKind]): string =
@@ -149,6 +149,7 @@ proc emitNim*(m: Module, res: Resolution,
   # Every Nim build from such a checkout failed. Nim takes a string literal.
   result.add("import \"" & rtImport & "\"\n")
   if m.hasProbes: result.add("import \"" & rtImport[0 ..< rtImport.rfind('/')] & "/tuck_probe\"\n")
+  if m.hasGuarded: result.add("import \"" & rtImport[0 ..< rtImport.rfind('/')] & "/tuck_region\"\n")
   result.add(genRtExport(m))
   result.add(genImplImports(m))
   result.add(genLinkFlags(m))

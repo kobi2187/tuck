@@ -10,6 +10,7 @@ from ../../mangle import mangleName, nkFn
 type CFile* = object
   text*: string
   usesSys*, usesStore*, usesNet*, usesTask*: bool   ## the runtime files it needs
+  usesRegion*: bool              ## a C fn takes a guarded buffer (tuck_region.c)
   usesStack*: bool               ## it switches stacks
   threads*: bool                 ## an actor has a thread (`--actors:thread`)
   libs*, sources*: seq[string]   ## what the link line needs
@@ -206,6 +207,7 @@ proc emitC*(mods: seq[LoadedModule], res: Resolution, real: ModuleMap, base: str
   result.usesStore = p.usesStore
   result.usesNet = p.usesNet
   result.usesTask = p.usesTask
+  result.usesRegion = p.usesRegion
   result.usesStack = p.usesStack
   result.threads = p.usesTask and actorThreads()
   for lib in p.libs: result.libs.add lib

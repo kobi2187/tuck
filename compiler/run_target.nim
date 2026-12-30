@@ -21,6 +21,7 @@ type
     fcFloats = "floating point"
     fcFixedAddresses = "memory at fixed addresses"
     fcVectorTable = "a vector table of the program's own"
+    fcPages = "memory pages it maps and guards (a `BufRead` or `BufWrite`)"
 
   TargetKind* = enum
     tgComputer    ## a program of this computer's operating system, or Android's
@@ -37,7 +38,7 @@ type
 const
   thisComputer* = RunTarget(kind: tgComputer, name: "on this computer", wordBits: 64,
     has: {fcClock, fcFiles, fcNetwork, fcProcesses, fcInput, fcThreads, fcFloats,
-          fcFixedAddresses, fcVectorTable})
+          fcFixedAddresses, fcVectorTable, fcPages})
     ## A computer has no vector table to give away, but a program for a board is
     ## checked, and run against shims, on one.
   aBoard* = RunTarget(kind: tgBoard, name: "on a board", wordBits: 32,

@@ -28,8 +28,10 @@ type
     ## Every declared type by name — what decides whether a name is an opaque
     ## C handle.
 
-const BuiltinPointerNames = ["cstring", "Buf"]
-  ## The builtin FFI pointers: cstring (char*) and Buf (uint8_t*).
+const BuiltinPointerNames = ["cstring", "Buf", "BufRead", "BufWrite"]
+  ## The builtin FFI pointers: cstring (char*), Buf (uint8_t*), and the two
+  ## guarded ones a C fn reads and writes (extern_bufs), which a signature
+  ## alone holds: a caller passes bytes and room, never one of these.
 
 proc isPointerKind(decls: TypeDecls, t: Type): bool =
   ## Is this type held as a raw pointer?

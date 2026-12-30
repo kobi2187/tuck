@@ -16,6 +16,7 @@ import parser_stringify
 import parser_type
 import diagnostics
 import system_syntax
+import extern_bufs
 
 type
   ExternBinding* = object
@@ -685,6 +686,11 @@ proc parseBindingAttr(p: var Parser, tail: var SignatureTail, name: string): boo
     discard p.expect(tkColon)
     tail.writes.add(p.expectName(
       "Expected the parameter an extern changes in place after 'writes:'").value)
+  of "gives", "length":
+    # `[gives: dst, length: result]`: a guarded C fn's bytes (extern_bufs)
+    discard p.expect(tkColon)
+    let v = p.expectName("Expected a parameter, or `result`, after '" & name & ":'").value
+    if name == "gives": tail.gives = v else: tail.length = v
   of "fulfils":
     # `[fulfils: radio]` or `[fulfils: Quad.radio]`: the system instance this
     # fn belongs to (docs/design/SYSTEM-DECLARATIONS.md).
@@ -1395,7 +1401,8 @@ proc parseSigFn*(p: var Parser, what: string): Decl =
        fnReturnType: retType, fnEffects: sig.effects, fnDepth: sig.depth,
        fnBody: nil, fnErrorTypes: sig.errTypes, externEmit: sig.emit,
        fnResourceKinds: sig.resources, externKeeps: sig.keeps,
-       externView: sig.view, externWrites: sig.writes)
+       externView: sig.view, externWrites: sig.writes,
+       externGives: sig.gives, externLength: sig.length)
 
 proc parseTaskDecl*(p: var Parser, sp: Span): Decl =
   ## task name({params}) -> ret [effects]: body (spec 9.2)
@@ -1522,7 +1529,10 @@ proc parseExternDecl*(p: var Parser, sp: Span): Decl =
   discard p.advance() # extern
   let binding = p.parseExternBinding()
   let decls = p.parseSigBlock("extern")
-  for d in decls: applyExternBinding(d, binding)
+  for d in decls:
+    applyExternBinding(d, binding)
+    let wrong = guardBuffers(d)   # `Buf [reads]` / `Buf [writes]` (extern_bufs)
+    if wrong != "": p.reportError(wrong, d.span.line, d.span.col, dc = dcPaGuardedBuf)
   Decl(span: sp, kind: dkExtern, name: "extern", mixinMembers: decls)
 
 proc parsePendingDecl*(p: var Parser, sp: Span): Decl =

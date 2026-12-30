@@ -1885,6 +1885,29 @@ type. Legal as an extern *parameter*; illegal as an extern *return* — even
 buried in a wrapper (`-> !cstring`) — and illegal in a record field, a plain fn
 signature, a `Seq` element, a mixin member, or an actor field.
 
+**Bytes go to C in guarded buffers** (`BufRead`, `BufWrite`; ruled
+2026-12-30). A C fn's buffer names the parameter carrying its size, and the fn
+says how its bytes come back:
+
+```tuck
+extern [c, header: "zstd.h", lib: "zstd"]:
+  fn ZSTD_compress({dst: BufWrite [size: dstCapacity], dstCapacity: usize,
+                    src: BufRead [size: srcSize], srcSize: usize,
+                    compressionLevel: i32}) -> usize [gives: dst, length: result]
+```
+
+The caller writes neither pointers nor sizes: `{dst: room, src: data,
+compressionLevel: 3} ZSTD_compress` gives `{result: usize, dst: Seq[u8]}`. The
+runtime maps each buffer for the call alone (`compiler/tuckrt_c/tuck_region.c`,
+one file for all four backends): read-only pages for what C reads, fresh pages
+for what it writes, an unmapped page on each side, all access gone when the
+call returns. A write past the room, a write to the input, a step back past
+the start or a pointer used after the call is stopped by the processor at that
+access; a length past the room brings back no bytes. `compiler/extern_bufs.nim`
+checks a declaration (`TK-PA24`); a board or kernel module is refused
+(`TK-TG01`); `tests/suites/guarded_buffers.nim` holds a C library that
+misbehaves each way, on every backend. `std.compress` binds libzstd this way.
+
 ### fnsig — named function signatures
 
 ```tuck
