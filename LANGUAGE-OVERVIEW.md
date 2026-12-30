@@ -221,6 +221,11 @@ Construction is postfix: `{port: 80} Server`.
 fields, a copy is independent of its source, and the emitted Nim says
 `= object`, not `ref object`.
 
+`let {port: p, timeout: t} = config` binds copies of fields to names of your
+own, and `config` stays whole (spec 2.2). Every name is written out, a field
+and a name appear once, and fields left out are not bound (TK-PA23). A value
+that is handed over is taken apart with `@`: `let {conn: @c} = @s`.
+
 A record var passed as a whole payload **explodes into params** — emitted Nim
 is `advance(p.position, p.step)` (`tests/suites/cli_smoke.nim`).
 
@@ -2180,8 +2185,7 @@ Three things to know:
   with `let @h = acquire ...` and given away as `@h`, exactly once on every
   path (`finish @h.value, udp`, a send, a store, a return, `discard @h`).
   `h.sent = 5` changes the one object. A list of them is emptied by `for @h in
-  @hs:`, a record holding one is taken apart by `let {conn: @c} = @s` (the one
-  destructuring Tuck has), and an actor keeps one in a `?T` field, which
+  @hs:`, a record holding one is taken apart by `let {conn: @c} = @s`, and an actor keeps one in a `?T` field, which
   `@conn` leaves `none`.
   A handle whose object is gone is a caught error rather than a write to the
   wrong file, which closes the fd-reuse bug class by construction. Two kinds'

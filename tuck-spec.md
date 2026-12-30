@@ -167,15 +167,28 @@ Both forms may be mixed. These are conveniences, not safety rules: a line that
 is hard to read is the author's business, and the language should not force a
 rewrite to say something ordinary.
 
-### 2.2 No Destructuring
+### 2.2 Taking a Record Apart
 
-You do not unpack a struct into local variables. If you need a field, you access
-it via `.fieldName` on the flowing struct or the bound variable. The struct flows
-as a whole.
+A struct flows as a whole: a fn takes it, and a field is read by name,
+`p.port`. Where you want several fields under names of your own, a `let` takes
+them out (ruled 2026-12-30):
 
-The one exception is a value that is handed over (4.4d): `let {under: @u, key:
-k} = @t` takes it apart, because a part of it can be handed on only once the
-whole is gone (ruled 2026-12-30). A value that is copied is never taken apart.
+```tuck
+fn serve({config: ServerConfig, bag: Bag}) -> int:
+  let {port: port, timeout: t} = config   # port is config.port, t is config.timeout
+  var {xs: ys} = bag                      # a var: ys may change
+  return port
+```
+
+Each name is a copy of its field and `config` stays whole, as with
+`let port = config.port`. Fields left out are not bound; a field, or a name, is
+listed once, and at least one is (TK-PA23). The names are always written: there
+is no `{port, timeout}` shorthand, so a reader sees where each name comes from.
+
+A value that is handed over (4.4d) is taken apart with `@`, and then it is
+gone: `let {under: @u, key: k} = @t` hands over `t`, each part of it that is
+handed over is named with `@`, and leaving one out is an error, since it would
+be lost.
 
 ### 2.3 Postfix Invocation vs. Mutation
 
@@ -1030,7 +1043,7 @@ hand-over  := '@' name | '@' name '.' 'value'
 let-go     := 'discard' '@' name | '@' name 'discard'
 type-attr  := 'handover'
 consuming  := 'for' '@' name 'in' '@' name ':' block
-take-apart := ('let' | 'var') '{' field ':' '@'? name (',' field ':' '@'? name)* '}' '=' expr
+take-apart := ('let' | 'var') '{' field ':' '@'? name (',' field ':' '@'? name)* '}' '=' expr   # 2.2
 ```
 
 Tuck has three kinds of value (ruled 2026-12-30). Most are **copied**: a value

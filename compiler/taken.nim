@@ -156,14 +156,15 @@ proc failCopy(e: Expr) =
        pathOf(e.assignVal) & "`", e.span)
 
 proc failDestructure(e: Expr, msg: string) =
-  fail(dcTrTaken, msg & ". A `let {...} = @t` takes apart a value that is handed " &
-       "over: each part that is handed over is named with `@` (`{conn: @c}`), " &
-       "each that is copied without it", e.span)
+  fail(dcTrTaken, msg & ". `let {a: x, b: y} = p` binds fields of `p`: a part " &
+       "that is handed over is named with `@` (`{conn: @c} = @s`), a part that " &
+       "is copied without it", e.span)
 
 proc takeApart(w: var Walk, e: Expr) =
   ## `let {under: @u, key: k} = @t`, at the binding of the whole: it is handed
   ## over, and every field of it that is handed over is named.
   let t = w.res.typeFor(e.assignVal)
+  if not w.res.isHandover(w.m, t): return    # copied: each part is a copy
   if not w.fresh(e.assignVal):
     failDestructure(e, "Hand the whole over: write `= @" & pathOf(e.assignVal) & "`")
   for f in w.res.recordFields(w.m, t):
@@ -296,9 +297,9 @@ proc checkRebind(w: Walk, n: Expr) =
   ## is in your hand already.
   let v = if n.assignVal != nil and n.assignVal.isWhole: n.assignVal.receiver
           else: n.assignVal
-  if n.parts.len > 0 and not w.handsOverType(n.assignVal):
-    failDestructure(n, "This takes apart a value that is copied: read its fields " &
-                    "by name instead (`t.key`, spec 2.2)")
+  if n.parts.len > 0 and not w.handsOverType(n.assignVal) and v.isMarked:
+    failDestructure(n, "`" & v.name & "` is copied, so taking it apart leaves it " &
+                    "whole: write `= " & v.name & "`")
   if v.isMarked and not w.handsOverType(v) and n.parts.len == 0:
     fail(dcTrTaken, "`@" & v.name & "` is in your hand already. Store " &
          "it, or write `" & v.name & "` for a copy to look at", n.span)

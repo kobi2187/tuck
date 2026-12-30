@@ -87,6 +87,8 @@ type
     dcPaIfInPayload = "TK-PA21"         ## an `if` as the value of a payload field
     dcPaImportPlace = "TK-PA22"         ## an `import` below a declaration, or
                                           ## inside one
+    dcPaTakeApart = "TK-PA23"           ## `let {a: x, b: y} = p` names no field,
+                                          ## a field twice, or a name twice
 
     # --- TY: type ---------------------------------------------------------
     dcTyMismatch = "TK-TY01"            ## a value does not fit where it flows
@@ -521,6 +523,11 @@ proc parseExplanation(d: DiagCode): string =
     "An `import` further down, or inside a `when`, a `mixin`, a type or a " &
     "fn, is refused (ruled 2026-12-27). Fix: move it to the top. One line " &
     "may name several modules: `import console seq str`."
+  of dcPaTakeApart:
+    "`let {a: x, b: y} = p` binds fields of `p` to new names: `x` is `p.a`, " &
+    "`y` is `p.b`. It names at least one field, each field once and each new " &
+    "name once; a field left out is simply not bound. Fix: list each field " &
+    "you want once, `let {a: x} = p`, or read it by name, `p.a`."
   of dcPaChainAfterPayloadCall:
     "`{payload} fnName` is a complete statement's worth of value on its " &
     "own — a call or a construction, nothing more may follow the same " &
