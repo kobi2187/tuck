@@ -165,6 +165,7 @@ proc genCast*(ctx: var CodegenCtx, e: Expr): string =
   var v = ctx.genExpr(e.castOperand)
   let to = genType(e.castType)
   if e.castHow == chKeep: return to & "(" & v & ")"
+  if e.castHow == chBits: return "cast[" & to & "](" & v & ")"   # a value cast
   let base = genType(Type(kind: tkNamed, name: e.castTo))
   # A declared type is `distinct`: the helpers take the number under it.
   if e.castFrom != "": v = genType(Type(kind: tkNamed, name: e.castFrom)) & "(" & v & ")"
@@ -175,4 +176,5 @@ proc genCast*(ctx: var CodegenCtx, e: Expr): string =
             of chTrap: "tuckFit(" & base & ", " & v & name
             of chClamp: "tuckClamp(" & base & ", " & v & name
             of chByType: "tuckLow(" & base & ", " & v & name
+            of chBits: v
   if to == base: fit else: to & "(" & fit & ")"

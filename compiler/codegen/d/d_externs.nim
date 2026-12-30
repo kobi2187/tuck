@@ -136,8 +136,10 @@ proc genDExternFwd*(ctx: var DCodegenCtx, mem: Decl): string =
                    else: ""
   var args: seq[string]
   for p in mem.fnParams: args.add(p.name)
-  let call = "rt." & emitName & ctx.externShapeArg(ret, retStr) &
-             "(" & args.join(", ") & ")"
+  let call = if mem.isBitCast:   # no runtime carries it: the forwarder is the cast
+               "rt.tuckBits!(" & retStr & ")(" & args[0] & ")"
+             else: "rt." & emitName & ctx.externShapeArg(ret, retStr) &
+                   "(" & args.join(", ") & ")"
   let body = if retStr == "void": call else: "return " & call
   retStr & " " & mem.name & tmplParams & "(" &
     ctx.genDParams(mem.fnParams, templated = mem.fnGenerics.len > 0) & ") {\n" & "    " & body & ";\n" & "}\n"

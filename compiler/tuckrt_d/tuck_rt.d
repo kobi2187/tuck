@@ -583,6 +583,14 @@ private bool holds(T, S)(S v)
     else return cast(long) v >= T.min && cast(long) v <= T.max;
 }
 
+/// `f64ToBits` and its twins (std/bits): the same bits read as `T`, a float
+/// and the unsigned integer of its size. `v` is a parameter, so it has an
+/// address; no pointer leaves here.
+T tuckBits(T, S)(S v) if (T.sizeof == S.sizeof)
+{
+    return *cast(T*) &v;
+}
+
 /// One it does not hold stops the program,
 pragma(inline, true)
 T tuckFit(T, S)(S v, string tn)

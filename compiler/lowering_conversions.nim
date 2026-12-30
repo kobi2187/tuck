@@ -98,12 +98,24 @@ proc decide(res: Resolution, m: Module, real: ModuleMap, c: Expr) =
               else: conversionHow(src.base, dst.base, dst.rule, not c.castType.isNumeric)
   res.foldKnown(m, c)
 
+proc asBitCast(res: Resolution, call: Expr, v: Expr): Expr =
+  ## `{value: x} f64ToBits` and its twins, or nil: a conversion each backend
+  ## prints inline, so no runtime carries them.
+  let d = res.declFor(call)
+  if not d.isBitCast: return nil
+  let (src, dst) = BitCasts[d.name]
+  Expr(id: call.id, span: call.span, kind: exkCast, castOperand: v,
+       castType: Type(span: call.span, kind: tkNamed, name: dst),
+       castHow: chBits, castFrom: src, castTo: dst)
+
 proc asCast(res: Resolution, m: Module, real: ModuleMap, call: Expr): Expr =
   ## The conversion a call of a type's name is, or nil.
   if call == nil or call.kind != exkCall or call.callee == nil or
      call.callee.kind != exkVar: return nil
   let v = convertedValue(call)
   if v == nil: return nil
+  let bits = res.asBitCast(call, v)
+  if bits != nil: return bits
   let name = call.callee.name
   if name in NumericNames and res.declFor(call) != nil: return nil   # a fn so named
   let t = Type(span: call.span, kind: tkNamed, name: name)
@@ -120,4 +132,4 @@ proc lowerConversions*(res: Resolution, m: Module, real: ModuleMap) =
       if c != nil:
         c.id = n.id
         n[] = c[]
-      if n.kind == exkCast: res.decide(m, real, n)
+      if n.kind == exkCast and n.castHow != chBits: res.decide(m, real, n)

@@ -39,6 +39,14 @@ extern:
   fn rotateRight({a: u64, by: int}) -> u64 [pure, no_alloc]
   # Reverse the byte order (endianness swap).
   fn byteSwap({a: u64}) -> u64 [pure, no_alloc]
+  # The same bits, read as the other type: a float and the unsigned integer
+  # of its size (ruled 2026-12-30). Every bit pattern is a value of both, so
+  # these are total and safe; there is no general cast. Each backend prints
+  # them inline (lowering_conversions), no runtime carries them.
+  fn f64ToBits({value: f64}) -> u64 [pure, no_alloc]
+  fn f64FromBits({bits: u64}) -> f64 [pure, no_alloc]
+  fn f32ToBits({value: f32}) -> u32 [pure, no_alloc]
+  fn f32FromBits({bits: u32}) -> f32 [pure, no_alloc]
 
 # ---- on `int` -------------------------------------------------------------
 #

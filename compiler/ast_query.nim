@@ -555,6 +555,19 @@ proc overflowRule*(body: Type): string =
     for a in body.attrs:
       if a.name in OverflowRules: return a.name
 
+const BitCasts* = {"f64ToBits": ("f64", "u64"), "f64FromBits": ("u64", "f64"),
+                   "f32ToBits": ("f32", "u32"), "f32FromBits": ("u32", "f32")}.toTable
+  ## std/bits' four bit casts (ruled 2026-12-30): a float and the unsigned
+  ## integer of its size, each read as the other. Safe because they are only
+  ## these four: every bit pattern is a value of both types. No general cast.
+  ## A call becomes a `chBits` conversion (lowering_conversions); Odin's and
+  ## D's forwarders, which a fn reference reaches, are the cast too.
+
+proc isBitCast*(d: Decl): bool =
+  ## std/bits' `f64ToBits` or a twin: a runtime extern no runtime carries.
+  d != nil and d.kind == dkFn and d.isExtern and d.name in BitCasts and
+    d.externHeader == "" and d.externImpl.len == 0
+
 proc convertedValue*(e: Expr): Expr =
   ## The one value the call `{value: n} T` or `n T` hands over, or nil.
   if e.args.len != 1: return nil

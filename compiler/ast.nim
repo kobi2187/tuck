@@ -408,6 +408,9 @@ type
     chClamp      ## takes the nearest value the target has
     chByType     ## a type parameter's value: `chLowBits` for an integer,
                  ## `chTrap` for a float, known where it is instantiated
+    chBits       ## the same bits read as the other type: `f64ToBits` and
+                 ## its three twins (std/bits), a float and the unsigned
+                 ## integer of its size; every pattern is a value of both
 
   ProbeKind* = enum
     ## What a debug build's probe does with the value it reads (probes).

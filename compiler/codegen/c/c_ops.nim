@@ -158,6 +158,11 @@ proc genCCast*(ctx: var CCodegenCtx, e: Expr): string =
   ## known here, so its conversion is decided here, by the same rule.
   let want = ctx.shapeOf(e.castType)
   let v = ctx.genCExpr(e.castOperand)
+  if e.castHow == chBits:
+    # through a union: C99 reads a member other than the one last written as
+    # the same bytes (6.5.2.3, footnote 82), with no pointer and no memcpy
+    let src = ctx.shapeFor(e.castOperand)
+    return "((union { " & src.c & " a; " & want.c & " b; }){ .a = (" & v & ") }).b"
   var how = e.castHow
   var src = e.castFrom
   if how == chByType:

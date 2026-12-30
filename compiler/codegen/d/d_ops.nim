@@ -119,6 +119,7 @@ proc genDCast*(ctx: var DCodegenCtx, e: Expr): string =
   let v = ctx.genDExpr(e.castOperand)
   let helper = case e.castHow
                of chKeep, chLowBits: return "cast(" & ctx.dType(e.castType) & ")(" & v & ")"
+               of chBits: return "rt.tuckBits!(" & ctx.dType(e.castType) & ")(" & v & ")"
                of chTrap: "rt.tuckFit!("
                of chClamp: "rt.tuckClamp!("
                of chByType: "rt.tuckLow!("

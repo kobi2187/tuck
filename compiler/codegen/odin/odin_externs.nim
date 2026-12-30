@@ -59,6 +59,17 @@ proc implAlias*(module: string): string =
   if ':' in result: result = result.rsplit(':', 1)[^1]
   if '/' in result: result = result.rsplit('/', 1)[^1]
 
+proc forwardedCall(ctx: var OdinCodegenCtx, mem: Decl, alias: string,
+                   argNames: seq[string]): string =
+  ## What a forwarder's body calls. `[emit: "..."]` names the REAL runtime
+  ## symbol, which may differ from the name Tuck sees: std/seq's `len` binds
+  ## to `rtSeqLen`, because a runtime proc called `len` is ambiguous with
+  ## Nim's own. A bit cast has no runtime proc: the forwarder is the cast.
+  if mem.isBitCast:
+    return "transmute(" & ctx.odinType(mem.fnReturnType) & ")(" & argNames[0] & ")"
+  let rtName = if mem.externEmit != "": mem.externEmit else: mem.name
+  alias & "." & rtName & "(" & argNames.join(", ") & ")"
+
 proc genRtForwarder*(ctx: var OdinCodegenCtx, mem: Decl, alias = "rt"): string =
   ## `alias` is the package the bodies live in: the runtime (`rt`) by default,
   ## or an `impl: odin "..."` package. Only the call prefix differs — the shape
@@ -79,11 +90,7 @@ proc genRtForwarder*(ctx: var OdinCodegenCtx, mem: Decl, alias = "rt"): string =
         bound.incl(g)
     params.add(p.name & ": " & ty)
     argNames.add(p.name)
-  # `[emit: "..."]` names the REAL runtime symbol, which may differ from the
-  # name Tuck sees — std/seq's `len` binds to `rtSeqLen`, because a runtime
-  # proc actually called `len` is ambiguous with Nim's own.
-  let rtName = if mem.externEmit != "": mem.externEmit else: mem.name
-  let callStr = alias & "." & rtName & "(" & argNames.join(", ") & ")"
+  let callStr = ctx.forwardedCall(mem, alias, argNames)
   let (bw, _, binnerT) = ctx.odinBangInfo(mem.fnReturnType)
   let retTypeStr = if mem.fnReturnType != nil: ctx.odinType(mem.fnReturnType)
                    else: "void"

@@ -99,8 +99,12 @@ This moves the line below, drawn on 2026-11-08.
 * **A C library's fns are declared, not wrapped.** `std.math` takes libm's
   `floor`, `atan2`, `hypot` and the rest straight from `<math.h>`
   (`extern [c, header: "math.h", lib: "m"]`): one declaration, every backend.
-  What is left of its shim is the four float <-> bits casts, which C has no fn
-  for.
+  It has no shim left.
+* **Four bit casts are built in** (std/bits): `f64ToBits`, `f64FromBits`,
+  `f32ToBits`, `f32FromBits`, a float and the unsigned integer of its size
+  read as each other. Every bit pattern is a value of both, so they are total
+  and safe, and there is no general cast. Each backend prints them inline: a
+  Nim `cast`, an Odin `transmute`, a C union, a D read of its own parameter.
 
 ## Where the line falls: shim, or native Tuck (owner's ruling, 2026-11-08)
 

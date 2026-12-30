@@ -308,6 +308,8 @@ T tuckLow(T, S)(S v, string tn, string file = __FILE_FULL_PATH__, size_t line = 
 // drone's DShot and CRSF code is written against them, which is how their
 // absence here was found (a footprint measurement could not build it on D).
 
+/// `f64ToBits` and its twins (std/bits): the same bits read as `T`.
+T tuckBits(T, S)(S v) nothrow @nogc if (T.sizeof == S.sizeof) { return *cast(T*) &v; }
 ulong bitAnd(ulong a, ulong b) nothrow @nogc { return a & b; }
 ulong bitOr(ulong a, ulong b) nothrow @nogc { return a | b; }
 ulong bitXor(ulong a, ulong b) nothrow @nogc { return a ^ b; }
