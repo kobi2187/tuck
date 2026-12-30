@@ -30,14 +30,14 @@ resources:
   file = File [cap: 8]
 
 fn main() -> int [io]:
-  let a = acquire {fd: 100} File, file, :closeFile
+  let @a = acquire {fd: 100} File, file, :closeFile
   if a.ok:
     {n: a.value.fd} say
-    finish a.value, file
+    finish @a.value, file
   {n: 1} say
-  let b = acquire {fd: 101} File, file, :closeFile
+  let @b = acquire {fd: 101} File, file, :closeFile
   if b.ok:
-    finish b.value, file
+    finish @b.value, file
   return 0
 """
   t.hostRuns "strict: the object is reached by its handle, and closed at `finish`", 0,
@@ -61,17 +61,17 @@ fn say({h: FileHandle}) -> int [io]:
     Closed: 0
     _: h.fd
 fn endIt({h: NetHandle}) -> void [resource: net]:
-  finish h, net
+  finish @h, net
 fn main() -> int [io]:
   let word = "a" + "b"
-  let a = acquire {fd: 7, name: word} File, file, :closeFile
+  let @a = acquire {fd: 7, name: word} File, file, :closeFile
   if not a.ok:
     return 1
   var kept: Seq[FileHandle] = [a.value]
   let one = {h: kept[0]} say
   finish kept[0], file
   let two = {h: kept[0]} say
-  let b = acquire {fd: 9, name: word + "c"} File, file, :closeFile
+  let @b = acquire {fd: 9, name: word + "c"} File, file, :closeFile
   if not b.ok:
     return 2
   if kept[0] is Open:
@@ -79,8 +79,8 @@ fn main() -> int [io]:
   let c = b.value
   if c is Open:
     {text: "still " + c.name} printLine
-    finish c, file
-  let n = acquire {fd: 1, name: "n"} File, net, :closeFile
+    finish @c, file
+  let @n = acquire {fd: 1, name: "n"} File, net, :closeFile
   if n.ok:
     let m = n.value
     {h: m} endIt
@@ -100,7 +100,7 @@ fn open({fd: int}) -> NetHandle? [resource: net]:
   return acquire {fd: fd} File, net, :closeFile
 
 fn end({h: NetHandle}) -> void [resource: net]:
-  finish h, net
+  finish @h, net
 
 fn main() -> int [io]:
   var open4: Seq[NetHandle] = []
@@ -138,7 +138,7 @@ fn main() -> int [io]:
   let c = {fd: 3} open
   let d = {fd: 4} open
   if a.ok:
-    finish a.value, net
+    finish @a.value, net
   {n: 1} say
   let e = {fd: 5} open
   if not e.ok:
@@ -164,9 +164,9 @@ resources:
 
 fn main() -> int [io]:
   for i in 1 .. 4:
-    let h = acquire {fd: i} File, net, :closeFile
+    let @h = acquire {fd: i} File, net, :closeFile
     if h.ok:
-      finish h.value, net
+      finish @h.value, net
   {n: 0} say
   return 0
 """
@@ -179,7 +179,7 @@ resources:
 
 fn main() -> int [io]:
   for i in 1 .. 20:
-    let h = acquire {fd: i} File, sock, :closeFile
+    let @h = acquire {fd: i} File, sock, :closeFile
     if h.ok:
       if h.value.fd == 7:
         {n: 7} say
@@ -198,11 +198,11 @@ fn closeIt({n: int}) -> void:
   return
 
 fn main() -> int [io]:
-  let a = acquire 1, file, :closeIt
-  let b = acquire 2, file, :closeIt
-  let c = acquire 3, file, :closeIt
+  let @a = acquire 1, file, :closeIt
+  let @b = acquire 2, file, :closeIt
+  let @c = acquire 3, file, :closeIt
   if a.ok:
-    finish a.value, file
+    finish @a.value, file
   if not b.ok:
     return 1
   if not c.ok:
@@ -217,15 +217,15 @@ resources:
   sock = File [cap: 1]
 
 fn end({h: SockHandle}) -> void [io, resource: sock]:
-  finish h, sock
+  finish @h, sock
 
 fn main() -> int [io]:
-  let a = acquire {fd: 1} File, sock, :closeFile
+  let @a = acquire {fd: 1} File, sock, :closeFile
   if not a.ok:
     return 1
   let old = [a.value]
   {h: a.value} end
-  let b = acquire {fd: 2} File, sock, :closeFile
+  let @b = acquire {fd: 2} File, sock, :closeFile
   if b.ok:
     {h: old[0]} end
     {n: b.value.fd} say
@@ -251,19 +251,19 @@ fn closeStr({s: str}) -> void [io]:
   {text: "str " + s} printLine
 fn main() -> int [io]:
   for i in 1 .. 20:
-    let a = acquire {fd: i, unsaved: "n" + "y"} File, file, :closeFile
+    let @a = acquire {fd: i, unsaved: "n" + "y"} File, file, :closeFile
     if a.ok:
       a.value.unsaved = a.value.unsaved + "z"
       if i > 3:
-        finish a.value, file
+        finish @a.value, file
   let s = "a" + "b"
   let u = "c" + "d"
-  let one = acquire s, tiny, :closeStr
-  let two = acquire u, tiny, :closeStr
+  let @one = acquire s, tiny, :closeStr
+  let @two = acquire u, tiny, :closeStr
   if two.ok:
     return 1
   if one.ok:
-    finish one.value, tiny
+    finish @one.value, tiny
   return 0
 """
   t.odinTracked "what a table's objects own is freed: when closed, and when refused by a full table", 0
@@ -283,10 +283,10 @@ fn shut({i: Item}) -> void:
 fn churn({rounds: int}) -> int [resource: item]:
   var sum = 0
   for r in 1 .. rounds:
-    let h = acquire {n: r} Item, item, :shut
+    let @h = acquire {n: r} Item, item, :shut
     if h.ok:
       sum = sum + h.value.n
-      finish h.value, item
+      finish @h.value, item
   return sum
 actor Worker:
   total: int = 0
@@ -321,7 +321,7 @@ fn shut({i: Item}) -> void:
 fn hold({count: int}) -> Seq[ItemHandle] [resource: item]:
   var hs: Seq[ItemHandle] = []
   for r in 1 .. count:
-    let h = acquire {n: r, name: "x"} Item, item, :shut
+    let @h = acquire {n: r, name: "x"} Item, item, :shut
     if h.ok:
       hs ..push {value: h.value}
   return hs
@@ -329,7 +329,7 @@ fn total({hs: Seq[ItemHandle]}) -> int [resource: item]:
   var sum = 0
   for h in hs:
     sum = sum + h.n
-    finish h, item
+    finish @h, item
   return sum
 fn churn({count: int}) -> int [resource: item]:
   let hs = {count: count} hold
@@ -373,12 +373,12 @@ actor Keeper:
   done: bool = false
   on take({h: ConnHandle}) [io, resource: conn]:
     h.log = h.log + " used by the actor"
-    finish h, conn
+    finish @h, conn
     done = true
 fn finished() -> bool:
   return Keeper.done
 fn main() -> int [io]:
-  let h = acquire {id: 7, log: "opened by main"} Conn, conn, :hangUp
+  let @h = acquire {id: 7, log: "opened by main"} Conn, conn, :hangUp
   if not h.ok:
     return 1
   Keeper send take {h: h.value}

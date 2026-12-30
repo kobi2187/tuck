@@ -189,7 +189,8 @@ type
     dcTrNotOwn = "TK-TR03"              ## a state given to another object than the one it is in
     dcTrIdentity = "TK-TR04"            ## a field of the type's `identity:` line given another value
     dcTrBadIdentity = "TK-TR05"         ## an `identity:` line that names no field, or not one field
-    dcTrTaken = "TK-TR06"               ## what `takeOut` gave, not marked, handed over twice or lost
+    dcTrTaken = "TK-TR06"               ## what is handed over (`takeOut`'s, a `[handover]` value): not marked, handed over twice, used after, or lost
+    dcTrHandoverUndeclared = "TK-TR07"  ## a type holding a `[handover]` value, not declared `[handover]` itself
     dcCnNotConst = "TK-CN01"            ## `const` initialised at runtime
     dcEfBudget = "TK-EF01"              ## callee's effects exceed the caller's
     dcEfUnused = "TK-EF02"              ## a declared [io] nothing in the body needs
@@ -313,7 +314,6 @@ type
     dcRsHoldsNothing = "TK-RS15"        ## acquire or finish of a kind that names no type
     dcRsBadCloser = "TK-RS16"           ## a closing fn that cannot close what the kind holds
     dcRsHandleArm = "TK-RS17"           ## a match on a handle whose arms are not `Open` and `Closed`
-    dcRsUsedAfterSend = "TK-RS18"       ## a use of a handle that can have been sent to an actor
     dcScNoStateData = "TK-SC01"         ## a field read or written where the value can be in a state without it
     dcScStateNotTaken = "TK-SC02"       ## an argument that can be in a state the param does not take
     dcScStateNotReturned = "TK-SC03"    ## a value returned in a state the signature does not name
@@ -1134,7 +1134,21 @@ proc ruleExplanation(d: DiagCode): string =
     "pass it to a fn, before and after. On each way through the code where there " &
     "is something in `s`, `@s` is written once, where it is stored, sent, " &
     "returned or given to a fn that keeps it; `discard @s` lets it go. Something " &
-    "you have just made needs no `@`."
+    "you have just made needs no `@`.\n\n" &
+    "A value of a `[handover]` type (a resource handle, or a type declared " &
+    "`type Conn [handover]:`) is the one of its kind, so the same holds for it, " &
+    "wherever it comes from: `let @h = acquire c, conn, :hangUp`, then " &
+    "`Keeper send take {h: @h.value}` or `finish @h.value, conn`. Once it is " &
+    "handed over it is not yours: the name may not even look at it. A fn's " &
+    "parameter of such a type is in its hand when the fn hands it over " &
+    "somewhere (`@p`), and the caller then writes `@` too; otherwise the fn only " &
+    "looks, and the caller writes the plain name. A task and an `on` handler " &
+    "own what they are given."
+  of dcTrHandoverUndeclared:
+    "A value of a `[handover]` type is never copied, so a type that holds one " &
+    "is not copied either. That is said where the type is declared, so a " &
+    "reader sees it there: `type Pair [handover]:`. A `?T` or a `Seq[T]` of " &
+    "such a `T` is handed over with no word needed."
   of dcCnNotConst: "A `const` must be compile-time data."
   of dcEfBudget:
     "A callee's effects must fit inside its caller's declared budget: a pure " &
@@ -1721,12 +1735,6 @@ proc ruleExplanation(d: DiagCode): string =
     "refused; where it cannot (two copies of one handle), the second finish " &
     "does nothing. Fix: finish it once, on every path — a `defer:` right after " &
     "the `if h.ok:` guard does."
-  of dcRsUsedAfterSend:
-    "A handle sent to an actor is the actor's from then on: it uses the object " &
-    "and finishes it. The sender gives it up, so two threads never use one " &
-    "object. Using it after the send, on some path, is refused. Fix: send it " &
-    "after the sender's last use, or send the values the actor needs and keep " &
-    "the handle."
   of dcRsUsedAfterFinish:
     "A handle that can be finished on some path here is read, passed or stored. " &
     "Its object is closed, and a use the compiler cannot see stops the program. " &

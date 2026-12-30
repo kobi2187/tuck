@@ -194,11 +194,11 @@ fn stream({conn: ConnHandle, path: str, base: int, index: int, need: int}) -> in
 # connection says so in its own signature.
 task pull({host: str, port: int, path: str, c: Chunk}) -> ?int [io, resource: conn]:
   let sock = {host: host, port: port} dial
-  let link = acquire {sock: sock} Conn, conn, :closeConn
+  let @link = acquire {sock: sock} Conn, conn, :closeConn
   if not link.ok:
     return
   defer:
-    finish link.value, conn
+    finish @link.value, conn
 
   let base = {conn: link.value, path: path, host: host, c: c} open
   let need = {c} remaining

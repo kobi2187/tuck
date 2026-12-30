@@ -43,7 +43,7 @@ fn note({h: FileHandle, s: str}) -> void:
   h.unsaved = h.unsaved + s
 
 fn hangUp({h: FileHandle}) -> void [io, resource: file]:
-  finish h, file
+  finish @h, file
 
 fn main() -> int [io]:
   let a = {fd: 1} open
@@ -57,7 +57,7 @@ fn main() -> int [io]:
     {h: h} hangUp
   let b = {fd: 2} open
   if b.ok:
-    finish b.value, file
+    finish @b.value, file
   "end" printLine
   return 0
 """
@@ -80,7 +80,7 @@ fn main() -> int [io]:
   var sum = 0
   for h in held:
     sum = sum + h.fd
-    finish h, file
+    finish @h, file
   return sum
 """
   t.hostRuns "a loop's variable is a new handle each time round", 12, "close 3 .*\\nclose 4 .*\\nclose 5"
@@ -92,7 +92,7 @@ resources:
 fn endAll({held: Seq[FileHandle]}) -> int [resource: file]:
   var sum = 0
   for h in held:
-    finish h, file
+    finish @h, file
     sum = sum + h.fd
   return sum
 
@@ -108,16 +108,16 @@ resources:
 
 fn main() -> int [io]:
   for i in 3 .. 6:
-    let h = acquire {fd: i, unsaved: ""} File, file, :closeFile
+    let @h = acquire {fd: i, unsaved: ""} File, file, :closeFile
     if h.ok:
-      finish h.value, file
+      finish @h.value, file
       "finished" printLine
-  let n = acquire {fd: 8, unsaved: ""} File, net, :closeFile
-  let m = acquire {fd: 9, unsaved: ""} File, net, :closeFile
+  let @n = acquire {fd: 8, unsaved: ""} File, net, :closeFile
+  let @m = acquire {fd: 9, unsaved: ""} File, net, :closeFile
   if not m.ok:
     return 1
   if n.ok:
-    finish n.value, net
+    finish @n.value, net
   "end" printLine
   return 0
 """
@@ -145,11 +145,11 @@ fn main() -> int [io]:
   if not s.ok:
     return 1
   s.value.sent = 7
-  let t = acquire {under: s.value, key: [1, 2]} Tls, tls, :closeTls
+  let @t = acquire {under: s.value, key: [1, 2]} Tls, tls, :closeTls
   if t.ok:
     t.value.under.sent = t.value.under.sent + 1
     let k = t.value.key[1] ^int
-    finish t.value, tls
+    finish @t.value, tls
     return k
   return 3
 """
@@ -185,9 +185,9 @@ fn closeFile({fd: int}) -> void [io]:
   "closed" printLine
 
 task work({fd: int}) -> int [io, resource: file]:
-  let a = acquire fd, file, :closeFile
+  let @a = acquire fd, file, :closeFile
   if a.ok:
-    finish a.value, file
+    finish @a.value, file
     "after" printLine
     return fd
   return 0
@@ -206,8 +206,8 @@ fn main() -> int [io]:
       ("...or is not there", "", ":nope", "TK-RS16"),
       ("the closing fn is always named", "", "", "how the object is closed")]:
     t.src "type File:\n  fd: int\n\nresources:\n  file = File\n\n" & fnText &
-          "\nfn main() -> int:\n  let h = acquire {fd: 1} File, file" &
-          (if closer == "": "" else: ", " & closer) & "\n  if h.ok:\n    finish h.value, file\n  return 0\n"
+          "\nfn main() -> int:\n  let @h = acquire {fd: 1} File, file" &
+          (if closer == "": "" else: ", " & closer) & "\n  if h.ok:\n    finish @h.value, file\n  return 0\n"
     t.badCheck name, says
   t.src """
 resources:
@@ -217,9 +217,9 @@ fn c({n: int}) -> void:
   return
 
 fn main() -> int:
-  let h = acquire 1, file, :c
+  let @h = acquire 1, file, :c
   if h.ok:
-    finish h.value, file
+    finish @h.value, file
   return 0
 """
   t.badCheck "a kind must say what it holds before it can hold one", "TK-RS15"
@@ -252,9 +252,9 @@ fn c({n: int}) -> void:
 actor Worker:
   var n: int = 0
   on go({x: int}):
-    let a = acquire x, file, :c
+    let @a = acquire x, file, :c
     if a.ok:
-      finish a.value, file
+      finish @a.value, file
 
 fn main() -> int:
   Worker send go {x: 1}
@@ -273,81 +273,187 @@ fn hangUp({c: Conn}) -> void:
 actor Keeper:
   n: int = 0
   on take({h: ConnHandle}) [resource: conn]:
-    finish h, conn
+    finish @h, conn
 """
   t.src keeper & """
 fn main() -> int [resource: conn]:
-  let h = acquire {id: 7} Conn, conn, :hangUp
+  let @h = acquire {id: 7} Conn, conn, :hangUp
   if not h.ok:
     return 1
   let id = h.value.id
-  Keeper send take {h: h.value}
+  Keeper send take {h: @h.value}
   return id
 """
   t.okCheck "a handle may be sent to an actor, which finishes it"
+
+  # A handle is handed over, never copied (`[handover]`, TK-TR06): `@h` where
+  # it is given away, once, on every path; the plain name only looks, and only
+  # while it is yours. So the sender cannot use what it sent.
+  t.src keeper & """
+fn main() -> int [resource: conn]:
+  let @h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  Keeper send take {h: h.value}
+  return 0
+"""
+  t.badCheck "...given away by `@h`, not by its plain name", "TK-TR06.*Hand over `@h.value`"
   t.src keeper & """
 fn main() -> int [resource: conn]:
   let h = acquire {id: 7} Conn, conn, :hangUp
   if not h.ok:
     return 1
-  Keeper send take {h: h.value}
-  return h.value.id
+  Keeper send take {h: @h.value}
+  return 0
 """
-  t.badCheck "...and the sender may not use it after the send", "TK-RS18.*sent to actor 'Keeper'"
+  t.badCheck "...and bound with `@`", "TK-TR06.*mark it: `let @h = ...`"
   t.src keeper & """
 fn main() -> int [resource: conn]:
-  let h = acquire {id: 7} Conn, conn, :hangUp
+  let @h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  Keeper send take {h: @h.value}
+  return h.value.id
+"""
+  t.badCheck "...and the sender may not look at it after the send", "TK-TR06.*not yours to look at"
+  t.src keeper & """
+fn main() -> int [resource: conn]:
+  let @h = acquire {id: 7} Conn, conn, :hangUp
   if not h.ok:
     return 1
   if h.value.id > 3:
-    Keeper send take {h: h.value}
-  finish h.value, conn
+    Keeper send take {h: @h.value}
+  finish @h.value, conn
   return 0
 """
-  t.badCheck "...nor finish it where it can have been sent", "TK-RS18.*can have been sent"
+  t.badCheck "...nor finish it where it can have been sent", "TK-TR06.*already handed over, on one of the ways"
   t.src keeper & """
 fn main() -> int [resource: conn]:
-  let h = acquire {id: 7} Conn, conn, :hangUp
+  let @h = acquire {id: 7} Conn, conn, :hangUp
   if not h.ok:
     return 1
-  Keeper send take {h: h.value}
-  Keeper send take {h: h.value}
+  Keeper send take {h: @h.value}
+  Keeper send take {h: @h.value}
   return 0
 """
-  t.badCheck "...nor send it twice", "TK-RS18.*cannot be sent"
+  t.badCheck "...nor send it twice", "TK-TR06.*already handed over"
   t.src keeper & """
 fn main() -> int [resource: conn]:
-  let h = acquire {id: 7} Conn, conn, :hangUp
+  let @h = acquire {id: 7} Conn, conn, :hangUp
   if not h.ok:
     return 1
   let a = h.value
-  let b = a
-  Keeper send take {h: a}
-  return b.id
+  Keeper send take {h: @a}
+  return 0
 """
-  t.badCheck "...nor use another name for it", "TK-RS18.*'b' was sent"
+  t.badCheck "...nor copy it to another name", "TK-TR06.*mark it: `let @a = ...`"
   t.src keeper & """
-fn give({h: ConnHandle}) -> void [resource: conn]:
-  Keeper send take {h: h}
 fn main() -> int [resource: conn]:
-  let h = acquire {id: 7} Conn, conn, :hangUp
+  let @h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  let @a = h.value
+  Keeper send take {h: @a}
+  return 0
+"""
+  t.badCheck "...not even marked: it moves by `@`", "TK-TR06.*Hand over `@h.value`"
+  t.src keeper & """
+fn main() -> int [resource: conn]:
+  let @h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  let @a = @h.value
+  Keeper send take {h: @a}
+  return 0
+"""
+  t.okCheck "...which it does"
+  t.src keeper & """
+fn main() -> int [resource: conn]:
+  let @h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  return h.value.id
+"""
+  t.badCheck "...and once on every path: one never given away would be lost", "TK-TR06.*would be lost"
+
+  # A fn says by its body whether it keeps a handle (`@h` in it) or only looks,
+  # and its caller writes the same.
+  let helpers = keeper & """
+fn number({h: ConnHandle}) -> int:
+  return h.id
+fn give({h: ConnHandle}) -> void [resource: conn]:
+  Keeper send take {h: @h}
+"""
+  t.src helpers & """
+fn main() -> int [resource: conn]:
+  let @h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  let n = {h: h.value} number
+  {h: @h.value} give
+  return n
+"""
+  t.okCheck "a fn that keeps a handle is given `@h`, one that looks is given `h`"
+  t.src helpers & """
+fn main() -> int [resource: conn]:
+  let @h = acquire {id: 7} Conn, conn, :hangUp
   if not h.ok:
     return 1
   {h: h.value} give
+  return 0
+"""
+  t.badCheck "...not the plain name to a fn that keeps it", "TK-TR06.*`give` keeps what it is given"
+  t.src helpers & """
+fn main() -> int [resource: conn]:
+  let @h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  let n = {h: @h.value} number
+  finish @h.value, conn
+  return n
+"""
+  t.badCheck "...nor `@h` to one that only looks", "TK-TR06.*`number` only looks"
+  t.src helpers & """
+fn main() -> int [resource: conn]:
+  let @h = acquire {id: 7} Conn, conn, :hangUp
+  if not h.ok:
+    return 1
+  {h: @h.value} give
   return h.value.id
 """
-  t.badCheck "...nor use it after a fn that sends it", "TK-RS18.*sent to actor 'Keeper'"
+  t.badCheck "...and after a fn that sends it, it is not the caller's", "TK-TR06.*not yours to look at"
+
+  # A type that holds one is handed over too, and says so where it is declared.
   t.src keeper & """
 type Wrap:
   c: ConnHandle
+fn main() -> int:
+  return 0
+"""
+  t.badCheck "a type holding a handle is declared `[handover]`", "TK-TR07.*`type Wrap \\[handover\\]:`"
+  t.src keeper & """
+type Wrap [handover]:
+  c: ConnHandle
+  n: int
 fn main() -> int [resource: conn]:
-  let h = acquire {id: 7} Conn, conn, :hangUp
+  let @h = acquire {id: 7} Conn, conn, :hangUp
   if not h.ok:
     return 1
-  let w = {c: h.value} Wrap
-  return w.c.id
+  let @w = {c: @h.value, n: 2} Wrap
+  let n = w.n + w.c.id
+  Keeper send take {h: w.c}
+  return n
 """
-  t.checkSilent "a record built of a handle holds it on: not reported as never finished", "TK-RS12"
+  t.badCheck "...and is handed over whole", "TK-TR06.*Hand over the whole of it, `@w`"
+  t.src keeper & """
+type Conn2 [handover]:
+  id: int
+fn main() -> int:
+  let @c = {id: 1} Conn2
+  let d = c
+  return d.id
+"""
+  t.badCheck "a type of the program's own may be `[handover]`", "TK-TR06.*mark it: `let @d = ...`"
 
 proc run*(t: var T) =
   ## Registers the resource-registry checker assertions: `resources:` blocks,
@@ -947,9 +1053,9 @@ pending:
   fn openUdp({port: u16}) -> UdpHandle [io, resource: udp]
 
 fn serve({port: u16}) -> int [io, resource: udp]:
-  let sock = {port: port} openUdp
+  let @sock = {port: port} openUdp
   defer:
-    finish sock, udp
+    finish @sock, udp
   return 0
 
 fn main() -> int:
@@ -981,7 +1087,7 @@ pending:
 
 fn serve({port: u16}) -> int [io, resource: udp]:
   let sock = {port: port} openUdp
-  finish sock, file
+  finish @sock, file
   return 0
 
 fn main() -> int:
@@ -998,7 +1104,7 @@ resources:
 
 fn main() -> int:
   let h = {} UdpHandle
-  finish h, tcp
+  finish @h, tcp
   return 0
 """
   t.badCheck "finishing into an undeclared kind is TK-RS01", "TK-RS01"
@@ -1045,19 +1151,24 @@ fn take({fd: int}) -> ?SlotHandle [resource: slot]:
 
 fn main() -> int:
   var n = 0
-  let a = {fd: 10} take
+  let @a = {fd: 10} take
   if a.ok:
     n = n + 1
-    let b = {fd: 11} take
+    let @b = {fd: 11} take
     if b.ok:
       n = n + 2
-      let c = {fd: 12} take
+      let @c = {fd: 12} take
       if c.ok:
         n = n + 100
-      finish a.value, slot
-      let d = {fd: 13} take
+        finish @c.value, slot
+      finish @a.value, slot
+      let @d = {fd: 13} take
       if d.ok:
         n = n + 14
+        finish @d.value, slot
+      finish @b.value, slot
+    else:
+      finish @a.value, slot
   return n
 """
   t.okCheck "acquire and finish check together"
@@ -1087,7 +1198,7 @@ fn take({fd: int}) -> ?SlotHandle [resource: slot]:
 
 fn main() -> int:
   let a = {fd: 1} take
-  finish a.value, slot
+  finish @a.value, slot
   return 0
 """
   t.badCheck "an unguarded handle is the ordinary unhandled-optional error",
@@ -1286,7 +1397,7 @@ fn take({fd: int}) -> ?DbHandle [resource: db]:
 fn main() -> int:
   let h = {fd: 3} take
   if h.ok:
-    finish h.value, db
+    finish @h.value, db
     return 17
   return 0
 """
@@ -1339,7 +1450,7 @@ import dblib
 fn main() -> int:
   let h = {fd: 3} connect
   if h.ok:
-    finish h.value, db
+    finish @h.value, db
     return 17
   return 0
 """
@@ -1372,7 +1483,7 @@ import dblib2
 fn main() -> int [resource: db2]:
   let h = {fd: 3} connect2
   if h.ok:
-    finish h.value, db2
+    finish @h.value, db2
     return 17
   return 0
 """
@@ -1405,7 +1516,7 @@ resources:
 fn main() -> int:
   let h = {fd: 3} connect
   if h.ok:
-    finish h.value, db
+    finish @h.value, db
     return 17
   return 0
 """
@@ -1450,7 +1561,7 @@ resources:
 fn main() -> int:
   let h = {fd: 3} connect
   if h.ok:
-    finish h.value, db
+    finish @h.value, db
     return 17
   return 0
 """
@@ -1583,7 +1694,7 @@ fn fdOf({h: UdpHandle}) -> int:
   return fd
 
 fn close({h: UdpHandle}) [resource: udp]:
-  finish h, udp
+  finish @h, udp
 
 fn main() -> int [io, resource: udp]:
   let a = {port: 1} openUdp
@@ -1601,12 +1712,13 @@ fn main() -> int [io, resource: udp]:
 
   t.closingFns()
 
-  # --- a handle nobody releases (TK-RS12) -----------------------------------
+  # --- a handle nobody releases (TK-TR06) -----------------------------------
   #
-  # The build-time twin of OPEN RESOURCES: a local whose ONLY use is `.ok` is
-  # reported where it is bound. Every other use counts as handling it, so the
+  # The build-time twin of OPEN RESOURCES. Once TK-RS12's warning about a
+  # local whose only use is `.ok`; since 2026-12-30 a handle is handed over
+  # exactly once on every path, so a path that never does is an error. The
   # three correct shapes below — `defer: finish`, handing it on, returning it
-  # — stay quiet, and only `leaky` is named.
+  # — check, and only `leaky` is refused.
   const handles = """
 resources:
   slot = int [cap: 2]
@@ -1618,30 +1730,30 @@ fn take({fd: int}) -> ?SlotHandle [resource: slot]:
   return acquire fd, slot, :closeFd
 
 fn give({h: SlotHandle}) -> int [resource: slot]:
-  finish h, slot
+  finish @h, slot
   return 1
 
 fn viaDefer({fd: int}) -> int [resource: slot]:
-  let h = {fd: fd} take
+  let @h = {fd: fd} take
   if h.ok:
     defer:
-      finish h.value, slot
+      finish @h.value, slot
     return 1
   return 0
 
 fn handedOn({fd: int}) -> int [resource: slot]:
-  let h = {fd: fd} take
+  let @h = {fd: fd} take
   if h.ok:
-    return {h: h.value} give
+    return {h: @h.value} give
   return 0
 
 fn returned({fd: int}) -> ?SlotHandle [resource: slot]:
-  let h = acquire fd, slot, :closeFd
-  return h
+  let @h = acquire fd, slot, :closeFd
+  return @h
 """
   t.src handles & """
 fn leaky({fd: int}) -> int [resource: slot]:
-  let h = {fd: fd} take
+  let @h = {fd: fd} take
   if h.ok:
     return 1
   return 0
@@ -1649,13 +1761,13 @@ fn leaky({fd: int}) -> int [resource: slot]:
 fn main() -> int:
   return {fd: 4} leaky
 """
-  t.checkSays "a handle only ever tested with .ok is reported (TK-RS12)",
-              "'h' holds a slot handle that 'leaky' never finishes"
+  t.badCheck "a handle only ever tested with .ok is refused",
+             "TK-TR06.*`h` holds a value that is handed over.*would be lost"
   t.src handles & """
 fn main() -> int:
   return {fd: 1} viaDefer + {fd: 2} handedOn
 """
-  t.checkSilent "a finished, handed-on or returned handle is not", "TK-RS12"
+  t.okCheck "a finished, handed-on or returned handle is not"
 
   const matched = """
 type File:
@@ -1690,13 +1802,14 @@ fn a({h: FileHandle}) -> int:
   t.badCheck "the `Closed:` arm cannot read the object", "TK-RS14"
   t.src matched & """
 fn a({h: FileHandle}) -> int:
-  finish h, file
+  finish @h, file
   if h is Open:
     return h.fd
   return 0
 """
-  t.checkSilent "an `Open` arm after `finish` owes no `finish`", "TK-RS12"
-  for touch in ["finish h, file\n  return 1", "return h.fd",
+  t.badCheck "after `finish` the handle is not asked about: it is the table's again",
+             "TK-TR06.*not yours to look at"
+  for touch in ["finish @h, file\n  return 1", "return h.fd",
                 "return match h:\n    Open: 1\n    Closed: 0"]:
     t.src matched & "\nfn a({h: FileHandle}) -> int [pure]:\n  " & touch & "\n"
     t.badCheck "a [pure] fn reaches no table: " & touch[0 .. 7], "TK-EF12"

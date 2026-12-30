@@ -42,14 +42,15 @@ resources:
 | A second `finish` | TK-RS13 where seen, else nothing |
 | Any other use after it | TK-RS14 where seen, else the program stops |
 | The table is full | `acquire` answers absent and the object stays the caller's, unclosed. A lazy table closes its finished objects first |
-| May the handle be copied, passed on, kept? | Freely: it is a value. What is asked at each use is whether the object is still open |
+| May the handle be copied, passed on, kept? | Passed on and kept, yes; copied, no. It is `[handover]`: bound with `@`, given away as `@h` exactly once on every path (TK-TR06). A type holding one is `[handover]` too (TK-TR07) |
 | Whose is the table? | the program's: one per kind, used by main, actors and library code alike (ruled 2026-12-30) |
-| May a handle be sent to an actor? | Yes, and it is the actor's from then on: a use after the send is TK-RS18 |
+| May a handle be sent to an actor? | Yes, as `@h`, and it is the actor's from then on: a look at it after the send is TK-TR06 |
 
 **How.** One global table per kind, with a row per object: the object, the fn that
 closes it, where it was acquired, and whether it is open or finished. A handle is
 a plain value: the row's number, and a count that tells one tenant of the row from
-the next. Nothing is owned or lent, and nobody but the runtime touches the table.
+the next. It is handed over, never copied, and nobody but the runtime touches the
+table.
 `acquire` copies the object into a free row; a field through the handle is a field
 of that row; `finish` marks the row, and closing it runs the fn on the object
 there, then frees the row. The four runtimes hold the same table. In the compiler
@@ -66,11 +67,11 @@ acquire and finish. A table that grows does so in chunks (chunk k holds 8 << k
 rows) that never move, so reading an object through a handle takes no lock. A
 board, and a C program built by TinyCC, has one thread and takes no lock.
 
-Reading needs none because a handle has one user at a time: one sent to an actor
-is the actor's, and the sender may not use it again (TK-RS18). The compiler
-follows the handle by its names in a fn and into the fns it is passed to. A copy
-kept somewhere it does not follow, such as in a record that stays behind, is not
-caught yet (#415).
+Reading needs none because a handle has one user at a time. It is `[handover]`
+(spec 4.4d): there is no copy of it, in a record, a list or another name, so the
+compiler need not follow copies. One sent to an actor is the actor's, and the
+sender has handed it over (TK-TR06). This closed #415, where a copy kept in a
+record that stayed behind was still usable.
 
 `finish` may run any closing fn of its kind, so a stackless task runs one on a
 helper stack when any of them may wait (`frames.waitingKinds`).

@@ -179,7 +179,7 @@ const keywords = {
   # write, emit, impl, header, lib, c, nim, odin, at, bit, bits). Those are
   # the user's words in `[count: 4]`, not the language's.
   "saturating": tkAttr, "wrapping": tkAttr, "trapping": tkAttr,
-  "sealed": tkAttr, "packed": tkAttr, "volatile": tkAttr,
+  "sealed": tkAttr, "packed": tkAttr, "volatile": tkAttr, "handover": tkAttr,
   "big_endian": tkAttr, "little_endian": tkAttr, "invariant": tkAttr,
   "io": tkAttr, "unsafe": tkAttr, "may_block": tkAttr, "no_alloc": tkAttr,
   "irq_safe": tkAttr,

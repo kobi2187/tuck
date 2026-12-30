@@ -13,9 +13,6 @@
 #     can already be finished is TK-RS13 (an error: the run stops there);
 #   * a use of a handle that can be finished — read, passed, stored — is
 #     TK-RS14 (an error: a finished slot may already belong to someone else);
-#   * sending it to an actor gives it to the actor (ruled 2026-12-30): any use
-#     after that, finishing included, is TK-RS18, so two threads never use one
-#     object;
 #   * returning it, storing it, or passing it to a fn that takes it over (one
 #     that finishes, stores, returns or passes it on itself; a body-less one
 #     that declares `[keeps: p]`) hands it on; passing it to any other fn
@@ -33,7 +30,7 @@ import ast, ast_ops, ast_query, resolution, diagnostics, flow_walk, typecheck_ut
 from ownership_rules import payloadOf
 
 type
-  HState = enum hOpen, hAbsent, hDone, hMoved, hSent
+  HState = enum hOpen, hAbsent, hDone, hMoved
   HStates = set[HState]
 
   Env = object
@@ -53,8 +50,6 @@ type
     warned: HashSet[string]
     takes: Table[string, bool]      ## memo: "fn\0param" takes the handle over
     sends: Table[string, string]    ## memo: "fn\0param" -> the actor it sends it to
-    sentTo: Table[string, string]   ## handle -> the actor it can have been sent to
-    sending: string                 ## the actor whose message is being walked
 
 proc deadOf(t: typedesc[Env]): Env = Env(dead: true)
 proc isDead(s: Env): bool = s.dead
@@ -207,19 +202,8 @@ proc warnOnce(w: var Walk, key: string, msg: string, line, col: int) =
   w.warned.incl key
   warn(dcRsUnfinished, msg, line, col)
 
-proc unsent(w: var Walk, h: string, s: Env, e: Expr, what: string) =
-  ## TK-RS18: `h` can have been sent to an actor, whose it is now.
-  let st = s.hs[h]
-  if hSent notin st: return
-  fail(dcRsUsedAfterSend, "'" & h & "' " & (if st == {hSent}: "was" else: "can have been") &
-    " sent to actor '" & w.sentTo.getOrDefault(h) & "', whose it is from then on, so it " &
-    "cannot be " & what & " here. Fix: send it after the last use, or send the " &
-    "values the actor needs and keep the handle", e.span)
-
 proc use(w: var Walk, h: string, s: Env, e: Expr, what: string) =
-  ## A use of `h` that needs it open: TK-RS14 when it can be finished, TK-RS18
-  ## when it can have been sent.
-  w.unsent(h, s, e, what)
+  ## A use of `h` that needs it open: TK-RS14 when it can be finished.
   let st = s.hs[h]
   if hDone in st:
     fail(dcRsUsedAfterFinish, "'" & h & "' " & (if st == {hDone}: "is" else: "can be") &
@@ -231,7 +215,6 @@ proc finishFlow(w: var Walk, e: Expr, s: Env): Env =
   result = s
   let h = named(e.finishHandle, s)
   if h == "": return w.flowChildren(e, s)
-  w.unsent(h, s, e, "finished")
   let st = s.hs[h]
   if hDone in st:
     fail(dcRsFinishedTwice, "'" & h & "' " & (if st == {hDone}: "is" else: "can be") &
@@ -253,7 +236,6 @@ proc renamed(w: var Walk, src, to: string, s: Env): Env =
   for old, now in s.aka:
     if now == src: result.aka[old] = to
   result.aka[src] = to
-  if src in w.sentTo: w.sentTo[to] = w.sentTo[src]
   w.bindHandle(to, w.kindOf[src], w.lineOf[src])
 
 proc assignFlow(w: var Walk, e: Expr, s: Env): Env =
@@ -281,17 +263,12 @@ proc assignFlow(w: var Walk, e: Expr, s: Env): Env =
   result = w.flowChildren(e, s)
 
 proc storeFlow(w: var Walk, e: Expr, s: Env): Env =
-  ## A handle put in a record, a list or a message is handed on; in a message,
-  ## to the actor.
+  ## A handle put in a record, a list or a message is handed on.
   result = s
   for c in e.children:
     let h = named(c, result)
     if h == "":
       result = w.flow(c, result)
-    elif w.sending != "":
-      w.use(h, result, c, "sent")
-      result.hs[h] = {hSent}
-      w.sentTo[h] = w.sending
     else:
       w.use(h, result, c, "stored")
       result.hs[h] = {hMoved}
@@ -309,24 +286,11 @@ proc callFlow(w: var Walk, e: Expr, s: Env): Env =
     if h == "":
       result = w.flow(f.value, result)
       continue
-    if w.sending != "":                          # built into a message: sent
-      w.use(h, result, f.value, "sent")
-      result.hs[h] = {hSent}
-      w.sentTo[h] = w.sending
-      continue
     w.use(h, result, f.value, "passed on")
     if callee == nil: continue
     let to = w.sendsParam(callee, f.name)
-    if to != "":                                 # a fn that sends it on
-      result.hs[h] = {hSent}
-      w.sentTo[h] = to
-    elif w.takesParam(callee, f.name): result.hs[h] = {hMoved}
+    if to != "" or w.takesParam(callee, f.name): result.hs[h] = {hMoved}
 
-proc sendFlow(w: var Walk, e: Expr, s: Env): Env =
-  let outer = w.sending
-  w.sending = e.sendActor
-  result = w.storeFlow(e, s)
-  w.sending = outer
 
 proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
   handled = true
@@ -338,7 +302,7 @@ proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
     if named(e.openHandle, s) != "": return s
     result = w.flowChildren(e, s)
   of exkStruct, exkList: result = w.storeFlow(e, s)
-  of exkSend: result = w.sendFlow(e, s)
+  of exkSend: result = w.storeFlow(e, s)
   of exkField:
     let h = named(e.receiver, s)
     if h != "" and e.fieldName in ["ok", "none?", "err?"]: return s          # a test, not a use
@@ -429,7 +393,6 @@ proc checkFn(w: var Walk, d: Decl) =
   var s = Env()
   w.kindOf.clear
   w.lineOf.clear
-  w.sentTo.clear
   w.finishedSomewhere.clear
   w.fnName = d.name
   for n in d.fnBody.nodes:                       # what some path finishes

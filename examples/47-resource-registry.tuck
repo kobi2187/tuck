@@ -108,12 +108,15 @@ fn withScratch({n: int}) -> int:
     scratch = 0
   return scratch + 1
 
-# `finish` ends the object: every copy of the handle is dead HERE under every
+# A handle is handed over, never copied: it is bound with `@` (`let @sock`),
+# looked at by its plain name, and given away as `@sock`, once, on every path.
+#
+# `finish` ends the object: the handle is the table's again HERE under every
 # policy, and the closing fn runs ONCE. Whether it runs now, at a sweep, or at
 # exit is `udp`'s declared policy, not this statement's. An error it returns
 # goes to `on unhandled`; the object is finished whatever it said. Finishing it
-# a second time does nothing, and using it is a compile error where the
-# compiler can see it and stops the program where it cannot.
+# a second time, or using it after, is a compile error; a copy that got past
+# the compiler stops the program.
 #
 # The kind is named as well as the handle. The handle's TYPE already decides
 # which registry is touched, so `udp` is redundant — and checked: finishing a
@@ -121,10 +124,10 @@ fn withScratch({n: int}) -> int:
 # release is read far more often than it is written, and the reader should not
 # have to find the declaration of `sock` to learn which table this touches.
 fn serve({port: u16}) -> int [io, resource: udp]:
-  let sock = {port: port} openUdp
+  let @sock = {port: port} openUdp
   if sock.ok:
     defer:
-      finish sock.value, udp
+      finish @sock.value, udp
     {sock: sock.value, bytes: 1} count
     return sock.value.sent
   return 0

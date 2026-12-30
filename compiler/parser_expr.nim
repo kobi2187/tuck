@@ -328,7 +328,7 @@ proc parsePrimaryExpr(p: var Parser): Expr =
     return Expr(span: sp, kind: exkVar, name: name)
   of tkAt:
     discard p.advance()
-    let name = p.expectName("Expected the name of what was taken out after `@`").value
+    let name = p.expectName("Expected the name of what is handed over after `@`").value
     return Expr(span: sp, kind: exkVar, name: name, handsOver: true)
   of tkLBrace:
     if p.isStructLiteral():
@@ -1125,7 +1125,7 @@ proc contextualStmt(p: var Parser, sp: Span): Expr =
   ##
   ## The gates:
   ##   `defer`   + `:`            — it opens a block and nothing else does
-  ##   `acquire` / `finish` + a NAME or `{` — Tuck calls are postfix
+  ##   `acquire` / `finish` + a NAME, `@` or `{` — Tuck calls are postfix
   ##                               (`{payload} fn`), so two bare identifiers in
   ##                               a row are not an expression in any other
   ##                               construct. `return finish` and `finish + 1`
@@ -1137,10 +1137,10 @@ proc contextualStmt(p: var Parser, sp: Span): Expr =
   of "critical":
     if p.peek().kind == tkColon: return p.parseCriticalExpr(sp)
   of "finish":
-    if p.peek().kind in {tkIdent, tkLBrace}:
+    if p.peek().kind in {tkIdent, tkLBrace, tkAt}:
       return p.parseResourceOp(sp, exkFinish)
   of "acquire":
-    if p.peek().kind in {tkIdent, tkLBrace, tkLParen, tkIntLit}:
+    if p.peek().kind in {tkIdent, tkLBrace, tkLParen, tkIntLit, tkAt}:
       return p.parseResourceOp(sp, exkAcquire)
   of "lend", "take": return p.handoverStmt(sp)
   of "restart": return p.restartStmt(sp)
