@@ -51,6 +51,10 @@ type
     sites: Table[string, Span]          ## where each was taken out
     goneAt: Table[string, Span]         ## where each was last handed over
     handed: HashSet[string]             ## names of a `[handover]` type
+    fields: HashSet[string]             ## the actor's `?T` fields of one: they
+                                        ## stay in the actor, `none` once given
+    wholes: HashSet[string]             ## the `tuckPartsN` a `let {...} = @t`
+                                        ## binds: taken apart, never handed on
 
 proc isDead(s: Env): bool = s.dead
 proc deadOf(t: typedesc[Env]): Env = Env(dead: true)
@@ -67,6 +71,7 @@ proc join(a, b: Env): Env =
 proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env
 proc atExit(w: var Walk, s: Env, line: int)
 proc narrowIf(w: var Walk, cond: Expr, s: Env): (Env, Env)
+proc loopEntry(w: var Walk, over: Expr, s: Env): Env
 
 proc takes(w: Walk, e: Expr): bool =
   ## Is `e` a call of `takeOut`, whichever way it is written?
@@ -84,6 +89,11 @@ proc isWhole(e: Expr): bool =
   ## `@s.value`: all of what is in `@s`.
   e.kind == exkField and e.fieldName == "value" and e.receiver.isMarked and e.dotArg == nil
 
+proc isPart(w: Walk, e: Expr): bool =
+  ## `tuckPartsN.under`: a field of what a `let {...} = @t` takes apart.
+  e != nil and e.kind == exkField and e.receiver != nil and
+    e.receiver.kind == exkVar and e.receiver.name in w.wholes
+
 proc fresh(w: Walk, e: Expr): bool =
   ## A `[handover]` value made here (a call's, a construction's), or one
   ## handed over by `@`: never a plain name, which would be a copy.
@@ -93,7 +103,7 @@ proc fresh(w: Walk, e: Expr): bool =
 proc failLost(w: Walk, s: Env) =
   ## Something still in hand, where its name ends.
   for name, where in s.names:
-    if inHand notin where: continue
+    if inHand notin where or name in w.fields: continue
     let some = if handedOver in where: ", on one of the ways through," else: ""
     if name in w.handed:
       fail(dcTrTaken, "`" & name & "` holds a value that is handed over, and" & some &
@@ -105,6 +115,17 @@ proc failLost(w: Walk, s: Env) =
          name & "` to let it go", w.sites[name])
 
 proc atExit(w: var Walk, s: Env, line: int) = w.failLost(s)
+
+proc loopEntry(w: var Walk, over: Expr, s: Env): Env =
+  ## `for @h in @hs:` puts one element in hand each round, and the round
+  ## before must have handed its one over: the state at the head says so.
+  result = s
+  if over == nil or over.kind != exkFor or not over.consumes: return
+  let name = over.iter.name
+  if inHand in s.names.getOrDefault(name):
+    w.failLost(Env(names: {name: s.names[name]}.toTable))
+  result.names[name] = {inHand}
+  w.sites[name] = over.iter.span
 
 proc whenEmpty(cond: Expr): (string, bool) =
   ## `s.ok` or `not s.ok`: the name, and whether it holds something then.
@@ -134,7 +155,38 @@ proc failCopy(e: Expr) =
        (if e.isMutable: "var" else: "let") & " @" & e.target.name & " = @" &
        pathOf(e.assignVal) & "`", e.span)
 
-proc declare(w: var Walk, e: Expr, s: var Env) =
+proc failDestructure(e: Expr, msg: string) =
+  fail(dcTrTaken, msg & ". A `let {...} = @t` takes apart a value that is handed " &
+       "over: each part that is handed over is named with `@` (`{conn: @c}`), " &
+       "each that is copied without it", e.span)
+
+proc takeApart(w: var Walk, e: Expr) =
+  ## `let {under: @u, key: k} = @t`, at the binding of the whole: it is handed
+  ## over, and every field of it that is handed over is named.
+  let t = w.res.typeFor(e.assignVal)
+  if not w.fresh(e.assignVal):
+    failDestructure(e, "Hand the whole over: write `= @" & pathOf(e.assignVal) & "`")
+  for f in w.res.recordFields(w.m, t):
+    if w.res.isHandover(w.m, f.typ) and f.name notin e.parts:
+      failDestructure(e, "`" & f.name & "` is handed over: name it, `{" & f.name &
+                      ": @" & f.name & ", ...}`, or it would be lost")
+
+proc takePart(w: var Walk, e: Expr, s: var Env) =
+  ## `{under: @u}` binds a part that is handed over, `{key: k}` one copied.
+  let name = e.target.name
+  let handover = w.handsOverType(e.assignVal)
+  if handover and not e.takes:
+    failDestructure(e, "`" & e.assignVal.fieldName & "` is handed over: write `{" &
+                    e.assignVal.fieldName & ": @" & name & "}`")
+  if e.takes and not handover:
+    failDestructure(e, "`" & e.assignVal.fieldName & "` is copied: write `{" &
+                    e.assignVal.fieldName & ": " & name & "}`")
+  if not handover: return
+  w.handed.incl name
+  s.names[name] = {inHand}
+  w.sites[name] = e.span
+
+proc declareOne(w: var Walk, e: Expr, s: var Env) =
   let name = e.target.name
   let mark = (if e.isMutable: "var" else: "let") & " @" & name & " = ...`"
   let handover = w.handsOverType(e.assignVal)
@@ -153,12 +205,19 @@ proc declare(w: var Walk, e: Expr, s: var Env) =
     s.names[name] = {inHand}
     w.sites[name] = e.span
 
+proc declare(w: var Walk, e: Expr, s: var Env) =
+  ## A binding: of what a `let {...} = @t` takes apart, of one of its parts,
+  ## or of anything else.
+  if e.parts.len > 0: w.takeApart(e)
+  elif w.isPart(e.assignVal): w.takePart(e, s)
+  else: w.declareOne(e, s)
+
 proc handOver(w: var Walk, e: Expr, s: var Env) =
   if e.name notin s.names:
     if w.res.isOwnerField(e):
-      fail(dcTrTaken, "`" & e.name & "` is a field of this actor. A field is " &
-           "given a value with `@`, and looked at by its name; handing over what " &
-           "a field holds is not part of Tuck yet", e.span)
+      fail(dcTrTaken, "`" & e.name & "` is a field of this actor, and only a field " &
+           "of a `?T` that is handed over can be: `@" & e.name & "` leaves `none` " &
+           "there", e.span)
     fail(dcTrTaken, "`" & e.name & "` was not taken out of a list here, and is not " &
          "given to this fn to keep, so there is nothing to hand over. Write `" &
          e.name & "`", e.span)
@@ -173,7 +232,8 @@ proc handOver(w: var Walk, e: Expr, s: var Env) =
 
 proc look(w: Walk, e: Expr, s: Env) =
   ## A plain name of a `[handover]` value looks at it: not once it is gone.
-  if e.name notin w.handed or handedOver notin s.names.getOrDefault(e.name): return
+  if e.name notin w.handed or e.name in w.fields or
+     handedOver notin s.names.getOrDefault(e.name): return
   let some = if s.names[e.name] != {handedOver}: ", on one of the ways to here," else: ""
   let at = w.goneAt.getOrDefault(e.name)
   fail(dcTrTaken, "`" & e.name & "` was handed over" & some & " at line " & $at.line &
@@ -200,7 +260,7 @@ proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
   of exkAssign:
     if e.target.kind != exkVar: return
     if not e.isDecl:
-      if e.target.name notin w.handed: return
+      if e.target.name notin w.handed and e.target.name notin w.fields: return
       handled = true
       return w.refill(e, s)
     handled = true
@@ -208,6 +268,7 @@ proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
     if not result.dead: w.declare(e, result)
   of exkVar:
     handled = true
+    if e.name in w.wholes: return        # a part of it is read: takePart's
     if e.handsOver: w.handOver(e, result)
     else: w.look(e, result)
   of exkRaise:
@@ -235,9 +296,27 @@ proc checkRebind(w: Walk, n: Expr) =
   ## is in your hand already.
   let v = if n.assignVal != nil and n.assignVal.isWhole: n.assignVal.receiver
           else: n.assignVal
-  if v.isMarked and not w.handsOverType(v):
+  if n.parts.len > 0 and not w.handsOverType(n.assignVal):
+    failDestructure(n, "This takes apart a value that is copied: read its fields " &
+                    "by name instead (`t.key`, spec 2.2)")
+  if v.isMarked and not w.handsOverType(v) and n.parts.len == 0:
     fail(dcTrTaken, "`@" & v.name & "` is in your hand already. Store " &
          "it, or write `" & v.name & "` for a copy to look at", n.span)
+
+proc checkConsumingLoop(w: Walk, n: Expr) =
+  ## `for @h in @hs:` hands over the list and each element of it; the two
+  ## marks go together, and `for h in hs:` only looks.
+  let whole = n.iterable.isMarked
+  if n.consumes and n.iter.kind notin {pkVar, pkBind}:
+    fail(dcTrTaken, "`for @h in @hs:` hands over one element at a time, by one name",
+         n.span)
+  if n.consumes and not whole:
+    fail(dcTrTaken, "`for @" & n.iter.name & "` hands over each element, so the list " &
+         "is handed over too: write `in @" & pathOf(n.iterable) & "`", n.iterable.span)
+  if whole and not n.consumes:
+    fail(dcTrTaken, "`@" & n.iterable.name & "` hands the list over. Write `for @x in @" &
+         n.iterable.name & ":` to hand over each element, or `in " & n.iterable.name &
+         "` to look at them", n.iterable.span)
 
 proc checkPlace(w: Walk, n: Expr, tails: seq[Expr]) =
   ## `@s` is written where a value is given away, `takeOut` where it is bound.
@@ -250,11 +329,14 @@ proc checkPlace(w: Walk, n: Expr, tails: seq[Expr]) =
       return
     failIfOnlyLooks(n.target)
   of exkBracketAssign, exkSend, exkSlabOp, exkPoolOp, exkCall: discard
+  of exkFor:
+    w.checkConsumingLoop(n)
+    failIfOnlyLooks(n.body)
   of exkBlock:
     for st in n.stmts:
       if st notin tails: failIfOnlyLooks(st)
   of exkField:
-    if not n.isWhole: failIfOnlyLooks(n.receiver)
+    if not n.isWhole and not w.isPart(n): failIfOnlyLooks(n.receiver)
   else:              # not a gap: every other node only looks at its parts
     for c in n.children: failIfOnlyLooks(c)
   for c in n.children: w.failUnbound(c)
@@ -319,7 +401,8 @@ proc checkGiven(w: Walk, e: Expr, use: Use, arg: ArgOf) =
   if e == nil: return
   if use == uArg and arg.call != nil: w.checkArg(e, arg)
   if w.res.isPlaceRead(e) or e.isMarked or e.isWhole:
-    if use == uSink and not (e.isMarked or e.isWhole) and w.handsOverType(e): failCopied(e)
+    if use == uSink and not (e.isMarked or e.isWhole or w.isPart(e)) and
+       w.handsOverType(e): failCopied(e)
     return
   if e.kind == exkChain:            # `xs ..push {...}`: the base is given back
     for st in e.steps: w.checkGiven(st.arg, uArg, NoArg)
@@ -349,15 +432,30 @@ proc paramsInHand(w: var Walk, d: Decl): Env =
       result.names[p.name] = {inHand}
       w.sites[p.name] = d.span
 
-proc checkBindings(w: Walk, body: Expr) =
+proc fieldsInHand(w: var Walk, body: Expr, s: var Env) =
+  ## The actor's `?T` fields of a handed-over value: each holds one, or
+  ## `none`, so it is in hand until `@conn`, and is stored again only where
+  ## it is known to be empty (`if not conn.ok:`) or after it is handed over.
+  for n in body.nodes:
+    if n.kind != exkVar or n.name in w.fields or not w.res.isOwnerField(n): continue
+    let t = w.res.typeFor(n)
+    if not (t.isAbsentable and w.res.isHandover(w.m, t)): continue
+    w.fields.incl n.name
+    s.names[n.name] = {inHand}
+    w.sites[n.name] = n.span
+
+proc checkBindings(w: var Walk, body: Expr) =
   ## A binding that is not marked is reported before any use of it.
   for n in body.nodes:
+    if n.kind == exkAssign and n.parts.len > 0: w.wholes.incl n.target.name
+  for n in body.nodes:
     if n.kind == exkAssign and n.isDecl and n.target.kind == exkVar and not n.takes and
-       w.handsOverType(n.assignVal): failUnmarked(n)
+       w.handsOverType(n.assignVal) and not w.isPart(n.assignVal): failUnmarked(n)
 
 proc checkBody(res: Resolution, m: Module, body: Expr, d: Decl = nil) =
   var w = Walk(res: res, m: m)
-  let start = w.paramsInHand(d)
+  var start = w.paramsInHand(d)
+  w.fieldsInHand(body, start)
   if start.names.len == 0 and w.handed.len == 0 and not w.usesTakeOut(body): return
   w.checkBindings(body)
   w.checkGiven(body, uNone, NoArg)
@@ -366,6 +464,8 @@ proc checkBody(res: Resolution, m: Module, body: Expr, d: Decl = nil) =
   var marked: seq[string]
   for n in body.nodes:
     if n.kind == exkAssign and n.takes: marked.add n.target.name
+    if n.kind == exkFor and n.consumes and n.iter.kind in {pkVar, pkBind}:
+      w.handed.incl n.iter.name
     w.checkPlace(n, tails)
   for n in body.nodes:
     for name in n.boundNames:

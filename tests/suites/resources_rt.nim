@@ -60,6 +60,8 @@ fn say({h: FileHandle}) -> int [io]:
   return match h:
     Closed: 0
     _: h.fd
+fn isOpen({h: FileHandle}) -> bool:
+  return h is Open
 fn endIt({h: NetHandle}) -> void [resource: net]:
   finish @h, net
 fn main() -> int [io]:
@@ -67,30 +69,25 @@ fn main() -> int [io]:
   let @a = acquire {fd: 7, name: word} File, file, :closeFile
   if not a.ok:
     return 1
-  var kept: Seq[FileHandle] = [a.value]
-  let one = {h: kept[0]} say
-  finish kept[0], file
-  let two = {h: kept[0]} say
+  let one = {h: a.value} say
+  finish @a.value, file
   let @b = acquire {fd: 9, name: word + "c"} File, file, :closeFile
   if not b.ok:
     return 2
-  if kept[0] is Open:
-    return 3
-  let @c = b.value
-  if c is Open:
+  let @c = @b.value
+  if {h: c} isOpen:
     {text: "still " + c.name} printLine
-    finish @c, file
+  finish @c, file
   let @n = acquire {fd: 1, name: "n"} File, net, :closeFile
   if n.ok:
-    let m = n.value
-    {h: m} endIt
-  let open3 = c is Open
-  if open3:
-    return 4
-  return one + two
+    {h: @n.value} endIt
+  return one
 """
+  # A handle in your hand is open: it is `[handover]`, so no copy of it can
+  # have been finished (ruled 2026-12-30). The `Closed` arm is the runtime's
+  # backstop, for a handle from C or a --lib caller, and is not reached here.
   t.hostRuns "`match h:` and `h is Open` ask the table", 7,
-             "open ab\nclose ab\nclosed\nstill abc\nclose abc\nclose n\n"
+             "open ab\nclose ab\nstill abc\nclose abc\nclose n\n"
 
   t.src Kinds & """
 resources:
@@ -103,23 +100,30 @@ fn end({h: NetHandle}) -> void [resource: net]:
   finish @h, net
 
 fn main() -> int [io]:
-  var open4: Seq[NetHandle] = []
+  var @open4: Seq[NetHandle] = []
   for i in 0 .. 3:
-    let h = {fd: i} open
+    let @h = {fd: i} open
     if h.ok:
-      open4 ..push {value: h.value}
-  let fifth = {fd: 9} open
-  if fifth.ok:
-    return 1
-  {h: open4[0]} end
-  {h: open4[1]} end
-  {n: 2} say
-  {h: open4[2]} end
+      open4 ..push {value: @h.value}
+  let @fifth = {fd: 9} open
+  let full = not fifth.ok
+  discard @fifth
+  var n = 0
+  for @g in @open4:
+    if n < 3:
+      {h: @g} end
+    else:
+      discard @g                # let go: the end closes it
+    if n == 1:
+      {n: 2} say
+    n = n + 1
   {n: 3} say
-  let again = {fd: 10} open
+  let @again = {fd: 10} open
   if again.ok:
-    {h: open4[0]} end
     {n: again.value.fd} say
+  discard @again
+  if not full:
+    return 1
   return 0
 """
   t.hostRuns "lazy: a full table is absence, and the sweep runs inside the finish that reaches 3 of 4", 0,
@@ -225,28 +229,6 @@ fn main() -> int [io]:
   t.hostRuns "the report lists only what was never finished, oldest first, with its site", 0,
              "OPEN RESOURCES \\[file\\] \\(2\\):\n  slot 1 acquired at t:11\n  slot 2 acquired at t:12\n"
 
-  t.src Kinds & """
-resources:
-  sock = File [cap: 1]
-
-fn end({h: SockHandle}) -> void [io, resource: sock]:
-  finish @h, sock
-
-fn main() -> int [io]:
-  let @a = acquire {fd: 1} File, sock, :closeFile
-  if not a.ok:
-    return 1
-  let old = [a.value]
-  {h: a.value} end
-  let @b = acquire {fd: 2} File, sock, :closeFile
-  if b.ok:
-    {h: old[0]} end
-    {n: b.value.fd} say
-    {n: old[0].fd} say
-  return 0
-"""
-  t.hostRuns "a handle whose slot was given to another object reaches neither", 1,
-             "close 1\nat 2\n"
 
   # Objects that own text: changed through the handle, closed at `finish` and at
   # the end, in rows used again, in a table that grows and in one that is full.
@@ -335,21 +317,21 @@ resources:
 fn shut({i: Item}) -> void:
   return
 fn hold({count: int}) -> Seq[ItemHandle] [resource: item]:
-  var hs: Seq[ItemHandle] = []
+  var @hs: Seq[ItemHandle] = []
   for r in 1 .. count:
     let @h = acquire {n: r, name: "x"} Item, item, :shut
     if h.ok:
-      hs ..push {value: h.value}
-  return hs
+      hs ..push {value: @h.value}
+  return @hs
 fn total({hs: Seq[ItemHandle]}) -> int [resource: item]:
   var sum = 0
-  for h in hs:
+  for @h in @hs:
     sum = sum + h.n
     finish @h, item
   return sum
 fn churn({count: int}) -> int [resource: item]:
-  let hs = {count: count} hold
-  return {hs: hs} total
+  let @hs = {count: count} hold
+  return {hs: @hs} total
 actor Worker:
   sum: int = 0
   done: bool = false

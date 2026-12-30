@@ -44,9 +44,34 @@ proc fieldsOf(t: Type): seq[FieldDef] =
     for v in t.variants: result.add v.fields
   else: discard     # not a gap: only a record or a sum has fields
 
+proc recordFields*(res: Resolution, m: Module, t: Type): seq[FieldDef] =
+  ## The fields of a record type, named or written out; none for anything else.
+  if t == nil: return
+  if t.kind == tkRecord: return t.fields
+  if t.kind != tkNamed: return
+  let d = res.typeDeclOf(m, t)
+  if d != nil and d.kind == dkType and d.typeBody != nil and d.typeBody.kind == tkRecord:
+    result = d.typeBody.fields
+
+proc isAbsentable*(t: Type): bool =
+  ## `?T`: a place that may hold nothing, so handing over what it holds can
+  ## leave `none` in it.
+  t != nil and t.isWrapper and t.base.name == "?"
+
+proc checkActorFields(res: Resolution, m: Module, d: Decl) =
+  ## An actor's field that holds a handed-over value is `?T`: `@conn` hands
+  ## it over and leaves `none` (ruled 2026-12-30).
+  for f in d.actorFields:
+    if res.isHandover(m, f.typ) and not f.typ.isAbsentable:
+      fail(dcTrTaken, "Field '" & f.name & "' of actor '" & d.name & "' holds a value " &
+           "that is handed over, so it is `?T`: handing it over (`@" & f.name &
+           "`) leaves `none` there. Write `" & f.name & ": ?" & typeName(f.typ) & "`",
+           f.span)
+
 proc checkHandoverDecls*(res: Resolution, m: Module) =
-  ## TK-TR08: a type that holds a handed-over value says so.
+  ## TK-TR07: a type that holds a handed-over value says so.
   for d in m.decls:
+    if d != nil and d.kind == dkActor and not d.isImportedCopy: res.checkActorFields(m, d)
     if d == nil or d.kind != dkType or d.typeBody == nil or d.isImportedCopy: continue
     if d.typeBody.declaresHandover: continue
     for f in d.typeBody.fieldsOf:

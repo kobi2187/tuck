@@ -43,6 +43,8 @@ resources:
 | Any other use after it | TK-RS14 where seen, else the program stops |
 | The table is full | `acquire` answers absent and the object stays the caller's, unclosed. A lazy table closes its finished objects first |
 | May the handle be copied, passed on, kept? | Passed on and kept, yes; copied, no. It is `[handover]`: bound with `@`, given away as `@h` exactly once on every path (TK-TR06). A type holding one is `[handover]` too (TK-TR07) |
+| Kept in a list, a record, an actor? | A list is emptied by `for @h in @hs:`, a record taken apart by `let {conn: @c} = @s`, an actor's field is `?T` and `@conn` leaves `none` |
+| Left open on purpose? | `discard @h`: the object stays in the table, and the end of the program closes and reports it |
 | Whose is the table? | the program's: one per kind, used by main, actors and library code alike (ruled 2026-12-30) |
 | May a handle be sent to an actor? | Yes, as `@h`, and it is the actor's from then on: a look at it after the send is TK-TR06 |
 
@@ -71,7 +73,10 @@ Reading needs none because a handle has one user at a time. It is `[handover]`
 (spec 4.4d): there is no copy of it, in a record, a list or another name, so the
 compiler need not follow copies. One sent to an actor is the actor's, and the
 sender has handed it over (TK-TR06). This closed #415, where a copy kept in a
-record that stayed behind was still usable.
+record that stayed behind was still usable. Since no copy exists, a stale handle
+cannot be made in checked code; the runtime's check stays, as the backstop for a
+handle that comes from C or a `--lib` caller, and `match h:`'s `Closed` arm is
+what reads it.
 
 `finish` may run any closing fn of its kind, so a stackless task runs one on a
 helper stack when any of them may wait (`frames.waitingKinds`).

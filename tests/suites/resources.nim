@@ -7,6 +7,7 @@
 ## declaration", `[io, resource: udp]` was "Unknown effect marker: resource",
 ## and `defer` was a host keyword Tuck reserved but never spelled.
 
+import std/strutils
 import ../harness
 
 proc closingFns(t: var T) =
@@ -46,22 +47,19 @@ fn hangUp({h: FileHandle}) -> void [io, resource: file]:
   finish @h, file
 
 fn main() -> int [io]:
-  let a = {fd: 1} open
+  let @a = {fd: 1} open
   if not a.ok:
     return 1
-  let copy = a.value
-  {h: copy, s: "one"} note
-  copy.unsaved = copy.unsaved + "!"
-  let two = [copy, a.value]
-  for h in two:
-    {h: h} hangUp
+  {h: a.value, s: "one"} note
+  a.value.unsaved = a.value.unsaved + "!"
+  {h: @a.value} hangUp
   let @b = {fd: 2} open
   if b.ok:
     finish @b.value, file
   "end" printLine
   return 0
 """
-  t.hostRuns "finish closes the object as it is now, once, whoever holds the handle", 0,
+  t.hostRuns "finish closes the object as it is now, once", 0,
                "close 1 \\[one!\\]\\nclose 2 \\[\\]\\n(TUCK [^\\n]*\\n)*closeFile closing a file\\n(TUCK [^\\n]*\\n)*end\\n"
 
   t.src file & """
@@ -72,15 +70,15 @@ fn open({fd: int}) -> FileHandle? [resource: file]:
   return acquire {fd: fd, unsaved: ""} File, file, :closeFile
 
 fn main() -> int [io]:
-  var held: Seq[FileHandle] = []
+  var @held: Seq[FileHandle] = []
   for i in 3 .. 5:
     let @h = {fd: i} open
     if h.ok:
-      held ..push {value: h.value}
+      held ..push {value: @h.value}
   var sum = 0
-  for h in held:
-    sum = sum + h.fd
-    finish @h, file
+  for @g in @held:              # the list is handed over, one element a round
+    sum = sum + g.fd
+    finish @g, file
   return sum
 """
   t.hostRuns "a loop's variable is a new handle each time round", 12, "close 3 .*\\nclose 4 .*\\nclose 5"
@@ -91,7 +89,7 @@ resources:
 
 fn endAll({held: Seq[FileHandle]}) -> int [resource: file]:
   var sum = 0
-  for h in held:
+  for @h in @held:
     finish @h, file
     sum = sum + h.fd
   return sum
@@ -100,6 +98,39 @@ fn main() -> int:
   return 0
 """
   t.badCheck "...and one finished in its round is not read after", "TK-RS14"
+
+  # `for @h in @hs:` hands each element over once a round, and the list with it.
+  let loops = file & """
+resources:
+  file = File
+
+fn open({fd: int}) -> FileHandle? [resource: file]:
+  return acquire {fd: fd, unsaved: ""} File, file, :closeFile
+
+fn fill({n: int}) -> Seq[FileHandle] [resource: file]:
+  var @held: Seq[FileHandle] = []
+  for i in 3 .. n:
+    let @h = {fd: i} open
+    if h.ok:
+      held ..push {value: @h.value}
+  return @held
+
+"""
+  t.src loops & "fn main() -> int [resource: file]:\n  let @held = {n: 5} fill\n" &
+        "  for @h in @held:\n    if h.fd > 3:\n      finish @h, file\n  return 0\n"
+  t.badCheck "a round that does not hand its element over loses it", "TK-TR06.*`h`.*would be lost"
+  t.src loops & "fn main() -> int [resource: file]:\n  let @held = {n: 5} fill\n" &
+        "  for @h in held:\n    finish @h, file\n  return 0\n"
+  t.badCheck "`for @h` hands the list over too", "TK-TR06.*write `in @held`"
+  t.src loops & "fn main() -> int [resource: file]:\n  let @held = {n: 5} fill\n" &
+        "  for h in @held:\n    finish @h, file\n  return 0\n"
+  t.badCheck "...and `@held` goes with `for @h`", "TK-TR06.*`for @x in @held:`"
+  t.src loops & "fn main() -> int [resource: file]:\n  let @held = {n: 5} fill\n" &
+        "  for @h in @held:\n    finish @h, file\n  return held.len\n"
+  t.badCheck "...and the list is not looked at after", "TK-TR06.*`held` was handed over"
+  t.src loops & "fn main() -> int [resource: file]:\n  let @held = {n: 5} fill\n" &
+        "  for h in held:\n    finish @h, file\n  discard @held\n  return 0\n"
+  t.badCheck "`for h in hs:` only looks", "TK-TR06.*nothing to hand over"
 
   t.src file & """
 resources:
@@ -130,7 +161,7 @@ fn main() -> int [io]:
   t.srcNamed "t.tuck", """
 import console lib
 
-type Tls:
+type Tls [handover]:
   under: SockHandle
   key: Seq[u8]
 
@@ -140,14 +171,15 @@ resources:
 
 fn closeTls({t: Tls}) -> void [io, resource: sock]:
   "tls" printLine
-  finish t.under, sock
+  let {under: @u} = @t          # taken apart: `key` is copied, left out
+  finish @u, sock
 
 fn main() -> int [io]:
-  let s = {fd: 4} dial
+  let @s = {fd: 4} dial
   if not s.ok:
     return 1
   s.value.sent = 7
-  let @t = acquire {under: s.value, key: [1, 2]} Tls, tls, :closeTls
+  let @t = acquire {under: @s.value, key: [1, 2]} Tls, tls, :closeTls
   if t.ok:
     t.value.under.sent = t.value.under.sent + 1
     let k = t.value.key[1] ^int
@@ -456,6 +488,101 @@ fn main() -> int:
   return d.id
 """
   t.badCheck "a type of the program's own may be `[handover]`", "TK-TR06.*mark it: `let @d = ...`"
+
+  # An actor's field that holds one is `?T`: `@waiting` hands it over and
+  # leaves `none`, and it is stored again where it is known to be empty.
+  let door = """
+import console str
+type Conn:
+  id: int
+resources:
+  conn = Conn
+fn hangUp({c: Conn}) -> void [io]:
+  let n = c.id toStr
+  {text: "hang up " + n} printLine
+actor Keeper:
+  done: int = 0
+  on take({h: ConnHandle}) [io, resource: conn]:
+    done = done + h.id
+    finish @h, conn
+actor Door:
+  waiting: ?ConnHandle
+  on arrive({h: ConnHandle}) [io, resource: conn]:
+    if not waiting.ok:
+      waiting = @h
+      return
+    let @old = @waiting
+    waiting = @h
+    if old.ok:
+      Keeper send take {h: @old.value}
+fn settled() -> bool:
+  return Keeper.done == 3
+fn main() -> int [io, resource: conn]:
+  let @a = acquire {id: 1} Conn, conn, :hangUp
+  let @b = acquire {id: 2} Conn, conn, :hangUp
+  let @c = acquire {id: 3} Conn, conn, :hangUp
+  if a.ok:
+    Door send arrive {h: @a.value}
+  if b.ok:
+    Door send arrive {h: @b.value}
+  if c.ok:
+    Door send arrive {h: @c.value}
+  Keeper.waitUntil {pred: :settled}
+  return Keeper.done
+"""
+  t.src door
+  t.hostRuns "an actor's `?T` field is handed over with `@`, and `none` is left", 3,
+             "hang up 1[\\s\\S]*hang up 2[\\s\\S]*hang up 3"
+  t.src door.replace("    let @old = @waiting\n    waiting = @h\n    if old.ok:\n" &
+                     "      Keeper send take {h: @old.value}\n", "    waiting = @h\n")
+  t.badCheck "...stored again only where it is known to be empty", "TK-TR06.*`waiting` still holds"
+  t.src "type Tok [handover]:\n  n: int\nactor A:\n  t: Tok = {n: 1} Tok\n" &
+        "fn main() -> int:\n  return 0\n"
+  t.badCheck "...and such a field is `?T`", "TK-TR06.*Write `t: \\?Tok`"
+  t.src door.replace("{h: @old.value}", "{h: waiting.value}\n      discard @old")
+  t.badCheck "...and a plain name of it only looks", "TK-TR06.*Hand over `@waiting.value`"
+
+  # A value that is handed over is taken apart by a `let {...} = @t`: each
+  # part handed over is named with `@`, each copied part without (spec 4.4d).
+  let tls = """
+import console str
+type Sock:
+  fd: int
+type Tls [handover]:
+  under: SockHandle
+  key: int
+resources:
+  sock = Sock
+fn closeSock({s: Sock}) -> void [io]:
+  let n = s.fd toStr
+  {text: "close sock " + n} printLine
+fn closeTls({t: Tls}) -> int [io, resource: sock]:
+  let {under: @u, key: k} = @t
+  finish @u, sock
+  return k
+fn main() -> int [io, resource: sock]:
+  let @s = acquire {fd: 4} Sock, sock, :closeSock
+  if not s.ok:
+    return 1
+  let @t = {under: @s.value, key: 7} Tls
+  return {t: @t} closeTls
+"""
+  t.src tls
+  t.hostRuns "`let {under: @u, key: k} = @t` takes a value apart", 7, "close sock 4"
+  let fin = "  finish @u, sock\n"
+  t.src tls.replace("{under: @u, key: k}", "{key: k}").replace(fin, "")
+  t.badCheck "...naming every part that is handed over", "TK-TR06.*`under` is handed over: name it"
+  t.src tls.replace("{under: @u, key: k}", "{under: u, key: k}")
+  t.badCheck "...with `@`", "TK-TR06.*write `\\{under: @u\\}`"
+  t.src tls.replace("{under: @u, key: k}", "{under: @u, key: @k}")
+  t.badCheck "...and a copied part without it", "TK-TR06.*`key` is copied"
+  t.src tls.replace("{under: @u, key: k} = @t", "{under: @u, key: k} = t")
+  t.badCheck "...and the whole is handed over", "TK-TR06.*`t` is handed over, never copied"
+  t.src tls.replace(fin, "")
+  t.badCheck "...and each part handed over goes on", "TK-TR06.*`u` holds a value.*would be lost"
+  t.src "type P:\n  a: int\n  b: int\nfn main() -> int:\n  let p = {a: 1, b: 2} P\n" &
+        "  let {a: x, b: y} = @p\n  return x + y\n"
+  t.badCheck "a value that is copied is not taken apart (spec 2.2)", "TK-TR06.*read its fields by name"
 
 proc run*(t: var T) =
   ## Registers the resource-registry checker assertions: `resources:` blocks,
@@ -1664,56 +1791,9 @@ resources:
 """
   t.okCheck "...and the app supplying the cap is what makes on_full coherent"
 
-  # A stale handle reports the SAME thing and exits the SAME way on all three
-  # runtimes (issue #54). Before this, one program ended three different ways:
-  # Nim quit 1 with the slot and both tenancies, Odin exited 1 with a bare
-  # "stale handle", and D raised SIGABRT and dumped core.
-  #
-  # `hostRuns` rather than `hostBuilds`: that the three COMPILE the emitted
-  # code was already pinned, and is not what broke. Runtime characteristics
-  # not depending on the backend is a project rule, so it needs an assertion
-  # that actually runs them.
-  t.src """
-type Sock:
-  rawFd: int
-
-resources [policy: lazy]:
-  udp = Sock [cap: 2]
-
-errors [policy: continue]:
-  on unhandled({code: u32, site: str}):
-    ...
-
-pending:
-  fn rawOpen({port: u16}) -> int [io]
-
-fn closeFd({s: Sock}) -> void:
-  return
-
-fn openUdp({port: u16}) -> ?UdpHandle [io, resource: udp]:
-  let fd = {port: port} rawOpen
-  return acquire {rawFd: fd} Sock, udp, :closeFd
-
-fn fdOf({h: UdpHandle}) -> int:
-  let fd = h.rawFd
-  return fd
-
-fn close({h: UdpHandle}) [resource: udp]:
-  finish @h, udp
-
-fn main() -> int [io, resource: udp]:
-  let a = {port: 1} openUdp
-  if a.ok:
-    let again = a.value
-    {h: a.value} close
-    let n = {h: again} fdOf
-    return n
-  return 0
-"""
-  # The use is through a helper: the check follows a handle within one fn, and
-  # one handed to a fn that takes it over is that fn's. The run is the point.
-  t.hostRuns "a stale handle reports identically on every runtime", 1,
-             "RESOURCE \\[udp\\]: this handle is already finished \\(slot 0\\)"
+  # A stale handle is not tested from Tuck any more: a handle is `[handover]`,
+  # so checked code holds no copy of one (ruled 2026-12-30). The runtime check
+  # stays, as the backstop for C and --lib callers.
 
   t.closingFns()
 

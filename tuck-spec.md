@@ -173,6 +173,10 @@ You do not unpack a struct into local variables. If you need a field, you access
 it via `.fieldName` on the flowing struct or the bound variable. The struct flows
 as a whole.
 
+The one exception is a value that is handed over (4.4d): `let {under: @u, key:
+k} = @t` takes it apart, because a part of it can be handed on only once the
+whole is gone (ruled 2026-12-30). A value that is copied is never taken apart.
+
 ### 2.3 Postfix Invocation vs. Mutation
 
 The object is the struct — the object's state. A fn operates on it. Calls
@@ -1025,6 +1029,8 @@ binding    := ('let' | 'var') '@'? name (':' type)? '=' expr
 hand-over  := '@' name | '@' name '.' 'value'
 let-go     := 'discard' '@' name | '@' name 'discard'
 type-attr  := 'handover'
+consuming  := 'for' '@' name 'in' '@' name ':' block
+take-apart := ('let' | 'var') '{' field ':' '@'? name (',' field ':' '@'? name)* '}' '=' expr
 ```
 
 Tuck has three kinds of value (ruled 2026-12-30). Most are **copied**: a value
@@ -1056,8 +1062,25 @@ handed over follows the rules below for what `takeOut` gives, plus three:
   callers write `x`. A task, and an `on` handler that owns its message, keeps
   what it is given.
 
-A part of a `[handover]` record is not handed over on its own: `@w` hands over
-the whole, a field that is copied may be read and given.
+Three forms hand over what holds such values (ruled 2026-12-30):
+
+```tuck
+for @h in @hs:                    # the list is handed over, and each element
+  finish @h, file                 # once a round: a round that does not loses it
+
+let {under: @u, key: k} = @t      # a record taken apart: `t` is gone; each part
+finish @u, sock                   # handed over is named with `@`, each copied part
+                                  # without; a part handed over left out is refused
+
+actor Door:
+  waiting: ?ConnHandle            # an actor's field of one is `?T`
+  on arrive({h: ConnHandle}):
+    let @old = @waiting           # handed over: `none` is left in the field
+    waiting = @h                  # stored where it is known to be empty
+```
+
+`discard @h` lets a value go. For a resource handle the object stays in its
+table, open, and the end of the program closes and reports it (§7.4).
 
 `{items: xs, index: i} takeOut` gives the element at `i` of a `Seq[T?]` as a `T?`
 and leaves `none` there; the length does not change. An index out of range is a

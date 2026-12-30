@@ -1143,7 +1143,12 @@ proc ruleExplanation(d: DiagCode): string =
     "parameter of such a type is in its hand when the fn hands it over " &
     "somewhere (`@p`), and the caller then writes `@` too; otherwise the fn only " &
     "looks, and the caller writes the plain name. A task and an `on` handler " &
-    "own what they are given."
+    "own what they are given.\n\n" &
+    "What holds such values hands them over too: `for @h in @hs:` hands over " &
+    "the list and each element once a round; `let {under: @u, key: k} = @t` " &
+    "takes a record apart, naming each part handed over with `@`; an actor's " &
+    "field of one is `?T`, and `@conn` hands it over and leaves `none`, so it " &
+    "is stored again (`conn = @c`) where it is known to be empty."
   of dcTrHandoverUndeclared:
     "A value of a `[handover]` type is never copied, so a type that holds one " &
     "is not copied either. That is said where the type is declared, so a " &

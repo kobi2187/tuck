@@ -2179,7 +2179,10 @@ Three things to know:
   ticket, and it is `[handover]`: never copied, in one hand at a time, bound
   with `let @h = acquire ...` and given away as `@h`, exactly once on every
   path (`finish @h.value, udp`, a send, a store, a return, `discard @h`).
-  `h.sent = 5` changes the one object.
+  `h.sent = 5` changes the one object. A list of them is emptied by `for @h in
+  @hs:`, a record holding one is taken apart by `let {conn: @c} = @s` (the one
+  destructuring Tuck has), and an actor keeps one in a `?T` field, which
+  `@conn` leaves `none`.
   A handle whose object is gone is a caught error rather than a write to the
   wrong file, which closes the fd-reuse bug class by construction. Two kinds'
   handles are different types.
