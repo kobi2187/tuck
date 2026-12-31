@@ -68,10 +68,12 @@ TuckNewˑtuckˑtaskˑserve :: proc(tuckAt: ^TuckFˑtuckˑtaskˑserve, tuckRes: ^
 }
 
 TuckRetˑtuckˑtaskˑserve :: proc(tuckF: ^TuckFˑtuckˑtaskˑserve) -> rt.TuckHop {
-	if tuckF.tuckRes != nil do rt.tuckSlComplete(tuckF.tuckRes, true)
+	slot := tuckF.tuckRes
+	if slot != nil do slot.value = true
 	TuckExitˑtuckˑtaskˑserve(tuckF)
 	h := rt.tuckSlReturnHop(&tuckF.tuckHdr)
 	if !tuckF.tuckHdr.embedded do free(tuckF)
+	if slot != nil do rt.tuckSlSignal(slot)
 	return h
 }
 
@@ -189,10 +191,12 @@ TuckNewˑtuckˑtaskˑclient :: proc(tuckAt: ^TuckFˑtuckˑtaskˑclient, tuckRes:
 }
 
 TuckRetˑtuckˑtaskˑclient :: proc(tuckF: ^TuckFˑtuckˑtaskˑclient) -> rt.TuckHop {
-	if tuckF.tuckRes != nil do rt.tuckSlComplete(tuckF.tuckRes, true)
+	slot := tuckF.tuckRes
+	if slot != nil do slot.value = true
 	TuckExitˑtuckˑtaskˑclient(tuckF)
 	h := rt.tuckSlReturnHop(&tuckF.tuckHdr)
 	if !tuckF.tuckHdr.embedded do free(tuckF)
+	if slot != nil do rt.tuckSlSignal(slot)
 	return h
 }
 

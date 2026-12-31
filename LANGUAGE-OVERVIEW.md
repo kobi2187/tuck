@@ -1370,9 +1370,11 @@ from anywhere else is refused (`TK-AC04`), and a `send` cannot name one
 
 **A handler that would wait starts a task instead** (#339). The actor goes on
 with its next message while the task waits for a socket or a timer, and the task
-reports back with a `send`. It runs on the actor's thread, between messages, so
-the two never touch a field at once; the program ends when it has finished, like
-any other task.
+reports back with a `send`. A task cannot write the actor's fields (`TK-AC14`)
+and takes its arguments by value, so the two never write the same thing; under
+`--actors:pool` it may run on any worker, beside the actor, and the tasks one
+handler starts spread over the cores (#222). Only an `await` waits for its task
+and goes on in order. The program ends when every task has finished.
 
 ```tuck
 task pushOut({fd: int, data: str}) -> void [io: net]:

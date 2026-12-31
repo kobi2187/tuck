@@ -21,8 +21,13 @@ typedef struct {                      /* intrusive, under a spinlock; `head` rea
   int lock;
   tk_pool_node *head, *tail;
 } fifo;
+typedef struct {                      /* the same, of tasks' ready frames */
+  int lock;
+  tk_frame *head, *tail;
+} frame_fifo;
 typedef struct {
   fifo local, pinned;                 /* pinned: nodes only this worker may run, never stolen */
+  frame_fifo frames;                  /* tasks' ready frames, which any worker takes */
   tk_bell bell;
   bool asleep;                        /* under idle_lock */
   int waits;                          /* atomic: a task of its waits, or looks again */
@@ -41,29 +46,31 @@ OWN tk_pool_node *lifo_slot;
 OWN int lifo_run, takes, depth;       /* depth: turns running here, nested ones too */
 
 static void fence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
-static void fifo_lock(fifo *q) {
-  while (__atomic_exchange_n(&q->lock, 1, __ATOMIC_ACQUIRE))
-    while (__atomic_load_n(&q->lock, __ATOMIC_RELAXED)) PAUSE();
-}
-static void fifo_push(fifo *q, tk_pool_node *n) {
-  n->next = 0;
-  fifo_lock(q);
-  if (q->tail) q->tail->next = n; else __atomic_store_n(&q->head, n, __ATOMIC_RELAXED);
-  q->tail = n;
-  __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE);
-}
-static bool looks_empty(fifo *q) { return !__atomic_load_n(&q->head, __ATOMIC_RELAXED); }
-static tk_pool_node *fifo_pop(fifo *q) {
-  if (looks_empty(q)) return 0;
-  fifo_lock(q);
-  tk_pool_node *n = q->head;
-  if (n) {
-    __atomic_store_n(&q->head, n->next, __ATOMIC_RELAXED);
-    if (!n->next) q->tail = 0;
+/* One queue's code for both kinds: each has a lock, a head, a tail, a `next`. */
+#define FIFO_PROCS(Q, T, PUSH, EMPTY, POP)                                       \
+  static void PUSH(Q *q, T *n) {                                                \
+    n->next = 0;                                                                \
+    while (__atomic_exchange_n(&q->lock, 1, __ATOMIC_ACQUIRE))                  \
+      while (__atomic_load_n(&q->lock, __ATOMIC_RELAXED)) PAUSE();             \
+    if (q->tail) q->tail->next = n; else __atomic_store_n(&q->head, n, __ATOMIC_RELAXED); \
+    q->tail = n;                                                                \
+    __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE);                            \
+  }                                                                             \
+  static bool EMPTY(Q *q) { return !__atomic_load_n(&q->head, __ATOMIC_RELAXED); } \
+  static T *POP(Q *q) {                                                         \
+    if (EMPTY(q)) return 0;                                                     \
+    while (__atomic_exchange_n(&q->lock, 1, __ATOMIC_ACQUIRE))                  \
+      while (__atomic_load_n(&q->lock, __ATOMIC_RELAXED)) PAUSE();             \
+    T *n = q->head;                                                             \
+    if (n) {                                                                    \
+      __atomic_store_n(&q->head, n->next, __ATOMIC_RELAXED);                    \
+      if (!n->next) q->tail = 0;                                                \
+    }                                                                           \
+    __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE);                            \
+    return n;                                                                   \
   }
-  __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE);
-  return n;
-}
+FIFO_PROCS(fifo, tk_pool_node, fifo_push, looks_empty, fifo_pop)
+FIFO_PROCS(frame_fifo, tk_frame, frames_push, frames_empty, frames_pop)
 
 /* --- waking ------------------------------------------------------------------------ */
 static void rouse(pool_worker *w) {   /* under idle_lock */
@@ -177,10 +184,30 @@ static tk_pool_node *take_ready(pool_worker *w) {
     if ((n = fifo_pop(&workers[(me_p1 - 1 + k) % n_workers].local))) return n;
   return 0;
 }
+static bool any_frame(void) {         /* a task's frame ready on any worker */
+  for (int i = 0; i < n_workers; i++) if (!frames_empty(&workers[i].frames)) return true;
+  return false;
+}
 static bool any_queued(pool_worker *w) {
   if (!looks_empty(&injected) || !looks_empty(&w->pinned)) return true;
   for (int i = 0; i < n_workers; i++) if (!looks_empty(&workers[i].local)) return true;
-  return false;
+  return any_frame();
+}
+/* On a worker, a task's ready frame goes where every worker takes from: tasks
+ * spread (#222). Off the pool (main) it stays on this thread's list. */
+static bool pool_on(void) { return me_p1 != 0; }
+static bool pool_put_frame(tk_frame *f) {
+  if (!me_p1) return false;
+  frames_push(&workers[me_p1 - 1].frames, f);
+  wake_one();
+  return true;
+}
+static tk_frame *pool_take_frame(void) {   /* this worker's own first, then the others' */
+  tk_frame *f;
+  if (!me_p1) return 0;
+  for (int k = 0; k < n_workers; k++)
+    if ((f = frames_pop(&workers[(me_p1 - 1 + k) % n_workers].frames))) return f;
+  return 0;
 }
 /* A worker that waits inside a turn runs another actor's turn meanwhile: with
  * one worker, the actor it waits for has no other. False off the pool, too

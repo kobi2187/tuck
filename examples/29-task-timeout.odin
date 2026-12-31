@@ -31,10 +31,12 @@ TuckNewˑtuckˑtaskˑreadOrGiveUp :: proc(tuckAt: ^TuckFˑtuckˑtaskˑreadOrGive
 }
 
 TuckRetˑtuckˑtaskˑreadOrGiveUp :: proc(tuckF: ^TuckFˑtuckˑtaskˑreadOrGiveUp, v: tuckˑmodˑshapes_29_task_timeout.TRec_code(int)) -> rt.TuckHop {
-	rt.tuckSlFinish(tuckF.tuckRes, tuckF.tuckDest, v)
+	slot := tuckF.tuckRes
+	rt.tuckSlFinish(slot, tuckF.tuckDest, v)
 	TuckExitˑtuckˑtaskˑreadOrGiveUp(tuckF)
 	h := rt.tuckSlReturnHop(&tuckF.tuckHdr)
 	if !tuckF.tuckHdr.embedded do free(tuckF)
+	if slot != nil do rt.tuckSlSignal(slot)
 	return h
 }
 

@@ -20,11 +20,18 @@ TuckFrameHdr :: struct {
 	embedded: bool, // built inside another frame or on main's stack: never freed
 }
 
+// A task's result: `waiter` is the awaiting frame, or tuckSlDone() once the
+// task is done (the hosted runtime's twin, tuckrt/tuck_sl.odin).
 TuckSlot :: struct($T: typeid) {
 	value:  T,
-	done:   bool,
 	waiter: ^TuckFrameHdr,
 }
+
+tuckSlDone :: #force_inline proc "contextless" () -> ^TuckFrameHdr {
+	return (^TuckFrameHdr)(uintptr(1))
+}
+tuckSlDoneYet :: #force_inline proc "contextless" (s: ^TuckSlot($T)) -> bool { return s.waiter == tuckSlDone() }
+tuckSlArm :: #force_inline proc "contextless" (s: ^TuckSlot($T)) { s.waiter = nil }
 
 @(private)
 slHead, slTail: ^TuckFrameHdr
@@ -76,18 +83,21 @@ tuckSlReturnHop :: proc "contextless" (f: ^TuckFrameHdr) -> TuckHop {
 	return TuckHop{c.stage, c}
 }
 
-tuckSlComplete :: proc(s: ^TuckSlot($T), v: T) {
-	s.value = v
-	s.done = true
-	if s.waiter != nil {
-		tuckSlReady(s.waiter)
-		s.waiter = nil
-	}
+tuckSlSignal :: proc(s: ^TuckSlot($T)) {
+	w := s.waiter
+	s.waiter = tuckSlDone()
+	if w != nil do tuckSlReady(w)
 }
 
+tuckSlComplete :: proc(s: ^TuckSlot($T), v: T) {
+	s.value = v
+	tuckSlSignal(s)
+}
+
+// The slot is not signalled: the frame's finish does that last.
 tuckSlFinish :: proc(slot: ^TuckSlot($T), dest: ^T, v: T) {
 	if slot != nil {
-		tuckSlComplete(slot, v)
+		slot.value = v
 	} else if dest != nil {
 		dest^ = v
 	} else {
@@ -97,7 +107,7 @@ tuckSlFinish :: proc(slot: ^TuckSlot($T), dest: ^T, v: T) {
 
 tuckSlAwait :: proc(f: ^TuckFrameHdr, s: ^TuckSlot($T), next: TuckStageFn) -> TuckHop {
 	f.stage = next
-	if s.done do return TuckHop{next, f}
+	if s.waiter == tuckSlDone() do return TuckHop{next, f}
 	s.waiter = f
 	return TuckHop{}
 }
@@ -105,7 +115,7 @@ tuckSlAwait :: proc(f: ^TuckFrameHdr, s: ^TuckSlot($T), next: TuckStageFn) -> Tu
 // Main awaiting a task: no reactor on a board, just drive the ready frames
 // until the slot is filled (as the Nim metal runtime).
 tuckSlAwaitMain :: proc(s: ^TuckSlot($T)) -> T {
-	for !s.done {
+	for !tuckSlDoneYet(s) {
 		tuckSlRunAll()
 	}
 	return s.value

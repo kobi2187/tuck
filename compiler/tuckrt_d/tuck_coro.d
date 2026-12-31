@@ -680,6 +680,8 @@ private void stepOne()
     }
     framed = !(framed && coroCount > 0) && tuckSlRunOne();
     if (framed) return;
+    // Another worker took the frame that made this one look ready (#222).
+    if (coroCount == 0) return;
     auto c = takeReady();
     static if (tuckLib) if (tuckInLibrary) tuck_gate_touch();
     tuckCalls = 0;
@@ -918,10 +920,24 @@ void spawnResult(T, F, Args...)(TuckAsyncResult!T slot, F fn, Args args)
 T tuckSlAwaitMain(T)(TuckSlot!T* s)
 {
     initLoop();
-    static if (tuckLib) if (tuckInLibrary) while (!s.done) tuckGiveWay();
-    while (!s.done)
+    static if (tuckLib) if (tuckInLibrary) while (!tuckSlDoneYet(s)) tuckGiveWay();
+    while (!tuckSlDoneYet(s))
     {
+        static if (tuckPool)
+        {
+            // A pinned actor's handler: its worker runs the task between its
+            // looks. On a worker, a task in flight elsewhere is no deadlock.
+            if (inCoroutine()) { tuckYield(); continue; }
+        }
         if (readyCount > 0) { stepOne(); continue; }
+        static if (tuckPool)
+        {
+            if (tuckOnPool())
+            {
+                if (!tuckPoolHelp()) { import core.atomic : pause; pause(); }
+                continue;
+            }
+        }
         if (gLoop.waiters.count == 0)
         {
             tuckSay("tuck: deadlock — an awaited task can never finish (stackless)");

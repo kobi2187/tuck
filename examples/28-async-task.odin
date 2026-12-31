@@ -36,10 +36,12 @@ TuckNewˑtuckˑtaskˑcompute :: proc(tuckAt: ^TuckFˑtuckˑtaskˑcompute, tuckRe
 }
 
 TuckRetˑtuckˑtaskˑcompute :: proc(tuckF: ^TuckFˑtuckˑtaskˑcompute, v: TRec_r(int)) -> rt.TuckHop {
-	rt.tuckSlFinish(tuckF.tuckRes, tuckF.tuckDest, v)
+	slot := tuckF.tuckRes
+	rt.tuckSlFinish(slot, tuckF.tuckDest, v)
 	TuckExitˑtuckˑtaskˑcompute(tuckF)
 	h := rt.tuckSlReturnHop(&tuckF.tuckHdr)
 	if !tuckF.tuckHdr.embedded do free(tuckF)
+	if slot != nil do rt.tuckSlSignal(slot)
 	return h
 }
 

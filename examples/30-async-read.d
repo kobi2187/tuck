@@ -32,9 +32,12 @@ TuckFˑtuckˑtaskˑreadOrGiveUp* TuckNewˑtuckˑtaskˑreadOrGiveUp(TuckFˑtuckˑ
 
 rt.TuckHop TuckRetˑtuckˑtaskˑreadOrGiveUp(TuckFˑtuckˑtaskˑreadOrGiveUp* tuckF, tuckˑmodˑshapes_30_async_read.TRec_code!(long) v)
 {
-    rt.tuckSlFinish(tuckF.tuckRes, tuckF.tuckDest, v);
+    auto slot = tuckF.tuckRes;
+    rt.tuckSlFinish(slot, tuckF.tuckDest, v);
     TuckExitˑtuckˑtaskˑreadOrGiveUp(tuckF);
-    return rt.tuckSlReturnHop(&tuckF.tuckHdr);
+    auto h = rt.tuckSlReturnHop(&tuckF.tuckHdr);
+    if (slot !is null) rt.tuckSlSignal(slot);
+    return h;
 }
 
 rt.TuckHop TuckSˑtuckˑtaskˑreadOrGiveUpˑ0(void* env)

@@ -36,10 +36,12 @@ TuckNewˑtuckˑtaskˑfetchFeed :: proc(tuckAt: ^TuckFˑtuckˑtaskˑfetchFeed, tu
 }
 
 TuckRetˑtuckˑtaskˑfetchFeed :: proc(tuckF: ^TuckFˑtuckˑtaskˑfetchFeed, v: rt.TuckResult(tuckˑmodˑshapes_14_task.TRec_feed(tuckˑtypeˑFeed))) -> rt.TuckHop {
-	rt.tuckSlFinish(tuckF.tuckRes, tuckF.tuckDest, v)
+	slot := tuckF.tuckRes
+	rt.tuckSlFinish(slot, tuckF.tuckDest, v)
 	TuckExitˑtuckˑtaskˑfetchFeed(tuckF)
 	h := rt.tuckSlReturnHop(&tuckF.tuckHdr)
 	if !tuckF.tuckHdr.embedded do free(tuckF)
+	if slot != nil do rt.tuckSlSignal(slot)
 	return h
 }
 

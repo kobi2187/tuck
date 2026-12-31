@@ -15,6 +15,7 @@ import tuck_coro : tuckLoopWaits, tuckLoopPoll, tuckLoopAddBell, tuckHasReady,
                    tuckStepOne, tuckStartDeaf, tuckAsyncInit;
 import tuck_workers : tuckWorkers;   // written beside the program (actor_mode)
 import core.atomic;
+import tuck_sl : TuckFrameHdr, tuckSlPut, tuckSlTake, tuckSlAny;
 import core.thread : Thread;
 import core.sync.mutex : Mutex;
 import core.sys.posix.unistd : read, write, pipe, sysconf, _SC_NPROCESSORS_ONLN;
@@ -56,21 +57,21 @@ private int addInt(ref int x, int by) { return atomicOp!"+="(*cast(shared(int)*)
 private void fence() { atomicFence!(MemoryOrder.seq)(); }
 
 /// Intrusive, under a spinlock. `head` is read unlocked, atomically, to skip
-/// an empty queue.
-private struct Fifo
+/// an empty queue. Of actors' nodes, or of tasks' ready frames.
+private struct Fifo(T)
 {
     int lock;
-    PoolNode* head, tail;
+    T* head, tail;
 }
 
-private void lockFifo(ref Fifo q)
+private void lockFifo(T)(ref Fifo!T q)
 {
     while (atomicExchange(cast(shared(int)*) &q.lock, 1) != 0)
         while (ld!(MemoryOrder.raw)(q.lock) != 0) pause();
 }
-private void unlockFifo(ref Fifo q) { st!(MemoryOrder.rel)(q.lock, 0); }
+private void unlockFifo(T)(ref Fifo!T q) { st!(MemoryOrder.rel)(q.lock, 0); }
 
-private void push(ref Fifo q, PoolNode* n)
+private void push(T)(ref Fifo!T q, T* n)
 {
     n.next = null;
     lockFifo(q);
@@ -80,9 +81,9 @@ private void push(ref Fifo q, PoolNode* n)
     unlockFifo(q);
 }
 
-private bool looksEmpty(ref Fifo q) { return ld!(MemoryOrder.raw)(q.head) is null; }
+private bool looksEmpty(T)(ref Fifo!T q) { return ld!(MemoryOrder.raw)(q.head) is null; }
 
-private PoolNode* pop(ref Fifo q)
+private T* pop(T)(ref Fifo!T q)
 {
     if (looksEmpty(q)) return null;
     lockFifo(q);
@@ -98,8 +99,9 @@ private PoolNode* pop(ref Fifo q)
 
 private struct Worker
 {
-    Fifo local;
-    Fifo pinned;        /// nodes only this worker may run; never stolen
+    Fifo!PoolNode local;
+    Fifo!PoolNode pinned;   /// nodes only this worker may run; never stolen
+    Fifo!TuckFrameHdr frames;   /// tasks' ready frames, which any worker takes
     int[2] bell;        /// it sleeps in its reactor, rung through this pipe
     bool asleep;        /// guarded by idleLk
     bool waits;         /// ATOMIC: a task of this worker's waits on the reactor
@@ -107,7 +109,7 @@ private struct Worker
 }
 
 private __gshared Worker*[] workers;
-private __gshared Fifo injected;    /// sends from main, re-queued backlogs
+private __gshared Fifo!PoolNode injected;    /// sends from main, re-queued backlogs
 private __gshared Mutex idleLk;
 private __gshared int sleepers;     /// ATOMIC
 private __gshared int gPoolBusy;    /// ATOMIC: actors not IDLE, plus workers awake
@@ -279,11 +281,35 @@ private PoolNode* takeReady()
     return null;
 }
 
+/// A task's frame ready on any worker: this one may take it.
+private bool anyFrame()
+{
+    foreach (o; workers) if (!looksEmpty(o.frames)) return true;
+    return false;
+}
+
+/// A task's frame is ready on this worker: queued where the others steal
+/// from, as an actor's node is (tasks spread, #222).
+private void putFrame(TuckFrameHdr* f)
+{
+    push(workers[meP1 - 1].frames, f);
+    wakeOne();
+}
+
+/// This worker's own ready frames first, then the others'.
+private TuckFrameHdr* takeFrame()
+{
+    immutable n = workers.length;
+    foreach (k; 0 .. n)
+        if (auto f = pop(workers[(meP1 - 1 + k) % n].frames)) return f;
+    return null;
+}
+
 private bool anyQueued(Worker* w)
 {
     if (!looksEmpty(injected) || !looksEmpty(w.pinned)) return true;
     foreach (o; workers) if (!looksEmpty(o.local)) return true;
-    return false;
+    return anyFrame();
 }
 
 /// A worker that waits inside a turn runs another actor's turn meanwhile:
@@ -345,6 +371,9 @@ private void workerMain(int i)
     auto w = workers[i];
     tuckAsyncInit();
     tuckLoopAddBell(w.bell[0]);
+    tuckSlPut = &putFrame;
+    tuckSlTake = &takeFrame;
+    tuckSlAny = &anyFrame;
     int spin = SpinMin;
     uint steps;
     while (!ld(retiring))

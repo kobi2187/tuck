@@ -34,17 +34,18 @@ PoolNode :: struct {
 }
 
 @(private)
-Fifo :: struct {
+Fifo :: struct($T: typeid) {
 	// Intrusive, under a spinlock. `head` is read unlocked, atomically, to
-	// skip an empty queue.
+	// skip an empty queue. Of actors' nodes, or of tasks' ready frames.
 	lock:       int,
-	head, tail: ^PoolNode,
+	head, tail: ^T,
 }
 
 @(private)
 PoolWorker :: struct {
-	local:   Fifo,
-	pinned:  Fifo,        // nodes only this worker may run; never stolen
+	local:   Fifo(PoolNode),
+	pinned:  Fifo(PoolNode), // nodes only this worker may run; never stolen
+	frames:  Fifo(TuckFrameHdr), // tasks' ready frames, which any worker takes
 	bell:    [2]linux.Fd, // it sleeps in its reactor, rung through this pipe
 	asleep:  bool,        // guarded by poolIdleLk
 	waits:   bool,        // ATOMIC: a task of this worker's waits on the reactor
@@ -52,7 +53,7 @@ PoolWorker :: struct {
 }
 
 @(private) poolWorkers: []^PoolWorker
-@(private) poolShared: Fifo   // the inject queue: sends from main, re-queued backlogs
+@(private) poolShared: Fifo(PoolNode)   // the inject queue: sends from main, re-queued backlogs
 @(private) poolIdleLk: sync.Mutex
 @(private) poolSleepers: int  // ATOMIC
 @(private) gPoolBusy: int     // ATOMIC: actors not IDLE, plus workers awake
@@ -70,7 +71,7 @@ PoolWorker :: struct {
 fence :: #force_inline proc "contextless" () { intrinsics.atomic_thread_fence(.Seq_Cst) }
 
 @(private)
-fifoPush :: proc "contextless" (q: ^Fifo, n: ^PoolNode) {
+fifoPush :: proc "contextless" (q: ^Fifo($T), n: ^T) {
 	n.next = nil
 	for intrinsics.atomic_exchange_explicit(&q.lock, 1, .Acquire) != 0 {
 		for intrinsics.atomic_load_explicit(&q.lock, .Relaxed) != 0 do intrinsics.cpu_relax()
@@ -81,12 +82,12 @@ fifoPush :: proc "contextless" (q: ^Fifo, n: ^PoolNode) {
 }
 
 @(private)
-looksEmpty :: #force_inline proc "contextless" (q: ^Fifo) -> bool {
+looksEmpty :: #force_inline proc "contextless" (q: ^Fifo($T)) -> bool {
 	return intrinsics.atomic_load_explicit(&q.head, .Relaxed) == nil
 }
 
 @(private)
-fifoPop :: proc "contextless" (q: ^Fifo) -> ^PoolNode {
+fifoPop :: proc "contextless" (q: ^Fifo($T)) -> ^T {
 	if looksEmpty(q) do return nil
 	for intrinsics.atomic_exchange_explicit(&q.lock, 1, .Acquire) != 0 {
 		for intrinsics.atomic_load_explicit(&q.lock, .Relaxed) != 0 do intrinsics.cpu_relax()
@@ -260,11 +261,33 @@ takeReady :: proc() -> ^PoolNode {
 	return nil
 }
 
+// A task's frame ready on any worker: this one may take it.
+poolAnyFrame :: proc "contextless" () -> bool {
+	for o in poolWorkers do if !looksEmpty(&o.frames) do return true
+	return false
+}
+
+// A task's frame is ready on this worker: queued where the others steal
+// from, as an actor's node is (tasks spread, #222).
+poolPutFrame :: proc(f: ^TuckFrameHdr) {
+	fifoPush(&poolWorkers[meP1 - 1].frames, f)
+	wakeOne()
+}
+
+// This worker's own ready frames first, then the others'.
+poolTakeFrame :: proc "contextless" () -> ^TuckFrameHdr {
+	n := len(poolWorkers)
+	for k in 0 ..< n {
+		if f := fifoPop(&poolWorkers[(meP1 - 1 + k) % n].frames); f != nil do return f
+	}
+	return nil
+}
+
 @(private)
 anyQueued :: proc(w: ^PoolWorker) -> bool {
 	if !looksEmpty(&poolShared) || !looksEmpty(&w.pinned) do return true
 	for o in poolWorkers do if !looksEmpty(&o.local) do return true
-	return false
+	return poolAnyFrame()
 }
 
 // A worker that waits inside a turn runs another actor's turn meanwhile: with

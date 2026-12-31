@@ -78,9 +78,12 @@ TuckFˑtuckˑtaskˑserve* TuckNewˑtuckˑtaskˑserve(TuckFˑtuckˑtaskˑserve* t
 
 rt.TuckHop TuckRetˑtuckˑtaskˑserve(TuckFˑtuckˑtaskˑserve* tuckF)
 {
-    if (tuckF.tuckRes !is null) rt.tuckSlComplete(tuckF.tuckRes, true);
+    auto slot = tuckF.tuckRes;
+    if (slot !is null) slot.value = true;
     TuckExitˑtuckˑtaskˑserve(tuckF);
-    return rt.tuckSlReturnHop(&tuckF.tuckHdr);
+    auto h = rt.tuckSlReturnHop(&tuckF.tuckHdr);
+    if (slot !is null) rt.tuckSlSignal(slot);
+    return h;
 }
 
 rt.TuckHop TuckSˑtuckˑtaskˑserveˑ0(void* env)
@@ -243,9 +246,12 @@ TuckFˑtuckˑtaskˑclient* TuckNewˑtuckˑtaskˑclient(TuckFˑtuckˑtaskˑclient
 
 rt.TuckHop TuckRetˑtuckˑtaskˑclient(TuckFˑtuckˑtaskˑclient* tuckF)
 {
-    if (tuckF.tuckRes !is null) rt.tuckSlComplete(tuckF.tuckRes, true);
+    auto slot = tuckF.tuckRes;
+    if (slot !is null) slot.value = true;
     TuckExitˑtuckˑtaskˑclient(tuckF);
-    return rt.tuckSlReturnHop(&tuckF.tuckHdr);
+    auto h = rt.tuckSlReturnHop(&tuckF.tuckHdr);
+    if (slot !is null) rt.tuckSlSignal(slot);
+    return h;
 }
 
 rt.TuckHop TuckSˑtuckˑtaskˑclientˑ0(void* env)
