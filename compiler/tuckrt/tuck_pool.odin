@@ -45,10 +45,8 @@ Fifo :: struct {
 PoolWorker :: struct {
 	local:   Fifo,
 	pinned:  Fifo,        // nodes only this worker may run; never stolen
-	cond:    sync.Cond,   // sleeps here when it has no task waiting...
-	bell:    [2]linux.Fd, // ...or in its reactor, rung through this pipe
+	bell:    [2]linux.Fd, // it sleeps in its reactor, rung through this pipe
 	asleep:  bool,        // guarded by poolIdleLk
-	napping: bool,        // asleep in the reactor; poolIdleLk
 	waits:   bool,        // ATOMIC: a task of this worker's waits on the reactor
 	thr:     ^thread.Thread,
 }
@@ -106,16 +104,12 @@ fifoPop :: proc "contextless" (q: ^Fifo) -> ^PoolNode {
 onPool :: #force_inline proc "contextless" () -> bool { return meP1 > 0 }
 
 @(private)
-ringOrSignal :: proc(w: ^PoolWorker) {
-	// Wake `w`, asleep, the way it sleeps. Under poolIdleLk.
+rouse :: proc(w: ^PoolWorker) {
+	// Wake `w`, asleep in its reactor. Under poolIdleLk.
 	w.asleep = false
 	intrinsics.atomic_sub(&poolSleepers, 1)
-	if w.napping {
-		b: byte = 1
-		linux.write(w.bell[1], ([^]byte)(&b)[:1])
-	} else {
-		sync.cond_signal(&w.cond)
-	}
+	b: byte = 1
+	linux.write(w.bell[1], ([^]byte)(&b)[:1])
 }
 
 @(private)
@@ -126,7 +120,7 @@ wakeOne :: proc() {
 	sync.lock(&poolIdleLk)
 	for w in poolWorkers {
 		if !w.asleep do continue
-		ringOrSignal(w)
+		rouse(w)
 		break
 	}
 	sync.unlock(&poolIdleLk)
@@ -138,7 +132,7 @@ wakeWorker :: proc(i: int) {
 	fence()
 	if intrinsics.atomic_load_explicit(&poolSleepers, .Relaxed) == 0 do return
 	sync.lock(&poolIdleLk)
-	if poolWorkers[i].asleep do ringOrSignal(poolWorkers[i])
+	if poolWorkers[i].asleep do rouse(poolWorkers[i])
 	sync.unlock(&poolIdleLk)
 }
 
@@ -300,30 +294,20 @@ sleepWorker :: proc(w: ^PoolWorker) {
 		sync.unlock(&poolIdleLk)
 		return
 	}
-	waits := len(gLoop.waiters) > 0
-	intrinsics.atomic_store_explicit(&w.waits, waits, .Release)
+	intrinsics.atomic_store_explicit(&w.waits, len(gLoop.waiters) > 0, .Release)
 	intrinsics.atomic_sub(&gPoolBusy, 1)
-	if waits {
-		// A task waits on a socket or timer here: sleep where it can wake us.
-		// runOnce passes over the bell, which has no waiter.
-		if w.bell[1] == 0 {
-			linux.pipe2(&w.bell, {.CLOEXEC})
-			watchFd(w.bell[0], false)
-		}
-		w.napping = true
-		sync.unlock(&poolIdleLk)
-		runOnce(-1)
-		sync.lock(&poolIdleLk)
-		w.napping = false
-		if w.asleep { // the reactor woke it, not a pusher
-			w.asleep = false
-			intrinsics.atomic_sub(&poolSleepers, 1)
-		} else {
-			b: byte
-			linux.read(w.bell[0], ([^]byte)(&b)[:1])
-		}
+	// In its reactor, one way whether a task of its waits on a socket or
+	// timer or not: its bell or that task ends the sleep. runOnce passes over
+	// the bell, which has no waiter.
+	sync.unlock(&poolIdleLk)
+	runOnce(-1)
+	sync.lock(&poolIdleLk)
+	if w.asleep { // the reactor woke it, not a pusher
+		w.asleep = false
+		intrinsics.atomic_sub(&poolSleepers, 1)
 	} else {
-		for w.asleep do sync.cond_wait(&w.cond, &poolIdleLk)
+		b: byte
+		linux.read(w.bell[0], ([^]byte)(&b)[:1])
 	}
 	intrinsics.atomic_add(&gPoolBusy, 1)
 	sync.unlock(&poolIdleLk)
@@ -338,6 +322,7 @@ workerMain :: proc(t: ^thread.Thread) {
 	meP1 = t.user_index + 1
 	w := poolWorkers[t.user_index]
 	tuckAsyncInit()
+	watchFd(w.bell[0], false)
 	spin := POOL_SPIN_MIN
 	steps: u32
 	for {
@@ -377,7 +362,10 @@ tuckPoolStart :: proc() {
 	context.allocator = tuckRuntimeAllocator()   // as long as the program
 	n := TUCK_WORKERS if TUCK_WORKERS > 0 else max(1, os.get_processor_core_count())
 	poolWorkers = make([]^PoolWorker, n)
-	for i in 0 ..< n do poolWorkers[i] = new(PoolWorker)
+	for i in 0 ..< n {
+		poolWorkers[i] = new(PoolWorker)
+		linux.pipe2(&poolWorkers[i].bell, {.CLOEXEC})
+	}
 	intrinsics.atomic_add(&gPoolBusy, n)
 	for i in 0 ..< n {
 		t := createDeaf(workerMain)

@@ -8,7 +8,7 @@
 //
 // One thing is D's alone, as tuckDrainActors explains for thread mode: the
 // runtime's exit collects and unmaps the heap, which must not happen under a
-// worker asleep on a condition. So exit retires the workers (tuckPoolRetire).
+// worker still asleep. So exit retires the workers (tuckPoolRetire).
 module tuck_pool;
 
 import tuck_coro : tuckLoopWaits, tuckLoopPoll, tuckLoopAddBell, tuckHasReady,
@@ -17,7 +17,6 @@ import tuck_workers : tuckWorkers;   // written beside the program (actor_mode)
 import core.atomic;
 import core.thread : Thread;
 import core.sync.mutex : Mutex;
-import core.sync.condition : Condition;
 import core.sys.posix.unistd : read, write, pipe, sysconf, _SC_NPROCESSORS_ONLN;
 
 /// How deep a worker that waits inside a turn may run other turns meanwhile.
@@ -101,10 +100,8 @@ private struct Worker
 {
     Fifo local;
     Fifo pinned;        /// nodes only this worker may run; never stolen
-    Condition cond;     /// sleeps here when it has no task waiting...
-    int[2] bell;        /// ...or in its reactor, rung through this pipe
+    int[2] bell;        /// it sleeps in its reactor, rung through this pipe
     bool asleep;        /// guarded by idleLk
-    bool napping;       /// asleep in the reactor; idleLk
     bool waits;         /// ATOMIC: a task of this worker's waits on the reactor
     Thread thread;
 }
@@ -129,17 +126,13 @@ private int depth;                  /// turns running on this thread, nested one
 /// Is this thread one of the pool's workers?
 bool tuckOnPool() { return meP1 > 0; }
 
-/// Wake `w`, asleep, the way it sleeps. Under idleLk.
-private void ringOrSignal(Worker* w)
+/// Wake `w`, asleep in its reactor. Under idleLk.
+private void rouse(Worker* w)
 {
     w.asleep = false;
     addInt(sleepers, -1);
-    if (w.napping)
-    {
-        ubyte b = 1;
-        write(w.bell[1], &b, 1);
-    }
-    else w.cond.notify();
+    ubyte b = 1;
+    write(w.bell[1], &b, 1);
 }
 
 /// Something stealable was queued: wake one sleeping worker, if any sleeps.
@@ -149,7 +142,7 @@ private void wakeOne()
     if (ld!(MemoryOrder.raw)(sleepers) == 0) return;
     idleLk.lock();
     foreach (w; workers)
-        if (w.asleep) { ringOrSignal(w); break; }
+        if (w.asleep) { rouse(w); break; }
     idleLk.unlock();
 }
 
@@ -159,7 +152,7 @@ private void wakeWorker(size_t i)
     fence();
     if (ld!(MemoryOrder.raw)(sleepers) == 0) return;
     idleLk.lock();
-    if (workers[i].asleep) ringOrSignal(workers[i]);
+    if (workers[i].asleep) rouse(workers[i]);
     idleLk.unlock();
 }
 
@@ -322,35 +315,24 @@ private void sleepWorker(Worker* w)
         idleLk.unlock();
         return;
     }
-    immutable waits = tuckLoopWaits();
-    st!(MemoryOrder.rel)(w.waits, waits);
+    st!(MemoryOrder.rel)(w.waits, tuckLoopWaits());
     addInt(gPoolBusy, -1);
-    if (waits)
+    // In its reactor, one way whether a task of its waits on a socket or timer
+    // or not: its bell or that task ends the sleep. The reactor passes over
+    // the bell, which has no waiter.
+    idleLk.unlock();
+    tuckLoopPoll(-1);
+    idleLk.lock();
+    if (w.asleep)                       // the reactor woke it, not a pusher
     {
-        // A task waits on a socket or timer here: sleep where it can wake us.
-        // The reactor passes over the bell, which has no waiter.
-        if (w.bell[1] == 0)
-        {
-            pipe(w.bell);
-            tuckLoopAddBell(w.bell[0]);
-        }
-        w.napping = true;
-        idleLk.unlock();
-        tuckLoopPoll(-1);
-        idleLk.lock();
-        w.napping = false;
-        if (w.asleep)                   // the reactor woke it, not a pusher
-        {
-            w.asleep = false;
-            addInt(sleepers, -1);
-        }
-        else
-        {
-            ubyte b;
-            read(w.bell[0], &b, 1);
-        }
+        w.asleep = false;
+        addInt(sleepers, -1);
     }
-    else while (w.asleep) w.cond.wait();
+    else
+    {
+        ubyte b;
+        read(w.bell[0], &b, 1);
+    }
     addInt(gPoolBusy, 1);
     idleLk.unlock();
 }
@@ -362,6 +344,7 @@ private void workerMain(int i)
     meP1 = i + 1;
     auto w = workers[i];
     tuckAsyncInit();
+    tuckLoopAddBell(w.bell[0]);
     int spin = SpinMin;
     uint steps;
     while (!ld(retiring))
@@ -399,7 +382,7 @@ void tuckPoolStart()
     foreach (i; 0 .. n)
     {
         workers[i] = new Worker();
-        workers[i].cond = new Condition(idleLk);
+        pipe(workers[i].bell);
     }
     addInt(gPoolBusy, n);
     foreach (i; 0 .. n)
@@ -429,13 +412,13 @@ bool tuckPoolIdle(bool stopped)
 }
 
 /// Exit: every worker leaves its loop, and is joined, before the runtime
-/// unmaps the heap its condition lives in. Only after quiescence.
+/// unmaps the heap it runs in. Only after quiescence.
 void tuckPoolRetire()
 {
     if (!started) return;
     st(retiring, true);
     idleLk.lock();
-    foreach (w; workers) if (w.asleep) ringOrSignal(w);
+    foreach (w; workers) if (w.asleep) rouse(w);
     idleLk.unlock();
     foreach (w; workers) w.thread.join();
 }

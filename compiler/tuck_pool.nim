@@ -61,10 +61,8 @@ type
   Worker = object
     local: Fifo
     pinned: Fifo        ## nodes only this worker may run; never stolen
-    cond: Cond          ## sleeps here when it has no task waiting...
-    bell: array[2, cint]  ## ...or in its reactor, rung through this pipe
+    bell: array[2, cint]  ## it sleeps in its reactor, rung through this pipe
     asleep: bool        ## guarded by idleLk
-    napping: bool       ## asleep in the reactor; idleLk
     waits: bool         ## ATOMIC: a task of this worker's waits on the reactor
     thr: Thread[int]
 
@@ -117,21 +115,22 @@ proc pop(q: var Fifo): ptr PoolNode =
 proc onPool*(): bool {.inline.} = meP1 > 0
   ## Is this thread one of the pool's workers?
 
+proc rouse(w: ptr Worker) =
+  ## Wake `w`, asleep in its reactor. Under idleLk.
+  w.asleep = false
+  discard atomicSubFetch(addr sleepers, 1, ATOMIC_SEQ_CST)
+  var b: byte = 1
+  discard write(w.bell[1], addr b, 1)
+
 proc wakeOne() =
   ## Something stealable was queued: wake one sleeping worker, if any sleeps.
   fence()
   if atomicLoadN(addr sleepers, ATOMIC_RELAXED) == 0: return
   acquire(idleLk)
   for i in 0 ..< nWorkers:
-    let w = workers[i]
-    if not w.asleep: continue
-    w.asleep = false
-    discard atomicSubFetch(addr sleepers, 1, ATOMIC_SEQ_CST)
-    if w.napping:
-      var b: byte = 1
-      discard write(w.bell[1], addr b, 1)
-    else: signal(w.cond)
-    break
+    if workers[i].asleep:
+      rouse(workers[i])
+      break
   release(idleLk)
 
 proc wakeWorker(i: int) =
@@ -140,13 +139,7 @@ proc wakeWorker(i: int) =
   if atomicLoadN(addr sleepers, ATOMIC_RELAXED) == 0: return
   let w = workers[i]
   acquire(idleLk)
-  if w.asleep:
-    w.asleep = false
-    discard atomicSubFetch(addr sleepers, 1, ATOMIC_SEQ_CST)
-    if w.napping:
-      var b: byte = 1
-      discard write(w.bell[1], addr b, 1)
-    else: signal(w.cond)
+  if w.asleep: rouse(w)
   release(idleLk)
 
 proc queuePinned(n: ptr PoolNode) =
@@ -294,27 +287,19 @@ proc sleepWorker(w: ptr Worker) =
     discard atomicSubFetch(addr sleepers, 1, ATOMIC_SEQ_CST)
     release(idleLk)
     return
-  let waits = loop.waiters.len > 0
-  atomicStoreN(addr w.waits, waits, ATOMIC_RELEASE)
+  atomicStoreN(addr w.waits, loop.waiters.len > 0, ATOMIC_RELEASE)
   discard atomicSubFetch(addr gPoolBusy, 1, ATOMIC_SEQ_CST)
-  if waits:
-    # A task waits on a socket or timer here: sleep where it can wake us.
-    if w.bell[1] == 0:
-      discard pipe(w.bell)
-      loop.addBell(w.bell[0].int)
-    w.napping = true
-    release(idleLk)
-    {.cast(gcsafe).}: discard loop.runOnce(-1)
-    acquire(idleLk)
-    w.napping = false
-    if w.asleep:                        # the reactor woke it, not a pusher
-      w.asleep = false
-      discard atomicSubFetch(addr sleepers, 1, ATOMIC_SEQ_CST)
-    else:
-      var b: byte
-      discard read(w.bell[0], addr b, 1)
+  # In its reactor, one way whether a task of its waits on a socket or timer
+  # or not: its bell or that task ends the sleep.
+  release(idleLk)
+  {.cast(gcsafe).}: discard loop.runOnce(-1)
+  acquire(idleLk)
+  if w.asleep:                          # the reactor woke it, not a pusher
+    w.asleep = false
+    discard atomicSubFetch(addr sleepers, 1, ATOMIC_SEQ_CST)
   else:
-    while w.asleep: wait(w.cond, idleLk)
+    var b: byte
+    discard read(w.bell[0], addr b, 1)
   discard atomicAddFetch(addr gPoolBusy, 1, ATOMIC_SEQ_CST)
   release(idleLk)
 
@@ -324,6 +309,7 @@ proc workerMain(i: int) {.thread.} =
   meP1 = i + 1
   let w = workers[i]
   let loop = getEventLoop()
+  loop.addBell(w.bell[0].int)
   var spin = SpinMin
   var steps: uint32
   while true:
@@ -366,7 +352,7 @@ proc tuckPoolStart*() =
   workers = cast[ptr UncheckedArray[ptr Worker]](allocShared0(nWorkers * sizeof(pointer)))
   for i in 0 ..< nWorkers:
     workers[i] = cast[ptr Worker](allocShared0(sizeof(Worker)))
-    initCond(workers[i].cond)
+    discard pipe(workers[i].bell)
   discard atomicAddFetch(addr gPoolBusy, nWorkers, ATOMIC_SEQ_CST)
   for i in 0 ..< nWorkers: createThread(workers[i].thr, workerMain, i)
 
