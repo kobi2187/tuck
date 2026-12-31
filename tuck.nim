@@ -580,7 +580,7 @@ options:
                           arrives when its batch flushes, not when sent.
                   pool    N worker threads (--workers:N, one per core)
                           run the actors in turns; one whose handlers can
-                          pause is pinned to a worker. Nim, Odin and D,
+                          pause is pinned to a worker. Every backend,
                           under stackless, for programs (#222).
                 With --c `single` is the default: a thread per actor needs
                 clang or gcc, which build more slowly than tcc. With --lib
@@ -1960,7 +1960,7 @@ when isMainModule:
   if ("--c" in opts or "--lib" in opts) and not opts.anyIt(it.startsWith("--actors:")): actorPolicy.mode = amSingle
   let poolWhyNot =
     if target.lacks(fcThreads): "--actors:pool runs actors on threads, and there are none " & target.name
-    else: poolRefusal(backend.name, concurrencyMode == cmStackless, "--lib" in opts)
+    else: poolRefusal(concurrencyMode == cmStackless, "--lib" in opts)
   # TUCK_ACTORS sets the default, so a whole suite can be re-run under another
   # mode, as TUCK_CONCURRENCY does: only where the build could take it, so a
   # suite's C, library and stackful builds keep theirs.
@@ -2692,7 +2692,7 @@ when isMainModule:
       echo "wrote ", cPath
       vEnd(psEmitting, t0)
       for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c", "tuck_store.h", "tuck_store.c",
-                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c", "tuck_gate.c", "tuck_threads.h",
+                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c", "tuck_gate.c", "tuck_threads.h", "tuck_pool.h",
                 "tuck_metal.c", "tuck_region.c"]:
         copyFile(getAppDir() / "compiler" / "tuckrt_c" / f, outDir / f)
       copyFile(getAppDir() / "compiler" / "vendor" / "minicoro" / "minicoro.h",

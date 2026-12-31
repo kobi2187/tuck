@@ -60,7 +60,9 @@ On Odin (the same machine, median of 7, `--release`) the shape is the same:
 PP 4.9 / 36.0 / **9.4 ms** and THR 4.3 / 816.2 / **8.4 ms** for single /
 thread / pool, and TRAPEZOID 131.5 / 54.8 / 56.9 ms. On D: PP 6.6 / 67.8 /
 **10.7 ms**, THR 5.8 / 880.2 / **9.5 ms**, TRAPEZOID 557.9 / 191.7 / 194.5 ms
-(dmd's arithmetic is slower in every mode; pool still matches `thread`).
+(dmd's arithmetic is slower in every mode; pool still matches `thread`). On C:
+PP 4.3 / 38.3 / **9.4 ms**, THR 3.6 / 829.9 / **7.8 ms**, TRAPEZOID 143.5 / 55.3 /
+**38.9 ms**.
 
 `single` has one core for all eight; `thread` and pool both spread them over
 four. So pool matches `thread` where there is work to share and `single` where

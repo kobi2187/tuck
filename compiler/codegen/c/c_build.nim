@@ -45,9 +45,12 @@ proc foreignFiles(p: CFile, dir: string): string =
   for lib in libs: result.add " " & quoteShell("-l" & lib)
 
 proc actorDefines(p: CFile): string =
-  ## What tuck_task.c is told of `--actors:thread` and `--actors:batch`.
+  ## What tuck_task.c is told of `--actors:thread`, `--actors:batch` and
+  ## `--actors:pool`.
   if not p.threads: return ""
   result = " -DTUCK_THREADS"
+  if actorPolicy.mode == amPool:
+    result.add " -DTUCK_POOL -DTUCK_WORKERS=" & $actorPolicy.workers
   if actorPolicy.mode == amBatch:
     result.add " -DTUCK_BATCH -DTUCK_BATCH_COUNT=" & $actorPolicy.batchCount &
       " -DTUCK_BATCH_TIMEOUT_MS=" & $actorPolicy.batchTimeoutMs

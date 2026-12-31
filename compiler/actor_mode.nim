@@ -24,8 +24,8 @@
 ##           its mailbox, and takes the next (#222, compiler/tuck_pool.nim).
 ##           Cores without a thread each: right for many actors, and where a
 ##           message hops between actors. An actor whose handlers can pause
-##           is pinned to one worker, in a coroutine of its own. Nim, Odin and
-##           D so far; stackless only, since a pure actor is a stackless fact.
+##           is pinned to one worker, in a coroutine of its own. Every backend;
+##           stackless only, since a pure actor is a stackless fact.
 ##
 ## WHAT BATCH GIVES UP, stated plainly: PROMPTNESS, and only that. A send is
 ## visible to the receiver when its batch crosses, not when it is made, so
@@ -158,14 +158,10 @@ proc actorThreads*(): bool =
   ## have none to give.
   actorPolicy.mode != amSingle and not bareBuild()
 
-const PoolBackends* = ["nim", "odin", "d"]
-  ## The backends whose runtime has pool mode. Grows as each lands.
-
-proc poolRefusal*(backend: string, stackless, lib: bool): string =
-  ## Why this build cannot be `--actors:pool`, or "" when it can.
-  if backend notin PoolBackends:
-    "--actors:pool is not in the C runtime yet (#222); this build is " & backend
-  elif not stackless:
+proc poolRefusal*(stackless, lib: bool): string =
+  ## Why this build cannot be `--actors:pool`, or "" when it can. Every
+  ## backend's runtime has it.
+  if not stackless:
     "--actors:pool needs --concurrency:stackless: which actors run in turns " &
       "is decided by the stackless colouring (a pure actor, compiler/frames.nim)"
   elif lib:

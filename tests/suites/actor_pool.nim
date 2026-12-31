@@ -1,6 +1,6 @@
 ## `--actors:pool` (#222): actors run in turns on N worker threads.
 ##
-## Each program is built under pool, on Nim, Odin and D, with the default
+## Each program is built under pool, on every backend, with the default
 ## workers and with ONE worker. One worker is the hard case: an actor that waits inside its turn
 ## (for room in a mailbox, for another actor's text) has no other worker to run
 ## the actor it waits for, so the worker runs that actor's turn itself
@@ -268,14 +268,13 @@ const Pool = "--actors:pool --concurrency:stackless"
   ## Named, not inherited: CI also runs every suite under
   ## TUCK_CONCURRENCY=stackful, which pool refuses.
 
+const Backends = [("", ""), ("--odin", " (Odin)"), ("--dlang", " (D)"), ("--c", " (C)")]
+  ## Every backend, each with its runtime's pool, and how a test's name says it.
+
 proc both(t: var T, name: string, code: int) =
-  ## The program in t.src under pool, on every backend with a pool runtime:
-  ## the default workers, then one.
-  for backend in ["", "--odin", "--dlang"]:
-    let on = case backend
-             of "": ""
-             of "--odin": " (Odin)"
-             else: " (D)"
+  ## The program in t.src under pool, on every backend: the default workers,
+  ## then one.
+  for (backend, on) in Backends:
     t.builtRuns name & on, backend, code, Pool
     t.builtRuns name & ", on one worker" & on, backend, code, Pool & " --workers:1"
 
@@ -322,17 +321,12 @@ proc run*(t: var T) =
   t.src asleep
   t.both "a pinned actor asleep in its handler leaves its worker to the others", 4
   t.src exits
-  t.prints "exit waits for every message, and what the last one sent", Pool, "all 500"
-  t.prints "...on one worker too", Pool & " --workers:1", "all 500"
-  t.prints "exit waits for every message, and what the last one sent (Odin)", Pool, "all 500", "--odin"
-  t.prints "...on one worker too (Odin)", Pool & " --workers:1", "all 500", "--odin"
-  t.prints "exit waits for every message, and what the last one sent (D)", Pool, "all 500", "--dlang"
-  t.prints "...on one worker too (D)", Pool & " --workers:1", "all 500", "--dlang"
+  for (backend, on) in Backends:
+    t.prints "exit waits for every message, and what the last one sent" & on, Pool, "all 500", backend
+    t.prints "...on one worker too" & on, Pool & " --workers:1", "all 500", backend
   t.refused "--workers without --actors:pool is refused", @["--actors:thread", "--workers:2"],
             "only means something under --actors:pool"
   t.refused "--workers:0 is refused", @["--actors:pool", "--concurrency:stackless", "--workers:0"], "at least one worker"
-  t.refused "pool on C is refused, for now", @["--actors:pool", "--concurrency:stackless", "--c"],
-            "not in the C runtime yet"
   t.refused "pool under stackful is refused", @["--actors:pool", "--concurrency:stackful"],
             "needs --concurrency:stackless"
   t.refused "a library is not pooled", @["--actors:pool", "--concurrency:stackless", "--lib"], "a library"

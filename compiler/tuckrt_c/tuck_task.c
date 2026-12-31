@@ -52,6 +52,9 @@ typedef struct tk_co {
   void (*fn)(void *arg);
   void *arg;
   struct tk_co *next;
+#ifdef TUCK_POOL
+  tk_actor *owner;                    /* a pinned actor's: whose handlers run on it */
+#endif
 } tk_co;
 typedef struct { tk_co *head, *tail; } co_queue;
 
@@ -128,10 +131,17 @@ static tk_co *co_new(void (*fn)(void *), void *arg) {
 }
 static void co_resume(tk_co *c) {
   tk_co *outer = running;
+#ifdef TUCK_POOL
+  tk_actor *served = me;
+  if (c->owner) me = c->owner;
+#endif
   TOUCH();
   running = c;
   if (mco_resume(c->mc) != MCO_SUCCESS) die(70, "tuck: a task's stack could not be resumed");
   running = outer;
+#ifdef TUCK_POOL
+  me = served;
+#endif
 }
 static void co_suspend(void) { mco_yield(running->mc); }
 
@@ -308,6 +318,9 @@ OWN int patience = LEAST_LOOKS;       /* looks before sleeping */
 #define PAUSE() ((void)0)
 #endif
 static int busy;                      /* actors with something still to do */
+#ifdef TUCK_POOL
+static bool pool_quiet(void), pool_help(void);
+#endif
 
 static void ring(tk_bell *b) {
   uint64_t one = 1;
@@ -347,7 +360,11 @@ static void hear(tk_bell *b) {        /* this thread's reactor, with `b` in it *
   if (my.epfd < 0 || epoll_ctl(my.epfd, EPOLL_CTL_ADD, b->fd, &e) != 0)
     die(70, "tuck: no descriptor left for a thread's reactor");
 }
+#ifdef TUCK_POOL                      /* the pool counts actors, not `busy` */
+static bool others_busy(void) { return !pool_quiet(); }
+#else
 static bool others_busy(void) { return __atomic_load_n(&busy, __ATOMIC_SEQ_CST) > 0; }
+#endif
 #else
 static bool others_busy(void) { return false; }
 #endif
@@ -535,6 +552,9 @@ static void give_way(int64_t ms) {
   }
 #ifdef TUCK_LIB
   else if (!ours && !OUTSIDE) { if (!run_frame()) wait_change(ms); }
+#endif
+#ifdef TUCK_POOL
+  else if (pool_help()) {}            /* the turn waited for may be queued here */
 #endif
   else if (!turn()) react(ms < 0 || ms > NAP ? NAP : ms);
   (void)ms;

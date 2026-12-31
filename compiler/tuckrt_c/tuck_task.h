@@ -96,8 +96,22 @@ typedef struct tk_ask {             /* a read made on the actor's thread */
   struct tk_ask *next;
   int done;
 } tk_ask;
+#ifdef TUCK_POOL
+/* `--actors:pool` (#222): what the workers move. tuck_pool.h knows nothing of
+ * actors; an actor holds one of these. */
+typedef struct tk_pool_node {
+  struct tk_pool_node *next;
+  int state, pending;               /* atomic: IDLE, QUEUED or RUNNING; poked since */
+  int home;                         /* a pinned one's worker, plus one; 0: any */
+  bool (*turn)(struct tk_pool_node *);   /* false: the turn ends itself, later */
+} tk_pool_node;
+#endif
 typedef struct tk_actor {           /* all zero is one not started yet */
   bool (*drain)(void);
+#ifdef TUCK_POOL
+  tk_pool_node node;                /* all its scheduling */
+  struct tk_co *co;                 /* a pinned one's stack, on its home worker */
+#endif
   pthread_t thread;
   tk_bell bell;
   pthread_mutex_t lock;             /* guards the boxes and the next five */
