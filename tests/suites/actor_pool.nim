@@ -1,7 +1,7 @@
 ## `--actors:pool` (#222): actors run in turns on N worker threads.
 ##
-## Each program is built under pool, with the default workers and with ONE
-## worker. One worker is the hard case: an actor that waits inside its turn
+## Each program is built under pool, on Nim and on Odin, with the default
+## workers and with ONE worker. One worker is the hard case: an actor that waits inside its turn
 ## (for room in a mailbox, for another actor's text) has no other worker to run
 ## the actor it waits for, so the worker runs that actor's turn itself
 ## (tuckPoolHelp). Every run is under `timeout`, so a lost wakeup fails.
@@ -269,17 +269,24 @@ const Pool = "--actors:pool --concurrency:stackless"
   ## TUCK_CONCURRENCY=stackful, which pool refuses.
 
 proc both(t: var T, name: string, code: int) =
-  ## The program in t.src under pool: the default workers, then one.
-  t.builtRuns name, "", code, Pool
-  t.builtRuns name & ", on one worker", "", code, Pool & " --workers:1"
+  ## The program in t.src under pool, on every backend with a pool runtime:
+  ## the default workers, then one.
+  for backend in ["", "--odin"]:
+    let on = if backend == "": "" else: " (Odin)"
+    t.builtRuns name & on, backend, code, Pool
+    t.builtRuns name & ", on one worker" & on, backend, code, Pool & " --workers:1"
 
-proc prints(t: var T, name, flags, want: string) =
+proc prints(t: var T, name, flags, want: string, backend = "") =
   ## Built with `flags`, run, exit 0 and `want` in what it printed: a program
   ## whose last word is said after main has returned.
-  let dir = t.curDir / "built" & flags.multiReplace((":", "_"), (" ", ""))
-  let r = t.needCmd(@["sh", "-c", tuckExe & " b " & t.curDir / "t.tuck" & " " & flags &
+  if backend == "--odin" and findOdin().len == 0:
+    if t.phase == pReport: t.skip name
+    return
+  let dir = t.curDir / "built" & (backend & flags).multiReplace((":", "_"), (" ", ""))
+  let bin = if backend == "": "t" else: "t_" & backend[2 .. ^1]
+  let r = t.needCmd(@["sh", "-c", tuckExe & " b " & t.curDir / "t.tuck" & " " & backend & " " & flags &
                    " -o:" & dir & " --root:" & t.root & " > " & dir & ".log 2>&1 || { cat " &
-                   dir & ".log; exit 99; }; exec timeout 10 " & dir / "t"],
+                   dir & ".log; exit 99; }; exec timeout 10 " & dir / bin],
                  vRun)
   if t.phase != pReport: return
   if t.skippedCmd(r): t.skip name; return
@@ -318,11 +325,13 @@ proc run*(t: var T) =
   t.src exits
   t.prints "exit waits for every message, and what the last one sent", Pool, "all 500"
   t.prints "...on one worker too", Pool & " --workers:1", "all 500"
+  t.prints "exit waits for every message, and what the last one sent (Odin)", Pool, "all 500", "--odin"
+  t.prints "...on one worker too (Odin)", Pool & " --workers:1", "all 500", "--odin"
   t.refused "--workers without --actors:pool is refused", @["--actors:thread", "--workers:2"],
             "only means something under --actors:pool"
   t.refused "--workers:0 is refused", @["--actors:pool", "--concurrency:stackless", "--workers:0"], "at least one worker"
-  t.refused "pool on Odin is refused, for now", @["--actors:pool", "--concurrency:stackless", "--odin"],
-            "Nim runtime only"
+  t.refused "pool on D is refused, for now", @["--actors:pool", "--concurrency:stackless", "--dlang"],
+            "Nim and Odin runtimes only"
   t.refused "pool under stackful is refused", @["--actors:pool", "--concurrency:stackful"],
             "needs --concurrency:stackless"
   t.refused "a library is not pooled", @["--actors:pool", "--concurrency:stackless", "--lib"], "a library"

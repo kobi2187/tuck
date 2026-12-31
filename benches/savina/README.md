@@ -56,6 +56,10 @@ The parallel side, `trapezoid.tuck` (2M pieces over 8 workers, median of 5,
 | `--actors:thread` | 63 ms |
 | `--actors:pool` | **60 ms** |
 
+On Odin (the same machine, median of 7, `--release`) the shape is the same:
+PP 4.9 / 36.0 / **9.4 ms** and THR 4.3 / 816.2 / **8.4 ms** for single /
+thread / pool, and TRAPEZOID 131.5 / 54.8 / 56.9 ms.
+
 `single` has one core for all eight; `thread` and pool both spread them over
 four. So pool matches `thread` where there is work to share and `single` where
 there is none, which is the trade `--actors:` used to make you choose.

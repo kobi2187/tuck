@@ -24,8 +24,8 @@
 ##           its mailbox, and takes the next (#222, compiler/tuck_pool.nim).
 ##           Cores without a thread each: right for many actors, and where a
 ##           message hops between actors. An actor whose handlers can pause
-##           is pinned to one worker, in a coroutine of its own. Nim only, so
-##           far; stackless only, since a pure actor is a stackless fact.
+##           is pinned to one worker, in a coroutine of its own. Nim and Odin
+##           so far; stackless only, since a pure actor is a stackless fact.
 ##
 ## WHAT BATCH GIVES UP, stated plainly: PROMPTNESS, and only that. A send is
 ## visible to the receiver when its batch crosses, not when it is made, so
@@ -123,7 +123,7 @@ proc odinDefinesFor*(p: ActorPolicy): string =
   of amBatch:
     " -define:TUCK_ACTORS_BATCH=true -define:TUCK_BATCH_COUNT=" & $p.batchCount &
     " -define:TUCK_BATCH_TIMEOUT_MS=" & $p.batchTimeoutMs
-  of amPool: ""                         # refused on Odin until it lands
+  of amPool: " -define:TUCK_ACTORS_POOL=true -define:TUCK_WORKERS=" & $p.workers
 
 proc dBatchModule*(p: ActorPolicy): string =
   ## `tuck_batch.d`, written beside a D program built under --actors:batch:
@@ -153,13 +153,13 @@ proc actorThreads*(): bool =
   ## have none to give.
   actorPolicy.mode != amSingle and not bareBuild()
 
-const PoolBackends* = ["nim"]
+const PoolBackends* = ["nim", "odin"]
   ## The backends whose runtime has pool mode. Grows as each lands.
 
 proc poolRefusal*(backend: string, stackless, lib: bool): string =
   ## Why this build cannot be `--actors:pool`, or "" when it can.
   if backend notin PoolBackends:
-    "--actors:pool is in the Nim runtime only, so far (#222); this build is " & backend
+    "--actors:pool is in the Nim and Odin runtimes only, so far (#222); this build is " & backend
   elif not stackless:
     "--actors:pool needs --concurrency:stackless: which actors run in turns " &
       "is decided by the stackless colouring (a pure actor, compiler/frames.nim)"

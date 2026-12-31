@@ -167,8 +167,9 @@ run). Writes beside the source file, or into -o:DIR if given.
   --max-complexity:N, --max-fn-lines:N  per-function size budget
   --report-narrowing  list every `x ~T` cast: where, the types, and whether
                  the value was confirmed to fit or the risk is the author's
-  --actors:MODE  how actors get their CPU: thread (default), single, batch
-                 (--c, --lib: single by default)
+  --actors:MODE  how actors get their CPU: thread (default), single, batch,
+                 pool (--c, --lib: single by default)
+  --workers:N    (--actors:pool) worker threads; one per core by default
   --batch-count:N, --batch-timeout:MS  when a staged batch flushes
                  (--actors:batch only)
   --concurrency:MODE  how tasks pause: stackless (default), stackful (#216)
@@ -577,6 +578,10 @@ options:
                   batch   thread-per-actor with sends staged and handed
                           over in groups. Faster under load; a message
                           arrives when its batch flushes, not when sent.
+                  pool    N worker threads (--workers:N, one per core)
+                          run the actors in turns; one whose handlers can
+                          pause is pinned to a worker. Nim and Odin, under
+                          stackless, for programs (#222).
                 With --c `single` is the default: a thread per actor needs
                 clang or gcc, which build more slowly than tcc. With --lib
                 it is the only one: the actors run on the library's own
