@@ -392,15 +392,6 @@ fn parseJson({t: str}) -> Json?:
 fn b64Alphabet() -> str:
   return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
-# Standard base64 with `=` padding.
-# The UTF-8 bytes of a text: the bridge between `str` and the byte codecs.
-fn bytesOf({t: str}) -> Seq[u8]:
-  var out: Seq[u8] = []
-  for i in 0 .. {t: t} byteCount - 1:
-    let b = {t: t, index: i} byteAt
-    out = {items: out, value: b} push
-  return out
-
 fn toBase64({bytes: Seq[u8]}) -> str:
   let alpha = b64Alphabet
   var parts: Seq[str] = []
@@ -511,6 +502,15 @@ fn fromHex({t: str}) -> Seq[u8]?:
     out = {items: out, value: byte} push
     i = i + 2
   return out
+
+# The bytes of hex that is known to be good, such as a test vector: none of
+# them for any that is not (`fromHex` says which).
+fn hexBytes({t: str}) -> Seq[u8]:
+  let r = {t: t} fromHex
+  if r.ok:
+    return r.value
+  let nothing: Seq[u8] = []
+  return nothing
 
 # --- CSV -----------------------------------------------------------------------
 # RFC 4180: fields split on `sep`, rows on CRLF or LF, a field may be quoted to

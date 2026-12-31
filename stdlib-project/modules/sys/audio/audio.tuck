@@ -16,6 +16,7 @@ import math
 import encoding
 import iter
 import num
+import text
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 

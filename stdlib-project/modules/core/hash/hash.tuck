@@ -61,16 +61,14 @@ fn hashBytes({data: Seq[u8]}) -> u64:
     h = {acc: h, octet: octet} fnvStep
   return h
 
-fn strBytes({t: str}) -> Seq[u8]:
-  var out: Seq[u8] = []
-  for i in 0 .. {t: t} byteCount - 1:
-    let b = {t: t, index: i} byteAt
-    out = {items: out, value: b} push
-  return out
-
+# A text's bytes, folded as they are read: the same digest as `hashBytes` of
+# them, with no list built on the way (a map hashes every key it is given).
 fn hashStr({data: str}) -> u64:
-  let bytes = {t: data} strBytes
-  return {data: bytes} hashBytes
+  var h = fnvOffsetBasis
+  for i in 0 ..< {t: data} byteCount:
+    let octet = {t: data, index: i} byteAt ^u64
+    h = {acc: h, octet: octet} fnvStep
+  return h
 
 fn hash({data: str}) -> u64:
   return {data: data} hashStr

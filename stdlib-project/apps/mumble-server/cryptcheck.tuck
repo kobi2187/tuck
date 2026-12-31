@@ -5,17 +5,11 @@
 # LICENSE.mumble.
 import console
 import str
+import text
 import seq
 import encoding
 import replay
 import mumblesecret
-
-fn hexed({t: str}) -> Seq[u8]:
-  let r = {t: t} fromHex
-  if r.ok:
-    return r.value
-  return []
-
 object Listener:
   s: Secret
 
@@ -30,10 +24,10 @@ object Listener:
     {text: what + ": " + line + " (good " + t.good.toStr + ", late " + t.late.toStr + ", lost " + t.lost.toStr + ")"} printLine
 
 fn talk() -> void [io: console]:
-  let key = "000102030405060708090a0b0c0d0e0f".hexed
+  let key = "000102030405060708090a0b0c0d0e0f".hexBytes
   # A count about to carry over all its bytes.
-  let near = "feffffffffffffffffffffffffffffff".hexed
-  let far = "101112131415161718191a1b1c1d1e1f".hexed
+  let near = "feffffffffffffffffffffffffffffff".hexBytes
+  let far = "101112131415161718191a1b1c1d1e1f".hexBytes
   var alice = {key: key, ours: near, theirs: far} makeSecret
   let bob = {key: key, ours: far, theirs: near} makeSecret
   var ear = {s: bob} Listener

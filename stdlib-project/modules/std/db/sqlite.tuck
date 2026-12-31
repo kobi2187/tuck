@@ -48,14 +48,6 @@ fn sqliteRow() -> int:
 fn sqliteDone() -> int:
   return 101
 
-# The UTF-8 bytes of a text, which is how text reaches C.
-fn bytesOf({t: str}) -> Seq[u8]:
-  var out: Seq[u8] = []
-  for i in 0 .. {t: t} byteCount - 1:
-    let b = {t: t, index: i} byteAt
-    out = {items: out, value: b} push
-  return out
-
 type Conn:
   handle: int
 

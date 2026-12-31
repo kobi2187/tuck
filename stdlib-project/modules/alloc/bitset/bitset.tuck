@@ -6,6 +6,7 @@
 # smaller one's).
 import bits
 import seq
+import cmp
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
@@ -60,11 +61,6 @@ fn bitCount({b: Bitset}) -> int:
   for i in 0 .. b.words.len - 1:
     total = total + {a: b.words[i]} popCount
   return total
-
-fn smaller({a: int, b: int}) -> int:
-  if a < b:
-    return a
-  return b
 
 fn bitUnion({a: Bitset, b: Bitset}) -> Bitset:
   let n = {a: a.size, b: b.size} smaller

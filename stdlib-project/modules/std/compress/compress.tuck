@@ -24,6 +24,7 @@
 import bits
 import seq
 import str
+import text
 import encoding
 import iter
 import num
@@ -800,13 +801,6 @@ fn unpack({data: Seq[u8], format: Method}) -> Seq[u8]?:
   return {r: r} tailOf
 
 # --- checks ---------------------------------------------------------------------
-fn unhex({t: str}) -> Seq[u8]:
-  let r = {t: t} fromHex
-  if r.ok:
-    return r.value
-  let nothing: Seq[u8] = []
-  return nothing
-
 fn checkChecksums() -> int:
   let nine = {t: "123456789"} bytesOf
   if {data: nine} crc32 != 3421780262:
@@ -822,14 +816,14 @@ fn checkChecksums() -> int:
 
 fn checkInflate() -> int:
   # python: zlib.compressobj(0, DEFLATED, -15) over "abc" — a stored block
-  let stored = {t: "010300fcff616263"} unhex
+  let stored = {t: "010300fcff616263"} hexBytes
   let a = {data: stored} inflate
   if not a.ok:
     return 10
   if a.value.data != {t: "abc"} bytesOf:
     return 11
   # level 6 over "aaaaaaaaaabbbbbbbbbb" — fixed Huffman with matches
-  let fixed = {t: "4b4c848124380000"} unhex
+  let fixed = {t: "4b4c848124380000"} hexBytes
   let b = {data: fixed} inflate
   if not b.ok:
     return 12
@@ -839,7 +833,7 @@ fn checkInflate() -> int:
 
 fn checkDynamic() -> int:
   # a dynamic-Huffman stream (python level 9) over an 11400-byte input
-  let raw = {t: "edd45754ce0118c7f1ac92552223eb8fa492ec2d7bb4a561645622bcf5b6de7642cb1e8986ac28914dd97befbd3392102ac9be72be6eddba729e9be7e639e77bcee7e6a7a553cfb0b97187ae7d06598f1a33699a2a2862de821529ebb3761c387ae6f2ad472fde947ea95253af518b7616ddfa0eb6711a3bd9db373872fec295a91bb277e61d3b7be5f6e3976fcbbe56d5d56fdcd2a463f77e436c478f9b32dd4f1315bb28296de3d65df9c7cf5dbdf3a4f05df9b76ab5ea3769d5deb247ffa176cee3a7ce508744c72d5e95be2967f7c113e7afdd7dfaaae4d3f7eab50d9a2aa69d7a5a0db37771f7f0f10f9d13bf24796de6b63d874e5eb87eafa0e87dc58f1a751a18b536ebdc6bc07007d7099e3303c2621296aeced8bc7defe153176fdc7ff6fac3e79fda751b366b63dea5f7c0118e6e13bd660586cf4d5cb666dd96dc7d474e5fbaf9e079f1c7ca5f98db621e897936e6e598f7637e88590bb331666bcc2acc2b301fc0fc087315cced30db60f6c5bc12731ee6c798ab6236c16c8bd90f7312e67ccc4f3057c3dc1eb31d6635e655980f627e8ab93a6653ccf698fd3127633e84b900730dcc66981d3007605e8df930e66798b5319b6376c41c88790de623989f63d6c1dc01f328cc419853301fc5fc02734dcc16989d3007634ec57c0cf34bccba983b621e8d5983390df371cc85986b61b6c4ec8c3904733ae613985f61ae8db9136617cca198d7623e89b908731dcc9d31bb620ec39c81f914e6d798eb62ee82d90d7338e675984f632ec65c0f7357cc633047605e8ff90ce63798f53077c33c167324e60d98cf627e8b591f7377cce3304761de88f91ce67798eb63ee81793ce668cc9b309fc75c82d900734fccee98e760cec47c01f37bcc0d30f7c23c01730ce6cd982f62fe80b921e6de9827629e8b790be64b983f6236c4dc07f324ccf3306761be8cb9147323cc7d314fc63c1f7336e62b98cb3037c6dc0ff314ccb198b762be8ab91c7313ccfd314fc51c873907f335cc9f3037c56c85d903733ce66d98af63aec06c847900664fcc0998b763be81f933e666980762f6c29c883917f34dcc955a327332733273327332733273ffc3ccf978ab546ae5af6ba104fb782b019a995eb315cf4075a89f325d1da6ccd2f8fa0729ea10efc03f6f954744b8324d3dc352918a54a42215a948452a52918a54a42215a948452a52918a54a42215a948452a52918a54a42215a948452a52f97795df"} unhex
+  let raw = {t: "edd45754ce0118c7f1ac92552223eb8fa492ec2d7bb4a561645622bcf5b6de7642cb1e8986ac28914dd97befbd3392102ac9be72be6eddba729e9be7e639e77bcee7e6a7a553cfb0b97187ae7d06598f1a33699a2a2862de821529ebb3761c387ae6f2ad472fde947ea95253af518b7616ddfa0eb6711a3bd9db373872fec295a91bb277e61d3b7be5f6e3976fcbbe56d5d56fdcd2a463f77e436c478f9b32dd4f1315bb28296de3d65df9c7cf5dbdf3a4f05df9b76ab5ea3769d5deb247ffa176cee3a7ce508744c72d5e95be2967f7c113e7afdd7dfaaae4d3f7eab50d9a2aa69d7a5a0db37771f7f0f10f9d13bf24796de6b63d874e5eb87eafa0e87dc58f1a751a18b536ebdc6bc07007d7099e3303c2621296aeced8bc7defe153176fdc7ff6fac3e79fda751b366b63dea5f7c0118e6e13bd660586cf4d5cb666dd96dc7d474e5fbaf9e079f1c7ca5f98db621e897936e6e598f7637e88590bb331666bcc2acc2b301fc0fc087315cced30db60f6c5bc12731ee6c798ab6236c16c8bd90f7312e67ccc4f3057c3dc1eb31d6635e655980f627e8ab93a6653ccf698fd3127633e84b900730dcc66981d3007605e8df930e66798b5319b6376c41c88790de623989f63d6c1dc01f328cc419853301fc5fc02734dcc16989d3007634ec57c0cf34bccba983b621e8d5983390df371cc85986b61b6c4ec8c3904733ae613985f61ae8db9136617cca198d7623e89b908731dcc9d31bb620ec39c81f914e6d798eb62ee82d90d7338e675984f632ec65c0f7357cc633047605e8ff90ce63798f53077c33c167324e60d98cf627e8b591f7377cce3304761de88f91ce67798eb63ee81793ce668cc9b309fc75c82d900734fccee98e760cec47c01f37bcc0d30f7c23c01730ce6cd982f62fe80b921e6de9827629e8b790be64b983f6236c4dc07f324ccf3306761be8cb9147323cc7d314fc63c1f7336e62b98cb3037c6dc0ff314ccb198b762be8ab91c7313ccfd314fc51c873907f335cc9f3037c56c85d903733ce66d98af63aec06c847900664fcc0998b763be81f933e666980762f6c29c883917f34dcc955a327332733273327332733273ffc3ccf978ab546ae5af6ba104fb782b019a995eb315cf4075a89f325d1da6ccd2f8fa0729ea10efc03f6f954744b8324d3dc352918a54a42215a948452a52918a54a42215a948452a52918a54a42215a948452a52918a54a42215a948452a52f97795df"} hexBytes
   let d = {data: raw} inflate
   if not d.ok:
     return 20
@@ -853,15 +847,15 @@ fn checkDynamic() -> int:
 
 fn checkCorrupt() -> int:
   # a flipped NLEN, a stream cut short, and a reserved block type all fail
-  let badLen = {t: "010300fdff616263"} unhex
+  let badLen = {t: "010300fdff616263"} hexBytes
   let r1 = {data: badLen} inflate
   if r1.ok:
     return 30
-  let cut = {t: "0103"} unhex
+  let cut = {t: "0103"} hexBytes
   let r2 = {data: cut} inflate
   if r2.ok:
     return 31
-  let reserved = {t: "07"} unhex
+  let reserved = {t: "07"} hexBytes
   let r3 = {data: reserved} inflate
   if r3.ok:
     return 32
@@ -874,13 +868,13 @@ fn checkCorrupt() -> int:
 fn checkWrappers() -> int:
   # python: zlib.compress(b"hello hello hello") and gzip.compress(..., mtime=0)
   let hello = {t: "hello hello hello"} bytesOf
-  let z = {t: "789ccb48cdc9c957c84090003a2e067d"} unhex
+  let z = {t: "789ccb48cdc9c957c84090003a2e067d"} hexBytes
   let a = {data: z, format: Zlib} unpack
   if not a.ok:
     return 40
   if a.value != hello:
     return 41
-  let g = {t: "1f8b08000000000002ffcb48cdc9c957c84090008088f9e511000000"} unhex
+  let g = {t: "1f8b08000000000002ffcb48cdc9c957c84090008088f9e511000000"} hexBytes
   let b = {data: g, format: Gzip} unpack
   if not b.ok:
     return 42
@@ -910,7 +904,7 @@ fn roundTrips({data: Seq[u8], format: Method, level: Level}) -> bool:
 fn checkRoundTrip() -> int:
   let hello = {t: "hello hello hello"} bytesOf
   let empty: Seq[u8] = []
-  let raw = {t: "edd45754ce0118c7f1ac92552223eb8fa492ec2d7bb4a561645622bcf5b6de7642cb1e8986ac28914dd97befbd3392102ac9be72be6eddba729e9be7e639e77bcee7e6a7a553cfb"} unhex
+  let raw = {t: "edd45754ce0118c7f1ac92552223eb8fa492ec2d7bb4a561645622bcf5b6de7642cb1e8986ac28914dd97befbd3392102ac9be72be6eddba729e9be7e639e77bcee7e6a7a553cfb"} hexBytes
   var n = 0
   for m in [Deflate, Zlib, Gzip, Zstd]:
     for l in [Fastest, Balanced, Smallest]:
@@ -930,7 +924,7 @@ fn checkRoundTrip() -> int:
 
 # What the shim writes the Tuck codec reads, and the other way round.
 fn checkCross() -> int:
-  let raw = {t: "edd45754ce0118c7f1ac92552223eb8fa492ec2d7bb4a561645622bcf5b6de7642cb1e8986ac28914dd97befbd3392102ac9be72be6eddba729e9be7e639e77bcee7e6a7a553cfb"} unhex
+  let raw = {t: "edd45754ce0118c7f1ac92552223eb8fa492ec2d7bb4a561645622bcf5b6de7642cb1e8986ac28914dd97befbd3392102ac9be72be6eddba729e9be7e639e77bcee7e6a7a553cfb"} hexBytes
   let text = {t: "the quick brown fox jumps over the lazy dog, the quick brown fox jumps over the lazy dog"} bytesOf
   var n = 0
   for m in [Deflate, Zlib, Gzip]:

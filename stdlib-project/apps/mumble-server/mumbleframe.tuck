@@ -9,6 +9,7 @@
 # the kind of a frame whose header is not all there.
 import seq
 import mumblemsg
+import cmp
 
 const HeaderSize = 6
 const MaxPayload = 65535          # one longer is passed over: a picture too big
@@ -60,11 +61,6 @@ fn withMore({r: Reading.Payload, held: Seq[u8]}) -> Reading.Payload:
 fn passOver({r: Reading.Skipping, count: int}) -> Reading.Skipping:
   return {left: r.left - count} Reading.Skipping
 
-fn lesser({a: int, b: int}) -> int:
-  if a < b:
-    return a
-  return b
-
 # As much of `data` as `held` still lacks.
 fn fill({held: Seq[u8], size: int, data: Seq[u8], start: int}) -> Seq[u8]:
   var out = held
@@ -114,7 +110,7 @@ object Inbox:
         self.reading = {r: self.reading, held: held} withMore
         return start + used
       Skipping:
-        let used = {a: self.reading.left, b: data.len - start} lesser
+        let used = {a: self.reading.left, b: data.len - start} smaller
         self.reading = {r: self.reading, count: used} passOver
         return start + used
       Broken: return data.len

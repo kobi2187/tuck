@@ -219,17 +219,10 @@ const Vectors: Seq[Vector] = [
   {key: Key, nonce: Nonce, plain: "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", data: "e5b56eaf4fee8f1608645eb1c3db424d3f653ec10029ce7d80855048cb2baf45", proof: "a28311a0be79fbe3bdbe72cc0751c8f6"},
   {key: "ffeeddccbbaa99887766554433221100", nonce: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", plain: "0102030405060708090a0b0c0d0e0f1011121314151617", data: "8722a826ff6f89fede1e68496c3bf1c69c9840cd8c90c3", proof: "fb0dd06506271f5ac01d5d3af34a6773"}
 ]
-
-fn hexed({t: str}) -> Seq[u8]:
-  let r = {t: t} fromHex
-  if r.ok:
-    return r.value
-  return []
-
 fn checkVector({v: Vector}) -> bool:
-  let key = v.key.hexed
-  let nonce = v.nonce.hexed
-  let plain = v.plain.hexed
+  let key = v.key.hexBytes
+  let nonce = v.nonce.hexBytes
+  let plain = v.plain.hexBytes
   let made = {key: key, nonce: nonce, plain: plain} sealOcb2
   if {bytes: made.data} toHex != v.data or {bytes: made.proof} toHex != v.proof:
     return false
@@ -240,8 +233,8 @@ fn checkVector({v: Vector}) -> bool:
 
 # The first three bytes of a proof are enough to send; none is not.
 fn checkShortProof() -> bool:
-  let key = Key.hexed
-  let nonce = Nonce.hexed
+  let key = Key.hexBytes
+  let nonce = Nonce.hexBytes
   let made = {key: key, nonce: nonce, plain: nonce} sealOcb2
   let some = {items: made.proof, n: 3} take
   let short = {data: made.data, proof: some} Boxed
@@ -253,8 +246,8 @@ fn checkShortProof() -> bool:
 
 # A block that is all but zero goes out with one bit of it changed.
 fn checkRepair() -> bool:
-  let key = Key.hexed
-  let nonce = Nonce.hexed
+  let key = Key.hexBytes
+  let nonce = Nonce.hexBytes
   var quiet: Seq[u8] = []
   for i in 0 ..< 20:
     quiet = {items: quiet, value: 0} push

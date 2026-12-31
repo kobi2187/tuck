@@ -13,6 +13,7 @@
 import net
 import seq
 import str
+import text
 import encoding
 import scheduler
 
