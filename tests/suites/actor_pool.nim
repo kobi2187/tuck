@@ -264,6 +264,49 @@ fn main() -> int:
   return 0
 """
 
+const spread = """
+import console
+
+task square({n: int}) -> {v: int}:
+  var acc = 0
+  for i in 0 ..< 20000:
+    acc = (acc + i * n) % 1000003
+  return {v: acc}
+
+task crunch({id: int}) -> void:
+  var total = 0
+  for round in 0 ..< 200:
+    let r = {n: id + round} square
+    total = (total + r.v) % 1000003
+  Sink send got {id: id, total: total}
+
+actor Sink:
+  seen: int = 0
+  sum: int = 0
+  on got({id: int, total: int}):
+    seen += 1
+    sum = (sum + total) % 1000003
+
+actor Boss:
+  on go({k: int}):
+    for i in 0 ..< k:
+      {id: i} crunch
+
+fn allSeen() -> bool:
+  return Sink.seen == 8
+
+fn main() -> int:
+  Boss send go {k: 8}
+  Sink.waitUntil {pred: :allSeen}
+  if Sink.sum < 0:
+    return 99
+  return Sink.seen
+"""
+  ## Tasks a handler starts are no actor's: they spread over the workers
+  ## (ruled 2026-12-31). Each awaits a task of its own 200 times, whose frame
+  ## lives in its awaiter's (#219): the awaiter may go on, on another worker,
+  ## the moment the task says it is done, so saying so is the task's last act.
+
 const Pool = "--actors:pool --concurrency:stackless"
   ## Named, not inherited: CI also runs every suite under
   ## TUCK_CONCURRENCY=stackful, which pool refuses.
@@ -320,6 +363,8 @@ proc run*(t: var T) =
   t.both "an actor whose handler sleeps is pinned, and trades with a pooled one", 20
   t.src asleep
   t.both "a pinned actor asleep in its handler leaves its worker to the others", 4
+  t.src spread
+  t.both "tasks a handler starts spread over the workers, each awaiting its own", 8
   t.src exits
   for (backend, on) in Backends:
     t.prints "exit waits for every message, and what the last one sent" & on, Pool, "all 500", backend

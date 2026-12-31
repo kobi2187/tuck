@@ -35,6 +35,8 @@ import std/locks
 import ./tuck_clock
 import ./tuck_coro
 import ./tuck_sl   # stackless frames (#216): their parking statements run here
+when defined(tuckActorsPool):
+  import ./tuck_pool   # `--actors:pool` (#222): the workers, and the frames they share
 when defined(tuckLib):
   import ./tuck_gate, ./tuck_lib   # a library's: calls from any thread (#316)
   export tuckLibEnter, tuckLibLeave, tuckOnActor, tuckPerSide
@@ -162,13 +164,23 @@ proc tuckSlAwaitMain*[T](s: ptr TuckSlot[T]): T =
   ## its thread to the scheduler — frames, coroutines (the helper stacks of
   ## statements that wait) and the reactor — until the slot is done, the way
   ## awaitResult does for a coroutine task.
-  while not s.done:
+  while not tuckSlDoneYet(s):
     when defined(tuckLib):
       if tuckLibSide():
         tuckGiveWay()
         continue
+    when defined(tuckActorsPool):
+      # A pinned actor's handler, on its worker: the task may be on another
+      # worker, or queued on this one, which runs it between this one's looks.
+      if running() != nil:
+        tuckYield()
+        continue
     when not defined(tuckLib) or not defined(tuckActorsSingle):
       if runNext(): continue
+      when defined(tuckActorsPool):
+        if onPool():                   # in flight on another worker: no deadlock
+          if not tuckPoolHelp(): cpuRelax()
+          continue
       if threadLoop().waiters.len == 0:
         quit "tuck: deadlock — an awaited task can never finish (stackless)"
       discard threadLoop().runOnce(1)
@@ -873,9 +885,6 @@ const TuckActorsSingle* = defined(tuckActorsSingle)
 const TuckActorsPool* = defined(tuckActorsPool)
   ## `--actors:pool` (#222): a pure actor runs in turns on N worker threads
   ## (tuck_pool); an impure one is pinned to one of them, in a coroutine.
-
-when TuckActorsPool:
-  import ./tuck_pool
 
 const TuckTestParkDelayMs* {.intdefine.} = 0
   ## See the test hook in actorMain. Never set in a real build.

@@ -61,11 +61,39 @@ type
                        ## (#219): finishing it frees nothing
 
   TuckSlot*[T] = object
-    ## A task's result. The task writes `value` and sets `done`; a frame
-    ## awaiting it parks in `waiter`.
+    ## A task's result. The task writes `value`, then sets `waiter` to
+    ## `tuckSlDone` as the LAST thing it does with any memory it shares: an
+    ## awaited task's frame lives in its awaiter's (#219), and under
+    ## `--actors:pool` the awaiter may go on, and end, on another worker the
+    ## moment it sees that. A frame awaiting it parks in `waiter` meanwhile.
+    ## One word for both, so the handover is one swap on either side.
     value*: T
-    done*: bool
     waiter*: ptr TuckFrameHdr
+
+const tuckSlDone* = cast[ptr TuckFrameHdr](1)
+  ## `waiter` once the task is done.
+
+when defined(tuckActorsPool):
+  template slLoad(p): untyped = atomicLoadN(p, ATOMIC_ACQUIRE)
+  template slSwap(p, v): untyped = atomicExchangeN(p, v, ATOMIC_ACQ_REL)
+  proc slPark(p: ptr ptr TuckFrameHdr, f: ptr TuckFrameHdr): bool {.inline.} =
+    var expected: ptr TuckFrameHdr = nil
+    atomicCompareExchangeN(p, addr expected, f, false, ATOMIC_ACQ_REL, ATOMIC_ACQUIRE)
+else:
+  template slLoad(p): untyped = p[]
+  template slSwap(p, v): untyped = (let old = p[]; p[] = v; old)
+  proc slPark(p: ptr ptr TuckFrameHdr, f: ptr TuckFrameHdr): bool {.inline.} =
+    if p[] != nil: return false
+    p[] = f
+    true
+
+proc tuckSlDoneYet*[T](s: ptr TuckSlot[T]): bool {.inline.} =
+  ## Has the task behind `s` finished? What a fn that is not a frame polls.
+  slLoad(addr s.waiter) == tuckSlDone
+
+proc tuckSlArm*[T](s: ptr TuckSlot[T]) {.inline.} =
+  ## Before a task is spawned into `s`: not done, nobody waiting.
+  s.waiter = nil
 
 const tuckNoStep* = TuckHop()
 
@@ -81,10 +109,24 @@ else:
     ## Per THREAD: a thread-mode actor's handler that spawns a task queues its
     ## frame on the actor's own thread, never on main's.
 
+when defined(tuckActorsPool):
+  var
+    tuckSlPut* {.threadvar.}: proc (f: ptr TuckFrameHdr) {.nimcall, gcsafe.}
+    tuckSlTake* {.threadvar.}: proc (): ptr TuckFrameHdr {.nimcall, gcsafe.}
+    tuckSlAny* {.threadvar.}: proc (): bool {.nimcall, gcsafe.}
+      ## On a pool worker (#222): its ready frames go to queues every worker
+      ## takes from, so the tasks a handler starts spread over the cores. A
+      ## frame is no thread's: it holds no stack and nothing thread-local.
+      ## Nil elsewhere (main keeps its own list).
+
 proc tuckSlReady*(f: ptr TuckFrameHdr) {.inline.} =
   ## Queue `f` to run its `stage` when the frames ahead of it have had theirs.
   ## On metal an interrupt may ready a frame (a `bind`'s event delivery), so
   ## the list is changed with interrupts masked (PRIMASK saved and restored).
+  when defined(tuckActorsPool):
+    if tuckSlPut != nil:
+      tuckSlPut(f)
+      return
   when defined(freestanding):
     let saved = tuckIrqOff()
   f.next = nil
@@ -134,18 +176,23 @@ when not defined(freestanding):
     ## Ahead of a call into the user's own foreign code, which may take any time.
     tuckCalls = TuckTurn
 
-proc tuckSlHasReady*(): bool {.inline.} = slHead != nil
+proc tuckSlHasReady*(): bool {.inline.} =
+  when defined(tuckActorsPool):
+    slHead != nil or (tuckSlAny != nil and tuckSlAny())
+  else: slHead != nil
 
 proc tuckSlRunOne*(): bool =
   ## Run the first ready frame until it pauses or finishes. False: none ready.
   when defined(freestanding):
     let saved = tuckIrqOff()
-  let f = slHead
+  var f = slHead
   if f != nil:
     slHead = f.next
     if slHead == nil: slTail = nil
   when defined(freestanding):
     tuckIrqOn(saved)
+  when defined(tuckActorsPool):
+    if f == nil and tuckSlTake != nil: f = tuckSlTake()
   if f == nil: return false
   tuckEventPost(2'u8, cast[uint32](cast[int](f)))
   when defined(tuckLib):
@@ -286,7 +333,7 @@ when defined(freestanding):
     ## Freestanding await: no reactor or OS loop, just drive the ready frames
     ## until the slot is filled. Matches tuck_async's version for a program
     ## with no fd/timer waits (the only kind that runs on metal today).
-    while not s.done:
+    while not tuckSlDoneYet(s):
       tuckSlRunAll()
     tuckMove(s.value)
 
@@ -318,22 +365,48 @@ proc tuckSlFreeList[T](_: typedesc[T]): ptr ptr TuckFrameHdr {.inline.} =
   elif defined(tuckActorsSingle): addr libs
   else: (if tuckOnActor(): addr own else: addr libs)
 
+when defined(tuckActorsPool):
+  # Under pool a frame may start on one worker and end on another: a freelist
+  # per thread would leave the frames a producer's tasks end with on the
+  # consumer's list, and the producer allocating forever. One list per frame
+  # type, under a spinlock, keeps the reuse #219 counts on.
+  var slFreeLock {.global.}: int
+  template slFreeLocked(body: untyped) =
+    while atomicExchangeN(addr slFreeLock, 1, ATOMIC_ACQUIRE) != 0:
+      while atomicLoadN(addr slFreeLock, ATOMIC_RELAXED) != 0: cpuRelax()
+    body
+    atomicStoreN(addr slFreeLock, 0, ATOMIC_RELEASE)
+  proc tuckSlPoolList[T](_: typedesc[T]): ptr ptr TuckFrameHdr {.inline.} =
+    var all {.global.}: ptr TuckFrameHdr
+    addr all
+else:
+  template slFreeLocked(body: untyped) = body
+
 proc tuckSlAlloc*[T](_: typedesc[T]): ptr T {.inline.} =
   ## A zeroed frame of type T, reused from T's freelist when one is free.
-  let fl = tuckSlFreeList(T)
-  if fl[] != nil:
-    result = cast[ptr T](fl[])
-    fl[] = fl[].next
+  when defined(tuckActorsPool):
+    let fl = tuckSlPoolList(T)
   else:
-    result = cast[ptr T](alloc(sizeof(T)))
+    let fl = tuckSlFreeList(T)
+  slFreeLocked:
+    if fl[] != nil:
+      result = cast[ptr T](fl[])
+      fl[] = fl[].next
+  if result == nil:
+    when defined(tuckActorsPool): result = cast[ptr T](allocShared(sizeof(T)))
+    else: result = cast[ptr T](alloc(sizeof(T)))
   zeroMem(result, sizeof(T))
 
 proc tuckSlFree*[T](f: ptr T) {.inline.} =
   ## Back to T's freelist. What it owned was dropped or moved out already.
-  let fl = tuckSlFreeList(T)
+  when defined(tuckActorsPool):
+    let fl = tuckSlPoolList(T)
+  else:
+    let fl = tuckSlFreeList(T)
   let h = cast[ptr TuckFrameHdr](f)
-  h.next = fl[]
-  fl[] = h
+  slFreeLocked:
+    h.next = fl[]
+    fl[] = h
 
 proc tuckSlReturnHop*(f: ptr TuckFrameHdr): TuckHop {.inline.} =
   ## The hop a finishing frame returns: its caller's next stage, or nothing.
@@ -341,34 +414,33 @@ proc tuckSlReturnHop*(f: ptr TuckFrameHdr): TuckHop {.inline.} =
   if c == nil: tuckNoStep else: TuckHop(fn: c.stage, env: c)
 
 # --- results --------------------------------------------------------------------
+proc tuckSlSignal*[T](s: ptr TuckSlot[T]) {.inline.} =
+  ## The task is done: the one swap that says so, and its awaiter wakes. The
+  ## task touches nothing of `s`, or of its own frame, after this.
+  let w = slSwap(addr s.waiter, tuckSlDone)
+  if w != nil: tuckSlReady(w)
+
 proc tuckSlComplete*[T](s: ptr TuckSlot[T], v: sink T) {.inline.} =
   ## The task is done: its value lands in the slot and its awaiter wakes.
   tuckStore(s.value, v)
-  s.done = true
-  if s.waiter != nil:
-    tuckSlReady(s.waiter)
-    s.waiter = nil
+  tuckSlSignal(s)
 
 proc tuckSlFinish*[T](slot: ptr TuckSlot[T], dest: ptr T, v: sink T) {.inline.} =
   ## Where a frame's return value goes: its task slot, its caller's
-  ## destination, or nowhere (a spawned task nobody awaits: dropped).
+  ## destination, or nowhere (a spawned task nobody awaits: dropped). The
+  ## slot is not signalled: tuckSlRet does that last.
   var v = tuckBits(v)       # `=` copies its texts
-  if slot != nil: tuckSlComplete(slot, tuckMove(v))
+  if slot != nil: tuckStore(slot.value, tuckMove(v))
   elif dest != nil: tuckStore(dest[], tuckMove(v))
   else: tuckDrop(v)
-
-proc tuckSlFinishVoid*(slot: ptr TuckSlot[bool]) {.inline.} =
-  ## A void frame's end: a task root marks its slot done.
-  if slot != nil: tuckSlComplete(slot, true)
 
 # --- pauses ---------------------------------------------------------------------
 proc tuckSlAwait*[T](f: ptr TuckFrameHdr, s: ptr TuckSlot[T],
                      next: TuckStageFn): TuckHop {.inline.} =
   ## Continue at `next` once the task behind `s` is done: at once if it is.
   f.stage = next
-  if s.done: return TuckHop(fn: next, env: f)
-  s.waiter = f
-  tuckNoStep
+  if slPark(addr s.waiter, f): tuckNoStep      # its end readies `f`
+  else: TuckHop(fn: next, env: f)              # done already
 
 # --- finishing a frame, from a `return` in a stage ---------------------------------
 proc tuckSlRet*[F; T](f: ptr F, v: sink T,
@@ -379,19 +451,23 @@ proc tuckSlRet*[F; T](f: ptr F, v: sink T,
   ## `mixin`: the emitted module is `codeReordering`, and a dependency only a
   ## mixin names is invisible to it, so a frame awaited from an actor handler
   ## ordered its stages above its `tuckSlExit` (audit C15: undeclared).
-  tuckSlFinish(f.tuckRes, f.tuckDest, v)
+  let slot = f.tuckRes
+  tuckSlFinish(slot, f.tuckDest, v)
   exit(f)
   let h = cast[ptr TuckFrameHdr](f)
   result = tuckSlReturnHop(h)
   if not h.embedded: tuckSlFree(f)
+  if slot != nil: tuckSlSignal(slot)    # last: the awaiter may end its frame, and ours
 
 proc tuckSlRetVoid*[F](f: ptr F, exit: proc (f: ptr F) {.nimcall.}): TuckHop {.inline.} =
   ## A void frame's `return` (or its end); `exit` as for `tuckSlRet`.
-  tuckSlFinishVoid(f.tuckRes)
+  let slot = f.tuckRes
+  if slot != nil: slot.value = true
   exit(f)
   let h = cast[ptr TuckFrameHdr](f)
   result = tuckSlReturnHop(h)
   if not h.embedded: tuckSlFree(f)
+  if slot != nil: tuckSlSignal(slot)    # last, as in tuckSlRet
 
 # --- event ring (T5) -------------------------------------------------------
 # A fixed-size event log: task switches, ISR posts and critical sections write

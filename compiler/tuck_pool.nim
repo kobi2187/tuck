@@ -26,6 +26,7 @@
 ## worker's `pinned` queue, which nobody steals from.
 import std/[locks, posix, tables]
 import ./tuck_coro
+import ./tuck_sl
 
 const
   TuckWorkers* {.intdefine.} = 0
@@ -52,15 +53,17 @@ type
     turn*: proc(n: ptr PoolNode): bool {.nimcall, gcsafe.}
       ## false: the turn goes on, and will end itself (a pinned node's)
 
-  Fifo = object
+  Fifo[T] = object
     ## Intrusive, under a spinlock: a push or a pop is a few stores. `head` is
-    ## read unlocked, with an atomic load, to skip an empty queue.
+    ## read unlocked, with an atomic load, to skip an empty queue. Of actors'
+    ## nodes, or of tasks' ready frames: anything with a `next`.
     lock: int
-    head, tail: ptr PoolNode
+    head, tail: ptr T
 
   Worker = object
-    local: Fifo
-    pinned: Fifo        ## nodes only this worker may run; never stolen
+    local: Fifo[PoolNode]
+    pinned: Fifo[PoolNode]  ## nodes only this worker may run; never stolen
+    frames: Fifo[TuckFrameHdr]  ## tasks' ready frames, which any worker takes
     bell: array[2, cint]  ## it sleeps in its reactor, rung through this pipe
     asleep: bool        ## guarded by idleLk
     waits: bool         ## ATOMIC: a task of this worker's waits on the reactor
@@ -69,7 +72,7 @@ type
 var
   workers: ptr UncheckedArray[ptr Worker]
   nWorkers: int
-  shared: Fifo          ## the inject queue: sends from main, re-queued backlogs
+  shared: Fifo[PoolNode]  ## the inject queue: sends from main, re-queued backlogs
   idleLk: Lock
   sleepers: int         ## ATOMIC
   gPoolBusy: int        ## ATOMIC: actors not IDLE, plus workers awake
@@ -86,13 +89,13 @@ var
 
 template fence() = atomicThreadFence(ATOMIC_SEQ_CST)
 
-proc lockFifo(q: var Fifo) {.inline.} =
+proc lockFifo[T](q: var Fifo[T]) {.inline.} =
   while atomicExchangeN(addr q.lock, 1, ATOMIC_ACQUIRE) != 0:
     while atomicLoadN(addr q.lock, ATOMIC_RELAXED) != 0: cpuRelax()
 
-proc unlockFifo(q: var Fifo) {.inline.} = atomicStoreN(addr q.lock, 0, ATOMIC_RELEASE)
+proc unlockFifo[T](q: var Fifo[T]) {.inline.} = atomicStoreN(addr q.lock, 0, ATOMIC_RELEASE)
 
-proc push(q: var Fifo, n: ptr PoolNode) =
+proc push[T](q: var Fifo[T], n: ptr T) =
   n.next = nil
   lockFifo(q)
   if q.tail == nil: atomicStoreN(addr q.head, n, ATOMIC_RELAXED)
@@ -100,10 +103,10 @@ proc push(q: var Fifo, n: ptr PoolNode) =
   q.tail = n
   unlockFifo(q)
 
-proc looksEmpty(q: var Fifo): bool {.inline.} =
+proc looksEmpty[T](q: var Fifo[T]): bool {.inline.} =
   atomicLoadN(addr q.head, ATOMIC_RELAXED) == nil
 
-proc pop(q: var Fifo): ptr PoolNode =
+proc pop[T](q: var Fifo[T]): ptr T =
   if q.looksEmpty: return nil
   lockFifo(q)
   result = q.head
@@ -255,10 +258,28 @@ proc takeReady(): ptr PoolNode =
     result = workers[(meP1 - 1 + k) mod nWorkers].local.pop()
     if result != nil: return
 
+proc anyFrame(): bool {.nimcall, gcsafe.} =
+  ## A task's frame ready on any worker: this one may take it.
+  for i in 0 ..< nWorkers:
+    if not workers[i].frames.looksEmpty: return true
+
 proc anyQueued(w: ptr Worker): bool =
   if not shared.looksEmpty or not w.pinned.looksEmpty: return true
   for i in 0 ..< nWorkers:
     if not workers[i].local.looksEmpty: return true
+  anyFrame()
+
+proc putFrame(f: ptr TuckFrameHdr) {.nimcall, gcsafe.} =
+  ## A task's frame is ready on this worker: queued where the others steal
+  ## from, as an actor's node is.
+  workers[meP1 - 1].frames.push(f)
+  wakeOne()
+
+proc takeFrame(): ptr TuckFrameHdr {.nimcall, gcsafe.} =
+  ## This worker's own ready frames first, then the others'.
+  for k in 0 ..< nWorkers:
+    result = workers[(meP1 - 1 + k) mod nWorkers].frames.pop()
+    if result != nil: return
 
 proc tuckPoolHelp*(): bool =
   ## A worker that waits inside a turn runs another actor's turn meanwhile:
@@ -310,6 +331,9 @@ proc workerMain(i: int) {.thread.} =
   let w = workers[i]
   let loop = getEventLoop()
   loop.addBell(w.bell[0].int)
+  tuckSlPut = putFrame
+  tuckSlTake = takeFrame
+  tuckSlAny = anyFrame
   var spin = SpinMin
   var steps: uint32
   while true:
