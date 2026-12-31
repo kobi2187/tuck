@@ -6,6 +6,10 @@
 ## the actor it waits for, so the worker runs that actor's turn itself
 ## (tuckPoolHelp). Every run is under `timeout`, so a lost wakeup fails.
 ##
+## An actor whose handlers can pause is PINNED to one worker, in a coroutine
+## of its own: `asleep` holds one in a 300 ms sleep and needs the other's turn
+## to come meanwhile, on the same worker.
+##
 ## `TUCK_ACTORS=pool ./tests/run` runs every other suite under pool too.
 
 import std/[os, strutils]
@@ -212,6 +216,34 @@ fn main() -> int [io]:
   return Clock.ticks
 """
 
+const asleep = """
+import scheduler
+import time
+
+actor Sleeper [queue: 4]:
+  done: int = 0
+  on nap() [io]:
+    {ms: 300} sleepMs
+    done = 1
+
+actor Awake [queue: 4]:
+  n: int = 0
+  on tick() [io]:
+    {ms: 1} sleepMs
+    n += 1
+
+fn ticked() -> bool:
+  return Awake.n == 1
+
+fn main() -> int [io]:
+  Sleeper send nap
+  Awake send tick
+  Awake.waitUntil {pred: :ticked}
+  if Sleeper.done == 1:
+    return 1
+  return 4
+"""
+
 const exits = """
 import console
 
@@ -276,11 +308,13 @@ proc run*(t: var T) =
   t.src tasks
   t.both "tasks a handler started wait on timers, on the worker", 7
   t.src mixed
-  t.both "an actor whose handler sleeps keeps a thread, and trades with a pooled one", 20
+  t.both "an actor whose handler sleeps is pinned, and trades with a pooled one", 20
+  t.src asleep
+  t.both "a pinned actor asleep in its handler leaves its worker to the others", 4
   t.src exits
   t.prints "exit waits for every message, and what the last one sent", "--actors:pool", "all 500"
   t.prints "...on one worker too", "--actors:pool --workers:1", "all 500"
-  t.refused "--workers without --actors:pool is refused", @["--workers:2"],
+  t.refused "--workers without --actors:pool is refused", @["--actors:thread", "--workers:2"],
             "only means something under --actors:pool"
   t.refused "--workers:0 is refused", @["--actors:pool", "--workers:0"], "at least one worker"
   t.refused "pool on Odin is refused, for now", @["--actors:pool", "--odin"],

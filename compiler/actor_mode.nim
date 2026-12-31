@@ -24,8 +24,8 @@
 ##           its mailbox, and takes the next (#222, compiler/tuck_pool.nim).
 ##           Cores without a thread each: right for many actors, and where a
 ##           message hops between actors. An actor whose handlers can pause
-##           keeps a thread of its own, as in thread mode. Nim only, so far;
-##           stackless only, since a pure actor is a stackless fact.
+##           is pinned to one worker, in a coroutine of its own. Nim only, so
+##           far; stackless only, since a pure actor is a stackless fact.
 ##
 ## WHAT BATCH GIVES UP, stated plainly: PROMPTNESS, and only that. A send is
 ## visible to the receiver when its batch crosses, not when it is made, so

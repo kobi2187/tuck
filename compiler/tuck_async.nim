@@ -872,7 +872,7 @@ const TuckActorsSingle* = defined(tuckActorsSingle)
 
 const TuckActorsPool* = defined(tuckActorsPool)
   ## `--actors:pool` (#222): a pure actor runs in turns on N worker threads
-  ## (tuck_pool); an impure one keeps a thread of its own, as in thread mode.
+  ## (tuck_pool); an impure one is pinned to one of them, in a coroutine.
 
 when TuckActorsPool:
   import ./tuck_pool
@@ -1050,6 +1050,15 @@ var gMySlot {.threadvar.}: ptr ActorSlot
   ## The slot this thread serves, so the emitted drain can reach its waiters
   ## without carrying the slot through every generated proc. A threadvar, so
   ## each actor thread sees only its own.
+
+proc servedSlot(): ptr ActorSlot {.inline.} =
+  ## The actor the running code serves. Under pool, a pinned actor's handlers
+  ## run in a coroutine of its own, which its worker resumes between other
+  ## actors' turns: the coroutine names its actor.
+  when TuckActorsPool:
+    let co = running()
+    if co != nil and co.owner != nil: return cast[ptr ActorSlot](co.owner)
+  gMySlot
 
 var gActorSlots: seq[ptr ActorSlot]   ## SHARED, not a threadvar: tuckDrainActors
                                       ## has to reach every actor at exit
@@ -1289,7 +1298,8 @@ proc answerWhileWaiting() {.inline.} =
   when TuckActorsPool:
     for i in 0 ..< tuckPoolDepth(): answerAsks(gTurnSlots[i])
   when not TuckActorsSingle:
-    if gMySlot != nil: answerAsks(gMySlot)
+    let mine = servedSlot()
+    if mine != nil: answerAsks(mine)
 
 proc helpOnPool(): bool {.inline.} =
   ## A wait on a worker: run another actor's turn meanwhile. False elsewhere.
@@ -1305,11 +1315,12 @@ proc tuckCheckWaiters*() =
   ## thread, re-testing its own predicate between scheduler passes — there is
   ## no other thread to hand the answer to.
   when not TuckActorsSingle:
-    if gMySlot != nil:
-      answerProbe(gMySlot)
-      answerAsks(gMySlot)
-      checkWaiters(gMySlot)
-      wakeWatchers(gMySlot)
+    let mine = servedSlot()
+    if mine != nil:
+      answerProbe(mine)
+      answerAsks(mine)
+      checkWaiters(mine)
+      wakeWatchers(mine)
       tellOfRoom()
 
 proc handleMail(slot: ptr ActorSlot): bool {.inline.} =
@@ -1444,6 +1455,71 @@ proc actorMain(slot: ptr ActorSlot) {.thread.} =
     when TuckActorsBatch: tuckFlushStaged()
     slot.park()
 
+when TuckActorsPool:
+  proc poolTurn(n: ptr PoolNode): bool {.nimcall, gcsafe.} =
+    ## One turn of a pooled actor, on whichever worker took it: one swap of
+    ## its mailbox, then what a thread-mode actor does when it comes up empty.
+    ## Nothing is left open on this worker when it returns: the actor's
+    ## handlers cannot pause, which is what lets the next turn run elsewhere.
+    let slot = cast[ptr ActorSlot](cast[uint](n) - uint(offsetOf(ActorSlot, node)))
+    let outer = gMySlot
+    let outerHandling = gHandling
+    gTurnSlots[tuckPoolDepth() - 1] = slot
+    gMySlot = slot
+    discard slot.handleMail()
+    answerProbe(slot)
+    answerAsks(slot)
+    checkWaiters(slot)
+    if slot.watchNew: wakeWatchers(slot)
+    gMySlot = outer
+    gHandling = outerHandling
+    true
+
+  proc pinnedPass(slot: ptr ActorSlot) =
+    ## A pinned actor's coroutine, forever: one swap of its mailbox, which may
+    ## park mid-handler on this worker's reactor, then the end of the turn.
+    while true:
+      discard slot.handleMail()
+      answerProbe(slot)
+      answerAsks(slot)
+      checkWaiters(slot)
+      if slot.watchNew: wakeWatchers(slot)
+      tuckPoolEndTurn(addr slot.node)
+      coroYield()
+
+  proc pinnedTurn(n: ptr PoolNode): bool {.nimcall, gcsafe.} =
+    ## Resume a pinned actor's coroutine, on its home worker. It ends the turn
+    ## itself, now or after a wait.
+    let slot = cast[ptr ActorSlot](cast[uint](n) - uint(offsetOf(ActorSlot, node)))
+    gTurnSlots[tuckPoolDepth() - 1] = slot
+    {.cast(gcsafe).}:
+      if slot.co == nil:              # made here, so it lives on this thread
+        slot.co = newCoroutine(proc () {.closure, gcsafe.} = ({.cast(gcsafe).}:
+          pinnedPass(slot)), TuckStackSize)
+        slot.co.owner = slot
+      tuckCalls = 0
+      resume(slot.co)
+    false
+
+  proc startPooled(drain: DrainProc, name: string, pinned: bool): pointer =
+    ## An actor the workers run: in turns on any of them, or pinned to one.
+    if not gSlotsReady:
+      initLock(gSlotsLock)
+      gSlotsReady = true
+    let slot = cast[ptr ActorSlot](allocShared0(sizeof(ActorSlot)))
+    slot.drain = drain
+    slot.name = name
+    slot.pooled = true
+    slot.node.turn = if pinned: pinnedTurn else: poolTurn
+    initLock(slot.lock)
+    acquire(gSlotsLock)
+    tuckPush(gActorSlots, slot)
+    release(gSlotsLock)
+    startedDeaf: tuckPoolStart()
+    if pinned: slot.node.home = tuckPoolHome()
+    tuckPoolAdd(addr slot.node)
+    cast[pointer](slot)
+
 proc tuckStartActor*(drain: DrainProc, name = ""): pointer {.discardable.} =
   ## Register + start a declared actor (emitted once per actor, from the entry
   ## point before main runs).
@@ -1453,6 +1529,9 @@ proc tuckStartActor*(drain: DrainProc, name = ""): pointer {.discardable.} =
   ## `send` name the actor at the call site, so codegen needs a handle to pass
   ## and nothing more. Both modes return the same kind of handle, which is why
   ## neither the emitted code nor codegen knows which mode it is in.
+  when TuckActorsPool:
+    # Its handlers can pause, so it keeps one stack, on one worker.
+    return startPooled(drain, name, pinned = true)
   if not gSlotsReady:
     initLock(gSlotsLock)
     gSlotsReady = true
@@ -1512,47 +1591,13 @@ proc actorFrameStage(env: pointer): TuckHop {.nimcall.} =
   slot.queued = false
   tuckNoStep
 
-when TuckActorsPool:
-  proc poolTurn(n: ptr PoolNode) {.nimcall, gcsafe.} =
-    ## One turn of a pooled actor, on whichever worker took it: one swap of
-    ## its mailbox, then what a thread-mode actor does when it comes up empty.
-    ## Nothing is left open on this worker when it returns: the actor's
-    ## handlers cannot pause, which is what lets the next turn run elsewhere.
-    let slot = cast[ptr ActorSlot](cast[uint](n) - uint(offsetOf(ActorSlot, node)))
-    let outer = gMySlot
-    let outerHandling = gHandling
-    gTurnSlots[tuckPoolDepth() - 1] = slot
-    gMySlot = slot
-    discard slot.handleMail()
-    answerProbe(slot)
-    answerAsks(slot)
-    checkWaiters(slot)
-    if slot.watchNew: wakeWatchers(slot)
-    gMySlot = outer
-    gHandling = outerHandling
-
 proc tuckStartActorFrame*(drain: DrainProc, name = ""): pointer {.discardable.} =
   ## Start an actor none of whose handlers can pause (the colouring decides,
   ## compiler/frames.nim). Under `--actors:single` it is a FRAME on main's
   ## scheduler; under pool, a node the workers run in turns; under thread and
   ## batch it is started as any actor, since a handler there runs on the
   ## actor's own thread, not on a stack of its own.
-  when TuckActorsPool:
-    if not gSlotsReady:
-      initLock(gSlotsLock)
-      gSlotsReady = true
-    let slot = cast[ptr ActorSlot](allocShared0(sizeof(ActorSlot)))
-    slot.drain = drain
-    slot.name = name
-    slot.pooled = true
-    slot.node.turn = poolTurn
-    initLock(slot.lock)
-    acquire(gSlotsLock)
-    tuckPush(gActorSlots, slot)
-    release(gSlotsLock)
-    startedDeaf: tuckPoolStart()
-    tuckPoolAdd(addr slot.node)
-    cast[pointer](slot)
+  when TuckActorsPool: startPooled(drain, name, pinned = false)
   elif TuckActorsSingle:
     if not gSlotsReady:
       initLock(gSlotsLock)
@@ -1613,6 +1658,8 @@ proc isHandlerWaiting(slot: ptr ActorSlot): bool =
   ## actor started is not: it steps aside, and the actor makes the room.
   when TuckActorsSingle:
     if inCoroutine(): running() == slot.co else: gFrameActor == slot
+  elif TuckActorsPool:
+    if inCoroutine(): running().owner == slot else: gMySlot == slot and gHandling
   else: gMySlot == slot and gHandling and not inCoroutine()
 
 proc tuckAwaitRoom*(handle: pointer, actor: string) =
@@ -1811,7 +1858,7 @@ proc answersItself(handle: pointer): bool {.inline.} =
   ## Is the reader already where the actor's fields may be read: on its thread,
   ## in a program with one thread, or before the actor was started?
   when TuckActorsSingle: true
-  else: handle == nil or gMySlot == cast[ptr ActorSlot](handle)
+  else: handle == nil or servedSlot() == cast[ptr ActorSlot](handle)
 
 proc tuckAsk*[T](handle: pointer, read: proc(): T {.nimcall.}): T =
   ## A read of a text, list or record of another actor (`Log.name`): `read`

@@ -1337,8 +1337,9 @@ one:
     N worker threads (`--workers:N`, one per core by default). A worker
     handles what is in its mailbox and takes the next actor, so a hop between
     two actors stays on one warm core while the other cores take whatever
-    else is ready. An actor whose handlers can pause otherwise keeps a thread
-    of its own, as under `thread`. `TUCK_ACTORS` sets the default mode.
+    else is ready. An actor whose handlers can pause is PINNED to one worker,
+    in a coroutine of its own: a handler that waits parks there, and the
+    worker runs other actors meanwhile. `TUCK_ACTORS` sets the default mode.
   * `tuck frames f.tuck` shows which fns become frames.
 * **Stackful** (`--concurrency:stackful`). A minicoro coroutine per task,
   with its own `mmap`'d stack. It is the one to debug with, since a

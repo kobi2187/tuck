@@ -18,6 +18,12 @@
 ##        waking to this turn (EV-7, the same race thread mode's park closes).
 ## Only the worker that popped a QUEUED node runs it, so an actor never runs on
 ## two workers at once: one message at a time holds.
+##
+## A PINNED node (`home` set) is an actor whose handlers can pause. Its turn
+## resumes a coroutine of its own, which may park mid-handler on its worker's
+## reactor and end the turn later, from inside (tuckPoolEndTurn). A coroutine
+## never moves between threads, so a pinned node is queued only on its home
+## worker's `pinned` queue, which nobody steals from.
 import std/[locks, posix, tables]
 import ./tuck_coro
 
@@ -42,7 +48,9 @@ type
     next: ptr PoolNode
     state*: int       ## ATOMIC: psIdle, psQueued or psRunning
     pending*: int     ## ATOMIC: 1 once poked since the turn began
-    turn*: proc(n: ptr PoolNode) {.nimcall, gcsafe.}
+    home*: int        ## a pinned node's worker, plus one; 0 for any worker
+    turn*: proc(n: ptr PoolNode): bool {.nimcall, gcsafe.}
+      ## false: the turn goes on, and will end itself (a pinned node's)
 
   Fifo = object
     ## Intrusive, under a spinlock: a push or a pop is a few stores. `head` is
@@ -52,6 +60,7 @@ type
 
   Worker = object
     local: Fifo
+    pinned: Fifo        ## nodes only this worker may run; never stolen
     cond: Cond          ## sleeps here when it has no task waiting...
     bell: array[2, cint]  ## ...or in its reactor, rung through this pipe
     asleep: bool        ## guarded by idleLk
@@ -68,6 +77,7 @@ var
   gPoolBusy: int        ## ATOMIC: actors not IDLE, plus workers awake
   gPoolEpoch: int       ## ATOMIC: turns begun, and nodes queued
   started = false
+  nextHome: int         ## ATOMIC: the next pinned actor's home, round robin
 
 var
   meP1 {.threadvar.}: int     ## this thread's worker, plus one; 0 off the pool
@@ -124,12 +134,33 @@ proc wakeOne() =
     break
   release(idleLk)
 
+proc wakeWorker(i: int) =
+  ## Wake worker `i` if it sleeps: a node only it may run was queued.
+  fence()
+  if atomicLoadN(addr sleepers, ATOMIC_RELAXED) == 0: return
+  let w = workers[i]
+  acquire(idleLk)
+  if w.asleep:
+    w.asleep = false
+    discard atomicSubFetch(addr sleepers, 1, ATOMIC_SEQ_CST)
+    if w.napping:
+      var b: byte = 1
+      discard write(w.bell[1], addr b, 1)
+    else: signal(w.cond)
+  release(idleLk)
+
+proc queuePinned(n: ptr PoolNode) =
+  workers[n.home - 1].pinned.push(n)
+  wakeWorker(n.home - 1)
+
 proc queue(n: ptr PoolNode) =
   ## `n` holds QUEUED: put it where a worker finds it. A turn's own send goes
   ## to the LIFO slot, so the actor it woke runs next on this warm core; that
   ## is the whole latency result of the spike. Off the pool, the inject queue.
   discard atomicAddFetch(addr gPoolEpoch, 1, ATOMIC_RELAXED)
-  if meP1 == 0:
+  if n.home > 0:
+    queuePinned(n)
+  elif meP1 == 0:
     shared.push(n)
   elif depth > 0:
     let old = lifoSlot
@@ -159,18 +190,27 @@ proc tuckPoolAdd*(n: ptr PoolNode) =
   ## A new actor, queued for a first turn: a send may already wait for it.
   n.state = psQueued
   discard atomicAddFetch(addr gPoolBusy, 1, ATOMIC_SEQ_CST)
-  shared.push(n)
-  wakeOne()
+  if n.home > 0: queuePinned(n)
+  else:
+    shared.push(n)
+    wakeOne()
+
+proc tuckPoolHome*(): int =
+  ## The home worker for a new pinned actor, plus one: round robin.
+  int(atomicAddFetch(addr nextHome, 1, ATOMIC_RELAXED) - 1) mod nWorkers + 1
 
 proc endTurn(n: ptr PoolNode) =
   if atomicLoadN(addr n.pending, ATOMIC_SEQ_CST) != 0:
     # Mail came meanwhile: to the back of the SHARED queue, behind what main
     # sent. On this worker's own queue a backlog came round again before the
     # inject queue was read, and main's sends waited for it (the `fair` spike).
+    # A pinned node goes to the back of its home's.
     atomicStoreN(addr n.state, psQueued, ATOMIC_RELEASE)
     discard atomicAddFetch(addr gPoolEpoch, 1, ATOMIC_RELAXED)
-    shared.push(n)
-    wakeOne()
+    if n.home > 0: queuePinned(n)
+    else:
+      shared.push(n)
+      wakeOne()
     return
   atomicStoreN(addr n.state, psIdle, ATOMIC_SEQ_CST)
   fence()
@@ -182,6 +222,10 @@ proc endTurn(n: ptr PoolNode) =
       return
   discard atomicSubFetch(addr gPoolBusy, 1, ATOMIC_SEQ_CST)
 
+proc tuckPoolEndTurn*(n: ptr PoolNode) {.inline.} = endTurn(n)
+  ## A pinned node's turn is over: called from inside its coroutine, on its
+  ## home worker, once the mailbox swap it took is handled.
+
 proc runTurn(n: ptr PoolNode) =
   discard atomicAddFetch(addr gPoolEpoch, 1, ATOMIC_RELAXED)
   atomicStoreN(addr n.state, psRunning, ATOMIC_RELAXED)
@@ -189,9 +233,9 @@ proc runTurn(n: ptr PoolNode) =
   # finds `pending` cleared and sets it again (tuckPoolPoke).
   atomicStoreN(addr n.pending, 0, ATOMIC_SEQ_CST)
   inc depth
-  n.turn(n)
+  let over = n.turn(n)
   dec depth
-  endTurn(n)
+  if over: endTurn(n)
 
 proc takeReady(): ptr PoolNode =
   let w = workers[meP1 - 1]
@@ -208,6 +252,8 @@ proc takeReady(): ptr PoolNode =
     w.local.push(lifoSlot)              # to the back, behind the others
     lifoSlot = nil
   lifoRun = 0
+  result = w.pinned.pop()
+  if result != nil: return
   result = w.local.pop()
   if result != nil: return
   result = shared.pop()
@@ -216,8 +262,8 @@ proc takeReady(): ptr PoolNode =
     result = workers[(meP1 - 1 + k) mod nWorkers].local.pop()
     if result != nil: return
 
-proc anyQueued(): bool =
-  if not shared.looksEmpty: return true
+proc anyQueued(w: ptr Worker): bool =
+  if not shared.looksEmpty or not w.pinned.looksEmpty: return true
   for i in 0 ..< nWorkers:
     if not workers[i].local.looksEmpty: return true
 
@@ -243,7 +289,7 @@ proc sleepWorker(w: ptr Worker) =
   w.asleep = true
   discard atomicAddFetch(addr sleepers, 1, ATOMIC_SEQ_CST)
   fence()
-  if anyQueued() or hasPending():
+  if anyQueued(w) or hasPending():
     w.asleep = false
     discard atomicSubFetch(addr sleepers, 1, ATOMIC_SEQ_CST)
     release(idleLk)
@@ -294,7 +340,7 @@ proc workerMain(i: int) {.thread.} =
     var found = false
     for _ in 1 .. spin:
       cpuRelax()
-      if anyQueued():
+      if anyQueued(w):
         found = true
         break
     if found:
