@@ -147,6 +147,15 @@ fn fromRunes({rs: Seq[Rune]}) -> str:
     bytes = {r: rs[i], into: bytes} encodeRune
   return {bytes: bytes} fromBytes
 
+# The UTF-8 bytes of a text, `fromBytes` the other way: how text reaches a byte
+# codec, a checksum, or C (as a `BufRead`).
+fn bytesOf({t: str}) -> Seq[u8]:
+  var out = noBytes
+  for i in 0 ..< {t: t} byteCount:
+    let b = {t: t, index: i} byteAt
+    out = {items: out, value: b} push
+  return out
+
 # --- searching, in BYTES because a match is a byte range -------------------
 # Finding a substring needs no decoding: UTF-8 is self-synchronising, so a
 # byte-wise match can never land inside a character it did not mean to.

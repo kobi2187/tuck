@@ -111,6 +111,14 @@ This moves the line below, drawn on 2026-11-08.
   for that call alone, so libzstd cannot write past its room, into its input,
   or keep a pointer. zlib stays a shim: its `z_stream` keeps pointers between
   calls by design, which a guarded buffer refuses.
+* **A driver's shim is one C file, for every backend** (owner, 2026-12-31:
+  "let shims handle the pointers and Buf types copy the results back"):
+  `std.db`'s sqlite3 driver was four shims (Nim, Odin, D, C); it is now
+  `shim/sqlite_shim.c`, declared with `extern [c, header: ..., lib: "....c"]`.
+  The C keeps sqlite's pointers in tables and makes the calls that need them;
+  text goes in as a `BufRead` and comes back through a `BufWrite`, after a call
+  that says its size. Binding, rows and errors are Tuck. The file names what it
+  links (`#pragma comment(lib, "sqlite3")`), read by every backend.
 
 ## Where the line falls: shim, or native Tuck (owner's ruling, 2026-11-08)
 

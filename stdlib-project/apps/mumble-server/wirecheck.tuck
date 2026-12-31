@@ -10,6 +10,7 @@
 import console
 import str
 import seq
+import encoding
 import mumblemsg
 import mumbleframe
 import mumblewire
@@ -46,21 +47,6 @@ fn vectors() -> Seq[str]:
   ]
 
 # --- text to bytes and values to text ---------------------------------------------
-
-fn digit({c: u8}) -> int:
-  let n = c ^int
-  if n >= 97:
-    return n - 87                 # a to f
-  return n - 48
-
-fn unhex({t: str}) -> Seq[u8]:
-  var out: Seq[u8] = []
-  for i in 0 ..< ({t: t} byteCount) /i 2:
-    let high = {t: t, index: 2 * i} byteAt
-    let low = {t: t, index: 2 * i + 1} byteAt
-    let n = {c: high} digit * 16 + {c: low} digit
-    out = {items: out, value: n ~u8} push
-  return out
 
 fn idText({value: int?}) -> str:
   if value.ok:
@@ -204,7 +190,7 @@ fn sturdy({frame: Frame}) -> bool:
 fn main() -> int [io: console]:
   var wrong = 0
   for kind, hex in vectors:
-    let payload = {t: hex} unhex
+    let payload = {t: hex} hexBytes
     let frame = {kind: kind, payload: payload} Frame
     let m = {frame: frame} decode
     if m.ok:

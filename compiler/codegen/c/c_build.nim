@@ -4,7 +4,7 @@
 # build is one TinyCC run, which takes milliseconds; `--release` is clang's
 # (or gcc's) optimiser.
 import std/[os, strutils]
-import ../../[actor_mode, ftlc]
+import ../../[actor_mode, ftlc, c_sources]
 import ./c_emit
 
 proc firstOnPath(names: openArray[string]): string =
@@ -20,12 +20,6 @@ proc cCompiler*(release: bool): string =
   if wanted != "": return findExe(wanted)
   if release: firstOnPath(["clang", "gcc", "cc"])
   else: firstOnPath(["tcc", "clang", "gcc", "cc"])
-
-proc shimLibs(path: string): seq[string] =
-  ## What a shim's `#pragma comment(lib, "z")` lines ask the link for.
-  const Mark = "#pragma comment(lib, \""
-  for line in readFile(path).splitLines:
-    if line.startsWith(Mark): result.add line[Mark.len ..< line.rfind('"')]
 
 proc runtimeFiles(p: CFile, dir: string): string =
   ## The runtime's C files, each only for a program that uses it.
@@ -46,7 +40,7 @@ proc foreignFiles(p: CFile, dir: string): string =
   var libs = p.libs
   for path in p.ownFiles(dir):
     result.add " " & quoteShell(path)
-    for lib in shimLibs(path):
+    for lib in linkedLibs(path):
       if lib notin libs: libs.add lib
   for lib in libs: result.add " " & quoteShell("-l" & lib)
 

@@ -14,6 +14,7 @@ import console
 import net
 import seq
 import str
+import text
 import sys
 import tlspipe
 import crypto
@@ -287,7 +288,7 @@ fn written({port: int, accounts: int, bans: int}) -> House? [io]:
   for round in 0 ..< 500:
     let got = {path: store} readFile
     if got.ok:
-      let data = {t: got.value.content} encoding::bytesOf
+      let data = {t: got.value.content} text::bytesOf
       let house = {data: data, maxUsers: 3} recall
       if house.ok:
         if house.value.accounts.len == accounts and house.value.bans.len == bans:

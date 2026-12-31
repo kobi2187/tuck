@@ -18,6 +18,7 @@ import convert
 import cli
 import fs
 import files
+import cmp
 
 # One line of the edit: kept (" "), removed ("-") or added ("+"), with how many
 # lines of each file came before it.
@@ -28,11 +29,6 @@ type Op:
   newAt: int
 
 # --- matching -----------------------------------------------------------------------
-fn larger({a: int, b: int}) -> int:
-  if a > b:
-    return a
-  return b
-
 # Cell (i, j) holds the longest common subsequence of left[i..] and right[j..].
 fn lcsTable({left: Seq[str], right: Seq[str]}) -> Seq[int]:
   let w = right.len + 1

@@ -17,6 +17,7 @@
 import sys
 import seq
 import str
+import text
 import encoding
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)

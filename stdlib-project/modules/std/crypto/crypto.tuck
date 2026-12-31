@@ -330,13 +330,6 @@ fn encryptBlocks({key: Seq[u8], data: Seq[u8]}) -> Seq[u8]:
 fn decryptBlocks({key: Seq[u8], data: Seq[u8]}) -> Seq[u8]:
   return {key: key, data: data, undo: true} cryptoAes
 
-fn hexBytes({t: str}) -> Seq[u8]:
-  let r = {t: t} fromHex
-  if r.ok:
-    return r.value
-  let empty: Seq[u8] = []
-  return empty
-
 fn checkHashes() -> int:
   if {t: "", kind: Sha256} hexOf != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855":
     return 1

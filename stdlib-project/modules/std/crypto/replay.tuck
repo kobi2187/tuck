@@ -15,6 +15,7 @@
 #
 # Accept a packet only after its proof: a forged number would push the real ones out.
 import bits
+import cmp
 
 public:
   ReplayWindow replayWindow stepsTo main
@@ -58,14 +59,9 @@ object ReplayWindow:
   fn restart({self: Self}) -> void:
     self.seen = AllSeen
 
-fn lesserOf({a: int, b: int}) -> int:
-  if a < b:
-    return a
-  return b
-
 # Nothing from before now is accepted.
 fn replayWindow({reach: int}) -> ReplayWindow:
-  let far = {a: reach, b: Width} lesserOf
+  let far = {a: reach, b: Width} smaller
   return {reach: far, seen: AllSeen, good: 0, late: 0, lost: 0} ReplayWindow
 
 # From the number that ends in byte `last` to the nearest that ends in `now`:

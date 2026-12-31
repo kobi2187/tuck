@@ -14,6 +14,7 @@
 # A real board's package is a third provider in its own module.
 import seq
 import str
+import text
 import time
 import console
 import encoding

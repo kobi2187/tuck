@@ -8,6 +8,7 @@
 import bits
 import seq
 import str
+import text
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
@@ -60,19 +61,12 @@ fn adler32({bytes: Seq[u8]}) -> u64:
   let shifted = {a: high, by: 16} shiftLeft
   return {a: shifted, b: low} bitOr
 
-fn textBytes({t: str}) -> Seq[u8]:
-  var out: Seq[u8] = []
-  for i in 0 .. {t: t} byteCount - 1:
-    let b = {t: t, index: i} byteAt
-    out = {items: out, value: b} push
-  return out
-
 fn crc32Text({t: str}) -> u64:
-  let bytes = {t: t} textBytes
+  let bytes = {t: t} bytesOf
   return {bytes: bytes} crc32
 
 fn adler32Text({t: str}) -> u64:
-  let bytes = {t: t} textBytes
+  let bytes = {t: t} bytesOf
   return {bytes: bytes} adler32
 
 # --- self-check --------------------------------------------------------------
@@ -84,9 +78,9 @@ fn checkCrc() -> int:
     return 2
   if {t: "The quick brown fox jumps over the lazy dog"} crc32Text != 1095738169:
     return 3
-  let whole = {t: "hello world"} textBytes
-  let a = {t: "hello "} textBytes
-  let b = {t: "world"} textBytes
+  let whole = {t: "hello world"} bytesOf
+  let a = {t: "hello "} bytesOf
+  let b = {t: "world"} bytesOf
   let first = {crc: 0, bytes: a} crc32Update
   let both = {crc: first, bytes: b} crc32Update
   let direct = {bytes: whole} crc32

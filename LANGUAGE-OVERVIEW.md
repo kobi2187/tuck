@@ -1841,6 +1841,13 @@ extern [c, header: "zlib.h", lib: "z"]:
   fn compressBound({sourceLen: u64}) -> u64 [emit: "compressBound"]
 ```
 
+`lib:` is a library or a C file of the program's own (`lib: "shim/x.c"`,
+beside the .tuck), compiled for every backend. Such a file says which
+libraries it needs itself, with `#pragma comment(lib, "sqlite3")` lines: every
+backend links what they name (compiler/c_sources.nim). `std.db`'s sqlite
+driver is one: a plain C file keeping sqlite's pointers in tables, declared
+with guarded buffers for its text, the same C on Nim, Odin, D and C.
+
 Types declared *inside* an extern block are foreign. Structs by value both
 directions, C enums with explicit values (`= 10` is load-bearing — a
 mis-numbered tag is silently the wrong constant at the ABI boundary), and

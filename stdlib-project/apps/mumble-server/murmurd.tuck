@@ -105,7 +105,7 @@ fn houseIn({store: str, names: str, users: int}) -> House? [io]:
   let got = {path: store} readFile
   if not got.ok:
     return none
-  let data = {t: got.value.content} encoding::bytesOf
+  let data = {t: got.value.content} text::bytesOf
   return {data: data, maxUsers: users} recall
 
 # --- the command line ----------------------------------------------------------------
