@@ -167,8 +167,8 @@ run). Writes beside the source file, or into -o:DIR if given.
   --max-complexity:N, --max-fn-lines:N  per-function size budget
   --report-narrowing  list every `x ~T` cast: where, the types, and whether
                  the value was confirmed to fit or the risk is the author's
-  --actors:MODE  how actors get their CPU: thread (default), single, batch,
-                 pool (--c, --lib: single by default)
+  --actors:MODE  how actors get their CPU: pool (default), thread, single,
+                 batch (stackful: thread by default; --c, --lib: single)
   --workers:N    (--actors:pool) worker threads; one per core by default
   --batch-count:N, --batch-timeout:MS  when a staged batch flushes
                  (--actors:batch only)
@@ -571,8 +571,9 @@ options:
   --actors:MODE (compile/build) how an actor gets its CPU. Actor SEMANTICS
                 are the same in every mode; only the cost of a `send`
                 changes, and which trade is right depends on the workload.
-                  thread  one OS thread per actor (default). Real
-                          parallelism; a send crosses a thread boundary.
+                  thread  one OS thread per actor (the default under
+                          stackful). Real parallelism; a send crosses a
+                          thread boundary.
                   single  every actor a coroutine on main's thread. No
                           atomics, no cross-core handoff, one core.
                   batch   thread-per-actor with sends staged and handed
@@ -580,8 +581,8 @@ options:
                           arrives when its batch flushes, not when sent.
                   pool    N worker threads (--workers:N, one per core)
                           run the actors in turns; one whose handlers can
-                          pause is pinned to a worker. Every backend,
-                          under stackless, for programs (#222).
+                          pause is pinned to a worker. The default: every
+                          backend, under stackless, for programs (#222).
                 With --c `single` is the default: a thread per actor needs
                 clang or gcc, which build more slowly than tcc. With --lib
                 it is the only one: the actors run on the library's own
@@ -1970,6 +1971,10 @@ when isMainModule:
     if not ok: die("tuck: TUCK_ACTORS: no such actor mode: '" & envMode & "'\n" &
                    "  available: " & actorModeNames())
     if m != amPool or poolWhyNot == "": actorPolicy.mode = m
+  # Pool is the default wherever the build can take it (#222): stackless, a
+  # program, threads. `thread` is where it cannot: under stackful.
+  if envMode == "" and not opts.anyIt(it.startsWith("--actors:")) and
+     actorPolicy.mode == amThread and poolWhyNot == "": actorPolicy.mode = amPool
   if actorPolicy.mode == amPool and poolWhyNot != "": die("tuck: " & poolWhyNot)
   for o in opts:
     if not o.startsWith("--workers:"): continue

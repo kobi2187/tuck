@@ -60,9 +60,11 @@
 ## reached without a pool — and copy the run into the mailbox's double buffer
 ## when it crosses, so their drains stay the ones the emitted code has.
 ##
-## `--actors:thread` is the default because it is the only mode that is
-## correct for every program: `single` cannot use a second core, and `batch`
-## changes when a message arrives.
+## `--actors:pool` is the default wherever a build can take it (#222): it uses
+## every core, as `thread` does, without a thread per actor, and keeps when a
+## message arrives, which `batch` changes. `single` cannot use a second core.
+## Under stackful, which pool needs the stackless colouring for, the default
+## is `thread`.
 
 ## A LIBRARY (`--lib`) runs its actors as `single` unless told otherwise: it is a
 ## guest in the app's process. In the other modes the app's fns are still called
