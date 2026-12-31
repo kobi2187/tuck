@@ -264,10 +264,14 @@ fn main() -> int:
   return 0
 """
 
+const Pool = "--actors:pool --concurrency:stackless"
+  ## Named, not inherited: CI also runs every suite under
+  ## TUCK_CONCURRENCY=stackful, which pool refuses.
+
 proc both(t: var T, name: string, code: int) =
   ## The program in t.src under pool: the default workers, then one.
-  t.builtRuns name, "", code, "--actors:pool"
-  t.builtRuns name & ", on one worker", "", code, "--actors:pool --workers:1"
+  t.builtRuns name, "", code, Pool
+  t.builtRuns name & ", on one worker", "", code, Pool & " --workers:1"
 
 proc prints(t: var T, name, flags, want: string) =
   ## Built with `flags`, run, exit 0 and `want` in what it printed: a program
@@ -312,13 +316,13 @@ proc run*(t: var T) =
   t.src asleep
   t.both "a pinned actor asleep in its handler leaves its worker to the others", 4
   t.src exits
-  t.prints "exit waits for every message, and what the last one sent", "--actors:pool", "all 500"
-  t.prints "...on one worker too", "--actors:pool --workers:1", "all 500"
+  t.prints "exit waits for every message, and what the last one sent", Pool, "all 500"
+  t.prints "...on one worker too", Pool & " --workers:1", "all 500"
   t.refused "--workers without --actors:pool is refused", @["--actors:thread", "--workers:2"],
             "only means something under --actors:pool"
-  t.refused "--workers:0 is refused", @["--actors:pool", "--workers:0"], "at least one worker"
-  t.refused "pool on Odin is refused, for now", @["--actors:pool", "--odin"],
+  t.refused "--workers:0 is refused", @["--actors:pool", "--concurrency:stackless", "--workers:0"], "at least one worker"
+  t.refused "pool on Odin is refused, for now", @["--actors:pool", "--concurrency:stackless", "--odin"],
             "Nim runtime only"
   t.refused "pool under stackful is refused", @["--actors:pool", "--concurrency:stackful"],
             "needs --concurrency:stackless"
-  t.refused "a library is not pooled", @["--actors:pool", "--lib"], "a library"
+  t.refused "a library is not pooled", @["--actors:pool", "--concurrency:stackless", "--lib"], "a library"
