@@ -1,0 +1,115 @@
+# Savina TRAPEZOID — Imam & Sarkar, AGERE! 2014.
+# Ported from savina/src/main/scala/.../trapezoid/TrapezoidalAkkaActorBenchmark.scala
+#
+# The PARALLELISM category: a master splits [1, 5] into one slice per worker,
+# each worker integrates fx over its slice by the trapezoid rule and sends its
+# area back. Almost no messages and a lot of arithmetic, the opposite of
+# pingpong and threadring: it measures whether the actors get the cores.
+#
+# WHAT THE PORT CHANGES: Savina makes W workers at run time (default 100); a
+# Tuck actor is a declared singleton, so the 8 here are written out. fx is
+# Savina's; `exp` is `pow` of e, std/math having no `exp`.
+import scheduler
+import math
+
+const E: f64 = 2.718281828459045
+const Pieces: int = 2000000
+
+fn fx({x: f64}) -> f64 [pure]:
+  let cube = {base: x, exp: 3.0} pow
+  let a = {value: cube - 1.0} sin
+  let b = x + 1.0
+  let c = a /f b
+  let inner = {value: 2.0 * x} sqrt
+  let d = {value: 1.0 + {base: E, exp: inner} pow} sqrt
+  return c * d
+
+fn trap({lx: f64, h: f64}) -> f64 [pure]:
+  let fl = {x: lx} fx
+  let fr = {x: lx + h} fx
+  return 0.5 * (fl + fr) * h
+
+fn area({l: f64, r: f64, n: int}) -> f64 [pure]:
+  let h = (r - l) /f (n ~f64)
+  var sum = 0.0
+  var i = 0
+  for i < n:
+    sum += {lx: l + (i ~f64) * h, h: h} trap
+    i += 1
+  return sum
+
+actor Master [queue: 16]:
+  parts: int = 0
+  total: f64 = 0.0
+
+  on part({area: f64}):
+    parts += 1
+    total += area
+
+actor W0 [queue: 4]:
+  on work({l: f64, r: f64, n: int}):
+    let a = {l: l, r: r, n: n} area
+    Master send part {area: a}
+
+actor W1 [queue: 4]:
+  on work({l: f64, r: f64, n: int}):
+    let a = {l: l, r: r, n: n} area
+    Master send part {area: a}
+
+actor W2 [queue: 4]:
+  on work({l: f64, r: f64, n: int}):
+    let a = {l: l, r: r, n: n} area
+    Master send part {area: a}
+
+actor W3 [queue: 4]:
+  on work({l: f64, r: f64, n: int}):
+    let a = {l: l, r: r, n: n} area
+    Master send part {area: a}
+
+actor W4 [queue: 4]:
+  on work({l: f64, r: f64, n: int}):
+    let a = {l: l, r: r, n: n} area
+    Master send part {area: a}
+
+actor W5 [queue: 4]:
+  on work({l: f64, r: f64, n: int}):
+    let a = {l: l, r: r, n: n} area
+    Master send part {area: a}
+
+actor W6 [queue: 4]:
+  on work({l: f64, r: f64, n: int}):
+    let a = {l: l, r: r, n: n} area
+    Master send part {area: a}
+
+actor W7 [queue: 4]:
+  on work({l: f64, r: f64, n: int}):
+    let a = {l: l, r: r, n: n} area
+    Master send part {area: a}
+
+fn finished() -> bool:
+  return Master.parts == 8
+
+fn startLow({w: f64, n: int}):
+  W0 send work {l: 1.0 + 0.0 * w, r: 1.0 + 1.0 * w, n: n}
+  W1 send work {l: 1.0 + 1.0 * w, r: 1.0 + 2.0 * w, n: n}
+  W2 send work {l: 1.0 + 2.0 * w, r: 1.0 + 3.0 * w, n: n}
+  W3 send work {l: 1.0 + 3.0 * w, r: 1.0 + 4.0 * w, n: n}
+
+fn startHigh({w: f64, n: int}):
+  W4 send work {l: 1.0 + 4.0 * w, r: 1.0 + 5.0 * w, n: n}
+  W5 send work {l: 1.0 + 5.0 * w, r: 1.0 + 6.0 * w, n: n}
+  W6 send work {l: 1.0 + 6.0 * w, r: 1.0 + 7.0 * w, n: n}
+  W7 send work {l: 1.0 + 7.0 * w, r: 1.0 + 8.0 * w, n: n}
+
+fn agrees({total: f64}) -> bool [pure]:
+  # The integral of fx over [1, 5], to 6 places.
+  let err = total - 0.2710807
+  return err < 0.000001 and err > -0.000001
+
+fn main() -> int:
+  {w: 4.0 /f 8.0, n: Pieces /i 8} startLow
+  {w: 4.0 /f 8.0, n: Pieces /i 8} startHigh
+  Master.waitUntil {pred: :finished}
+  if {total: Master.total} agrees:
+    return 0
+  return 1

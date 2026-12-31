@@ -1953,6 +1953,30 @@ when isMainModule:
   # thread-local variables, which a thread per actor needs. A library's is the
   # same on every backend: one thread runs Tuck code at a time (#316).
   if ("--c" in opts or "--lib" in opts) and not opts.anyIt(it.startsWith("--actors:")): actorPolicy.mode = amSingle
+  let poolWhyNot =
+    if target.lacks(fcThreads): "--actors:pool runs actors on threads, and there are none " & target.name
+    else: poolRefusal(backend.name, concurrencyMode == cmStackless, "--lib" in opts)
+  # TUCK_ACTORS sets the default, so a whole suite can be re-run under another
+  # mode, as TUCK_CONCURRENCY does: only where the build could take it, so a
+  # suite's C, library and stackful builds keep theirs.
+  let envMode = getEnv("TUCK_ACTORS")
+  if envMode != "" and not opts.anyIt(it.startsWith("--actors:")):
+    let (m, ok) = parseActorMode(envMode)
+    if not ok: die("tuck: TUCK_ACTORS: no such actor mode: '" & envMode & "'\n" &
+                   "  available: " & actorModeNames())
+    if m != amPool or poolWhyNot == "": actorPolicy.mode = m
+  if actorPolicy.mode == amPool and poolWhyNot != "": die("tuck: " & poolWhyNot)
+  for o in opts:
+    if not o.startsWith("--workers:"): continue
+    let raw = o["--workers:".len .. ^1]
+    var n: int
+    try: n = parseInt(raw)
+    except ValueError: die("tuck: --workers needs a number, got: " & raw)
+    if n < 1: die("tuck: --workers needs at least one worker: " & raw)
+    if actorPolicy.mode != amPool:
+      die("tuck: --workers only means something under --actors:pool (this " &
+          "build is --actors:" & $actorPolicy.mode & ")")
+    actorPolicy.workers = n
   var batchKnobGiven = false
   for o in opts:
     for (flag, isCount) in [("--batch-count:", true), ("--batch-timeout:", false)]:

@@ -19,6 +19,13 @@
 ##           handed over in groups, once `batch-count` have piled up or
 ##           `batch-timeout` has passed. One crossing per batch instead of
 ##           per message.
+##   pool    N worker threads (`--workers:N`, one per core by default) run
+##           the actors in TURNS: a worker takes an actor, handles what is in
+##           its mailbox, and takes the next (#222, compiler/tuck_pool.nim).
+##           Cores without a thread each: right for many actors, and where a
+##           message hops between actors. An actor whose handlers can pause
+##           keeps a thread of its own, as in thread mode. Nim only, so far;
+##           stackless only, since a pure actor is a stackless fact.
 ##
 ## WHAT BATCH GIVES UP, stated plainly: PROMPTNESS, and only that. A send is
 ## visible to the receiver when its batch crosses, not when it is made, so
@@ -71,6 +78,7 @@ type
     amThread = "thread"
     amSingle = "single"
     amBatch = "batch"
+    amPool = "pool"
 
   ActorPolicy* = object
     ## The resolved actor scheduling policy for one build: the mode plus the
@@ -78,6 +86,7 @@ type
     mode*: ActorMode
     batchCount*: int      ## flush after this many staged sends (0 = never)
     batchTimeoutMs*: int  ## ...or this long after the first (0 = never)
+    workers*: int         ## pool's worker threads (0 = one per core)
 
 const
   DefaultBatchCount* = 64
@@ -87,7 +96,7 @@ const
     ## The latency bound a straggler pays. A batch that fills faster than this
     ## never waits for it; one that does not is bounded by it.
 
-  ImplementedModes* = {amThread, amSingle, amBatch}
+  ImplementedModes* = {amThread, amSingle, amBatch, amPool}
     ## Modes the runtime actually has. The CLI refuses the others rather than
     ## accepting a flag and quietly building something else. Grows by one
     ## token as each lands.
@@ -103,6 +112,7 @@ proc nimDefinesFor*(p: ActorPolicy): string =
   of amBatch:
     " -d:tuckActorsBatch -d:TuckBatchCount:" & $p.batchCount &
     " -d:TuckBatchTimeoutMs:" & $p.batchTimeoutMs & " "
+  of amPool: " -d:tuckActorsPool -d:TuckWorkers:" & $p.workers & " "
 
 proc odinDefinesFor*(p: ActorPolicy): string =
   ## The same choice for `odin build`: `#config` constants the Odin runtime
@@ -113,6 +123,7 @@ proc odinDefinesFor*(p: ActorPolicy): string =
   of amBatch:
     " -define:TUCK_ACTORS_BATCH=true -define:TUCK_BATCH_COUNT=" & $p.batchCount &
     " -define:TUCK_BATCH_TIMEOUT_MS=" & $p.batchTimeoutMs
+  of amPool: ""                         # refused on Odin until it lands
 
 proc dBatchModule*(p: ActorPolicy): string =
   ## `tuck_batch.d`, written beside a D program built under --actors:batch:
@@ -129,6 +140,7 @@ proc dDefinesFor*(p: ActorPolicy): string =
   of amThread: ""
   of amSingle: " -version=TuckActorsSingle"
   of amBatch: " -version=TuckActorsBatch"
+  of amPool: ""                         # refused on D until it lands
 
 var actorPolicy* = ActorPolicy(mode: amThread,
                                batchCount: DefaultBatchCount,
@@ -140,6 +152,21 @@ proc actorThreads*(): bool =
   ## Has each actor a thread of its own, in this build? A board and a kernel
   ## have none to give.
   actorPolicy.mode != amSingle and not bareBuild()
+
+const PoolBackends* = ["nim"]
+  ## The backends whose runtime has pool mode. Grows as each lands.
+
+proc poolRefusal*(backend: string, stackless, lib: bool): string =
+  ## Why this build cannot be `--actors:pool`, or "" when it can.
+  if backend notin PoolBackends:
+    "--actors:pool is in the Nim runtime only, so far (#222); this build is " & backend
+  elif not stackless:
+    "--actors:pool needs --concurrency:stackless: which actors run in turns " &
+      "is decided by the stackless colouring (a pure actor, compiler/frames.nim)"
+  elif lib:
+    "--actors:pool is for programs: a library runs its actors on threads of " &
+      "its own, or as `single`"
+  else: ""
 
 proc parseActorMode*(name: string): tuple[mode: ActorMode, ok: bool] =
   ## `--actors:X` → the mode. An unknown name is reported, never defaulted: a

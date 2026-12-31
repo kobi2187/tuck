@@ -1,0 +1,290 @@
+## `--actors:pool` (#222): actors run in turns on N worker threads.
+##
+## Each program is built under pool, with the default workers and with ONE
+## worker. One worker is the hard case: an actor that waits inside its turn
+## (for room in a mailbox, for another actor's text) has no other worker to run
+## the actor it waits for, so the worker runs that actor's turn itself
+## (tuckPoolHelp). Every run is under `timeout`, so a lost wakeup fails.
+##
+## `TUCK_ACTORS=pool ./tests/run` runs every other suite under pool too.
+
+import std/[os, strutils]
+import ../harness
+
+proc fanOut(actors, msgs: int): string =
+  ## `actors` actors, each checking that its mail arrives in order; main sends
+  ## them `msgs` messages each, round robin, and waits on a predicate that
+  ## reads them all (#221).
+  result = "import scheduler\n\n"
+  for i in 0 ..< actors:
+    result.add "actor W" & $i & " [queue: 64]:\n  last: int = 0\n  bad: int = 0\n" &
+      "  on n({k: int}):\n    if k != last + 1:\n      bad += 1\n    last = k\n\n"
+  result.add "fn allIn() -> bool:\n  return "
+  for i in 0 ..< actors:
+    if i > 0: result.add " and "
+    result.add "W" & $i & ".last == " & $msgs
+  result.add "\n\nfn main() -> int:\n  for k in 1 .. " & $msgs & ":\n"
+  for i in 0 ..< actors: result.add "    W" & $i & " send n {k: k}\n"
+  result.add "  W0.waitUntil {pred: :allIn}\n  var bad = 0\n"
+  for i in 0 ..< actors: result.add "  bad += W" & $i & ".bad\n"
+  result.add "  if bad == 0:\n    return 7\n  return 1\n"
+
+const ring = """
+import scheduler
+
+actor A [queue: 8]:
+  hops: int = 0
+  on token({left: int}):
+    hops += 1
+    if left > 0:
+      B send token {left: left - 1}
+
+actor B [queue: 8]:
+  hops: int = 0
+  on token({left: int}):
+    hops += 1
+    if left > 0:
+      C send token {left: left - 1}
+
+actor C [queue: 8]:
+  hops: int = 0
+  on token({left: int}):
+    hops += 1
+    if left > 0:
+      A send token {left: left - 1}
+
+fn done() -> bool:
+  return A.hops + B.hops + C.hops == 30001
+
+fn main() -> int:
+  A send token {left: 30000}
+  A.waitUntil {pred: :done}
+  return 5
+"""
+
+const reads = """
+import scheduler
+
+actor Name [queue: 8]:
+  text: str = "pool"
+  on set({s: str}):
+    text = s
+
+actor Reader [queue: 8]:
+  len: int = 0
+  on look():
+    len = Name.text.len
+
+fn named() -> bool:
+  return Name.text == "workers"
+
+fn seen() -> bool:
+  return Reader.len > 0
+
+fn main() -> int:
+  Name send set {s: "workers"}
+  Name.waitUntil {pred: :named}
+  Reader send look
+  Reader.waitUntil {pred: :seen}
+  return Reader.len
+"""
+
+const full = """
+import scheduler
+
+actor Slow [queue: 2]:
+  n: int = 0
+  on add():
+    n += 1
+
+actor Fast [queue: 2]:
+  sent: int = 0
+  on go():
+    for i in 0 ..< 200:
+      Slow send add
+    sent = 1
+
+fn allIn() -> bool:
+  return Slow.n == 200 and Fast.sent == 1
+
+fn main() -> int:
+  Fast send go
+  Slow.waitUntil {pred: :allIn}
+  return 9
+"""
+
+const pinged = """
+import scheduler
+
+actor Counter [queue: 16]:
+  total: int = 0
+  on add({n: int}):
+    total += n
+
+fn sumReady() -> bool:
+  return Counter.total == 3
+
+fn main() -> int:
+  Counter send add {n: 1}
+  Counter send add {n: 2}
+  Counter.waitUntil {pred: :sumReady}
+  if not Counter.alive {withinMs: 500}:
+    return 1
+  let p = Counter.pingUs {withinMs: 500}
+  if not p.ok:
+    return 2
+  return 6
+"""
+
+const tasks = """
+import str
+import console
+import time
+
+task report({n: int}) -> void [io]:
+  for round in 0 ..< 4:
+    if n % 3 == 0:
+      {ms: 2} sleepMs
+    Hub send done0 {n: 1}
+  Tally send add {n: n}
+
+actor Tally [queue: 2]:
+  sum: int = 0
+  adds: int = 0
+
+  on add({n: int}):
+    sum += n
+    adds += 1
+
+actor Hub [queue: 2]:
+  seen: int = 0
+  mail: int = 0
+
+  on ask({n: int}):
+    {n: n} report
+
+  on noise():
+    mail += 1
+
+  on done0({n: int}):
+    seen += n
+
+fn allIn() -> bool:
+  return Tally.adds == 100 and Hub.seen == 400
+
+fn main() -> int [io]:
+  for n in 0 ..< 100:
+    Hub send ask {n: n}
+    for k in 0 ..< 20:
+      Hub send noise {}
+  Tally.waitUntil {pred: :allIn}
+  let ok0 = Hub.seen == 400 and Hub.mail == 2000 and Tally.sum == 4950
+  {text: Hub.seen.toStr + " " + Hub.mail.toStr + " " + Tally.sum.toStr} printLine
+  if ok0:
+    return 7
+  return 1
+"""
+
+const mixed = """
+import scheduler
+import time
+
+actor Clock [queue: 8]:
+  ticks: int = 0
+  on tick() [io]:
+    {ms: 1} sleepMs
+    ticks += 1
+    Count send seen
+
+actor Count [queue: 8]:
+  n: int = 0
+  on seen():
+    n += 1
+    if n < 20:
+      Clock send tick
+
+fn done() -> bool:
+  return Count.n == 20
+
+fn main() -> int [io]:
+  Clock send tick
+  Count.waitUntil {pred: :done}
+  return Clock.ticks
+"""
+
+const exits = """
+import console
+
+actor Last [queue: 64]:
+  n: int = 0
+  on add():
+    n += 1
+    if n == 500:
+      Say send line {n: n}
+
+actor Say [queue: 4]:
+  on line({n: int}) [io: console]:
+    {text: "all 500"} printLine
+
+fn main() -> int:
+  for i in 0 ..< 500:
+    Last send add
+  return 0
+"""
+
+proc both(t: var T, name: string, code: int) =
+  ## The program in t.src under pool: the default workers, then one.
+  t.builtRuns name, "", code, "--actors:pool"
+  t.builtRuns name & ", on one worker", "", code, "--actors:pool --workers:1"
+
+proc prints(t: var T, name, flags, want: string) =
+  ## Built with `flags`, run, exit 0 and `want` in what it printed: a program
+  ## whose last word is said after main has returned.
+  let dir = t.curDir / "built" & flags.multiReplace((":", "_"), (" ", ""))
+  let r = t.needCmd(@["sh", "-c", tuckExe & " b " & t.curDir / "t.tuck" & " " & flags &
+                   " -o:" & dir & " --root:" & t.root & " > " & dir & ".log 2>&1 || { cat " &
+                   dir & ".log; exit 99; }; exec timeout 10 " & dir / "t"],
+                 vRun)
+  if t.phase != pReport: return
+  if t.skippedCmd(r): t.skip name; return
+  let (rc, output) = t.resultOf(r)
+  if rc == 0 and want in output: t.ok name
+  else: t.no name, "exited " & $rc & ", wanted 0 and '" & want & "': " & output
+
+proc refused(t: var T, name: string, flags: seq[string], wanted: string) =
+  t.src "fn main() -> int:\n  return 0\n"
+  let idx = t.needCmd(@["./tuck", "ch", t.curDir / "t.tuck", "--root:" & t.root] & flags)
+  if t.phase == pCollect: return
+  let (rc, outp) = t.resultOf(idx)
+  if rc == 0: t.no name, "accepted; expected a refusal"
+  elif wanted notin outp: t.no name, "refused without saying '" & wanted & "': " & outp
+  else: t.ok name
+
+proc run*(t: var T) =
+  ## Registers the pool's programs, each under default workers and one, and
+  ## the flag combinations pool refuses.
+  t.src fanOut(16, 300)
+  t.both "16 actors get their mail in order, and a wait reads them all", 7
+  t.src ring
+  t.both "a token goes round three actors 30,000 times", 5
+  t.src reads
+  t.both "an actor reads another's text inside its turn", 7
+  t.src full
+  t.both "an actor fills another's mailbox and waits for room", 9
+  t.src pinged
+  t.both "a pooled actor answers pings", 6
+  t.src tasks
+  t.both "tasks a handler started wait on timers, on the worker", 7
+  t.src mixed
+  t.both "an actor whose handler sleeps keeps a thread, and trades with a pooled one", 20
+  t.src exits
+  t.prints "exit waits for every message, and what the last one sent", "--actors:pool", "all 500"
+  t.prints "...on one worker too", "--actors:pool --workers:1", "all 500"
+  t.refused "--workers without --actors:pool is refused", @["--workers:2"],
+            "only means something under --actors:pool"
+  t.refused "--workers:0 is refused", @["--actors:pool", "--workers:0"], "at least one worker"
+  t.refused "pool on Odin is refused, for now", @["--actors:pool", "--odin"],
+            "Nim runtime only"
+  t.refused "pool under stackful is refused", @["--actors:pool", "--concurrency:stackful"],
+            "needs --concurrency:stackless"
+  t.refused "a library is not pooled", @["--actors:pool", "--lib"], "a library"

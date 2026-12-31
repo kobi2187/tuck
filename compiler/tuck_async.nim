@@ -870,6 +870,13 @@ const TuckActorsSingle* = defined(tuckActorsSingle)
   ## the `when TuckActorsSingle` arm is a coroutine on main's thread, the
   ## other is an OS thread of its own.
 
+const TuckActorsPool* = defined(tuckActorsPool)
+  ## `--actors:pool` (#222): a pure actor runs in turns on N worker threads
+  ## (tuck_pool); an impure one keeps a thread of its own, as in thread mode.
+
+when TuckActorsPool:
+  import ./tuck_pool
+
 const TuckTestParkDelayMs* {.intdefine.} = 0
   ## See the test hook in actorMain. Never set in a real build.
 
@@ -985,6 +992,10 @@ type
     frame: TuckFrameHdr ## FIRST, so the slot IS the frame: single mode under
                         ## stackless runs a pure actor as one (#216), driven
                         ## by actorFrameStage with no coroutine and no stack
+    pooled: bool        ## --actors:pool: it runs in turns on the workers, and
+                        ## `node` is all of its scheduling state
+    when TuckActorsPool:
+      node: PoolNode
     drain: DrainProc
     lock: Lock
     cond: Cond
@@ -1072,7 +1083,12 @@ proc wakeHeld(slot: ptr ActorSlot) {.inline.} =
   else: signal(slot.cond)
 
 proc wakeSlot(slot: ptr ActorSlot) {.inline.} =
-  ## Marks the actor pending and wakes it, so a parked actor drains.
+  ## Marks the actor pending and wakes it, so a parked actor drains. A pooled
+  ## one is queued for a turn instead.
+  when TuckActorsPool:
+    if slot.pooled:
+      tuckPoolPoke(addr slot.node)
+      return
   acquire(slot.lock)
   wakeHeld(slot)
   release(slot.lock)
@@ -1261,11 +1277,23 @@ proc answerAsks(slot: ptr ActorSlot) {.inline.} =
     ask = next
   tellLibrary()
 
+when TuckActorsPool:
+  var gTurnSlots {.threadvar.}: array[PoolNestMax + 1, ptr ActorSlot]
+    ## The actors whose turns run on this worker, outermost first: one that
+    ## waits may have run others' turns meanwhile (tuckPoolHelp).
+
 proc answerWhileWaiting() {.inline.} =
   ## An actor that waits for another one still answers reads of its own fields,
-  ## so two actors that read each other both finish.
+  ## so two actors that read each other both finish. On a worker, so does
+  ## every actor whose turn it is in the middle of.
+  when TuckActorsPool:
+    for i in 0 ..< tuckPoolDepth(): answerAsks(gTurnSlots[i])
   when not TuckActorsSingle:
     if gMySlot != nil: answerAsks(gMySlot)
+
+proc helpOnPool(): bool {.inline.} =
+  ## A wait on a worker: run another actor's turn meanwhile. False elsewhere.
+  when TuckActorsPool: tuckPoolHelp() else: false
 
 proc tuckCheckWaiters*() =
   ## Emitted in the drain loop after each handled message, so a predicate sees
@@ -1484,12 +1512,48 @@ proc actorFrameStage(env: pointer): TuckHop {.nimcall.} =
   slot.queued = false
   tuckNoStep
 
+when TuckActorsPool:
+  proc poolTurn(n: ptr PoolNode) {.nimcall, gcsafe.} =
+    ## One turn of a pooled actor, on whichever worker took it: one swap of
+    ## its mailbox, then what a thread-mode actor does when it comes up empty.
+    ## Nothing is left open on this worker when it returns: the actor's
+    ## handlers cannot pause, which is what lets the next turn run elsewhere.
+    let slot = cast[ptr ActorSlot](cast[uint](n) - uint(offsetOf(ActorSlot, node)))
+    let outer = gMySlot
+    let outerHandling = gHandling
+    gTurnSlots[tuckPoolDepth() - 1] = slot
+    gMySlot = slot
+    discard slot.handleMail()
+    answerProbe(slot)
+    answerAsks(slot)
+    checkWaiters(slot)
+    if slot.watchNew: wakeWatchers(slot)
+    gMySlot = outer
+    gHandling = outerHandling
+
 proc tuckStartActorFrame*(drain: DrainProc, name = ""): pointer {.discardable.} =
   ## Start an actor none of whose handlers can pause (the colouring decides,
   ## compiler/frames.nim). Under `--actors:single` it is a FRAME on main's
-  ## scheduler; under thread and batch it is started as any actor, since a
-  ## handler there runs on the actor's own thread, not on a stack of its own.
-  when TuckActorsSingle:
+  ## scheduler; under pool, a node the workers run in turns; under thread and
+  ## batch it is started as any actor, since a handler there runs on the
+  ## actor's own thread, not on a stack of its own.
+  when TuckActorsPool:
+    if not gSlotsReady:
+      initLock(gSlotsLock)
+      gSlotsReady = true
+    let slot = cast[ptr ActorSlot](allocShared0(sizeof(ActorSlot)))
+    slot.drain = drain
+    slot.name = name
+    slot.pooled = true
+    slot.node.turn = poolTurn
+    initLock(slot.lock)
+    acquire(gSlotsLock)
+    tuckPush(gActorSlots, slot)
+    release(gSlotsLock)
+    startedDeaf: tuckPoolStart()
+    tuckPoolAdd(addr slot.node)
+    cast[pointer](slot)
+  elif TuckActorsSingle:
     if not gSlotsReady:
       initLock(gSlotsLock)
       gSlotsReady = true
@@ -1528,6 +1592,10 @@ proc tuckNotifySend*(handle: pointer) =
     if slot.co != nil: schedule(slot.co)
     else: tuckSlReady(addr slot.frame)     # a pure actor's frame (#216)
   else:
+    when TuckActorsPool:
+      if slot.pooled:
+        tuckPoolPoke(addr slot.node)
+        return
     if atomicLoadN(addr slot.parked, ATOMIC_ACQUIRE) == 0: return
     wakeSlot(slot)
 
@@ -1582,6 +1650,7 @@ proc tuckAwaitRoom*(handle: pointer, actor: string) =
     answerWhileWaiting()
     if inCoroutine(): tuckYield()
     elif gMySlot == slot: discard slot.handleMail()   # a frame it started
+    elif helpOnPool(): discard
     elif hasPending(): discard runNext()
     else: discard posix.sched_yield()
 
@@ -1631,8 +1700,12 @@ proc tuckWaitOn*(handle: pointer, pred: proc(): bool,
   watchOthers(slot, reads)
   acquire(slot.lock)
   tuckPush(slot.waiters, w)
-  wakeHeld(slot)
-  release(slot.lock)
+  if slot.pooled:
+    release(slot.lock)
+    wakeSlot(slot)
+  else:
+    wakeHeld(slot)
+    release(slot.lock)
   # Two waiting modes, the same fd.
   #
   # From a TASK: park through the reactor, exactly as tuckSubmitBlocking does.
@@ -1657,7 +1730,8 @@ proc tuckWaitOn*(handle: pointer, pred: proc(): bool,
           tuckGiveWay()
           continue
       answerWhileWaiting()
-      discard pumpOnce()   # runs a task, or polls the reactor for 1ms
+      if not helpOnPool():
+        discard pumpOnce()   # runs a task, or polls the reactor for 1ms
   discard close(fds[0])
   deallocShared(w)
   unwatchOthers(slot, reads)
@@ -1674,7 +1748,8 @@ proc pingStep() =
   else:
     when TuckActorsSingle: discard pumpOnce()
     else:
-      if hasPending(): discard runNext()
+      if helpOnPool(): discard
+      elif hasPending(): discard runNext()
       else: discard posix.sched_yield()
 
 proc tuckPingNs*(handle: pointer, withinMs: int): int64 =
@@ -1786,6 +1861,16 @@ proc allActorsIdle(): bool =
     release(s.lock)
   release(gSlotsLock)
 
+proc everyActorIdle(): bool =
+  ## Under pool, the workers' count and the threads' flags are two looks, not
+  ## one: an actor on one side can wake the other between them. So the pool is
+  ## looked at on both sides of the threads, and no turn may begin meanwhile.
+  when TuckActorsPool:
+    let epoch = tuckPoolEpoch()
+    tuckPoolIdle(gStopped) and allActorsIdle() and tuckPoolIdle(gStopped) and
+      tuckPoolEpoch() == epoch
+  else: allActorsIdle()
+
 proc tuckDrainActors*() =
   ## Wait until every actor has emptied its mailbox. Emitted at the END of
   ## main, before the process exits.
@@ -1825,7 +1910,7 @@ proc tuckDrainActors*() =
     while pumpOnce(): discard
   else:
     var looks = 0
-    while not allActorsIdle():
+    while not everyActorIdle():
       inc looks
       if looks > AskSpins: discard usleep(AskNapUs) else: cpuRelax()
 
@@ -1842,7 +1927,7 @@ proc nothingLeft(): bool =
   ## is busy: no condition that does not hold by now ever will.
   if hasPending() or threadLoop().waiters.len > 0: return false
   when TuckActorsBatch: tuckFlushStaged()
-  when TuckActorsSingle: true else: not gSlotsReady or allActorsIdle()
+  when TuckActorsSingle: true else: not gSlotsReady or everyActorIdle()
 
 proc runTasksUntil*(pred: proc(): bool) =
   ## `scheduler::runTasksUntil` — run THIS thread's coroutines until `pred`
