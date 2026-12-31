@@ -580,8 +580,8 @@ options:
                           arrives when its batch flushes, not when sent.
                   pool    N worker threads (--workers:N, one per core)
                           run the actors in turns; one whose handlers can
-                          pause is pinned to a worker. Nim and Odin, under
-                          stackless, for programs (#222).
+                          pause is pinned to a worker. Nim, Odin and D,
+                          under stackless, for programs (#222).
                 With --c `single` is the default: a thread per actor needs
                 clang or gcc, which build more slowly than tcc. With --lib
                 it is the only one: the actors run on the library's own
@@ -3219,6 +3219,8 @@ when isMainModule:
           # makes the program report what it never freed, exit code 90).
           if actorPolicy.mode == amBatch:
             writeFile(outDir / "tuck_batch.d", dBatchModule(actorPolicy))
+          if actorPolicy.mode == amPool:
+            writeFile(outDir / "tuck_workers.d", dPoolModule(actorPolicy))
           let dInv = (if noInvariants: " -version=tuckNoInvariants" else: "") &
                      dDefinesFor(actorPolicy) &
                      (if libGated: " -version=TuckLib" else: "") &

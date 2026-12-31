@@ -24,8 +24,8 @@
 ##           its mailbox, and takes the next (#222, compiler/tuck_pool.nim).
 ##           Cores without a thread each: right for many actors, and where a
 ##           message hops between actors. An actor whose handlers can pause
-##           is pinned to one worker, in a coroutine of its own. Nim and Odin
-##           so far; stackless only, since a pure actor is a stackless fact.
+##           is pinned to one worker, in a coroutine of its own. Nim, Odin and
+##           D so far; stackless only, since a pure actor is a stackless fact.
 ##
 ## WHAT BATCH GIVES UP, stated plainly: PROMPTNESS, and only that. A send is
 ## visible to the receiver when its batch crosses, not when it is made, so
@@ -133,6 +133,11 @@ proc dBatchModule*(p: ActorPolicy): string =
     "enum size_t tuckBatchCount = " & $max(1, p.batchCount) & ";\n" &
     "enum long tuckBatchTimeoutMs = " & $p.batchTimeoutMs & ";\n"
 
+proc dPoolModule*(p: ActorPolicy): string =
+  ## `tuck_workers.d`, beside a D program built under --actors:pool, for the
+  ## same reason: `--workers:N`, which tuckrt_d/tuck_pool.d imports.
+  "module tuck_workers;\nenum int tuckWorkers = " & $p.workers & ";\n"
+
 proc dDefinesFor*(p: ActorPolicy): string =
   ## The same choice for `dmd`: `version` identifiers and the batch knobs as
   ## `-version` too (tuckrt_d/tuck_coro.d reads them).
@@ -140,7 +145,7 @@ proc dDefinesFor*(p: ActorPolicy): string =
   of amThread: ""
   of amSingle: " -version=TuckActorsSingle"
   of amBatch: " -version=TuckActorsBatch"
-  of amPool: ""                         # refused on D until it lands
+  of amPool: " -version=TuckActorsPool"
 
 var actorPolicy* = ActorPolicy(mode: amThread,
                                batchCount: DefaultBatchCount,
@@ -153,13 +158,13 @@ proc actorThreads*(): bool =
   ## have none to give.
   actorPolicy.mode != amSingle and not bareBuild()
 
-const PoolBackends* = ["nim", "odin"]
+const PoolBackends* = ["nim", "odin", "d"]
   ## The backends whose runtime has pool mode. Grows as each lands.
 
 proc poolRefusal*(backend: string, stackless, lib: bool): string =
   ## Why this build cannot be `--actors:pool`, or "" when it can.
   if backend notin PoolBackends:
-    "--actors:pool is in the Nim and Odin runtimes only, so far (#222); this build is " & backend
+    "--actors:pool is not in the C runtime yet (#222); this build is " & backend
   elif not stackless:
     "--actors:pool needs --concurrency:stackless: which actors run in turns " &
       "is decided by the stackless colouring (a pure actor, compiler/frames.nim)"

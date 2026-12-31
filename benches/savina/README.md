@@ -58,7 +58,9 @@ The parallel side, `trapezoid.tuck` (2M pieces over 8 workers, median of 5,
 
 On Odin (the same machine, median of 7, `--release`) the shape is the same:
 PP 4.9 / 36.0 / **9.4 ms** and THR 4.3 / 816.2 / **8.4 ms** for single /
-thread / pool, and TRAPEZOID 131.5 / 54.8 / 56.9 ms.
+thread / pool, and TRAPEZOID 131.5 / 54.8 / 56.9 ms. On D: PP 6.6 / 67.8 /
+**10.7 ms**, THR 5.8 / 880.2 / **9.5 ms**, TRAPEZOID 557.9 / 191.7 / 194.5 ms
+(dmd's arithmetic is slower in every mode; pool still matches `thread`).
 
 `single` has one core for all eight; `thread` and pool both spread them over
 four. So pool matches `thread` where there is work to share and `single` where

@@ -1333,7 +1333,7 @@ one:
     waits, so it parks exactly as stackful does.
   * Under `--actors:single`, an actor whose handlers wait only on mailboxes
     runs as a frame.
-  * Under `--actors:pool` (#222, Nim and Odin so far), such an actor runs in TURNS on
+  * Under `--actors:pool` (#222, Nim, Odin and D so far), such an actor runs in TURNS on
     N worker threads (`--workers:N`, one per core by default). A worker
     handles what is in its mailbox and takes the next actor, so a hop between
     two actors stays on one warm core while the other cores take whatever
