@@ -45,6 +45,7 @@ import ftlc
 import fuzz_corpus
 import generics
 import groups
+import guarded_buffers
 import h2tuck
 import identity
 import interface_call
@@ -165,6 +166,7 @@ let registry: seq[Entry] = @[
   ("fuzz_corpus",         SuiteProc(fuzz_corpus.run),         true),
   ("generics",            SuiteProc(generics.run),            false),
   ("groups",              SuiteProc(groups.run),              false),
+  ("guarded_buffers",     SuiteProc(guarded_buffers.run),     false),
   ("h2tuck",              SuiteProc(h2tuck.run),              false),
   ("identity",            SuiteProc(identity.run),            true),
   ("interface_call",      SuiteProc(interface_call.run),      true),

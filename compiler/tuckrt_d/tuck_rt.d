@@ -148,6 +148,41 @@ T[] tuckDupSeq(T)(const(T)[] v) {
     return v.dup;
 }
 
+/// A guarded buffer's pages (compiler/tuckrt_c/tuck_region.c, linked from the
+/// runtime's C archive). Only the wrapper a C fn taking a `BufRead` or a
+/// `BufWrite` gets (compiler/extern_bufs.nim) calls these.
+struct TuckRegion {
+    void* base;
+    ubyte* start;   // the bytes; the pages around them are unmapped
+    long size;
+    long mapped;
+}
+
+extern (C) private TuckRegion tk_region_in(const(ubyte)* p, long n, const(char)* fn, const(char)* buf);
+extern (C) private TuckRegion tk_region_out(long n, const(char)* fn, const(char)* buf);
+extern (C) private int tk_region_fits(TuckRegion r, ulong length);
+extern (C) private void tk_region_drop(TuckRegion r);
+
+/// A copy of `bytes`, in read-only pages: what C reads. `fn` and `buf`
+/// (literals, so NUL-ended) name it in the message a fault in its pages gives.
+TuckRegion tuckRegionIn(const(ubyte)[] bytes, const(char)* fn, const(char)* buf) {
+    return tk_region_in(bytes.length ? bytes.ptr : null, cast(long) bytes.length, fn, buf);
+}
+
+/// Zeroed room for `room` bytes: what C writes.
+TuckRegion tuckRegionOut(long room, const(char)* fn, const(char)* buf) {
+    return tk_region_out(room, fn, buf);
+}
+
+/// The `length` bytes C wrote, copied out, or none when that length does not
+/// fit the room it was given.
+ubyte[] tuckRegionTake(TuckRegion r, ulong length) {
+    if (tk_region_fits(r, length) == 0) return [];
+    return tuckDupSeq!ubyte(r.start[0 .. cast(size_t) length]);
+}
+
+void tuckRegionDrop(TuckRegion r) { tk_region_drop(r); }
+
 /// `xs += v` on a Seq: grown in place; when growth moved the block, the old
 /// one is freed (it was only `xs`'s). Small blocks live in the arena.
 void tuckPush(T)(ref T[] xs, T v) {
@@ -581,6 +616,14 @@ private bool holds(T, S)(S v)
     else static if (__traits(isUnsigned, S)) return cast(ulong) v <= cast(ulong) T.max;
     else static if (__traits(isUnsigned, T)) return v >= 0 && cast(ulong) v <= T.max;
     else return cast(long) v >= T.min && cast(long) v <= T.max;
+}
+
+/// `f64ToBits` and its twins (std/bits): the same bits read as `T`, a float
+/// and the unsigned integer of its size. `v` is a parameter, so it has an
+/// address; no pointer leaves here.
+T tuckBits(T, S)(S v) if (T.sizeof == S.sizeof)
+{
+    return *cast(T*) &v;
 }
 
 /// One it does not hold stops the program,

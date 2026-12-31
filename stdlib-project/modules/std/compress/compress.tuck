@@ -1,5 +1,6 @@
 # std.compress — DEFLATE (RFC 1951), zlib (RFC 1950), gzip (RFC 1952) and
-# Zstandard, as a SHIM over zlib and libzstd (shim/compress_shim.{nim,odin,d}).
+# Zstandard: zlib through a SHIM (shim/compress_shim.{nim,odin,d,c}), libzstd
+# declared, its bytes in guarded buffers.
 #
 # Compression is algorithm-heavy and the vetted libraries are faster and
 # smaller than anything written here, so `pack` and `unpack` are theirs. The
@@ -32,8 +33,18 @@ errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 extern [impl: nim "./shim/compress_shim", odin "./shim", d "./shim/compress_shim", c "./shim/compress_shim"]:
   fn zCompress({format: int, level: int, data: Seq[u8]}) -> Seq[u8] [pure]
   fn zUncompress({format: int, data: Seq[u8], limit: int}) -> Seq[u8] [pure]
-  fn zstdCompress({level: int, data: Seq[u8]}) -> Seq[u8] [pure]
-  fn zstdDecompress({data: Seq[u8], limit: int}) -> Seq[u8] [pure]
+
+# Zstandard is declared, not wrapped: what it reads and writes are guarded
+# buffers (compiler/extern_bufs.nim), mapped for each call alone, so libzstd
+# cannot write past the room it is given, into what it only reads, or keep a
+# pointer past its call. zlib stays a shim: its `z_stream` keeps pointers
+# between calls by design, which a guarded buffer refuses.
+extern [c, header: "zstd.h", lib: "zstd"]:
+  fn ZSTD_compressBound({srcSize: usize}) -> usize [pure]
+  fn ZSTD_isError({code: usize}) -> u32 [pure]
+  fn ZSTD_getFrameContentSize({src: BufRead [size: srcSize], srcSize: usize}) -> u64 [pure]
+  fn ZSTD_compress({dst: BufWrite [size: dstCapacity], dstCapacity: usize, src: BufRead [size: srcSize], srcSize: usize, compressionLevel: i32}) -> usize [pure, gives: dst, length: result]
+  fn ZSTD_decompress({dst: BufWrite [size: dstCapacity], dstCapacity: usize, src: BufRead [size: compressedSize], compressedSize: usize}) -> usize [pure, gives: dst, length: result]
 
 type Method:
   | Gzip
@@ -743,16 +754,37 @@ fn tailOf({r: Seq[u8]}) -> Seq[u8]?:
     return none
   return {data: r, start: 1} bytesFrom
 
+# A Zstandard frame of `data`, at libzstd's `level`; absent if it refuses.
+fn zstdPack({data: Seq[u8], level: int}) -> Seq[u8]?:
+  let n = data len
+  let room = {srcSize: n ~usize} ZSTD_compressBound
+  let r = {dst: room ~int, src: data, compressionLevel: level ~i32} ZSTD_compress
+  if {code: r.result} ZSTD_isError != 0:
+    return none
+  return r.dst
+
+# A frame's bytes back. Its header says how many: a frame that does not say,
+# or says more than `limit`, is refused, as is one that comes out any other
+# length (libzstd's errors are numbers past every limit).
+fn zstdUnpack({data: Seq[u8], limit: int}) -> Seq[u8]?:
+  let size = {src: data} ZSTD_getFrameContentSize
+  let most = limit ~u64
+  if size > most:
+    return none
+  let r = {dst: size ~int, src: data} ZSTD_decompress
+  let got = r.result ^u64
+  if {code: r.result} ZSTD_isError != 0 or got != size:
+    return none
+  return r.dst
+
 # Compress. Absent only if the library refuses (never for ordinary input).
 fn pack({data: Seq[u8], format: Method, level: Level}) -> Seq[u8]?:
-  var r: Seq[u8] = []
   if format == Zstd:
     let lv = {level: level} zstdLevel
-    r = {level: lv, data: data} zstdCompress
-  else:
-    let code = {format: format} formatCode
-    let lv = {level: level} levelCode
-    r = {format: code, level: lv, data: data} zCompress
+    return {data: data, level: lv} zstdPack
+  let code = {format: format} formatCode
+  let lv = {level: level} levelCode
+  let r = {format: code, level: lv, data: data} zCompress
   if r.len == 0:
     return none
   return r
@@ -761,12 +793,10 @@ fn pack({data: Seq[u8], format: Method, level: Level}) -> Seq[u8]?:
 # `limitBytes`.
 fn unpack({data: Seq[u8], format: Method}) -> Seq[u8]?:
   let lim = {} limitBytes
-  var r: Seq[u8] = []
   if format == Zstd:
-    r = {data: data, limit: lim} zstdDecompress
-  else:
-    let code = {format: format} formatCode
-    r = {format: code, data: data, limit: lim} zUncompress
+    return {data: data, limit: lim} zstdUnpack
+  let code = {format: format} formatCode
+  let r = {format: code, data: data, limit: lim} zUncompress
   return {r: r} tailOf
 
 # --- checks ---------------------------------------------------------------------

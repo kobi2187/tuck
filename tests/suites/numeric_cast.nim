@@ -373,4 +373,47 @@ fn main() -> int:
   return 0
 """
   t.okCheck "...text and floats need none"
+
+  # std/bits' four bit casts (ruled 2026-12-30): a float and the unsigned
+  # integer of its size, each read as the other, printed inline by every
+  # backend. 1.0 is 0x3FF0000000000000, 1.5f is 0x3FC00000; -2.5's top bit is
+  # its sign.
+  t.src """
+import bits
+fn main() -> int:
+  let a = {value: 1.0} f64ToBits
+  if a != 4607182418800017408:
+    return 1
+  let b = {bits: a} f64FromBits
+  if b != 1.0:
+    return 2
+  let n = {value: 0.0 - 2.5} f64ToBits
+  let back = {bits: n} f64FromBits
+  if back != 0.0 - 2.5:
+    return 3
+  let h = {value: 1.5} f32
+  let c = {value: h} f32ToBits
+  if c != 1069547520:
+    return 4
+  let d = {bits: c} f32FromBits
+  if d != h:
+    return 5
+  let top = {a: n, by: 63} shiftRight
+  return top ~int + 6
+"""
+  t.hostRuns "f64ToBits and its twins read a float's bits, and back", 7
+  t.emits "...as a value cast, no runtime call", "cast\\[uint64\\]\\(1\\.0\\)"
+  t.emitsOdin "...an Odin transmute", "transmute\\(u64\\)\\(f64\\(1\\.0\\)\\)"
+  t.src """
+import bits
+fnsig ToBits = {value: f64} -> u64
+fn apply({f: ToBits, x: f64}) -> u64:
+  return {value: x} f
+fn main() -> int:
+  let b = {f: :f64ToBits, x: 2.0} apply
+  if b != 4611686018427387904:
+    return 1
+  return 9
+"""
+  t.hostRuns "...and one is a fn like any other, by reference", 9
   t.finish()

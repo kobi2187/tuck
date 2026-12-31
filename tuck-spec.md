@@ -167,15 +167,28 @@ Both forms may be mixed. These are conveniences, not safety rules: a line that
 is hard to read is the author's business, and the language should not force a
 rewrite to say something ordinary.
 
-### 2.2 No Destructuring
+### 2.2 Taking a Record Apart
 
-You do not unpack a struct into local variables. If you need a field, you access
-it via `.fieldName` on the flowing struct or the bound variable. The struct flows
-as a whole.
+A struct flows as a whole: a fn takes it, and a field is read by name,
+`p.port`. Where you want several fields under names of your own, a `let` takes
+them out (ruled 2026-12-30):
 
-The one exception is a value that is handed over (4.4d): `let {under: @u, key:
-k} = @t` takes it apart, because a part of it can be handed on only once the
-whole is gone (ruled 2026-12-30). A value that is copied is never taken apart.
+```tuck
+fn serve({config: ServerConfig, bag: Bag}) -> int:
+  let {port: port, timeout: t} = config   # port is config.port, t is config.timeout
+  var {xs: ys} = bag                      # a var: ys may change
+  return port
+```
+
+Each name is a copy of its field and `config` stays whole, as with
+`let port = config.port`. Fields left out are not bound; a field, or a name, is
+listed once, and at least one is (TK-PA23). The names are always written: there
+is no `{port, timeout}` shorthand, so a reader sees where each name comes from.
+
+A value that is handed over (4.4d) is taken apart with `@`, and then it is
+gone: `let {under: @u, key: k} = @t` hands over `t`, each part of it that is
+handed over is named with `@`, and leaving one out is an error, since it would
+be lost.
 
 ### 2.3 Postfix Invocation vs. Mutation
 
@@ -1030,7 +1043,7 @@ hand-over  := '@' name | '@' name '.' 'value'
 let-go     := 'discard' '@' name | '@' name 'discard'
 type-attr  := 'handover'
 consuming  := 'for' '@' name 'in' '@' name ':' block
-take-apart := ('let' | 'var') '{' field ':' '@'? name (',' field ':' '@'? name)* '}' '=' expr
+take-apart := ('let' | 'var') '{' field ':' '@'? name (',' field ':' '@'? name)* '}' '=' expr   # 2.2
 ```
 
 Tuck has three kinds of value (ruled 2026-12-30). Most are **copied**: a value
@@ -2021,6 +2034,39 @@ but never stored in a record, returned into ordinary code, or held past the
 expression that obtained it (`TK-TY07`, `TK-TY08`). This is not merely an FFI
 convention: it is what keeps the no-aliasing guarantee true at the one place
 the language cannot see the other side of.
+
+**Bytes cross to C in guarded buffers** (ruled 2026-12-30). A C fn that reads
+or writes bytes declares each buffer with the parameter that carries its size,
+and says how its bytes come back:
+
+```tuck
+extern [c, header: "zstd.h", lib: "zstd"]:
+  fn ZSTD_compress({dst: BufWrite [size: dstCapacity], dstCapacity: usize,
+                    src: BufRead [size: srcSize], srcSize: usize,
+                    compressionLevel: i32}) -> usize [gives: dst, length: result]
+
+fn small({data: Seq[u8], room: int}) -> Seq[u8]:
+  let r = {dst: room, src: data, compressionLevel: 3} ZSTD_compress
+  return r.dst
+```
+
+Tuck calls it with the bytes to read and the room to write, never a pointer
+or a size: the sizes are filled in, and the call gives `{result, dst}`.
+Behind it the runtime maps each buffer for that call alone: what C reads is a
+copy in read-only pages, what it writes is fresh pages, and an unmapped page
+lies on each side. So the processor stops C at its first byte past a buffer,
+at a write to what it only reads, and (the pages lose all access when the
+call returns) at a later use of a pointer it kept, and names the buffer:
+`` tuck: guarded buffer `dst` of ZSTD_compress (512 bytes): C reached past its
+end, at byte 512 `` (a fault anywhere else is left as it was). The bytes come back as a
+copy of the length C reported, and only if it fits the room. `length:` is
+`result`, or the written buffer's size parameter, which C then writes through
+its address (zlib's `uLongf *destLen`). One buffer at most is written; each
+`size:` names an integer parameter used by that buffer alone (`TK-PA24`). A
+board and a kernel module map no pages, and are refused (`TK-TG01`). What a
+guarded buffer cannot stop is C writing through some other pointer of its own;
+an interface that keeps pointers between calls (zlib's `z_stream`) is not one
+it can describe, and stays behind `extern [impl: ...]`.
 
 **How Tuck reaches the machine.** Three mechanisms, all declared:
 - `extern [impl: nim "...", odin "...", d "...", c "..."]` binds each backend's own

@@ -85,6 +85,33 @@ ends it explicitly.
 * A whole number in JSON is a `JInt`, exact to the ends of an i64 (#396).
 * Table keys are hashed under a seed of each run (#395); `hash` is the stable one.
 
+## Fewer shims: what Tuck can do itself, it does (owner, 2026-12-30)
+
+This moves the line below, drawn on 2026-11-08.
+
+* **`std.chrono`'s zones are Tuck.** `loadZone` reads the tz database's TZif
+  file for a zone itself (RFC 8536: the transitions, the local time types, and
+  the POSIX rule after the last transition); asking a loaded zone about an
+  instant is pure. It agrees with Python's `zoneinfo` on 1600 instants from
+  1900 to 2200 in eight zones, on every backend. It replaced a shim per backend
+  that went through libc's `TZ` variable, so zone lookups no longer run one at
+  a time. Its fns read files now, `[io: fs]` where they said `[io: sys]`.
+* **A C library's fns are declared, not wrapped.** `std.math` takes libm's
+  `floor`, `atan2`, `hypot` and the rest straight from `<math.h>`
+  (`extern [c, header: "math.h", lib: "m"]`): one declaration, every backend.
+  It has no shim left.
+* **Four bit casts are built in** (std/bits): `f64ToBits`, `f64FromBits`,
+  `f32ToBits`, `f32FromBits`, a float and the unsigned integer of its size
+  read as each other. Every bit pattern is a value of both, so they are total
+  and safe, and there is no general cast. Each backend prints them inline: a
+  Nim `cast`, an Odin `transmute`, a C union, a D read of its own parameter.
+* **libzstd is declared, its bytes in guarded buffers** (`BufRead`,
+  `BufWrite`, tuck-spec 7.1): `std.compress` calls `ZSTD_compress` and
+  `ZSTD_decompress` directly, and the runtime maps what each reads and writes
+  for that call alone, so libzstd cannot write past its room, into its input,
+  or keep a pointer. zlib stays a shim: its `z_stream` keeps pointers between
+  calls by design, which a guarded buffer refuses.
+
 ## Where the line falls: shim, or native Tuck (owner's ruling, 2026-11-08)
 
 * **Algorithm-heavy modules are shims over a vetted C library**: `std.crypto`

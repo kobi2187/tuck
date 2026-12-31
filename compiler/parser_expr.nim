@@ -839,22 +839,23 @@ proc parseSelectExpr(p: var Parser): Expr =
 var partsCounter = 0
 
 proc parseDestructure(p: var Parser, mutable: bool): seq[Expr] =
-  ## `let {under: @u, key: k} = @t` (spec 4.4d, ruled 2026-12-30): a value
-  ## that is handed over, taken apart. It means three plain bindings,
+  ## `let {a: x, b: y} = p` (ruled 2026-12-30): fields bound to new names.
+  ## It means plain bindings,
   ##
-  ##     let @tuckParts1 = @t           # parts: under, key
-  ##     let @u = @tuckParts1.under
-  ##     let k = tuckParts1.key
+  ##     let @tuckParts1 = p            # parts: a, b
+  ##     let x = tuckParts1.a
+  ##     let y = tuckParts1.b
   ##
-  ## so nothing after the parser learns a new shape; `taken.nim` asks that
-  ## each handed-over field of `t` is named, with `@`.
+  ## so nothing after the parser learns a new shape. A value that is handed
+  ## over is taken apart with `@` (`let {under: @u, key: k} = @t`, spec
+  ## 4.4d), and `taken.nim` asks that each part of it handed over is named.
   let sp = p.getSpan()
   discard p.advance()
   discard p.expect(tkLBrace)
   inc partsCounter
   let whole = "tuckParts" & $partsCounter
   var binds: seq[Expr]
-  var fields: seq[string]
+  var fields, names: seq[string]
   while p.current().kind != tkRBrace:
     let fsp = p.getSpan()
     let field = p.expectName("Expected the name of a field to take out").value
@@ -862,7 +863,14 @@ proc parseDestructure(p: var Parser, mutable: bool): seq[Expr] =
     let marked = p.current().kind == tkAt
     if marked: discard p.advance()
     let name = p.expectName("Expected the name the field is bound to").value
+    if field in fields:
+      p.reportError("field `" & field & "` is taken out twice: name it once",
+                    fsp.line, fsp.col, dcPaTakeApart)
+    if name in names:
+      p.reportError("`" & name & "` is bound twice here: give each field its " &
+                    "own name", fsp.line, fsp.col, dcPaTakeApart)
     fields.add field
+    names.add name
     binds.add Expr(span: fsp, kind: exkAssign, isDecl: true, isMutable: mutable,
                    takes: marked, target: Expr(span: fsp, kind: exkVar, name: name),
                    assignVal: Expr(span: fsp, kind: exkField, fieldName: field,
@@ -870,6 +878,9 @@ proc parseDestructure(p: var Parser, mutable: bool): seq[Expr] =
                                                   handsOver: marked)))
     if p.current().kind != tkComma: break
     discard p.advance()
+  if fields.len == 0:
+    p.reportError("`let {}` takes out nothing: name a field, `let {a: x} = p`",
+                  sp.line, sp.col, dcPaTakeApart)
   discard p.expect(tkRBrace)
   discard p.expect(tkAssign)
   result.add Expr(span: sp, kind: exkAssign, isDecl: true, takes: true,

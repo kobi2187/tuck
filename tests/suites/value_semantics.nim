@@ -1029,4 +1029,39 @@ fn main() -> int:
 """
   t.hostRuns "...and a Seq inside it is copied too, on every backend", 24
 
+  # `let {a: x, b: y} = p` binds fields to new names (ruled 2026-12-30). Each
+  # is a copy: `p` stays whole, and changing one changes nothing else.
+  t.src """
+import console seq
+type P:
+  a: int
+  xs: Seq[int]
+  name: str
+fn make({n: int}) -> P:
+  return {a: n, xs: [n, n], name: "made"} P
+fn main() -> int [io]:
+  let p = {a: 1, xs: [1, 2, 3], name: "p"} P
+  let {a: x, name: who} = p
+  var {xs: ys} = p
+  ys[0] = 40
+  ys = {items: ys, value: 9} push
+  if x == 1:
+    let {a: m} = {n: 5} make
+    {text: who} printLine
+    return ys[0] + ys.len + m + p.xs[0] + p.xs.len + p.a
+  return 0
+"""
+  t.hostRuns "`let {a: x, b: y} = p` binds copies of fields, and `p` stays whole", 54, "^p"
+  let tp = "type P:\n  a: int\n  b: int\nfn main() -> int:\n  let p = {a: 1, b: 2} P\n"
+  t.src tp & "  let {a: x, b: y} = @p\n  return x + y\n"
+  t.badCheck "...and a copied value is not handed over to it", "TK-TR06.*`p` is copied.*write `= p`"
+  t.src tp & "  let {a: x, a: y} = p\n  return x + y\n"
+  t.badCheck "...a field is taken out once", "field `a` is taken out twice"
+  t.src tp & "  let {a: x, b: x} = p\n  return x\n"
+  t.badCheck "...a name is bound once", "`x` is bound twice"
+  t.src tp & "  let {} = p\n  return 0\n"
+  t.badCheck "...and at least one field is named", "takes out nothing"
+  t.src tp & "  let {a: x, c: y} = p\n  return x\n"
+  t.badCheck "...that the type has", "TK-TY02.*no field 'c'"
+
   t.finish()

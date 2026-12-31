@@ -1,9 +1,8 @@
 // D impl module for std.compress — the twin of compress_shim.nim.
-// DEFLATE/zlib/gzip are zlib's, Zstandard is libzstd's.
+// DEFLATE/zlib/gzip are zlib's (Zstandard is declared in compress.tuck).
 module compress_shim;
 
 pragma(lib, "z");
-pragma(lib, "zstd");
 
 import core.stdc.config : c_ulong;
 
@@ -35,11 +34,6 @@ private extern (C) nothrow @nogc
     int inflate(ZStream* s, int flush);
     int inflateEnd(ZStream* s);
     const(char)* zlibVersion();
-    size_t ZSTD_compress(void* dst, size_t cap, const(void)* src, size_t n, int level);
-    size_t ZSTD_decompress(void* dst, size_t cap, const(void)* src, size_t n);
-    size_t ZSTD_compressBound(size_t n);
-    uint ZSTD_isError(size_t code);
-    ulong ZSTD_getFrameContentSize(const(void)* src, size_t n);
 }
 
 private ubyte* at(ubyte[] s) { return s.length == 0 ? null : s.ptr; }
@@ -94,25 +88,4 @@ ubyte[] zUncompress(long format, ubyte[] data, long limit)
     if (rc != 1 || total > cast(size_t) limit) return fail();
     outp[0] = 1;
     return outp[0 .. total + 1];
-}
-
-ubyte[] zstdCompress(long level, ubyte[] data)
-{
-    auto cap = ZSTD_compressBound(data.length);
-    auto outp = new ubyte[cap + 1];
-    auto n = ZSTD_compress(outp.ptr, cap, at(data), data.length, cast(int) level);
-    if (ZSTD_isError(n) != 0) return [];
-    return outp[0 .. n];
-}
-
-ubyte[] zstdDecompress(ubyte[] data, long limit)
-{
-    ubyte[] fail() { return [cast(ubyte) 0]; }
-    auto size = ZSTD_getFrameContentSize(at(data), data.length);
-    if (size >= int.max || cast(long) size > limit) return fail();
-    auto outp = new ubyte[cast(size_t) size + 1];
-    auto n = ZSTD_decompress(outp.ptr + 1, cast(size_t) size, at(data), data.length);
-    if (ZSTD_isError(n) != 0 || n != cast(size_t) size) return fail();
-    outp[0] = 1;
-    return outp;
 }

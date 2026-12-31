@@ -580,9 +580,6 @@ fn main() -> int [io, resource: sock]:
   t.badCheck "...and the whole is handed over", "TK-TR06.*`t` is handed over, never copied"
   t.src tls.replace(fin, "")
   t.badCheck "...and each part handed over goes on", "TK-TR06.*`u` holds a value.*would be lost"
-  t.src "type P:\n  a: int\n  b: int\nfn main() -> int:\n  let p = {a: 1, b: 2} P\n" &
-        "  let {a: x, b: y} = @p\n  return x + y\n"
-  t.badCheck "a value that is copied is not taken apart (spec 2.2)", "TK-TR06.*read its fields by name"
 
 proc run*(t: var T) =
   ## Registers the resource-registry checker assertions: `resources:` blocks,

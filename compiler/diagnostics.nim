@@ -87,6 +87,10 @@ type
     dcPaIfInPayload = "TK-PA21"         ## an `if` as the value of a payload field
     dcPaImportPlace = "TK-PA22"         ## an `import` below a declaration, or
                                           ## inside one
+    dcPaTakeApart = "TK-PA23"           ## `let {a: x, b: y} = p` names no field,
+                                          ## a field twice, or a name twice
+    dcPaGuardedBuf = "TK-PA24"          ## a `Buf [reads]` / `Buf [writes]`
+                                          ## binding that does not add up
 
     # --- TY: type ---------------------------------------------------------
     dcTyMismatch = "TK-TY01"            ## a value does not fit where it flows
@@ -521,6 +525,22 @@ proc parseExplanation(d: DiagCode): string =
     "An `import` further down, or inside a `when`, a `mixin`, a type or a " &
     "fn, is refused (ruled 2026-12-27). Fix: move it to the top. One line " &
     "may name several modules: `import console seq str`."
+  of dcPaTakeApart:
+    "`let {a: x, b: y} = p` binds fields of `p` to new names: `x` is `p.a`, " &
+    "`y` is `p.b`. It names at least one field, each field once and each new " &
+    "name once; a field left out is simply not bound. Fix: list each field " &
+    "you want once, `let {a: x} = p`, or read it by name, `p.a`."
+  of dcPaGuardedBuf:
+    "A C fn in an `extern [c, header: ...]` block may take bytes as a guarded " &
+    "`Buf`: `src: Buf [reads, size: srcSize]` is read, " &
+    "`dst: Buf [writes, size: dstCapacity]` is written, and the fn says how " &
+    "its bytes come back, `[gives: dst, length: result]`. Each `size:` names " &
+    "an integer parameter of the same fn, used by that `Buf` alone; one `Buf` " &
+    "at most is written; `length:` is `result` (C returns the length) or the " &
+    "written `Buf`'s size parameter (C writes it back through its address). " &
+    "Tuck fills in the sizes: a caller passes the bytes to read and the room " &
+    "to write, `{dst: 4096, src: data}`, and gets `{result: .., dst: bytes}`. " &
+    "Fix: make the declaration say each of these once."
   of dcPaChainAfterPayloadCall:
     "`{payload} fnName` is a complete statement's worth of value on its " &
     "own — a call or a construction, nothing more may follow the same " &

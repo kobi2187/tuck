@@ -17,6 +17,7 @@
 # the program calls it, by what it leads to.
 import std/[strutils, sequtils, os, tables, sets]
 import ast, ast_ops, ast_query, resolution, diagnostics, typecheck_util, semantics, run_target
+from extern_bufs import isGuarded
 from frames import callOf, isActorWait
 from modules import inLibrary
 from name_prefix import writtenSpelling
@@ -39,9 +40,15 @@ proc reached(j: Judge, n: Expr): Decl =
   let c = callOf(j.res, n)
   if c != nil: calleeDecl(j.res, j.m, c) else: j.res.declFor(n)
 
+const Guarded = "a guarded buffer"
+  ## What `leadsTo` names for a C fn taking a `BufRead` or a `BufWrite`
+  ## (extern_bufs): its pages are mapped around it, which a board and a kernel
+  ## cannot do, and no weaker form of the guarantee is given.
+
 proc leadsTo(j: var Judge, d: Decl): string =
   ## The runtime fn the target lacks that running `d` would reach, or "".
   if d == nil or d.kind != dkFn: return ""
+  if d.isGuarded: return (if target.lacks(fcPages): Guarded else: "")
   let rt = d.runtimeName
   if rt != "": return (if rt.isMissing: rt else: "")
   if d.fnBody == nil or not d.id.isSet: return ""
@@ -59,7 +66,10 @@ proc lacking(what: string, need: Facility, sp: Span) =
 proc judgeNode(j: var Judge, n: Expr) =
   let callee = j.reached(n)
   let rt = if callee != nil: j.leadsTo(callee) else: ""
-  if rt != "":
+  if rt == Guarded:
+    lacking("'" & callee.name.writtenSpelling & "' " & (if callee.isGuarded: "takes" else: "leads to") &
+            " " & Guarded & ", which", fcPages, n.span)
+  elif rt != "":
     let name = callee.name.writtenSpelling
     lacking("'" & name & "'" & (if name == rt: "" else: " calls '" & rt & "', which"), RuntimeNeeds[rt], n.span)
   if isActorWait(n) and n.fieldName != "waitUntil" and target.lacks(fcClock):

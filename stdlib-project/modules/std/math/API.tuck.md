@@ -33,7 +33,7 @@ pending:
   fn sinOf({x: f64}) -> f64
   fn cosOf({x: f64}) -> f64
 
-  # the rest of C's <math.h> every language ships, from the platform's libm
+  # the rest of C's <math.h> every language ships, from the platform's libm, declared from <math.h>
   fn fmodOf({a: f64, b: f64}) -> f64?        # truncated, the sign of `a`; none for b == 0
   fn floorOf({x: f64}) -> f64
   fn ceilOf({x: f64}) -> f64
@@ -56,7 +56,7 @@ pending:
   fn isInfinite({x: f64}) -> bool
 
   # a float's bits and back (Go's math.Float64bits, Java's
-  # Double.doubleToRawLongBits, Rust's to_bits)
+  # Double.doubleToRawLongBits, Rust's to_bits): std/bits' own, built in
   fn f64ToBits({value: f64}) -> u64
   fn f64FromBits({bits: u64}) -> f64
   fn f32ToBits({value: f32}) -> u32
@@ -90,9 +90,9 @@ pending:
 - **`lnOf` returns `?float`** — `ln(0)` and `ln(negative)` have no answer,
   and absence says so better than NaN. `log2Of`, `log10Of`, `asinOf`,
   `acosOf` and `fmodOf` follow it.
-- **The libm functions are shims of the module's own** (`shim/`, added
-  2026-12-13): each backend calls C's libm (Odin through `core:c/libc`, not
-  `core:math`, whose `round` is `floor(x + 0.5)`), so the three agree and
+- **The libm functions are declared from `<math.h>`** (2026-12-30; a shim
+  per backend before): every backend calls C's libm itself, not its own
+  library (Odin's `core:math` `round` is `floor(x + 0.5)`), so they agree and
   the result is the platform's. A libm need not round correctly: glibc's
   `cbrt(27)` is `3.0000000000000004`.
 - **No bigint**, consistent with `COMPARISON.md`'s finding that it's a

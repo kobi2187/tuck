@@ -6,9 +6,10 @@
 # real algorithm and a hand-written one would differ between backends, so they
 # stay host shims. The rest of C's <math.h> that every language ships (fmod,
 # floor, ceil, trunc, round, exp, log2, log10, tan, the inverse and hyperbolic
-# trig fns, atan2, hypot, cbrt) and the float <-> bits casts are shims of this
-# module's own, `shim/`: each backend calls its own libm, so the result is the
-# platform's. Everything else is Tuck.
+# trig fns, atan2, hypot, cbrt) is declared here, straight from libm: one
+# declaration, every backend, the platform's result. The float <-> bits casts
+# are std/bits' (`f64ToBits`), which every backend prints inline. Everything
+# else is Tuck; the module has no shim.
 #
 # Decimal is exact money math: units and a scale (digits after the point).
 # Arithmetic is i64 and TRAPS on overflow rather than wrapping, which is the
@@ -19,6 +20,7 @@ import str
 import text
 import convert
 import iter
+import bits
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
@@ -29,29 +31,25 @@ extern:
   fn cos({value: f64}) -> f64 [pure, no_alloc]
   fn ln({value: f64}) -> f64 [pure, no_alloc]
 
-extern [impl: nim "./shim/math_shim", odin "./shim", d "./shim/math_shim", c "./shim/math_shim"]:
-  fn fmod({a: f64, b: f64}) -> f64 [pure, no_alloc]
-  fn floor({value: f64}) -> f64 [pure, no_alloc]
-  fn ceil({value: f64}) -> f64 [pure, no_alloc]
-  fn trunc({value: f64}) -> f64 [pure, no_alloc]
-  fn round({value: f64}) -> f64 [pure, no_alloc]
-  fn exp({value: f64}) -> f64 [pure, no_alloc]
-  fn log2({value: f64}) -> f64 [pure, no_alloc]
-  fn log10({value: f64}) -> f64 [pure, no_alloc]
-  fn tan({value: f64}) -> f64 [pure, no_alloc]
-  fn asin({value: f64}) -> f64 [pure, no_alloc]
-  fn acos({value: f64}) -> f64 [pure, no_alloc]
-  fn atan({value: f64}) -> f64 [pure, no_alloc]
-  fn atan2({y: f64, x: f64}) -> f64 [pure, no_alloc]
-  fn sinh({value: f64}) -> f64 [pure, no_alloc]
-  fn cosh({value: f64}) -> f64 [pure, no_alloc]
-  fn tanh({value: f64}) -> f64 [pure, no_alloc]
-  fn hypot({x: f64, y: f64}) -> f64 [pure, no_alloc]
-  fn cbrt({value: f64}) -> f64 [pure, no_alloc]
-  fn f64ToBits({value: f64}) -> u64 [pure, no_alloc]
-  fn f64FromBits({bits: u64}) -> f64 [pure, no_alloc]
-  fn f32ToBits({value: f32}) -> u32 [pure, no_alloc]
-  fn f32FromBits({bits: u32}) -> f32 [pure, no_alloc]
+extern [c, header: "math.h", lib: "m"]:
+  fn fmod({a: f64, b: f64}) -> f64 [pure, no_alloc, emit: "fmod"]
+  fn floor({value: f64}) -> f64 [pure, no_alloc, emit: "floor"]
+  fn ceil({value: f64}) -> f64 [pure, no_alloc, emit: "ceil"]
+  fn trunc({value: f64}) -> f64 [pure, no_alloc, emit: "trunc"]
+  fn round({value: f64}) -> f64 [pure, no_alloc, emit: "round"]
+  fn exp({value: f64}) -> f64 [pure, no_alloc, emit: "exp"]
+  fn log2({value: f64}) -> f64 [pure, no_alloc, emit: "log2"]
+  fn log10({value: f64}) -> f64 [pure, no_alloc, emit: "log10"]
+  fn tan({value: f64}) -> f64 [pure, no_alloc, emit: "tan"]
+  fn asin({value: f64}) -> f64 [pure, no_alloc, emit: "asin"]
+  fn acos({value: f64}) -> f64 [pure, no_alloc, emit: "acos"]
+  fn atan({value: f64}) -> f64 [pure, no_alloc, emit: "atan"]
+  fn atan2({y: f64, x: f64}) -> f64 [pure, no_alloc, emit: "atan2"]
+  fn sinh({value: f64}) -> f64 [pure, no_alloc, emit: "sinh"]
+  fn cosh({value: f64}) -> f64 [pure, no_alloc, emit: "cosh"]
+  fn tanh({value: f64}) -> f64 [pure, no_alloc, emit: "tanh"]
+  fn hypot({x: f64, y: f64}) -> f64 [pure, no_alloc, emit: "hypot"]
+  fn cbrt({value: f64}) -> f64 [pure, no_alloc, emit: "cbrt"]
 
 type Decimal:
   units: i64

@@ -17144,14 +17144,19 @@ fn main() -> int:
 
   # A432 (#401): Odin's removeFile followed a link to see whether it was there,
   # so one that points at nothing could not be removed; and took an empty folder.
+  # The names sit beside each backend's binary: the four run at once, from one
+  # working folder, and a shared `dangling` made them trip over each other.
   t.src """import fs sys
 
 fn main() -> int [io]:
-  let r = {line: "ln -s nowhere dangling && mkdir hollow"} runCommand
-  let link = {path: "dangling"} removeFile
-  let folder = {path: "hollow"} removeFile
-  let again = {path: "dangling"} removeFile
-  let tidy = {path: "hollow"} removeFolder
+  let me = exePath
+  let dangling = me.path + ".dangling"
+  let hollow = me.path + ".hollow"
+  let r = {line: "ln -s nowhere '" + dangling + "' && mkdir '" + hollow + "'"} runCommand
+  let link = {path: dangling} removeFile
+  let folder = {path: hollow} removeFile
+  let again = {path: dangling} removeFile
+  let tidy = {path: hollow} removeFolder
   if r != 0:
     return 1
   if not link.ok:

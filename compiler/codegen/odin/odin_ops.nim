@@ -111,6 +111,9 @@ proc genOdinCast*(ctx: var OdinCodegenCtx, e: Expr): string =
   let v = ctx.genOdinExpr(e.castOperand)
   let helper = case e.castHow
                of chKeep, chLowBits: return to & "(" & v & ")"
+               of chBits:   # typed first: Odin transmutes no untyped constant
+                 let src = ctx.odinType(Type(kind: tkNamed, name: e.castFrom))
+                 return "transmute(" & to & ")(" & src & "(" & v & "))"
                of chTrap: "rt.tuckFit("
                of chClamp: "rt.tuckClamp("
                of chByType: "rt.tuckLow("

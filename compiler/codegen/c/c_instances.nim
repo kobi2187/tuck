@@ -4,7 +4,7 @@
 # binding of its type parameters, the first time something calls it or takes
 # its address; c_fns works the queue until it is empty.
 import std/[os, tables, sets, strutils]
-import ../../[ast, ast_query, resolution, codegen_common, twin_shape, name_prefix]
+import ../../[ast, ast_query, resolution, codegen_common, twin_shape, name_prefix, extern_bufs]
 import ./c_ctx, ./c_types
 
 proc lookupIn*(ctx: CCodegenCtx, home: ModuleId, name: string): FnEntry =
@@ -134,6 +134,74 @@ proc asForeign(ctx: var CCodegenCtx, f: FnEntry): string =
   ctx.prog.done.incl result
   ctx.prog.protos.add "extern " & ctx.signature(f, result, false) & ";\n"
 
+const RegionDecls = """
+typedef struct { uint8_t *base; uint8_t *start; int64_t size, mapped; } tk_region;
+tk_region tk_region_in(const uint8_t *p, int64_t n, const char *fn, const char *buf);
+tk_region tk_region_out(int64_t n, const char *fn, const char *buf);
+int tk_region_fits(tk_region r, uint64_t length);
+void tk_region_drop(tk_region r);
+"""
+  ## compiler/tuckrt_c/tuck_region.c, which says how a region is laid out.
+
+proc guardedCParam(ctx: var CCodegenCtx, d: Decl, p: Param,
+                   prelude, args, after: var seq[string]): string =
+  ## One of a guarded C fn's own parameters, as its prototype takes it, with
+  ## what the wrapper does for it.
+  let role = bufRole(p.typ)
+  let g = "tuckˑgˑ" & cName(p.name)
+  if role != "":
+    let names = ", \"" & d.name & "\", \"" & p.name & "\")"   # for a fault's message
+    let fill = if role == "BufRead": "tk_region_in(" & cName(p.name) & ".p, " & cName(p.name) & ".len" & names
+               else: "tk_region_out(" & cName(p.name) & names
+    prelude.add("  tk_region " & g & " = " & fill & ";")
+    args.add(g & ".start")
+    after.add("  tk_region_drop(" & g & ");")
+    return (if role == "BufRead": "const uint8_t *" else: "uint8_t *") & cName(p.name)
+  let t = ctx.cType(p.typ)
+  let owner = d.sizeOwner(p.name)
+  if owner == "":
+    args.add(cName(p.name))
+  elif d.lengthByAddress and p.name == d.externLength:
+    prelude.add("  " & t & " tuckˑgˑlength = (" & t & ")tuckˑgˑ" & cName(owner) & ".size;")
+    args.add("&tuckˑgˑlength")
+    return t & " *" & cName(p.name)
+  else:
+    args.add("(" & t & ")tuckˑgˑ" & cName(owner) & ".size")
+  t & " " & cName(p.name)
+
+proc asGuarded(ctx: var CCodegenCtx, f: FnEntry): string =
+  ## A C fn taking a guarded buffer (extern_bufs): its own prototype, and the
+  ## fn Tuck calls, which maps each buffer for the call, passes C the pointers
+  ## and sizes, takes back the bytes C wrote when their length fits, and
+  ## drops the pages.
+  let d = f.d
+  let sym = d.cSymbol
+  result = "tuckˑgˑ" & sym
+  if result in ctx.prog.done: return
+  ctx.prog.done.incl result
+  ctx.prog.usesRegion = true
+  ctx.once("tk_region"): ctx.prog.protos.add RegionDecls
+  let ret = d.externRawReturn
+  let retC = if ret.returnsNothing: "void" else: ctx.cType(ret)
+  var raw, prelude, args, after: seq[string]
+  for p in d.externRawParams: raw.add(ctx.guardedCParam(d, p, prelude, args, after))
+  var text = "extern " & retC & " " & sym & "(" & raw.join(", ") & ");\n"
+  text.add "static " & ctx.signature(f, result, false) & " {\n" & prelude.join("\n") & "\n"
+  let call = sym & "(" & args.join(", ") & ");"
+  text.add(if ret.returnsNothing: "  " & call & "\n" else: "  " & retC & " tuckˑgˑanswer = " & call & "\n")
+  let shown = ctx.cType(d.fnReturnType)
+  if d.externGives != "":
+    let length = if d.lengthByAddress: "(uint64_t)tuckˑgˑlength" else: "(uint64_t)tuckˑgˑanswer"
+    let g = "tuckˑgˑ" & cName(d.externGives)
+    text.add "  " & shown & " tuckˑgˑout;\n"
+    text.add "  tuckˑgˑout." & cName(d.externGives) & " = tk_region_fits(" & g & ", " & length &
+             ") ? tk_seq_of(" & g & ".start, (int64_t)" & length & ", 1) : (tk_seq){0, 0, 0};\n"
+    if not ret.returnsNothing: text.add "  tuckˑgˑout.result = tuckˑgˑanswer;\n"
+  text.add after.join("\n") & "\n"
+  if d.externGives != "": text.add "  return tuckˑgˑout;\n"
+  elif not ret.returnsNothing: text.add "  return tuckˑgˑanswer;\n"
+  ctx.prog.protos.add text & "}\n"
+
 proc shimModule(d: Decl): string =
   ## The C module an extern names for its body (`impl: c "./shim/x"`), or "".
   for (backend, module) in d.externImpl:
@@ -162,6 +230,11 @@ template inModule*(ctx: var CCodegenCtx, home: ModuleId, binds: Table[string, Ty
 proc requestFn*(ctx: var CCodegenCtx, f: FnEntry, binds: Table[string, Type],
                 providers = initTable[string, string](), twin = false): string =
   ## The C name of this instance of `f`, its body asked for.
+  if f.d.isGuarded:
+    if f.d.externLib.endsWith(".c"): ctx.prog.sources.incl ctx.prog.modPaths[f.home].parentDir / f.d.externLib
+    elif f.d.externLib != "": ctx.prog.libs.incl f.d.externLib
+    ctx.inModule(f.home, binds): result = ctx.asGuarded(f)
+    return
   if f.d.isExtern and f.d.externHeader != "":
     ctx.inModule(f.home, binds): result = ctx.asForeign(f)
     return

@@ -31,7 +31,7 @@ proc runtimeFiles(p: CFile, dir: string): string =
   ## The runtime's C files, each only for a program that uses it.
   for (used, f) in [(true, "tuck_rt.c"), (p.usesSys, "tuck_sys.c"),
                     (p.usesStore, "tuck_store.c"), (p.usesNet, "tuck_net.c"),
-                    (p.usesTask, "tuck_task.c")]:
+                    (p.usesTask, "tuck_task.c"), (p.usesRegion, "tuck_region.c")]:
     if used: result.add " " & quoteShell(dir / f)
   if p.usesTask: result.add " -pthread"
 

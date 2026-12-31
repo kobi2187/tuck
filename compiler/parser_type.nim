@@ -273,6 +273,8 @@ type
     depth*: int   # [recursion: N] — recursion allowed to N nested calls; 0 = unset
     urgent*: bool # `on reset() [urgent]:` — a message that jumps the queue
     fulfils*: string # `[fulfils: radio]`: the system instance a fn belongs to
+    gives*: string   # `[gives: dst]`: a guarded C fn's written `Buf` (extern_bufs)
+    length*: string  # `[length: result]`: where that `Buf`'s length comes from
 
 proc takeAttr*(tail: var SignatureTail, name, value: string): bool =
   ## Folds one signature attribute that is not an effect marker into
@@ -286,6 +288,8 @@ proc takeAttr*(tail: var SignatureTail, name, value: string): bool =
   of "view": tail.view = value
   of "fulfils": tail.fulfils = value
   of "writes": tail.writes.add(value)
+  of "gives": tail.gives = value
+  of "length": tail.length = value
   of "recursion":
     try: tail.depth = parseInt(value)
     except ValueError: return false

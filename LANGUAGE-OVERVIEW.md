@@ -221,6 +221,11 @@ Construction is postfix: `{port: 80} Server`.
 fields, a copy is independent of its source, and the emitted Nim says
 `= object`, not `ref object`.
 
+`let {port: p, timeout: t} = config` binds copies of fields to names of your
+own, and `config` stays whole (spec 2.2). Every name is written out, a field
+and a name appear once, and fields left out are not bound (TK-PA23). A value
+that is handed over is taken apart with `@`: `let {conn: @c} = @s`.
+
 A record var passed as a whole payload **explodes into params** — emitted Nim
 is `advance(p.position, p.step)` (`tests/suites/cli_smoke.nim`).
 
@@ -1880,6 +1885,30 @@ type. Legal as an extern *parameter*; illegal as an extern *return* — even
 buried in a wrapper (`-> !cstring`) — and illegal in a record field, a plain fn
 signature, a `Seq` element, a mixin member, or an actor field.
 
+**Bytes go to C in guarded buffers** (`BufRead`, `BufWrite`; ruled
+2026-12-30). A C fn's buffer names the parameter carrying its size, and the fn
+says how its bytes come back:
+
+```tuck
+extern [c, header: "zstd.h", lib: "zstd"]:
+  fn ZSTD_compress({dst: BufWrite [size: dstCapacity], dstCapacity: usize,
+                    src: BufRead [size: srcSize], srcSize: usize,
+                    compressionLevel: i32}) -> usize [gives: dst, length: result]
+```
+
+The caller writes neither pointers nor sizes: `{dst: room, src: data,
+compressionLevel: 3} ZSTD_compress` gives `{result: usize, dst: Seq[u8]}`. The
+runtime maps each buffer for the call alone (`compiler/tuckrt_c/tuck_region.c`,
+one file for all four backends): read-only pages for what C reads, fresh pages
+for what it writes, an unmapped page on each side, all access gone when the
+call returns. A write past the room, a write to the input, a step back past
+the start or a pointer used after the call is stopped by the processor at that
+access, with a line naming the buffer, its fn and what C did; a length past
+the room brings back no bytes. `compiler/extern_bufs.nim`
+checks a declaration (`TK-PA24`); a board or kernel module is refused
+(`TK-TG01`); `tests/suites/guarded_buffers.nim` holds a C library that
+misbehaves each way, on every backend. `std.compress` binds libzstd this way.
+
 ### fnsig — named function signatures
 
 ```tuck
@@ -2180,8 +2209,7 @@ Three things to know:
   with `let @h = acquire ...` and given away as `@h`, exactly once on every
   path (`finish @h.value, udp`, a send, a store, a return, `discard @h`).
   `h.sent = 5` changes the one object. A list of them is emptied by `for @h in
-  @hs:`, a record holding one is taken apart by `let {conn: @c} = @s` (the one
-  destructuring Tuck has), and an actor keeps one in a `?T` field, which
+  @hs:`, a record holding one is taken apart by `let {conn: @c} = @s`, and an actor keeps one in a `?T` field, which
   `@conn` leaves `none`.
   A handle whose object is gone is a caught error rather than a write to the
   wrong file, which closes the fd-reuse bug class by construction. Two kinds'

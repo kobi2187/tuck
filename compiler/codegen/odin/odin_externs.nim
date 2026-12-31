@@ -4,7 +4,7 @@
 # library blocks and `mixin` blocks.
 
 import std/[strutils, sets, tables]
-import ../../[ast, ast_query, codegen_common]
+import ../../[ast, ast_query, codegen_common, extern_bufs]
 import ./odin_ctx, ./odin_expr
 import ./odin_fns
 
@@ -59,6 +59,17 @@ proc implAlias*(module: string): string =
   if ':' in result: result = result.rsplit(':', 1)[^1]
   if '/' in result: result = result.rsplit('/', 1)[^1]
 
+proc forwardedCall(ctx: var OdinCodegenCtx, mem: Decl, alias: string,
+                   argNames: seq[string]): string =
+  ## What a forwarder's body calls. `[emit: "..."]` names the REAL runtime
+  ## symbol, which may differ from the name Tuck sees: std/seq's `len` binds
+  ## to `rtSeqLen`, because a runtime proc called `len` is ambiguous with
+  ## Nim's own. A bit cast has no runtime proc: the forwarder is the cast.
+  if mem.isBitCast:
+    return "transmute(" & ctx.odinType(mem.fnReturnType) & ")(" & argNames[0] & ")"
+  let rtName = if mem.externEmit != "": mem.externEmit else: mem.name
+  alias & "." & rtName & "(" & argNames.join(", ") & ")"
+
 proc genRtForwarder*(ctx: var OdinCodegenCtx, mem: Decl, alias = "rt"): string =
   ## `alias` is the package the bodies live in: the runtime (`rt`) by default,
   ## or an `impl: odin "..."` package. Only the call prefix differs — the shape
@@ -79,11 +90,7 @@ proc genRtForwarder*(ctx: var OdinCodegenCtx, mem: Decl, alias = "rt"): string =
         bound.incl(g)
     params.add(p.name & ": " & ty)
     argNames.add(p.name)
-  # `[emit: "..."]` names the REAL runtime symbol, which may differ from the
-  # name Tuck sees — std/seq's `len` binds to `rtSeqLen`, because a runtime
-  # proc actually called `len` is ambiguous with Nim's own.
-  let rtName = if mem.externEmit != "": mem.externEmit else: mem.name
-  let callStr = alias & "." & rtName & "(" & argNames.join(", ") & ")"
+  let callStr = ctx.forwardedCall(mem, alias, argNames)
   let (bw, _, binnerT) = ctx.odinBangInfo(mem.fnReturnType)
   let retTypeStr = if mem.fnReturnType != nil: ctx.odinType(mem.fnReturnType)
                    else: "void"
@@ -113,6 +120,63 @@ proc genCBinding*(ctx: var OdinCodegenCtx, m: Decl): string =
   let retStr = if retT == "void": "" else: " -> " & retT
   let cName = if m.externEmit != "": m.externEmit else: m.name
   "\t" & cName & " :: proc(" & params.join(", ") & ")" & retStr & " ---"
+
+proc guardedOdinParam(ctx: var OdinCodegenCtx, m: Decl, p: Param,
+                      prelude, args, after: var seq[string]): string =
+  ## One of a guarded C fn's own parameters, as its `foreign` entry takes it,
+  ## with what the wrapper does for it.
+  let role = bufRole(p.typ)
+  if role != "":
+    let names = ", \"" & m.name & "\", \"" & p.name & "\")"   # for a fault's message
+    let fill = if role == "BufRead": "rt.tuckRegionIn(" & p.name & names
+               else: "rt.tuckRegionOut(" & p.name & names
+    prelude.add("\ttuckˑgˑ" & p.name & " := " & fill)
+    args.add("tuckˑgˑ" & p.name & ".start")
+    after.add("\trt.tuckRegionDrop(tuckˑgˑ" & p.name & ")")
+    return p.name & ": [^]u8"
+  let t = ctx.odinType(p.typ)
+  let owner = m.sizeOwner(p.name)
+  if owner == "":
+    args.add(p.name)
+  elif m.lengthByAddress and p.name == m.externLength:
+    prelude.add("\ttuckˑgˑlength := " & t & "(tuckˑgˑ" & owner & ".size)")
+    args.add("&tuckˑgˑlength")
+    return p.name & ": ^" & t
+  else:
+    args.add(t & "(tuckˑgˑ" & owner & ".size)")
+  p.name & ": " & t
+
+proc genGuardedOdin*(ctx: var OdinCodegenCtx, m: Decl, cBindings: var seq[string]): string =
+  ## A C fn taking a guarded buffer (extern_bufs): its `foreign` entry under a
+  ## name of its own, and the proc Tuck calls, which maps each buffer for the
+  ## call, passes C the pointers and sizes, takes back the bytes C wrote when
+  ## their length fits, and drops the pages.
+  let raw = "tuckˑrawˑ" & m.name
+  let cName = if m.externEmit != "": m.externEmit else: m.name
+  let ret = m.externRawReturn
+  var rawParams, prelude, args, after: seq[string]
+  for p in m.externRawParams:
+    rawParams.add(ctx.guardedOdinParam(m, p, prelude, args, after))
+  let retStr = if ret.returnsNothing: "" else: " -> " & ctx.odinType(ret)
+  cBindings.add("\t@(link_name = \"" & cName & "\")\n\t" & raw & " :: proc(" &
+                rawParams.join(", ") & ")" & retStr & " ---")
+  var shown: seq[string]
+  for p in m.fnParams: shown.add(p.name & ": " & ctx.odinType(p.typ))
+  let shownRet = if m.fnReturnType.returnsNothing: "" else: " -> " & ctx.odinType(m.fnReturnType)
+  result = m.name & " :: proc(" & shown.join(", ") & ")" & shownRet & " {\n"
+  result.add prelude.join("\n") & "\n"
+  let call = raw & "(" & args.join(", ") & ")"
+  result.add(if ret.returnsNothing: "\t" & call & "\n" else: "\ttuckˑgˑanswer := " & call & "\n")
+  if m.externGives != "":
+    let length = if m.lengthByAddress: "u64(tuckˑgˑlength)" else: "u64(tuckˑgˑanswer)"
+    result.add "\ttuckˑgˑout: " & ctx.odinType(m.fnReturnType) & "\n"
+    result.add "\ttuckˑgˑout." & m.externGives & " = rt.tuckRegionTake(tuckˑgˑ" &
+               m.externGives & ", " & length & ")\n"
+    if not ret.returnsNothing: result.add "\ttuckˑgˑout.result = tuckˑgˑanswer\n"
+  result.add after.join("\n") & "\n"
+  if m.externGives != "": result.add "\treturn tuckˑgˑout\n"
+  elif not ret.returnsNothing: result.add "\treturn tuckˑgˑanswer\n"
+  result.add "}\n"
 
 proc genImplForwarders*(ctx: var OdinCodegenCtx, m: Decl): string =
   ## `impl: odin "..."` — the bodies live in a named Odin package rather than
@@ -168,8 +232,9 @@ proc genMixinMember*(ctx: var OdinCodegenCtx, m: Decl, cBindings: var seq[string
     # a mixin is a named bucket of functions (spec 5.1) — emit them
     return ctx.genOdinDecl(m) & "\n"
   if m.externHeader != "":
-    cBindings.add(ctx.genCBinding(m))
     if m.externLib != "": cLib = m.externLib
+    if m.isGuarded: return ctx.genGuardedOdin(m, cBindings) & "\n"
+    cBindings.add(ctx.genCBinding(m))
     return ""
   if m.externImpl.len > 0: return ctx.genImplForwarders(m)
   # The app supplies it (`--lib`): the library entry defines it.

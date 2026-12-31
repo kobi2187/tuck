@@ -6,6 +6,7 @@
 # extern not listed here is refused by name.
 import std/[sets, strutils, tables]
 import ../../[ast, codegen_common, name_prefix]
+from ../../ast_query import BitCasts
 import ./c_ctx, ./c_types, ./c_helpers, ./c_text, ./c_instances, ./c_literals, ./c_ops, ./c_lib
 
 const Direct = {
@@ -168,6 +169,9 @@ proc externText(ctx: var CCodegenCtx, name: string, b: ExternBody): string =
   if name in OneField: return "(" & b.ret.c & "){" & (OneField[name] % (b.ps & "")) & "}"
   result = bitText(name, b.ps)
   if result != "": return
+  if name in BitCasts:   # a fn reference's body: the same union as a call's
+    return "((union { " & b.shapes[0].c & " a; " & b.ret.c & " b; }){ .a = " &
+           b.ps[0] & " }).b"
   result = case name
            of "toStr": ctx.valueText(b.shapes[0], b.ps[0])
            of "byteCount", "getLength": b.ps[0] & ".len"

@@ -330,6 +330,13 @@ proc push*[T](items: seq[T], value: T): seq[T] =
 #
 # u64 throughout: bit work is on the widest unsigned type, and Tuck's own
 # `int` is signed, where a shift would be arithmetic rather than logical.
+# The same bits read as the other type (std/bits). A call is a `cast` printed
+# inline (lowering_conversions); these are what a fn reference reaches.
+proc f64ToBits*(value: float64): uint64 = cast[uint64](value)
+proc f64FromBits*(bits: uint64): float64 = cast[float64](bits)
+proc f32ToBits*(value: float32): uint32 = cast[uint32](value)
+proc f32FromBits*(bits: uint32): float32 = cast[float32](bits)
+
 proc bitAnd*(a, b: uint64): uint64 {.inline.} =
   ## Bitwise AND.
   a and b

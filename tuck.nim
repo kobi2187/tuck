@@ -674,18 +674,26 @@ proc ensureMinicoro(): string =
   ## uses (compiler/tuck_coro.nim: the VMEM stack allocator), beside its
   ## final path under a name of its own and then moved into place, so two
   ## compiles racing to build it never link half an archive.
+  ##
+  ## It also carries the pages of a guarded buffer (tuckrt_c/tuck_region.c,
+  ## compiler/extern_bufs.nim), so the runtime keeps one C archive. An archive
+  ## older than that file is built again.
   result = getAppDir() / "compiler" / "tuckrt" / "minicoro.a"
-  if fileExists(result): return
+  let region = getAppDir() / "compiler" / "tuckrt_c" / "tuck_region.c"
+  if fileExists(result) and fileNewer(result, region): return
   let vendor = getAppDir() / "compiler" / "vendor" / "minicoro"
   let work = result.parentDir / ("minicoro-build-" & $getCurrentProcessId())
   createDir(work)
   writeFile(work / "minicoro.c", "#define MCO_USE_VMEM_ALLOCATOR\n" &
             "#define MINICORO_IMPL\n#include \"minicoro.h\"\n")
   let obj = work / "minicoro.o"
+  let regionObj = work / "tuck_region.o"
   if execShellCmd("cc -O2 -fPIC -c -I" & quoteShell(vendor) & " " &
                   quoteShell(work / "minicoro.c") & " -o " & quoteShell(obj)) != 0 or
+     execShellCmd("cc -O2 -fPIC -std=c11 -c " & quoteShell(region) & " -o " &
+                  quoteShell(regionObj)) != 0 or
      execShellCmd("ar rcs " & quoteShell(work / "minicoro.a") & " " &
-                  quoteShell(obj)) != 0:
+                  quoteShell(obj) & " " & quoteShell(regionObj)) != 0:
     die("tuck: could not build the coroutine runtime from " & vendor)
   moveFile(work / "minicoro.a", result)
   removeDir(work)
@@ -2656,7 +2664,7 @@ when isMainModule:
       vEnd(psEmitting, t0)
       for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c", "tuck_store.h", "tuck_store.c",
                 "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c", "tuck_gate.c", "tuck_threads.h",
-                "tuck_metal.c"]:
+                "tuck_metal.c", "tuck_region.c"]:
         copyFile(getAppDir() / "compiler" / "tuckrt_c" / f, outDir / f)
       copyFile(getAppDir() / "compiler" / "vendor" / "minicoro" / "minicoro.h",
                outDir / "minicoro.h")
