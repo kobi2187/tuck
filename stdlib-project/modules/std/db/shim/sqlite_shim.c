@@ -1,85 +1,134 @@
-/* C impl module for std.db's sqlite3 driver, the twin of sqlite_shim.nim:
- * sqlite3's pointers stay in these tables, Tuck holds handles, and text comes
- * back as bytes. */
-#include "tuck_shim.h"
+/* std.db's sqlite3 driver, the one C file every backend links (sqlite_shim.h
+ * says what each fn takes and gives). Only what Tuck cannot hold is here: the
+ * two pointer tables, and the calls that need a pointer from them. */
+#include "sqlite_shim.h"
+#include <pthread.h>
 #include <sqlite3.h>
+#include <stdlib.h>
+#include <string.h>
 #pragma comment(lib, "sqlite3")
 
-TUCK_TABLE(sqlite3 *, dbs)
-TUCK_TABLE(sqlite3_stmt *, stmts)
+/* A table of pointers. An entry stays where it was made, NULL once closed, so a
+ * handle never names another connection. Locked: actors may run on threads. */
+typedef struct { void **at; int64_t len, cap; } table;
+static table dbs, stmts;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
-static sqlite3 *db_of(int64_t h) { return dbs_at(h) ? *dbs_at(h) : 0; }
-static sqlite3_stmt *stmt_of(int64_t s) { return stmts_at(s) ? *stmts_at(s) : 0; }
+static int64_t add(table *t, void *p) {
+  int64_t h;
+  pthread_mutex_lock(&lock);
+  if (t->len == t->cap) {
+    t->cap = t->cap ? t->cap * 2 : 8;
+    t->at = realloc(t->at, (size_t)t->cap * sizeof *t->at);
+    if (!t->at) abort();
+  }
+  h = t->len++;
+  t->at[h] = p;
+  pthread_mutex_unlock(&lock);
+  return h;
+}
 
-/* A connection handle >= 0, or -1. */
-int64_t tuck_dbOpen(tk_str path) {
-  sqlite3 *db = 0;
-  char *name = tuck_cstr(path);
+static void *at(table *t, int64_t h) {
+  void *p;
+  pthread_mutex_lock(&lock);
+  p = h >= 0 && h < t->len ? t->at[h] : NULL;
+  pthread_mutex_unlock(&lock);
+  return p;
+}
+
+static void *take(table *t, int64_t h) {
+  void *p;
+  pthread_mutex_lock(&lock);
+  p = h >= 0 && h < t->len ? t->at[h] : NULL;
+  if (p) t->at[h] = NULL;
+  pthread_mutex_unlock(&lock);
+  return p;
+}
+
+#define DB(h) ((sqlite3 *)at(&dbs, h))
+#define ST(h) ((sqlite3_stmt *)at(&stmts, h))
+
+/* What sqlite reads to a NUL, copied from bytes that end without one. */
+static char *text(const uint8_t *p, uint64_t size) {
+  char *s = malloc((size_t)size + 1);
+  if (!s) abort();
+  memcpy(s, p, (size_t)size);
+  s[size] = 0;
+  return s;
+}
+
+/* n bytes at p into dst when they fit; the length either way, which Tuck
+   checks against the room before it takes any back. */
+static uint64_t copied(const void *p, uint64_t n, uint8_t *dst, uint64_t cap) {
+  if (p && n <= cap) memcpy(dst, p, (size_t)n);
+  return n;
+}
+
+int64_t tk_sqlite_open(const uint8_t *path, uint64_t size) {
+  sqlite3 *db = NULL;
+  char *name = text(path, size);
   int rc = sqlite3_open(name, &db);
   free(name);
-  if (rc == SQLITE_OK) return dbs_add(db);
+  if (rc == SQLITE_OK) return add(&dbs, db);
   sqlite3_close(db);
   return -1;
 }
-void tuck_dbClose(int64_t h) {
-  if (!db_of(h)) return;
-  sqlite3_close(db_of(h));
-  *dbs_at(h) = 0;
+
+/* close_v2: statements still open finish the connection when they do. */
+void tk_sqlite_close(int64_t db) { sqlite3_close_v2(take(&dbs, db)); }
+
+uint64_t tk_sqlite_error_size(int64_t db) { return DB(db) ? strlen(sqlite3_errmsg(DB(db))) : 0; }
+
+uint64_t tk_sqlite_error(int64_t db, uint8_t *dst, uint64_t cap) {
+  const char *m = DB(db) ? sqlite3_errmsg(DB(db)) : "";
+  return copied(m, strlen(m), dst, cap);
 }
-/* The sqlite result code (0 = ok); -1 for a bad handle. */
-int64_t tuck_dbExec(int64_t h, tk_str sql) {
-  char *text;
-  int rc;
-  if (!db_of(h)) return -1;
-  text = tuck_cstr(sql);
-  rc = sqlite3_exec(db_of(h), text, 0, 0, 0);
-  free(text);
-  return rc;
-}
-tk_seq tuck_dbError(int64_t h) {
-  const char *m = db_of(h) ? sqlite3_errmsg(db_of(h)) : "";
-  return tuck_bytes(m, (int64_t)strlen(m));
-}
-/* A statement handle >= 0, or -1. */
-int64_t tuck_stmtPrepare(int64_t h, tk_str sql) {
-  sqlite3_stmt *s = 0;
-  if (!db_of(h) || sqlite3_prepare_v2(db_of(h), sql.len ? sql.p : "", (int)sql.len, &s, 0) != SQLITE_OK)
+
+int64_t tk_sqlite_prepare(int64_t db, const uint8_t *sql, uint64_t size) {
+  sqlite3_stmt *st = NULL;
+  if (!DB(db) || sqlite3_prepare_v2(DB(db), (const char *)sql, (int)size, &st, NULL) != SQLITE_OK)
     return -1;
-  return stmts_add(s);
+  return add(&stmts, st);
 }
-void tuck_stmtFinalize(int64_t s) {
-  if (!stmt_of(s)) return;
-  sqlite3_finalize(stmt_of(s));
-  *stmts_at(s) = 0;
+
+void tk_sqlite_finalize(int64_t st) { sqlite3_finalize(take(&stmts, st)); }
+
+int64_t tk_sqlite_bind_int(int64_t st, int64_t idx, int64_t v) {
+  return ST(st) ? sqlite3_bind_int64(ST(st), (int)idx, v) : -1;
 }
-int64_t tuck_stmtBindInt(int64_t s, int64_t idx, int64_t v) {
-  return stmt_of(s) ? sqlite3_bind_int64(stmt_of(s), (int)idx, v) : -1;
+int64_t tk_sqlite_bind_real(int64_t st, int64_t idx, double v) {
+  return ST(st) ? sqlite3_bind_double(ST(st), (int)idx, v) : -1;
 }
-int64_t tuck_stmtBindReal(int64_t s, int64_t idx, double v) {
-  return stmt_of(s) ? sqlite3_bind_double(stmt_of(s), (int)idx, v) : -1;
+/* TRANSIENT: sqlite copies the text, whose guarded pages go when the call does. */
+int64_t tk_sqlite_bind_text(int64_t st, int64_t idx, const uint8_t *s, uint64_t size) {
+  return ST(st) ? sqlite3_bind_text(ST(st), (int)idx, (const char *)s, (int)size, SQLITE_TRANSIENT)
+                : -1;
 }
-int64_t tuck_stmtBindText(int64_t s, int64_t idx, tk_str v) {
-  /* a NULL pointer would bind SQL's null */
-  return stmt_of(s) ? sqlite3_bind_text(stmt_of(s), (int)idx, v.len ? v.p : "", (int)v.len,
-                                        SQLITE_TRANSIENT) : -1;
+int64_t tk_sqlite_bind_null(int64_t st, int64_t idx) {
+  return ST(st) ? sqlite3_bind_null(ST(st), (int)idx) : -1;
 }
-int64_t tuck_stmtBindNull(int64_t s, int64_t idx) {
-  return stmt_of(s) ? sqlite3_bind_null(stmt_of(s), (int)idx) : -1;
+
+int64_t tk_sqlite_step(int64_t st) { return ST(st) ? sqlite3_step(ST(st)) : -1; }
+int64_t tk_sqlite_columns(int64_t st) { return ST(st) ? sqlite3_column_count(ST(st)) : 0; }
+int64_t tk_sqlite_column_type(int64_t st, int64_t col) {
+  return ST(st) ? sqlite3_column_type(ST(st), (int)col) : SQLITE_NULL;
 }
-/* 100 = a row, 101 = done, else an error code; -1 for a bad handle. */
-int64_t tuck_stmtStep(int64_t s) { return stmt_of(s) ? sqlite3_step(stmt_of(s)) : -1; }
-int64_t tuck_stmtColumns(int64_t s) { return stmt_of(s) ? sqlite3_column_count(stmt_of(s)) : 0; }
-/* 1 integer, 2 float, 3 text, 4 blob, 5 null. */
-int64_t tuck_stmtColumnType(int64_t s, int64_t col) {
-  return stmt_of(s) ? sqlite3_column_type(stmt_of(s), (int)col) : 5;
+int64_t tk_sqlite_column_int(int64_t st, int64_t col) {
+  return ST(st) ? sqlite3_column_int64(ST(st), (int)col) : 0;
 }
-int64_t tuck_stmtColumnInt(int64_t s, int64_t col) {
-  return stmt_of(s) ? sqlite3_column_int64(stmt_of(s), (int)col) : 0;
+double tk_sqlite_column_real(int64_t st, int64_t col) {
+  return ST(st) ? sqlite3_column_double(ST(st), (int)col) : 0;
 }
-double tuck_stmtColumnReal(int64_t s, int64_t col) {
-  return stmt_of(s) ? sqlite3_column_double(stmt_of(s), (int)col) : 0;
+/* sqlite's rule: ask for the text first, then its size, so the size is the
+   text's and not that of a number not yet turned into text. */
+uint64_t tk_sqlite_column_size(int64_t st, int64_t col) {
+  if (!ST(st)) return 0;
+  sqlite3_column_text(ST(st), (int)col);
+  return (uint64_t)sqlite3_column_bytes(ST(st), (int)col);
 }
-tk_seq tuck_stmtColumnText(int64_t s, int64_t col) {
-  const void *p = stmt_of(s) ? sqlite3_column_text(stmt_of(s), (int)col) : 0;
-  return p ? tuck_bytes(p, sqlite3_column_bytes(stmt_of(s), (int)col)) : tuck_none;
+uint64_t tk_sqlite_column_text(int64_t st, int64_t col, uint8_t *dst, uint64_t cap) {
+  const unsigned char *p;
+  if (!ST(st)) return 0;
+  p = sqlite3_column_text(ST(st), (int)col);
+  return copied(p, (uint64_t)sqlite3_column_bytes(ST(st), (int)col), dst, cap);
 }

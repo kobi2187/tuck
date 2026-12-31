@@ -3024,6 +3024,7 @@ when isMainModule:
         # says a defect on stderr, which on Android goes nowhere.
         let panicFlag = if libBuild: "" else: "--panics:on "
         let nimOpts = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & panicFlag & nimFlags & asyncFlags & osDefine(emittedNim) &
+                     prog.cLibraries.mapIt(" --passL:" & quoteShell("-l" & it)).join &
                      # The gate makes the shared scheduler safe, which Nim cannot see.
                      (if libGated: " -d:tuckLib --threadAnalysis:off" else: "") &
                      systemSlotFlags &
@@ -3088,6 +3089,11 @@ when isMainModule:
                          elif libBuild: " -out:" & quoteShell(odinBin) & " -build-mode:shared"
                          else: " -out:" & quoteShell(odinBin)) &
                         (if noInvariants: " -define:tuckNoInvariants=true" else: "") &
+                        # What the program's C files link (#pragma comment).
+                        (if prog.cLibraries.len > 0:
+                           " -extra-linker-flags:" &
+                             quoteShell(prog.cLibraries.mapIt("-l" & it).join(" "))
+                         else: "") &
                         odinDefinesFor(actorPolicy) &
                         (if libGated: " -define:TUCK_LIB=true" else: "") &
                         " " & getEnv("TUCK_ODIN_EXTRA")
@@ -3202,7 +3208,8 @@ when isMainModule:
                         androidDFlags(android, outDir / "ldc-android.conf") else: "") &
                      " -I" & quoteShell(outDir) & implIArgs &
                      " -of=" & quoteShell(dBin) & " " &
-                     quoteShell(outDir / (base & ".d")) & cObjs & mcoArg
+                     quoteShell(outDir / (base & ".d")) & cObjs & mcoArg &
+                     prog.cLibraries.mapIt(" -L-l" & it).join
           let dT0 = epochTime()
           let dRc = execShellCmd(dCmd)
           let dMs = (epochTime() - dT0) * 1000

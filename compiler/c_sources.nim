@@ -5,7 +5,7 @@
 # here. Which files those are is one question with one answer, for every module
 # of the program: each backend once asked the entry module alone, so a library
 # wrapping a C file linked on Nim only (#352).
-import std/[os, osproc]
+import std/[os, osproc, strutils]
 import ast, modules, module_ids, name_prefix
 
 type CSource* = tuple[home: ModuleId, dir, file, header: string]
@@ -20,6 +20,21 @@ proc cSources*(prog: seq[LoadedModule]): seq[CSource] =
         if f.kind != dkFn or not f.isExtern or splitFile(f.externLib).ext != ".c": continue
         let one = (lm.m.id, parentDir(lm.path), f.externLib, f.externHeader)
         if one notin result: result.add one
+
+proc linkedLibs*(path: string): seq[string] =
+  ## What a C file's `#pragma comment(lib, "z")` lines ask the link for: the
+  ## one way a C file a program brings says which libraries it needs, read the
+  ## same for every backend (a shim for std.db links sqlite3 this way).
+  const Mark = "#pragma comment(lib, \""
+  if not fileExists(path): return
+  for line in readFile(path).splitLines:
+    if line.startsWith(Mark): result.add line[Mark.len ..< line.rfind('"')]
+
+proc cLibraries*(prog: seq[LoadedModule]): seq[string] =
+  ## The libraries the program's own C files ask for, each once.
+  for s in prog.cSources:
+    for lib in linkedLibs(s.dir / s.file):
+      if lib notin result: result.add lib
 
 proc buildCObjects*(prog: seq[LoadedModule], outDir, compile: string): seq[string] =
   ## The object of each, made by the command `compile`. The entry's go in

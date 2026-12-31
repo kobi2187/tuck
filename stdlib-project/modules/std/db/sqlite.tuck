@@ -1,10 +1,11 @@
 # std.db (module `sqlite`) — the sqlite3 driver behind `db`'s statements.
 #
-# A `sqlite3*` is exactly the kind of handle Tuck may not store, and an actor is
-# one instance per program, so the connection is a HANDLE (an index into a table
-# the backend shim owns), the way sys.mmap's mapping is. The shims
-# (shim/sqlite_shim.{nim,odin,d}) link the C library and hold the pointers;
-# everything here is ordinary Tuck over integers, text and `Seq[u8]`.
+# A `sqlite3*` is exactly the kind of handle Tuck may not store, so the
+# connection is a HANDLE: an index into a table that one C file
+# (shim/sqlite_shim.c) keeps for every backend, with the calls that need its
+# pointers. Text crosses in guarded buffers (`BufRead`, `BufWrite`): what C
+# reads is a copy it cannot write, and what it writes comes back only as long
+# as the room it was given. Everything else is here, in Tuck.
 #
 # Statements come from `db` (quoting, `?` markers, builders); values travel as
 # `Value` and are BOUND, never pasted into the SQL.
@@ -21,51 +22,73 @@ type DbError:
   | PrepareFailed
   | StepFailed
 
-extern [impl: nim "./shim/sqlite_shim", odin "./shim", d "./shim/sqlite_shim", c "./shim/sqlite_shim"]:
-  fn dbOpen({path: str}) -> int [io: fs]
-  fn dbClose({h: int}) -> void [io: fs]
-  fn dbExec({h: int, sql: str}) -> int [io: fs]
-  fn dbError({h: int}) -> Seq[u8] [io: fs]
-  fn stmtPrepare({h: int, sql: str}) -> int [io: fs]
-  fn stmtFinalize({s: int}) -> void [io: fs]
-  fn stmtBindInt({s: int, idx: int, v: int}) -> int [io: fs]
-  fn stmtBindReal({s: int, idx: int, v: f64}) -> int [io: fs]
-  fn stmtBindText({s: int, idx: int, v: str}) -> int [io: fs]
-  fn stmtBindNull({s: int, idx: int}) -> int [io: fs]
-  fn stmtStep({s: int}) -> int [io: fs]
-  fn stmtColumns({s: int}) -> int [io: fs]
-  fn stmtColumnType({s: int, col: int}) -> int [io: fs]
-  fn stmtColumnInt({s: int, col: int}) -> int [io: fs]
-  fn stmtColumnReal({s: int, col: int}) -> f64 [io: fs]
-  fn stmtColumnText({s: int, col: int}) -> Seq[u8] [io: fs]
+extern [c, header: "shim/sqlite_shim.h", lib: "shim/sqlite_shim.c"]:
+  fn tk_sqlite_open({path: BufRead [size: size], size: u64}) -> int [io: fs]
+  fn tk_sqlite_close({db: int}) -> void [io: fs]
+  fn tk_sqlite_error_size({db: int}) -> u64 [io: fs]
+  fn tk_sqlite_error({db: int, dst: BufWrite [size: cap], cap: u64}) -> u64 [io: fs, gives: dst, length: result]
+  fn tk_sqlite_prepare({db: int, sql: BufRead [size: size], size: u64}) -> int [io: fs]
+  fn tk_sqlite_finalize({st: int}) -> void [io: fs]
+  fn tk_sqlite_bind_int({st: int, idx: int, v: int}) -> int [io: fs]
+  fn tk_sqlite_bind_real({st: int, idx: int, v: f64}) -> int [io: fs]
+  fn tk_sqlite_bind_text({st: int, idx: int, text: BufRead [size: size], size: u64}) -> int [io: fs]
+  fn tk_sqlite_bind_null({st: int, idx: int}) -> int [io: fs]
+  fn tk_sqlite_step({st: int}) -> int [io: fs]
+  fn tk_sqlite_columns({st: int}) -> int [io: fs]
+  fn tk_sqlite_column_type({st: int, col: int}) -> int [io: fs]
+  fn tk_sqlite_column_int({st: int, col: int}) -> int [io: fs]
+  fn tk_sqlite_column_real({st: int, col: int}) -> f64 [io: fs]
+  fn tk_sqlite_column_size({st: int, col: int}) -> u64 [io: fs]
+  fn tk_sqlite_column_text({st: int, col: int, dst: BufWrite [size: cap], cap: u64}) -> u64 [io: fs, gives: dst, length: result]
+
+# sqlite's result codes, as sqlite_shim.c passes them on.
+fn sqliteRow() -> int:
+  return 100
+
+fn sqliteDone() -> int:
+  return 101
+
+# The UTF-8 bytes of a text, which is how text reaches C.
+fn bytesOf({t: str}) -> Seq[u8]:
+  var out: Seq[u8] = []
+  for i in 0 .. {t: t} byteCount - 1:
+    let b = {t: t, index: i} byteAt
+    out = {items: out, value: b} push
+  return out
 
 type Conn:
   handle: int
 
 fn openDb({path: str}) -> !Conn [io: fs, error: DbError]:
-  let h = {path: path} dbOpen
+  let name = {t: path} bytesOf
+  let h = {path: name} tk_sqlite_open
   if h < 0:
     err CannotOpen
   return {handle: h} Conn
 
 fn closeDb({c: Conn}) -> void [io: fs]:
-  {h: c.handle} dbClose
+  {db: c.handle} tk_sqlite_close
 
 # The driver's own message for the last failure, for a log line.
 fn lastError({c: Conn}) -> str [io: fs]:
-  let bytes = {h: c.handle} dbError
-  return {bytes: bytes} fromBytes
+  let size = {db: c.handle} tk_sqlite_error_size
+  let got = {db: c.handle, dst: size ~int} tk_sqlite_error
+  return {bytes: got.dst} fromBytes
+
+fn bindText({s: int, idx: int, t: str}) -> int [io: fs]:
+  let bytes = {t: t} bytesOf
+  return {st: s, idx: idx, text: bytes} tk_sqlite_bind_text
 
 fn bindOne({s: int, idx: int, v: Value}) -> int [io: fs]:
   match v:
-    VNull: return {s: s, idx: idx} stmtBindNull
-    VInt: return {s: s, idx: idx, v: v.n} stmtBindInt
-    VReal: return {s: s, idx: idx, v: v.x} stmtBindReal
-    VText: return {s: s, idx: idx, v: v.s} stmtBindText
+    VNull: return {st: s, idx: idx} tk_sqlite_bind_null
+    VInt: return {st: s, idx: idx, v: v.n} tk_sqlite_bind_int
+    VReal: return {st: s, idx: idx, v: v.x} tk_sqlite_bind_real
+    VText: return {s: s, idx: idx, t: v.s} bindText
     VBool:
       if v.b:
-        return {s: s, idx: idx, v: 1} stmtBindInt
-      return {s: s, idx: idx, v: 0} stmtBindInt
+        return {st: s, idx: idx, v: 1} tk_sqlite_bind_int
+      return {st: s, idx: idx, v: 0} tk_sqlite_bind_int
 
 fn bindAll({s: int, params: Seq[Value]}) -> bool [io: fs]:
   for i in 0 .. params.len - 1:
@@ -75,32 +98,39 @@ fn bindAll({s: int, params: Seq[Value]}) -> bool [io: fs]:
   return true
 
 fn prepared({c: Conn, sql: str, params: Seq[Value]}) -> !int [io: fs, error: DbError]:
-  let s = {h: c.handle, sql: sql} stmtPrepare
+  let text = {t: sql} bytesOf
+  let s = {db: c.handle, sql: text} tk_sqlite_prepare
   if s < 0:
     err PrepareFailed
   let bound = {s: s, params: params} bindAll
   if not bound:
-    {s: s} stmtFinalize
+    {st: s} tk_sqlite_finalize
     err PrepareFailed
   return s
 
+# A column's text: its size first, then that much room for C to fill.
+fn columnText({s: int, col: int}) -> str [io: fs]:
+  let size = {st: s, col: col} tk_sqlite_column_size
+  let got = {st: s, col: col, dst: size ~int} tk_sqlite_column_text
+  return {bytes: got.dst} fromBytes
+
+# sqlite's column kinds: 1 integer, 2 float, 3 text, 4 blob, 5 null.
 fn cell({s: int, col: int}) -> Value [io: fs]:
-  let kind = {s: s, col: col} stmtColumnType
+  let kind = {st: s, col: col} tk_sqlite_column_type
   if kind == 1:
-    let n = {s: s, col: col} stmtColumnInt
+    let n = {st: s, col: col} tk_sqlite_column_int
     return {n: n} Value.VInt
   if kind == 2:
-    let x = {s: s, col: col} stmtColumnReal
+    let x = {st: s, col: col} tk_sqlite_column_real
     return {x: x} Value.VReal
   if kind == 3:
-    let bytes = {s: s, col: col} stmtColumnText
-    let t = {bytes: bytes} fromBytes
+    let t = {s: s, col: col} columnText
     return {s: t} Value.VText
   return Value.VNull
 
 fn rowOf({s: int}) -> Seq[Value] [io: fs]:
   var out: Seq[Value] = []
-  let n = {s: s} stmtColumns
+  let n = {st: s} tk_sqlite_columns
   for i in 0 .. n - 1:
     let v = {s: s, col: i} cell
     out = {items: out, value: v} push
@@ -112,9 +142,9 @@ fn run({c: Conn, sql: str, params: Seq[Value]}) -> !int [io: fs, error: DbError]
   if not p.ok:
     err p.err
   let s = p.value
-  let rc = {s: s} stmtStep
-  {s: s} stmtFinalize
-  if rc != 101 and rc != 100:
+  let rc = {st: s} tk_sqlite_step
+  {st: s} tk_sqlite_finalize
+  if rc != sqliteDone and rc != sqliteRow:
     err StepFailed
   return 0
 
@@ -125,13 +155,13 @@ fn query({c: Conn, sql: str, params: Seq[Value]}) -> !Seq[Seq[Value]] [io: fs, e
     err p.err
   let s = p.value
   var rows: Seq[Seq[Value]] = []
-  var rc = {s: s} stmtStep
-  for rc == 100:
+  var rc = {st: s} tk_sqlite_step
+  for rc == sqliteRow:
     let r = {s: s} rowOf
     rows = {items: rows, value: r} push
-    rc = {s: s} stmtStep
-  {s: s} stmtFinalize
-  if rc != 101:
+    rc = {st: s} tk_sqlite_step
+  {st: s} tk_sqlite_finalize
+  if rc != sqliteDone:
     err StepFailed
   return rows
 
@@ -203,8 +233,28 @@ fn checkErrors() -> int [io: fs]:
   {c: c} closeDb
   return 0
 
+# Empty text both ways: no bytes for C to read, and none to write back.
+fn checkEmptyText() -> int [io: fs]:
+  let opened = {path: ":memory:"} openDb
+  if not opened.ok:
+    return 30
+  let c = opened.value
+  let blank = {s: ""} Value.VText
+  let one: Seq[Value] = [blank]
+  let got = {c: c, sql: "SELECT ?", params: one} query
+  {c: c} closeDb
+  if not got.ok:
+    return 31
+  let row = got.value[0]
+  if {v: row[0]} literal != "''":
+    return 32
+  return 0
+
 fn main() -> int [io: fs]:
   let rc = checkRoundTrip
   if rc != 0:
     return rc
+  let e = checkEmptyText
+  if e != 0:
+    return e
   return checkErrors
