@@ -150,9 +150,12 @@ TuckFˑtuckˑtaskˑstreamReader* TuckNewˑtuckˑtaskˑstreamReader(TuckFˑtuckˑ
 
 rt.TuckHop TuckRetˑtuckˑtaskˑstreamReader(TuckFˑtuckˑtaskˑstreamReader* tuckF, rt.TuckResult!(rt.TuckUnit) v)
 {
-    rt.tuckSlFinish(tuckF.tuckRes, tuckF.tuckDest, v);
+    auto slot = tuckF.tuckRes;
+    rt.tuckSlFinish(slot, tuckF.tuckDest, v);
     TuckExitˑtuckˑtaskˑstreamReader(tuckF);
-    return rt.tuckSlReturnHop(&tuckF.tuckHdr);
+    auto h = rt.tuckSlReturnHop(&tuckF.tuckHdr);
+    if (slot !is null) rt.tuckSlSignal(slot);
+    return h;
 }
 
 rt.TuckHop TuckSˑtuckˑtaskˑstreamReaderˑ0(void* env)

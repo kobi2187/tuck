@@ -495,12 +495,17 @@ struct TuckFrameHdr
     bool embedded;
 }
 
+/// A task's result: `waiter` is the awaiting frame, or tuckSlDone once the
+/// task is done (the hosted runtime's twin, tuckrt_d/tuck_sl.d).
 struct TuckSlot(T)
 {
     T value;
-    bool done;
     TuckFrameHdr* waiter;
 }
+
+enum TuckFrameHdr* tuckSlDone = cast(TuckFrameHdr*) 1;
+bool tuckSlDoneYet(T)(TuckSlot!T* s) { return s.waiter is tuckSlDone; }
+void tuckSlArm(T)(TuckSlot!T* s) { s.waiter = null; }
 
 private __gshared TuckFrameHdr* slHead;
 private __gshared TuckFrameHdr* slTail;
@@ -548,27 +553,30 @@ TuckHop tuckSlReturnHop(TuckFrameHdr* f)
     return TuckHop(c.stage, cast(void*) c);
 }
 
+void tuckSlSignal(T)(TuckSlot!T* s)
+{
+    auto w = s.waiter;
+    s.waiter = tuckSlDone;
+    if (w !is null) tuckSlReady(w);
+}
+
 void tuckSlComplete(T)(TuckSlot!T* s, T v)
 {
     s.value = v;
-    s.done = true;
-    if (s.waiter !is null)
-    {
-        tuckSlReady(s.waiter);
-        s.waiter = null;
-    }
+    tuckSlSignal(s);
 }
 
+/// The slot is not signalled: the frame's finish does that last.
 void tuckSlFinish(T)(TuckSlot!T* slot, T* dest, T v)
 {
-    if (slot !is null) tuckSlComplete(slot, v);
+    if (slot !is null) slot.value = v;
     else if (dest !is null) *dest = v;
 }
 
 TuckHop tuckSlAwait(T)(TuckFrameHdr* f, TuckSlot!T* s, TuckStageFn next)
 {
     f.stage = next;
-    if (s.done) return TuckHop(next, cast(void*) f);
+    if (s.waiter is tuckSlDone) return TuckHop(next, cast(void*) f);
     s.waiter = f;
     return TuckHop.init;
 }
@@ -576,7 +584,7 @@ TuckHop tuckSlAwait(T)(TuckFrameHdr* f, TuckSlot!T* s, TuckStageFn next)
 /// Main awaiting a task: drive the ready frames until the slot is filled.
 T tuckSlAwaitMain(T)(TuckSlot!T* s)
 {
-    while (!s.done) tuckSlRunAll();
+    while (!tuckSlDoneYet(s)) tuckSlRunAll();
     return s.value;
 }
 

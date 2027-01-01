@@ -117,9 +117,9 @@ void tk_ready(tk_frame *f) {
   tuck_irq_restore(saved);
 }
 void tk_complete(tk_slot *s) {
-  s->done = true;
-  if (s->waiter) tk_ready(s->waiter);
-  s->waiter = 0;
+  tk_frame *w = s->waiter;
+  s->waiter = TK_DONE;
+  if (w) tk_ready(w);
 }
 void tk_turn(void) {}
 void tk_turn_ends(void) {}
@@ -145,7 +145,7 @@ tk_hop tk_on_stack(tk_frame *f, tk_stage next, void (*body)(void *)) {
   return (tk_hop){0, 0};
 }
 void tk_await_main(tk_slot *s) {
-  while (!s->done)
+  while (!tk_slot_done(s))
     if (!run_frame()) tuck_fatal("deadlock: an awaited task can never finish");
 }
 /* Nothing is ready: sleep until an interrupt. The test and the sleep happen

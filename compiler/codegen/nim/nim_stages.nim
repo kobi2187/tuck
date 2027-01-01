@@ -115,7 +115,7 @@ proc genAwait(ctx: var CodegenCtx, d: Decl, t: Term): string =
   let calleeStr = ctx.genExpr(t.call.callee)
   let args = ctx.genCallArgs(t.call)
   let ctor = stacklessHelper(calleeStr, "TuckNewˑ")
-  "  tuckF." & t.slot & ".done = false\n" &
+  "  tuckSlArm(addr tuckF." & t.slot & ")\n" &
   "  tuckSlReady(addr " & ctor & "(" & at(calleeStr, t) & ", addr tuckF." & t.slot & ", nil" &
     (if args.len > 0: ", " & args.join(", ") else: "") & ").tuckHdr)\n" &
   "  return tuckSlAwait(addr tuckF.tuckHdr, addr tuckF." & t.slot & ", " &

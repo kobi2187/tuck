@@ -52,6 +52,9 @@ typedef struct tk_co {
   void (*fn)(void *arg);
   void *arg;
   struct tk_co *next;
+#ifdef TUCK_POOL
+  tk_actor *owner;                    /* a pinned actor's: whose handlers run on it */
+#endif
 } tk_co;
 typedef struct { tk_co *head, *tail; } co_queue;
 
@@ -128,10 +131,17 @@ static tk_co *co_new(void (*fn)(void *), void *arg) {
 }
 static void co_resume(tk_co *c) {
   tk_co *outer = running;
+#ifdef TUCK_POOL
+  tk_actor *served = me;
+  if (c->owner) me = c->owner;
+#endif
   TOUCH();
   running = c;
   if (mco_resume(c->mc) != MCO_SUCCESS) die(70, "tuck: a task's stack could not be resumed");
   running = outer;
+#ifdef TUCK_POOL
+  me = served;
+#endif
 }
 static void co_suspend(void) { mco_yield(running->mc); }
 
@@ -164,22 +174,36 @@ void *tk_frame_new(void *at, size_t size, tk_stage stage) {
   return f;
 }
 void tk_frame_free(tk_frame *f) { tk_free(f); }
+#ifdef TUCK_POOL                      /* tasks spread over the workers (#222) */
+static bool pool_put_frame(tk_frame *f), pool_on(void);
+static tk_frame *pool_take_frame(void);
+#endif
 void tk_ready(tk_frame *f) {
+#ifdef TUCK_POOL
+  if (pool_put_frame(f)) return;
+#endif
   f->next = 0;
   if (my.last) my.last->next = f; else my.first = f;
   my.last = f;
 }
-void tk_complete(tk_slot *s) {
-  s->done = true;
-  if (s->waiter) tk_ready(s->waiter);
-  s->waiter = 0;
+void tk_complete(tk_slot *s) {        /* the one swap that says the task is done */
+#ifdef TUCK_POOL
+  tk_frame *w = __atomic_exchange_n(&s->waiter, TK_DONE, __ATOMIC_ACQ_REL);
+#else
+  tk_frame *w = s->waiter;
+  s->waiter = TK_DONE;
+#endif
+  if (w) tk_ready(w);
 }
 static bool run_frame(void) {
   tk_frame *f = my.first;
   tk_hop h;
+  if (f) { if (!(my.first = f->next)) my.last = 0; }
+#ifdef TUCK_POOL
+  else f = pool_take_frame();
+#endif
   if (!f) return false;
   TOUCH();
-  if (!(my.first = f->next)) my.last = 0;
   h = (tk_hop){f->stage, f};
   driving++;
   while (h.fn) h = h.fn(h.env);
@@ -308,6 +332,9 @@ OWN int patience = LEAST_LOOKS;       /* looks before sleeping */
 #define PAUSE() ((void)0)
 #endif
 static int busy;                      /* actors with something still to do */
+#ifdef TUCK_POOL
+static bool pool_quiet(void), pool_help(void);
+#endif
 
 static void ring(tk_bell *b) {
   uint64_t one = 1;
@@ -347,7 +374,11 @@ static void hear(tk_bell *b) {        /* this thread's reactor, with `b` in it *
   if (my.epfd < 0 || epoll_ctl(my.epfd, EPOLL_CTL_ADD, b->fd, &e) != 0)
     die(70, "tuck: no descriptor left for a thread's reactor");
 }
+#ifdef TUCK_POOL                      /* the pool counts actors, not `busy` */
+static bool others_busy(void) { return !pool_quiet(); }
+#else
 static bool others_busy(void) { return __atomic_load_n(&busy, __ATOMIC_SEQ_CST) > 0; }
+#endif
 #else
 static bool others_busy(void) { return false; }
 #endif
@@ -536,6 +567,9 @@ static void give_way(int64_t ms) {
 #ifdef TUCK_LIB
   else if (!ours && !OUTSIDE) { if (!run_frame()) wait_change(ms); }
 #endif
+#ifdef TUCK_POOL
+  else if (pool_help()) {}            /* the turn waited for may be queued here */
+#endif
   else if (!turn()) react(ms < 0 || ms > NAP ? NAP : ms);
   (void)ms;
 }
@@ -569,16 +603,25 @@ static tk_hop wake(void *env) {
   return (tk_hop){0, 0};
 }
 void tk_await_main(tk_slot *s) {
-  if (running && !s->done) {          /* an actor's stack: park it */
+#ifdef TUCK_POOL
+  /* A pinned actor's stack is resumed on its own worker only, and the task may
+   * end on any: it looks again by turns, as Nim's, Odin's and D's do. */
+  while (running && !tk_slot_done(s)) { co_put(&my.ready_cos, running); co_suspend(); }
+#else
+  if (running && !tk_slot_done(s)) {  /* an actor's stack: park it */
     waker w = {{.stage = wake}, running};
     s->waiter = &w.frame;
     co_suspend();
   }
-  while (!s->done) {
+#endif
+  while (!tk_slot_done(s)) {
 #ifdef TUCK_LIB
     if (!ours && !OUTSIDE) { if (!run_frame()) wait_change(-1); continue; }
 #endif
     if (turn()) continue;
+#ifdef TUCK_POOL
+    if (pool_on()) { if (!pool_help()) PAUSE(); continue; }   /* in flight elsewhere */
+#endif
     if (!my.waiting && !LIB) die(134, "tuck: deadlock \xE2\x80\x94 an awaited task can never finish (stackless)");
     react(100);
   }

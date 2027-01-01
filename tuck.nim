@@ -167,8 +167,9 @@ run). Writes beside the source file, or into -o:DIR if given.
   --max-complexity:N, --max-fn-lines:N  per-function size budget
   --report-narrowing  list every `x ~T` cast: where, the types, and whether
                  the value was confirmed to fit or the risk is the author's
-  --actors:MODE  how actors get their CPU: thread (default), single, batch
-                 (--c, --lib: single by default)
+  --actors:MODE  how actors get their CPU: pool (default), thread, single,
+                 batch (stackful: thread by default; --c, --lib: single)
+  --workers:N    (--actors:pool) worker threads; one per core by default
   --batch-count:N, --batch-timeout:MS  when a staged batch flushes
                  (--actors:batch only)
   --concurrency:MODE  how tasks pause: stackless (default), stackful (#216)
@@ -570,13 +571,18 @@ options:
   --actors:MODE (compile/build) how an actor gets its CPU. Actor SEMANTICS
                 are the same in every mode; only the cost of a `send`
                 changes, and which trade is right depends on the workload.
-                  thread  one OS thread per actor (default). Real
-                          parallelism; a send crosses a thread boundary.
+                  thread  one OS thread per actor (the default under
+                          stackful). Real parallelism; a send crosses a
+                          thread boundary.
                   single  every actor a coroutine on main's thread. No
                           atomics, no cross-core handoff, one core.
                   batch   thread-per-actor with sends staged and handed
                           over in groups. Faster under load; a message
                           arrives when its batch flushes, not when sent.
+                  pool    N worker threads (--workers:N, one per core)
+                          run the actors in turns; one whose handlers can
+                          pause is pinned to a worker. The default: every
+                          backend, under stackless, for programs (#222).
                 With --c `single` is the default: a thread per actor needs
                 clang or gcc, which build more slowly than tcc. With --lib
                 it is the only one: the actors run on the library's own
@@ -1953,6 +1959,34 @@ when isMainModule:
   # thread-local variables, which a thread per actor needs. A library's is the
   # same on every backend: one thread runs Tuck code at a time (#316).
   if ("--c" in opts or "--lib" in opts) and not opts.anyIt(it.startsWith("--actors:")): actorPolicy.mode = amSingle
+  let poolWhyNot =
+    if target.lacks(fcThreads): "--actors:pool runs actors on threads, and there are none " & target.name
+    else: poolRefusal(concurrencyMode == cmStackless, "--lib" in opts)
+  # TUCK_ACTORS sets the default, so a whole suite can be re-run under another
+  # mode, as TUCK_CONCURRENCY does: only where the build could take it, so a
+  # suite's C, library and stackful builds keep theirs.
+  let envMode = getEnv("TUCK_ACTORS")
+  if envMode != "" and not opts.anyIt(it.startsWith("--actors:")):
+    let (m, ok) = parseActorMode(envMode)
+    if not ok: die("tuck: TUCK_ACTORS: no such actor mode: '" & envMode & "'\n" &
+                   "  available: " & actorModeNames())
+    if m != amPool or poolWhyNot == "": actorPolicy.mode = m
+  # Pool is the default wherever the build can take it (#222): stackless, a
+  # program, threads. `thread` is where it cannot: under stackful.
+  if envMode == "" and not opts.anyIt(it.startsWith("--actors:")) and
+     actorPolicy.mode == amThread and poolWhyNot == "": actorPolicy.mode = amPool
+  if actorPolicy.mode == amPool and poolWhyNot != "": die("tuck: " & poolWhyNot)
+  for o in opts:
+    if not o.startsWith("--workers:"): continue
+    let raw = o["--workers:".len .. ^1]
+    var n: int
+    try: n = parseInt(raw)
+    except ValueError: die("tuck: --workers needs a number, got: " & raw)
+    if n < 1: die("tuck: --workers needs at least one worker: " & raw)
+    if actorPolicy.mode != amPool:
+      die("tuck: --workers only means something under --actors:pool (this " &
+          "build is --actors:" & $actorPolicy.mode & ")")
+    actorPolicy.workers = n
   var batchKnobGiven = false
   for o in opts:
     for (flag, isCount) in [("--batch-count:", true), ("--batch-timeout:", false)]:
@@ -2663,7 +2697,7 @@ when isMainModule:
       echo "wrote ", cPath
       vEnd(psEmitting, t0)
       for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c", "tuck_store.h", "tuck_store.c",
-                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c", "tuck_gate.c", "tuck_threads.h",
+                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c", "tuck_gate.c", "tuck_threads.h", "tuck_pool.h",
                 "tuck_metal.c", "tuck_region.c"]:
         copyFile(getAppDir() / "compiler" / "tuckrt_c" / f, outDir / f)
       copyFile(getAppDir() / "compiler" / "vendor" / "minicoro" / "minicoro.h",
@@ -3190,6 +3224,8 @@ when isMainModule:
           # makes the program report what it never freed, exit code 90).
           if actorPolicy.mode == amBatch:
             writeFile(outDir / "tuck_batch.d", dBatchModule(actorPolicy))
+          if actorPolicy.mode == amPool:
+            writeFile(outDir / "tuck_workers.d", dPoolModule(actorPolicy))
           let dInv = (if noInvariants: " -version=tuckNoInvariants" else: "") &
                      dDefinesFor(actorPolicy) &
                      (if libGated: " -version=TuckLib" else: "") &

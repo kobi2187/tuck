@@ -412,8 +412,12 @@ program, `--release`:
 | `--actors:single` | **11 ms** | **10 ms** |
 | `--actors:thread` | 49-87 ms | 796-823 ms |
 | `--actors:batch` | 1050 ms | 2450 ms |
+| `--actors:pool`, 4 workers (2026-12-31) | **12 ms** | **10 ms** |
 
-**80x** between single and thread on the ring. Both are chains of
+**80x** between single and thread on the ring. Pool (#222) closes it: a send
+from inside a turn queues the woken actor to run next on the same core, so a
+one-message chain never crosses one, and pool runs within ~5 ms of single
+while the other cores stay free for work that can use them. Both are chains of
 one-message-at-a-time handoffs, so every hop in thread mode is a cross-thread
 wake — a futex round trip, microseconds — against a coroutine switch in
 nanoseconds. Every benchmark in this file until now was fan-IN under load,

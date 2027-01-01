@@ -39,9 +39,12 @@ TuckFˑtuckˑtaskˑfetchFeed* TuckNewˑtuckˑtaskˑfetchFeed(TuckFˑtuckˑtaskˑ
 
 rt.TuckHop TuckRetˑtuckˑtaskˑfetchFeed(TuckFˑtuckˑtaskˑfetchFeed* tuckF, rt.TuckResult!(tuckˑmodˑshapes_14_task.TRec_feed!(tuckˑtypeˑFeed)) v)
 {
-    rt.tuckSlFinish(tuckF.tuckRes, tuckF.tuckDest, v);
+    auto slot = tuckF.tuckRes;
+    rt.tuckSlFinish(slot, tuckF.tuckDest, v);
     TuckExitˑtuckˑtaskˑfetchFeed(tuckF);
-    return rt.tuckSlReturnHop(&tuckF.tuckHdr);
+    auto h = rt.tuckSlReturnHop(&tuckF.tuckHdr);
+    if (slot !is null) rt.tuckSlSignal(slot);
+    return h;
 }
 
 rt.TuckHop TuckSˑtuckˑtaskˑfetchFeedˑ0(void* env)

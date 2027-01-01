@@ -329,6 +329,8 @@ type
     backend: UnifiedBackend
     nextIdle*: ptr CoroutineObj   ## a library's: the next one waiting for a
                                   ## condition (tuck_lib.nim)
+    owner*: pointer     ## --actors:pool: the pinned actor whose handlers run
+                        ## here, so code inside them knows whom it serves
 
 type
   Coroutine* = ptr CoroutineObj

@@ -1075,24 +1075,32 @@ proc hostRuns*(t: var T, name: string, code: int, pattern = "", cCode = -1) =
   if ran.len == 0: t.skip name
   else: t.ok name & "  [" & ran.join(", ") & "]"
 
-proc builtRuns*(t: var T, name, backend: string, code: int, flags = "") =
-  ## `tuck b` with ONE backend's flag (`--odin`, `--dlang`, `--c`; "" is Nim)
-  ## and any other `flags`, run, asserting the exit code: for a program one of
-  ## the others cannot build, or a build the other verbs do not make.
-  let missing = (backend == "--odin" and findOdin().len == 0) or
-                (backend == "--dlang" and findDmd().len == 0)
-  if missing:
-    if t.phase == pReport: t.skip name
-    return
+proc backendMissing*(backend: string): bool =
+  ## Is the toolchain behind this backend flag (`--odin`, `--dlang`) absent?
+  (backend == "--odin" and findOdin().len == 0) or
+    (backend == "--dlang" and findDmd().len == 0)
+
+proc buildThenRun*(t: var T, backend, flags: string): (string, seq[string]) =
+  ## The directory, and the command, that build t.tuck with ONE backend's
+  ## flag (`--odin`, `--dlang`, `--c`; "" is Nim) and `flags`, then run it
+  ## under `timeout`: exit 99 and the build's log when the build fails.
   let dir = t.curDir / "built" & (backend & flags).multiReplace((":", "_"), (" ", ""))
   let bin = if backend == "": "t" else: "t_" & (if backend == "--dlang": "d" else: backend[2 .. ^1])
   let path = if backend == "--dlang": "PATH=" & findDmd().parentDir & ":$PATH; export PATH; "
              else: ""
-  let r = t.needCmdAfter(@["sh", "-c", path & tuckExe & " b " & t.curDir / "t.tuck" &
-                   " " & backend & " " & flags & " -o:" & dir & " --root:" & t.root & " > " & dir &
-                   ".log 2>&1 || { cat " & dir & ".log; exit 99; }; exec timeout 10 " &
-                   dir / bin],
-                 t.need(vCheck), proc (dir: string) = discard, dir, verb = vRun)
+  (dir, @["sh", "-c", path & tuckExe & " b " & t.curDir / "t.tuck" &
+          " " & backend & " " & flags & " -o:" & dir & " --root:" & t.root & " > " & dir &
+          ".log 2>&1 || { cat " & dir & ".log; exit 99; }; exec timeout 10 " & dir / bin])
+
+proc builtRuns*(t: var T, name, backend: string, code: int, flags = "") =
+  ## `tuck b` with ONE backend's flag (`--odin`, `--dlang`, `--c`; "" is Nim)
+  ## and any other `flags`, run, asserting the exit code: for a program one of
+  ## the others cannot build, or a build the other verbs do not make.
+  if backendMissing(backend):
+    if t.phase == pReport: t.skip name
+    return
+  let (dir, cmd) = t.buildThenRun(backend, flags)
+  let r = t.needCmdAfter(cmd, t.need(vCheck), proc (dir: string) = discard, dir, verb = vRun)
   if t.phase != pReport: return
   if t.skippedCmd(r): t.skip name; return
   let (rc, output) = t.resultOf(r)

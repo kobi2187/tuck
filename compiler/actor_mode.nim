@@ -19,6 +19,13 @@
 ##           handed over in groups, once `batch-count` have piled up or
 ##           `batch-timeout` has passed. One crossing per batch instead of
 ##           per message.
+##   pool    N worker threads (`--workers:N`, one per core by default) run
+##           the actors in TURNS: a worker takes an actor, handles what is in
+##           its mailbox, and takes the next (#222, compiler/tuck_pool.nim).
+##           Cores without a thread each: right for many actors, and where a
+##           message hops between actors. An actor whose handlers can pause
+##           is pinned to one worker, in a coroutine of its own. Every backend;
+##           stackless only, since a pure actor is a stackless fact.
 ##
 ## WHAT BATCH GIVES UP, stated plainly: PROMPTNESS, and only that. A send is
 ## visible to the receiver when its batch crosses, not when it is made, so
@@ -53,9 +60,11 @@
 ## reached without a pool — and copy the run into the mailbox's double buffer
 ## when it crosses, so their drains stay the ones the emitted code has.
 ##
-## `--actors:thread` is the default because it is the only mode that is
-## correct for every program: `single` cannot use a second core, and `batch`
-## changes when a message arrives.
+## `--actors:pool` is the default wherever a build can take it (#222): it uses
+## every core, as `thread` does, without a thread per actor, and keeps when a
+## message arrives, which `batch` changes. `single` cannot use a second core.
+## Under stackful, which pool needs the stackless colouring for, the default
+## is `thread`.
 
 ## A LIBRARY (`--lib`) runs its actors as `single` unless told otherwise: it is a
 ## guest in the app's process. In the other modes the app's fns are still called
@@ -71,6 +80,7 @@ type
     amThread = "thread"
     amSingle = "single"
     amBatch = "batch"
+    amPool = "pool"
 
   ActorPolicy* = object
     ## The resolved actor scheduling policy for one build: the mode plus the
@@ -78,6 +88,7 @@ type
     mode*: ActorMode
     batchCount*: int      ## flush after this many staged sends (0 = never)
     batchTimeoutMs*: int  ## ...or this long after the first (0 = never)
+    workers*: int         ## pool's worker threads (0 = one per core)
 
 const
   DefaultBatchCount* = 64
@@ -87,7 +98,7 @@ const
     ## The latency bound a straggler pays. A batch that fills faster than this
     ## never waits for it; one that does not is bounded by it.
 
-  ImplementedModes* = {amThread, amSingle, amBatch}
+  ImplementedModes* = {amThread, amSingle, amBatch, amPool}
     ## Modes the runtime actually has. The CLI refuses the others rather than
     ## accepting a flag and quietly building something else. Grows by one
     ## token as each lands.
@@ -103,6 +114,7 @@ proc nimDefinesFor*(p: ActorPolicy): string =
   of amBatch:
     " -d:tuckActorsBatch -d:TuckBatchCount:" & $p.batchCount &
     " -d:TuckBatchTimeoutMs:" & $p.batchTimeoutMs & " "
+  of amPool: " -d:tuckActorsPool -d:TuckWorkers:" & $p.workers & " "
 
 proc odinDefinesFor*(p: ActorPolicy): string =
   ## The same choice for `odin build`: `#config` constants the Odin runtime
@@ -113,6 +125,7 @@ proc odinDefinesFor*(p: ActorPolicy): string =
   of amBatch:
     " -define:TUCK_ACTORS_BATCH=true -define:TUCK_BATCH_COUNT=" & $p.batchCount &
     " -define:TUCK_BATCH_TIMEOUT_MS=" & $p.batchTimeoutMs
+  of amPool: " -define:TUCK_ACTORS_POOL=true -define:TUCK_WORKERS=" & $p.workers
 
 proc dBatchModule*(p: ActorPolicy): string =
   ## `tuck_batch.d`, written beside a D program built under --actors:batch:
@@ -122,6 +135,11 @@ proc dBatchModule*(p: ActorPolicy): string =
     "enum size_t tuckBatchCount = " & $max(1, p.batchCount) & ";\n" &
     "enum long tuckBatchTimeoutMs = " & $p.batchTimeoutMs & ";\n"
 
+proc dPoolModule*(p: ActorPolicy): string =
+  ## `tuck_workers.d`, beside a D program built under --actors:pool, for the
+  ## same reason: `--workers:N`, which tuckrt_d/tuck_pool.d imports.
+  "module tuck_workers;\nenum int tuckWorkers = " & $p.workers & ";\n"
+
 proc dDefinesFor*(p: ActorPolicy): string =
   ## The same choice for `dmd`: `version` identifiers and the batch knobs as
   ## `-version` too (tuckrt_d/tuck_coro.d reads them).
@@ -129,6 +147,7 @@ proc dDefinesFor*(p: ActorPolicy): string =
   of amThread: ""
   of amSingle: " -version=TuckActorsSingle"
   of amBatch: " -version=TuckActorsBatch"
+  of amPool: " -version=TuckActorsPool"
 
 var actorPolicy* = ActorPolicy(mode: amThread,
                                batchCount: DefaultBatchCount,
@@ -140,6 +159,17 @@ proc actorThreads*(): bool =
   ## Has each actor a thread of its own, in this build? A board and a kernel
   ## have none to give.
   actorPolicy.mode != amSingle and not bareBuild()
+
+proc poolRefusal*(stackless, lib: bool): string =
+  ## Why this build cannot be `--actors:pool`, or "" when it can. Every
+  ## backend's runtime has it.
+  if not stackless:
+    "--actors:pool needs --concurrency:stackless: which actors run in turns " &
+      "is decided by the stackless colouring (a pure actor, compiler/frames.nim)"
+  elif lib:
+    "--actors:pool is for programs: a library runs its actors on threads of " &
+      "its own, or as `single`"
+  else: ""
 
 proc parseActorMode*(name: string): tuple[mode: ActorMode, ok: bool] =
   ## `--actors:X` → the mode. An unknown name is reported, never defaulted: a

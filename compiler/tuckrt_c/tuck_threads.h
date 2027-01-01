@@ -12,19 +12,30 @@ struct waiting {                      /* on the stack of who waits */
   int done;
 };
 
+#ifdef TUCK_POOL
+#include "tuck_pool.h"
+/* An actor has no thread to ring: its turn is queued instead. */
+static void wake_actor(tk_actor *a) { pool_poke(&a->node); }
+#else
+static void wake_actor(tk_actor *a) { ring(&a->bell); }
+#endif
 static void ask(tk_actor *a, int what) {
   __atomic_fetch_or(&a->asked, what, __ATOMIC_SEQ_CST);
-  ring(&a->bell);
+  wake_actor(a);
 }
 static void ring_all(void) {
   ring(&main_bell);
+#ifdef TUCK_POOL
+  ring_workers();
+#else
   for (tk_actor *a = actors; a; a = a->next) ring(&a->bell);
+#endif
 }
 
 /* --- on the actor's thread --------------------------------------------------- */
-static void answer_asks(void) {
-  if (!me || !__atomic_load_n(&me->asks, __ATOMIC_RELAXED)) return;
-  tk_ask *q = __atomic_exchange_n(&me->asks, 0, __ATOMIC_ACQUIRE), *next;
+static void answer_asks_of(tk_actor *a) {
+  if (!a || !__atomic_load_n(&a->asks, __ATOMIC_RELAXED)) return;
+  tk_ask *q = __atomic_exchange_n(&a->asks, 0, __ATOMIC_ACQUIRE), *next;
   for (; q; q = next) {               /* once `done` is set, `q` may be gone */
     tk_bell *from = q->from;
     next = q->next;
@@ -33,6 +44,18 @@ static void answer_asks(void) {
     ring(from);
   }
 }
+#ifdef TUCK_POOL
+/* The actors whose turns this thread is inside, the innermost last: a worker
+ * that waits in one may have run others' meanwhile (pool_help), and each of
+ * them is asked of as a thread-mode actor waiting is. */
+OWN tk_actor *turn_actors[POOL_NEST_MAX + 1];
+static void answer_asks(void) {
+  for (int i = 0; i < depth; i++) if (turn_actors[i] != me) answer_asks_of(turn_actors[i]);
+  answer_asks_of(me);
+}
+#else
+static void answer_asks(void) { answer_asks_of(me); }
+#endif
 static void answer_ping(tk_actor *a) {
   int64_t p = __atomic_load_n(&a->probe, __ATOMIC_ACQUIRE);
   if (p == a->answered) return;
@@ -100,7 +123,7 @@ static bool mailed(tk_actor *a) {
     a->idle = false;
     __atomic_add_fetch(&busy, 1, __ATOMIC_SEQ_CST);
   }
-  return first_one && a->drain;
+  return first_one && a->drain;      /* under pool `idle` stays false: the pool counts */
 }
 /* No room in `a`'s mailbox: whoever makes some rings this thread. Under its lock. */
 static void hungry(tk_actor *a) {
@@ -133,7 +156,7 @@ static bool hand_over(run *r) {
   bool rung = mailed(r->to);
   pthread_mutex_unlock(&r->to->lock);
   r->n = r->room = 0;
-  if (rung) ring(&r->to->bell);
+  if (rung) wake_actor(r->to);
   return true;
 }
 static void hand_over_all(void) { for (run *r = my.runs; r; r = r->next) hand_over(r); }
@@ -214,6 +237,48 @@ static void *actor_main(void *arg) {
   }
 }
 
+#ifdef TUCK_POOL
+/* --- an actor's turn, on a worker -------------------------------------------------
+ * One swap of its mailbox, then what a thread-mode actor looks at between
+ * messages. A pure actor's runs on the worker's own stack and ends with it; a
+ * pinned one's on the actor's stack, which may park mid-handler on its home's
+ * reactor, and ends the turn itself. */
+static tk_actor *actor_of(tk_pool_node *n) { return (tk_actor *)((char *)n - offsetof(tk_actor, node)); }
+static void pass(tk_actor *a) {
+  a->drain();
+  if (__atomic_load_n(&a->asked, __ATOMIC_SEQ_CST)) {
+    bool tell = attend(a);
+    test_waits(a);
+    if (tell) tell_others(a);
+  }
+}
+static bool pure_turn(tk_pool_node *n) {
+  tk_actor *a = actor_of(n), *outer = me;
+  turn_actors[depth - 1] = me = a;
+  pass(a);
+  me = outer;
+  return true;
+}
+static void pinned_loop(void *arg) {
+  for (;;) {
+    pass(arg);
+    pool_end_turn(&((tk_actor *)arg)->node);
+    co_suspend();                     /* the next turn resumes it; nothing else may */
+  }
+}
+static bool pinned_turn(tk_pool_node *n) {
+  tk_actor *a = actor_of(n);
+  turn_actors[depth - 1] = a;
+  if (!a->co) {                       /* made on its home, the only worker it runs on */
+    a->co = co_new(pinned_loop, a);
+    a->co->owner = a;
+  }
+  my.calls = 0;
+  co_resume(a->co);                   /* `me` is its owner while it runs */
+  return false;
+}
+#endif
+
 /* --- from any thread ----------------------------------------------------------- */
 #ifdef TUCK_LIB
 static void step_in(void) { here = &library; my_bell = &main_bell; }
@@ -225,6 +290,16 @@ static void tk_threads_init(void) {
 }
 #endif
 void tk_actor_start(tk_actor *a, bool (*drain)(void), bool pure) {
+#ifdef TUCK_POOL
+  a->node.turn = pure ? pure_turn : pinned_turn;
+  a->next = actors;
+  actors = a;
+  pool_start();
+  if (!pure) a->node.home = pool_home();
+  __atomic_store_n(&a->drain, drain, __ATOMIC_RELEASE);   /* a send may now queue it */
+  pool_add(&a->node);
+  return;
+#endif
   (void)pure;                         /* its thread's stack serves it either way */
   a->drain = drain;
   a->idle = true;
@@ -233,6 +308,13 @@ void tk_actor_start(tk_actor *a, bool (*drain)(void), bool pure) {
   actors = a;
   if (!start_deaf(&a->thread, actor_main, a)) die(70, "tuck: an actor's thread could not be started");
 }
+/* `a`'s own handler is what runs: no one else would make it progress. */
+static bool by_itself(tk_actor *a) {
+#ifdef TUCK_POOL
+  if (running && running == a->co) return me == a;
+#endif
+  return me == a && !running;
+}
 static bool post(tk_actor *a, tk_box *box, const void *msg, size_t size, bool will_wait) {
   bool rung = false;
   pthread_mutex_lock(&a->lock);
@@ -240,7 +322,7 @@ static bool post(tk_actor *a, tk_box *box, const void *msg, size_t size, bool wi
   if (taken) rung = mailed(a);
   else if (will_wait) hungry(a);
   pthread_mutex_unlock(&a->lock);
-  if (rung) ring(&a->bell);
+  if (rung) wake_actor(a);
   return taken;
 }
 /* False: the message was not taken (`on_full: drop`). */
@@ -256,7 +338,7 @@ bool tk_send(tk_actor *a, tk_box *box, const void *msg, size_t size, int how, co
     if (on_full == TK_DROP) return false;
     if (on_full == TK_ASSERT) full(label, asserted);
     if (!a->drain) full(label, never_started);
-    if (me == a && !running) full(label, to_itself);
+    if (by_itself(a)) full(label, to_itself);
     give_way(-1);
   }
 }
@@ -298,7 +380,7 @@ void tk_wait_on(tk_actor *a, bool (*pred)(void), bool wide) {
 int64_t tk_ping_ns(tk_actor *a, int64_t within_ms) {
   uint64_t t0 = tk_mono_ns(), end = t0 + (uint64_t)within_ms * 1000000u, now;
   if (!a->drain) return -1;
-  if (me == a && !running) return 0;  /* it asks, so it is */
+  if (by_itself(a)) return 0;         /* it asks, so it is */
   int64_t id = __atomic_add_fetch(&a->probe, 1, __ATOMIC_ACQ_REL);
   ask(a, LOOK);
   while (__atomic_load_n(&a->answered, __ATOMIC_ACQUIRE) < id) {
@@ -312,6 +394,15 @@ int64_t tk_ping_ns(tk_actor *a, int64_t within_ms) {
  * started is over. An actor counts as busy while it sends, so none is left
  * once the count is zero. Then the threads end, and the fields are main's. */
 void tk_drain_actors(void) {
+#ifdef TUCK_POOL                      /* the last worker to sleep rings main */
+  for (;;) {
+    if (turn()) continue;
+    if (pool_quiet()) break;
+    react(INT32_MAX);
+  }
+  ended = true;
+  return;
+#endif
   for (;;) {
     if (turn()) continue;
     hand_over_all();

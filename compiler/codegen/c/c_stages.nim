@@ -200,9 +200,8 @@ proc genRet(ctx: var CCodegenCtx, f: Stages) =
     params.add ", " & s.c & " v"
     ctx.line("if (tuckF->tk_dest) *(" & s.c & " *)tuckF->tk_dest = v;")
     if ctx.owns(s): ctx.line("else " & ctx.dropStmt(s, "v"))
-  ctx.line("if (tuckF->tk_res) tk_complete(tuckF->tk_res);")
   if f.plan.defers.len > 0: ctx.line("TuckExitˑ" & f.name & "(tuckF);")
-  ctx.line("return tk_return_from(&tuckF->tk_hdr);")
+  ctx.line("return tk_return_from(&tuckF->tk_hdr, tuckF->tk_res);")
   ctx.prog.protos.add "static tk_hop " & ctx.frameRet & "(" & params & ");\n"
   ctx.writeBody("tk_hop " & ctx.frameRet & "(" & params & ")")
 

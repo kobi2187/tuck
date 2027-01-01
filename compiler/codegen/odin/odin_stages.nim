@@ -90,11 +90,15 @@ proc genRet(ctx: var OdinCodegenCtx, d: Decl): string =
   let f = frameType(d.name)
   result = retProc(d.name) & " :: proc(tuckF: ^" & f &
            (if d.isVoid: "" else: ", v: " & ctx.resultType(d)) & ") -> rt.TuckHop {\n"
-  result.add(if d.isVoid: "\tif tuckF.tuckRes != nil do rt.tuckSlComplete(tuckF.tuckRes, true)\n"
-             else: "\trt.tuckSlFinish(tuckF.tuckRes, tuckF.tuckDest, v)\n")
+  # The slot is signalled LAST, after the free: an awaited frame may live in
+  # its awaiter's (#219), which may go on, on another worker, at once (#222).
+  result.add "\tslot := tuckF.tuckRes\n"
+  result.add(if d.isVoid: "\tif slot != nil do slot.value = true\n"
+             else: "\trt.tuckSlFinish(slot, tuckF.tuckDest, v)\n")
   result.add "\t" & exitProc(d.name) & "(tuckF)\n\th := rt.tuckSlReturnHop(&tuckF.tuckHdr)\n" &
              "\tif !tuckF.tuckHdr.embedded do " &
-             (if metalBuild: "rt.tuckFreeFrame(tuckF)" else: "free(tuckF)") & "\n\treturn h\n}\n"
+             (if metalBuild: "rt.tuckFreeFrame(tuckF)" else: "free(tuckF)") & "\n" &
+             "\tif slot != nil do rt.tuckSlSignal(slot)\n\treturn h\n}\n"
 
 # --- terminators -----------------------------------------------------------------
 
@@ -129,7 +133,7 @@ proc genCall(ctx: var OdinCodegenCtx, d: Decl, t: Term): string =
 proc genAwait(ctx: var OdinCodegenCtx, d: Decl, t: Term): string =
   let calleeStr = ctx.genOdinExpr(t.call.callee)
   let args = ctx.genCallArgs(t.call)
-  "  tuckF." & t.slot & ".done = false\n" &
+  "  rt.tuckSlArm(&tuckF." & t.slot & ")\n" &
   "  rt.tuckSlReady(&" & stacklessHelperOdin(calleeStr, "TuckNewˑ") & "(" & atOdin(calleeStr, t) & ", &tuckF." & t.slot &
     ", nil" & (if args.len > 0: ", " & args.join(", ") else: "") & ").tuckHdr)\n" &
   "  return rt.tuckSlAwait(&tuckF.tuckHdr, &tuckF." & t.slot & ", " &

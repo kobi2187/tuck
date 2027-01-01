@@ -90,15 +90,20 @@ proc genRet(ctx: var DCodegenCtx, d: Decl): string =
   let void = ctx.isVoid(d)
   result = "rt.TuckHop " & retProc(d.name) & "(" & f & "* tuckF" &
            (if void: "" else: ", " & ctx.resultType(d) & " v") & ")\n{\n"
-  result.add(if void: "    if (tuckF.tuckRes !is null) rt.tuckSlComplete(tuckF.tuckRes, true);\n"
-             else: "    rt.tuckSlFinish(tuckF.tuckRes, tuckF.tuckDest, v);\n")
+  # The slot is signalled LAST, after the free: an awaited frame may live in
+  # its awaiter's (#219), which may go on, on another worker, at once (#222).
+  result.add "    auto slot = tuckF.tuckRes;\n"
+  result.add(if void: "    if (slot !is null) slot.value = true;\n"
+             else: "    rt.tuckSlFinish(slot, tuckF.tuckDest, v);\n")
   result.add "    " & exitProc(d.name) & "(tuckF);\n"
   # On a board the frame goes back to the runtime's frame heap (the GC keeps
   # a hosted one); the hop is read first, from the frame being freed.
   result.add(if metalBuild:
                "    auto h = rt.tuckSlReturnHop(&tuckF.tuckHdr);\n" &
-               "    if (!tuckF.tuckHdr.embedded) rt.tuckFreeFrame(tuckF);\n    return h;\n}\n"
-             else: "    return rt.tuckSlReturnHop(&tuckF.tuckHdr);\n}\n")
+               "    if (!tuckF.tuckHdr.embedded) rt.tuckFreeFrame(tuckF);\n" &
+               "    if (slot !is null) rt.tuckSlSignal(slot);\n    return h;\n}\n"
+             else: "    auto h = rt.tuckSlReturnHop(&tuckF.tuckHdr);\n" &
+               "    if (slot !is null) rt.tuckSlSignal(slot);\n    return h;\n}\n")
 
 # --- terminators -----------------------------------------------------------------
 
@@ -127,7 +132,7 @@ proc genCall(ctx: var DCodegenCtx, d: Decl, t: Term): string =
 proc genAwait(ctx: var DCodegenCtx, d: Decl, t: Term): string =
   let calleeStr = ctx.resolveDCallee(t.call)
   let args = ctx.genDCallArgs(t.call)
-  "        tuckF." & t.slot & ".done = false;\n" &
+  "        rt.tuckSlArm(&tuckF." & t.slot & ");\n" &
   "        rt.tuckSlReady(&" & stacklessHelperD(calleeStr, "TuckNewˑ") & "(" & atD(calleeStr, t) & ", &tuckF." & t.slot &
     ", null" & (if args.len > 0: ", " & args.join(", ") else: "") & ").tuckHdr);\n" &
   "        return rt.tuckSlAwait(&tuckF.tuckHdr, &tuckF." & t.slot & ", &" &

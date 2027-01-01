@@ -18,6 +18,7 @@ Build one with any mode or backend:
 |---|---|---|
 | PP (ping-pong) | `pingpong.tuck` | request/response latency, one message in flight |
 | THR (thread ring) | `threadring.tuck` | actor-to-actor handoff down a chain |
+| TRAPEZOID | `trapezoid.tuck` | parallelism: 8 actors integrate a slice each, few messages |
 
 ## What the ports found
 
@@ -29,12 +30,43 @@ same machine, `--release`:
 | `--actors:single` | **11 ms** | **10 ms** |
 | `--actors:thread` | 49–87 ms | 796–823 ms |
 | `--actors:batch` | 1050 ms | 2450 ms |
+| `--actors:pool` (4 workers) | **12 ms** | **10 ms** |
 
 `single` is **80x** faster than `thread` on the ring. Both benchmarks are
 chains of one-message-at-a-time handoffs, so every hop in `thread` mode is a
 cross-thread wake — a futex round trip, microseconds — where `single` mode
 switches a coroutine in nanoseconds. This is the case `--actors:` was added
 for, now measured on somebody else's benchmark instead of ours.
+
+`pool` (#222, 2026-12-31, the whole process, median of 7) runs the actors in
+turns on a worker per core, and a send from inside a turn queues the actor it
+wakes to run next on the same core. So a one-message chain never crosses a
+core, and pool lands within ~5 ms of `single` while keeping every core for a
+program that has work to share: 85x faster than `thread` on the ring.
+`thread`'s ping-pong is also erratic, 11 to 352 ms over the same seven runs;
+pool's stays between 11 and 15. The scheduler is measured against the others
+in `research/pool/`.
+
+The parallel side, `trapezoid.tuck` (2M pieces over 8 workers, median of 5,
+4 cores):
+
+| | TRAPEZOID |
+|---|---|
+| `--actors:single` | 148 ms |
+| `--actors:thread` | 63 ms |
+| `--actors:pool` | **60 ms** |
+
+On Odin (the same machine, median of 7, `--release`) the shape is the same:
+PP 4.9 / 36.0 / **9.4 ms** and THR 4.3 / 816.2 / **8.4 ms** for single /
+thread / pool, and TRAPEZOID 131.5 / 54.8 / 56.9 ms. On D: PP 6.6 / 67.8 /
+**10.7 ms**, THR 5.8 / 880.2 / **9.5 ms**, TRAPEZOID 557.9 / 191.7 / 194.5 ms
+(dmd's arithmetic is slower in every mode; pool still matches `thread`). On C:
+PP 4.3 / 38.3 / **9.4 ms**, THR 3.6 / 829.9 / **7.8 ms**, TRAPEZOID 143.5 / 55.3 /
+**38.9 ms**.
+
+`single` has one core for all eight; `thread` and pool both spread them over
+four. So pool matches `thread` where there is work to share and `single` where
+there is none, which is the trade `--actors:` used to make you choose.
 
 `batch` is worst, and predictably: with one message in flight a batch never
 fills, so every message waits for a flush point. The mode is for throughput

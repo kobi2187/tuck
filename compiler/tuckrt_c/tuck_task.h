@@ -42,7 +42,17 @@ typedef struct tk_frame {
   struct tk_frame *caller, *next;
   bool embedded;                   /* inside another frame, or on a stack */
 } tk_frame;
-typedef struct { bool done; tk_frame *waiter; } tk_slot;    /* a task somebody awaits */
+/* A task somebody awaits: the awaiting frame, or TK_DONE once the task is done.
+ * One word, so the handover is one swap on either side, and that swap is the
+ * task's last act: its frame may live in its awaiter's (#219), which under
+ * `--actors:pool` may go on, on another worker, the moment it sees it. */
+typedef struct { tk_frame *waiter; } tk_slot;
+#define TK_DONE ((tk_frame *)1)
+#ifdef TUCK_POOL
+#define tk_slot_done(s) (__atomic_load_n(&(s)->waiter, __ATOMIC_ACQUIRE) == TK_DONE)
+#else
+#define tk_slot_done(s) ((s)->waiter == TK_DONE)
+#endif
 
 /* A zeroed frame: at `at`, storage the caller has, or on the heap. */
 void *tk_frame_new(void *at, size_t size, tk_stage first);
@@ -50,17 +60,26 @@ void tk_frame_free(tk_frame *f);
 void tk_ready(tk_frame *f);
 void tk_complete(tk_slot *s);
 void tk_await_main(tk_slot *s);    /* from a fn that is no frame */
-/* `f` is over: free it, and go on in whoever called it. */
-static inline tk_hop tk_return_from(tk_frame *f) {
+/* `f` is over: free it, and go on in whoever called it; its awaiter, if any,
+ * is told last. */
+static inline tk_hop tk_return_from(tk_frame *f, tk_slot *res) {
   tk_hop h = f->caller ? (tk_hop){f->caller->stage, f->caller} : (tk_hop){0, 0};
   if (!f->embedded) tk_frame_free(f);
+  if (res) tk_complete(res);
   return h;
 }
 static inline tk_hop tk_await(tk_frame *f, tk_slot *s, tk_stage next) {
   f->stage = next;
-  if (s->done) return (tk_hop){next, f};
+#ifdef TUCK_POOL
+  tk_frame *none = 0;
+  if (__atomic_compare_exchange_n(&s->waiter, &none, f, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    return (tk_hop){0, 0};            /* its end readies `f` */
+  return (tk_hop){next, f};           /* done already */
+#else
+  if (s->waiter == TK_DONE) return (tk_hop){next, f};
   s->waiter = f;
   return (tk_hop){0, 0};
+#endif
 }
 #ifndef TK_TURN                     /* statements that may wait, in one turn */
 #define TK_TURN 16
@@ -96,8 +115,22 @@ typedef struct tk_ask {             /* a read made on the actor's thread */
   struct tk_ask *next;
   int done;
 } tk_ask;
+#ifdef TUCK_POOL
+/* `--actors:pool` (#222): what the workers move. tuck_pool.h knows nothing of
+ * actors; an actor holds one of these. */
+typedef struct tk_pool_node {
+  struct tk_pool_node *next;
+  int state, pending;               /* atomic: IDLE, QUEUED or RUNNING; poked since */
+  int home;                         /* a pinned one's worker, plus one; 0: any */
+  bool (*turn)(struct tk_pool_node *);   /* false: the turn ends itself, later */
+} tk_pool_node;
+#endif
 typedef struct tk_actor {           /* all zero is one not started yet */
   bool (*drain)(void);
+#ifdef TUCK_POOL
+  tk_pool_node node;                /* all its scheduling */
+  struct tk_co *co;                 /* a pinned one's stack, on its home worker */
+#endif
   pthread_t thread;
   tk_bell bell;
   pthread_mutex_t lock;             /* guards the boxes and the next five */

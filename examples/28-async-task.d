@@ -38,9 +38,12 @@ TuckFˑtuckˑtaskˑcompute* TuckNewˑtuckˑtaskˑcompute(TuckFˑtuckˑtaskˑcomp
 
 rt.TuckHop TuckRetˑtuckˑtaskˑcompute(TuckFˑtuckˑtaskˑcompute* tuckF, TRec_r!(long) v)
 {
-    rt.tuckSlFinish(tuckF.tuckRes, tuckF.tuckDest, v);
+    auto slot = tuckF.tuckRes;
+    rt.tuckSlFinish(slot, tuckF.tuckDest, v);
     TuckExitˑtuckˑtaskˑcompute(tuckF);
-    return rt.tuckSlReturnHop(&tuckF.tuckHdr);
+    auto h = rt.tuckSlReturnHop(&tuckF.tuckHdr);
+    if (slot !is null) rt.tuckSlSignal(slot);
+    return h;
 }
 
 rt.TuckHop TuckSˑtuckˑtaskˑcomputeˑ0(void* env)

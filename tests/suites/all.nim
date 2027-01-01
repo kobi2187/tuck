@@ -8,6 +8,7 @@
 import ../harness
 import actor_heartbeat
 import actor_mode
+import actor_pool
 import actor_result
 import android_build
 import apps
@@ -129,6 +130,7 @@ type Entry = tuple[name: string, body: SuiteProc, quick: bool]
 let registry: seq[Entry] = @[
   ("actor_heartbeat",     SuiteProc(actor_heartbeat.run),     false),
   ("actor_mode",          SuiteProc(actor_mode.run),          true),
+  ("actor_pool",          SuiteProc(actor_pool.run),          false),
   ("actor_result",        SuiteProc(actor_result.run),        true),
   ("android_build",       SuiteProc(android_build.run),       false),
   ("apps",                SuiteProc(apps.run),                false),

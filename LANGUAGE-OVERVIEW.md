@@ -1333,6 +1333,14 @@ one:
     waits, so it parks exactly as stackful does.
   * Under `--actors:single`, an actor whose handlers wait only on mailboxes
     runs as a frame.
+  * Under `--actors:pool` (#222, every backend, and the default for a program
+    under stackless: `thread` under stackful, `single` with `--c` or `--lib`), such an actor runs in TURNS on
+    N worker threads (`--workers:N`, one per core by default). A worker
+    handles what is in its mailbox and takes the next actor, so a hop between
+    two actors stays on one warm core while the other cores take whatever
+    else is ready. An actor whose handlers can pause is PINNED to one worker,
+    in a coroutine of its own: a handler that waits parks there, and the
+    worker runs other actors meanwhile. `TUCK_ACTORS` sets the default mode.
   * `tuck frames f.tuck` shows which fns become frames.
 * **Stackful** (`--concurrency:stackful`). A minicoro coroutine per task,
   with its own `mmap`'d stack. It is the one to debug with, since a
@@ -1362,9 +1370,11 @@ from anywhere else is refused (`TK-AC04`), and a `send` cannot name one
 
 **A handler that would wait starts a task instead** (#339). The actor goes on
 with its next message while the task waits for a socket or a timer, and the task
-reports back with a `send`. It runs on the actor's thread, between messages, so
-the two never touch a field at once; the program ends when it has finished, like
-any other task.
+reports back with a `send`. A task cannot write the actor's fields (`TK-AC14`)
+and takes its arguments by value, so the two never write the same thing; under
+`--actors:pool` it may run on any worker, beside the actor, and the tasks one
+handler starts spread over the cores (#222). Only an `await` waits for its task
+and goes on in order. The program ends when every task has finished.
 
 ```tuck
 task pushOut({fd: int, data: str}) -> void [io: net]:

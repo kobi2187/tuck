@@ -101,6 +101,8 @@ struct Coroutine
     CoroutineState state;
     bool ownsEntry;      /// the entry's closure frame is this coroutine's alone
     Coroutine* nextIdle; /// a library's: the next one waiting for a condition
+    void* owner;         /// --actors:pool: the pinned actor whose handlers run
+                         /// here, so code inside them knows whom it serves
 }
 
 // PER THREAD, not per program. Each actor runs on its own OS thread with its
@@ -678,6 +680,8 @@ private void stepOne()
     }
     framed = !(framed && coroCount > 0) && tuckSlRunOne();
     if (framed) return;
+    // Another worker took the frame that made this one look ready (#222).
+    if (coroCount == 0) return;
     auto c = takeReady();
     static if (tuckLib) if (tuckInLibrary) tuck_gate_touch();
     tuckCalls = 0;
@@ -728,6 +732,22 @@ private void startDeaf(Thread t)
     pthread_sigmask(SIG_BLOCK, &all, &had);
     t.start();
     pthread_sigmask(SIG_SETMASK, &had, null);
+}
+
+// What tuck_pool.d needs of this thread's scheduler and reactor.
+bool tuckLoopWaits() { return gLoop.inited && gLoop.waiters.length > 0; }
+bool tuckLoopPoll(int timeoutMs) { return runOnce(timeoutMs); }
+bool tuckHasReady() { return readyCount > 0; }
+void tuckStepOne() { stepOne(); }
+void tuckStartDeaf(Thread t) { startDeaf(t); }
+/// A bell: the reactor wakes on it, and passes over it, as it has no waiter.
+void tuckLoopAddBell(int fd)
+{
+    initLoop();
+    epoll_event ev;
+    ev.events = EPOLLIN;
+    ev.data.fd = fd;
+    epoll_ctl(gLoop.epfd, EPOLL_CTL_ADD, fd, &ev);
 }
 
 void tuckAsyncInit()
@@ -900,10 +920,24 @@ void spawnResult(T, F, Args...)(TuckAsyncResult!T slot, F fn, Args args)
 T tuckSlAwaitMain(T)(TuckSlot!T* s)
 {
     initLoop();
-    static if (tuckLib) if (tuckInLibrary) while (!s.done) tuckGiveWay();
-    while (!s.done)
+    static if (tuckLib) if (tuckInLibrary) while (!tuckSlDoneYet(s)) tuckGiveWay();
+    while (!tuckSlDoneYet(s))
     {
+        static if (tuckPool)
+        {
+            // A pinned actor's handler: its worker runs the task between its
+            // looks. On a worker, a task in flight elsewhere is no deadlock.
+            if (inCoroutine()) { tuckYield(); continue; }
+        }
         if (readyCount > 0) { stepOne(); continue; }
+        static if (tuckPool)
+        {
+            if (tuckOnPool())
+            {
+                if (!tuckPoolHelp()) { import core.atomic : pause; pause(); }
+                continue;
+            }
+        }
         if (gLoop.waiters.count == 0)
         {
             tuckSay("tuck: deadlock — an awaited task can never finish (stackless)");
@@ -972,11 +1006,27 @@ private struct Waiter
 version (TuckActorsSingle) private enum tuckSingle = true;
 else private enum tuckSingle = false;
 
+/// `--actors:pool` (`-version=TuckActorsPool`, #222): actors run in turns on
+/// N worker threads (tuck_pool.d); one whose handlers can pause is pinned to
+/// one of them, in a coroutine.
+version (TuckActorsPool)
+{
+    private enum tuckPool = true;
+    import tuck_pool;
+}
+else
+{
+    private enum tuckPool = false;
+    private struct PoolNode {}
+}
+
 private struct ActorSlot
 {
     TuckFrameHdr frame;   /// FIRST, so a frame actor's slot IS its frame
     Coroutine* co;        /// single mode: the actor's coroutine (null: a frame)
     bool queued;          /// single mode: queued already, so a send does not queue it twice
+    bool pooled;          /// --actors:pool: it runs in turns on the workers,
+    PoolNode node;        /// and `node` is all of its scheduling state
     DrainProc drain;
     Mutex lock;
     Condition cond;
@@ -1054,6 +1104,17 @@ private bool gHandling;                      /// per thread: in one of its handl
     /// A task it started may wait for room in its mailbox; the handler, which
     /// would make the room, may not.
 
+/// The actor the running code serves. Under pool, a pinned actor's handlers
+/// run in a coroutine of its own, which its worker resumes between other
+/// actors' turns: the coroutine names its actor.
+private ActorSlot* servedSlot()
+{
+    static if (tuckPool)
+        if (activeCoroutine !is null && activeCoroutine.owner !is null)
+            return cast(ActorSlot*) activeCoroutine.owner;
+    return gMySlot;
+}
+
 private void checkWaiters(ActorSlot* slot)
 {
     // Evaluate every registered predicate and wake whoever is satisfied.
@@ -1128,6 +1189,7 @@ private void wakeHeld(ActorSlot* slot)
 
 private void wakeActor(ActorSlot* slot)
 {
+    static if (tuckPool) if (slot.pooled) { tuckPoolPoke(&slot.node); return; }
     slot.lock.lock();
     wakeHeld(slot);
     slot.lock.unlock();
@@ -1228,12 +1290,27 @@ private void answerAsks(ActorSlot* slot)
     tellLibrary();
 }
 
+static if (tuckPool)
+    private ActorSlot*[PoolNestMax + 1] gTurnSlots;
+        /// per thread: the actors whose turns run on this worker, outermost
+        /// first: one that waits may have run others' meanwhile (tuckPoolHelp)
+
 /// An actor that waits for another one still answers reads of its own fields,
-/// so two actors that read each other both finish.
+/// so two actors that read each other both finish. On a worker, so does every
+/// actor whose turn it is in the middle of.
 private void answerWhileWaiting()
 {
+    static if (tuckPool)
+        foreach (s; gTurnSlots[0 .. tuckPoolDepth()]) answerAsks(s);
     static if (!tuckSingle)
-        if (gMySlot !is null) answerAsks(gMySlot);
+        if (auto mine = servedSlot()) answerAsks(mine);
+}
+
+/// A wait on a worker: run another actor's turn meanwhile. False elsewhere.
+private bool helpOnPool()
+{
+    static if (tuckPool) return tuckPoolHelp();
+    else return false;
 }
 
 /// Emitted in the drain loop after each handled message, so a predicate sees
@@ -1241,12 +1318,12 @@ private void answerWhileWaiting()
 /// is answered at the same boundary.
 void tuckCheckWaiters()
 {
-    if (gMySlot !is null)
+    if (auto mine = servedSlot())
     {
-        answerProbe(gMySlot);
-        answerAsks(gMySlot);
-        checkWaiters(gMySlot);
-        wakeWatchers(gMySlot);
+        answerProbe(mine);
+        answerAsks(mine);
+        checkWaiters(mine);
+        wakeWatchers(mine);
         tellOfRoom();
     }
 }
@@ -1481,7 +1558,87 @@ private void* startSingle(DrainProc drain, bool asFrame)
 void* tuckStartActor(DrainProc drain, string name = "")
 {
     static if (tuckSingle) return startSingle(drain, false);
+    // Its handlers can pause, so it keeps one stack, on one worker.
+    else static if (tuckPool) return startPooled(drain, name, true);
     else return startThread(drain, name);
+}
+
+static if (tuckPool)
+{
+    private ActorSlot* slotOf(PoolNode* n)
+    {
+        return cast(ActorSlot*) (cast(void*) n - ActorSlot.node.offsetof);
+    }
+
+    /// One turn of a pooled actor, on whichever worker took it: one swap of
+    /// its mailbox, then what a thread-mode actor does when it comes up empty.
+    /// Nothing is left open on this worker when it returns: its handlers
+    /// cannot pause.
+    private bool poolTurn(PoolNode* n)
+    {
+        auto slot = slotOf(n);
+        auto outer = gMySlot;
+        immutable outerHandling = gHandling;
+        gTurnSlots[tuckPoolDepth() - 1] = slot;
+        gMySlot = slot;
+        handleMail(slot);
+        answerProbe(slot);
+        answerAsks(slot);
+        checkWaiters(slot);
+        if (slot.watchNew) wakeWatchers(slot);
+        gMySlot = outer;
+        gHandling = outerHandling;
+        return true;
+    }
+
+    /// Resume a pinned actor's coroutine, on its home worker. It ends the turn
+    /// itself, now or after a wait.
+    private bool pinnedTurn(PoolNode* n)
+    {
+        auto slot = slotOf(n);
+        gTurnSlots[tuckPoolDepth() - 1] = slot;
+        if (slot.co is null)            // made here, so it lives on this thread
+        {
+            // A pinned actor's coroutine, forever: one swap of its mailbox,
+            // which may park mid-handler on this worker's reactor, then the
+            // end of the turn. Only the next turn resumes it.
+            slot.co = newCoroutine(delegate() {
+                for (;;)
+                {
+                    handleMail(slot);
+                    answerProbe(slot);
+                    answerAsks(slot);
+                    checkWaiters(slot);
+                    if (slot.watchNew) wakeWatchers(slot);
+                    tuckPoolEndTurn(&slot.node);
+                    suspend();
+                }
+            });
+            slot.co.owner = slot;
+        }
+        tuckCalls = 0;
+        resume(slot.co);
+        return false;
+    }
+
+    /// An actor the workers run: in turns on any of them, or pinned to one.
+    private void* startPooled(DrainProc drain, string name, bool pinned)
+    {
+        if (gSlotsLock is null) gSlotsLock = new Mutex();
+        auto slot = new ActorSlot();
+        slot.drain = drain;
+        slot.name = name;
+        slot.pooled = true;
+        slot.lock = new Mutex();        // guards `waiters`, as for a thread's
+        slot.node.turn = pinned ? &pinnedTurn : &poolTurn;
+        gSlotsLock.lock();
+        gActorSlots ~= slot;
+        gSlotsLock.unlock();
+        tuckPoolStart();
+        if (pinned) slot.node.home = tuckPoolHome();
+        tuckPoolAdd(&slot.node);
+        return cast(void*) slot;
+    }
 }
 
 private void* startThread(DrainProc drain, string name)
@@ -1541,8 +1698,16 @@ private void waitOnThread(void* handle, bool function() pred, scope string[] rea
     watchOthers(slot, reads);
     slot.lock.lock();
     tuckPushPtr(slot.waiters, w);
-    wakeHeld(slot);           // evaluate ONCE IMMEDIATELY: it may already hold
-    slot.lock.unlock();
+    if (slot.pooled)
+    {
+        slot.lock.unlock();
+        wakeActor(slot);      // evaluate ONCE IMMEDIATELY: it may already hold
+    }
+    else
+    {
+        wakeHeld(slot);
+        slot.lock.unlock();
+    }
     // From a TASK: park through the reactor — blocking the thread would freeze
     // every other task on it.
     //
@@ -1563,6 +1728,7 @@ private void waitOnThread(void* handle, bool function() pred, scope string[] rea
         {
             answerWhileWaiting();
             if (tuckInLibrary) tuckGiveWay();
+            else if (helpOnPool()) {}
             else if (readyCount > 0) stepOne();
             else runOnce(1);
         }
@@ -1596,9 +1762,10 @@ void tuckDrainActors()
         return;
     }
     import core.time : dur;
-    for (uint looks = 0; !allActorsIdle(); ++looks)
+    for (uint looks = 0; !everyActorIdle(); ++looks)
         if (looks > askSpins) Thread.sleep(dur!"usecs"(50));   // a task of an actor's still waits
     retireActors();
+    static if (tuckPool) tuckPoolRetire();
 }
 
 /// Nothing on this thread can run or wake, and no actor on a thread of its own
@@ -1608,7 +1775,21 @@ private bool nothingLeft()
     if (readyCount > 0 || gLoop.waiters.length > 0) return false;
     static if (tuckBatchMode) tuckFlushStaged();
     static if (tuckSingle) return true;
-    else return gSlotsLock is null || allActorsIdle();
+    else return gSlotsLock is null || everyActorIdle();
+}
+
+/// Under pool, the workers' count and the threads' flags are two looks, not
+/// one: an actor on one side can wake the other between them. So the pool is
+/// looked at on both sides of the threads, and no turn may begin meanwhile.
+private bool everyActorIdle()
+{
+    static if (tuckPool)
+    {
+        immutable epoch = tuckPoolEpoch();
+        return tuckPoolIdle(gStopped) && allActorsIdle() && tuckPoolIdle(gStopped) &&
+               tuckPoolEpoch() == epoch;
+    }
+    else return allActorsIdle();
 }
 
 private bool allActorsIdle()
@@ -1635,12 +1816,13 @@ private void retireActors()
     gSlotsLock.unlock();
     foreach (s; slots)
     {
+        if (s.pooled) continue;           // the pool's workers retire apart
         s.lock.lock();
         s.retiring = true;
         wakeHeld(s);
         s.lock.unlock();
     }
-    foreach (s; slots) s.thread.join();
+    foreach (s; slots) if (!s.pooled) s.thread.join();
     tuckFreeBlock(cast(void*) slots.ptr);
 }
 
@@ -1676,6 +1858,7 @@ void tuckNotifySend(void* handle)
         else tuckSlReady(&slot.frame);
         return;
     }
+    static if (tuckPool) if (slot.pooled) { tuckPoolPoke(&slot.node); return; }
     if (atomicLoad(slot.parked)) wakeActor(slot);
 }
 
@@ -1701,6 +1884,9 @@ void tuckAwaitRoom(void* handle, string actor)
     auto slot = cast(ActorSlot*) handle;
     static if (tuckSingle)
         immutable selfSend = inCoroutine() ? running() is slot.co : gFrameActor is slot;
+    else static if (tuckPool)
+        immutable selfSend = inCoroutine() ? running().owner is cast(void*) slot
+                                           : gMySlot is slot && gHandling;
     else
         immutable selfSend = gMySlot is slot && gHandling && !inCoroutine();
     if (selfSend)
@@ -1717,6 +1903,7 @@ void tuckAwaitRoom(void* handle, string actor)
     }
     else if (inCoroutine()) tuckYield();     // re-queues the caller first
     else if (gMySlot is slot) handleMail(slot);   // a frame it started
+    else if (helpOnPool()) {}
     else if (readyCount > 0) stepOne();
     else static if (tuckSingle) runOnce(1);
     else Thread.yield();
@@ -1758,6 +1945,7 @@ private void answerStep()
     answerWhileWaiting();
     if (tuckInLibrary) tuckGiveWay(1);
     else if (inCoroutine()) tuckYield();
+    else if (helpOnPool()) {}
     else if (readyCount > 0) stepOne();
     else static if (tuckSingle) runOnce(1);
     else Thread.yield();
@@ -1791,7 +1979,7 @@ void tuckAskSlot(void* handle, ActorAsk* ask)
 bool tuckAnswersItself(void* handle)
 {
     static if (tuckSingle) return true;
-    else return handle is null || gMySlot is cast(ActorSlot*) handle;
+    else return handle is null || servedSlot() is cast(ActorSlot*) handle;
 }
 
 /// A number of an actor's, which its thread may change at any time: the compiler
@@ -1947,6 +2135,7 @@ TuckHop tuckSlOnStack(TuckFrameHdr* f, TuckStageFn next, void function(void*) bo
 void* tuckStartActorFrame(DrainProc drain, string name = "")
 {
     static if (tuckSingle) return startSingle(drain, true);
+    else static if (tuckPool) return startPooled(drain, name, false);
     else return tuckStartActor(drain, name);
 }
 
