@@ -153,7 +153,26 @@ void tk_peeked(void);
 #else
 #define tk_peeked() ((void)0)
 #endif
-#define tk_peek(x) (tk_peeked(), *(volatile __typeof__(x) *)&(x))
+/* The load is atomic, and so is the owner's store (tk_poke): a plain store
+ * beside it is a data race by C11, though no word tears (#424). Relaxed:
+ * on x86-64 and ARM64 each is the plain load or store it was. A float's
+ * are the generic builtins, which __atomic_load_n does not take. */
+#define tk_peek(x) (tk_peeked(), __atomic_load_n(&(x), __ATOMIC_RELAXED))
+#define tk_poke(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELAXED)
+static inline double tk_peek_f64(double *p) {
+  double v;
+  tk_peeked();
+  __atomic_load(p, &v, __ATOMIC_RELAXED);
+  return v;
+}
+static inline float tk_peek_f32(float *p) {
+  float v;
+  tk_peeked();
+  __atomic_load(p, &v, __ATOMIC_RELAXED);
+  return v;
+}
+static inline void tk_poke_f64(double *p, double v) { __atomic_store(p, &v, __ATOMIC_RELAXED); }
+static inline void tk_poke_f32(float *p, float v) { __atomic_store(p, &v, __ATOMIC_RELAXED); }
 void tk_ask_of(tk_actor *a, tk_ask *ask);
 /* Until `pred` holds: `a` tests it after each message. `wide`: it reads other
  * actors as well. */

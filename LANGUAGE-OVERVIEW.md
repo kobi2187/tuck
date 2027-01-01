@@ -1408,7 +1408,10 @@ Counter.total                    # read public state
 = 0` from outside is refused: give the actor a handler that does it, and send.
 
 **A text, list or record is read by asking the actor** (ruled 2026-12-23, #282).
-`Counter.total` is a number: it is read directly and never waits. For `Log.name`
+`Counter.total` is a number: it is read directly and never waits. The read is
+an atomic load and the actor's own store to that field an atomic store (#424),
+so on another thread it sees the old number or the new one, never a torn one;
+on x86-64 and ARM64 each is the plain move it was. For `Log.name`
 the actor makes the copy itself, between two messages, so the reader waits until
 the message being handled is done and never sees one half-way through. It passes
 the messages still in the queue. A task that waits this way lets other tasks run,

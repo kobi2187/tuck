@@ -1540,6 +1540,36 @@ tuckPeek :: #force_inline proc(x: $T) -> T {
 	return x
 }
 
+// The same of a field, which has an address: an atomic load, as the owner's
+// store to it is atomic (tuckPoke), so the two are no data race (#424).
+// Relaxed, at the word's size: on x86-64 and ARM64 the plain load it was.
+tuckPeekAt :: #force_inline proc(p: ^$T) -> T {
+	intrinsics.atomic_signal_fence(.Seq_Cst)
+	when TUCK_ACTORS_BATCH { tuckFlushDueStaged() }
+	when size_of(T) == 8 {
+		return transmute(T)intrinsics.atomic_load_explicit((^u64)(p), .Relaxed)
+	} else when size_of(T) == 4 {
+		return transmute(T)intrinsics.atomic_load_explicit((^u32)(p), .Relaxed)
+	} else when size_of(T) == 2 {
+		return transmute(T)intrinsics.atomic_load_explicit((^u16)(p), .Relaxed)
+	} else {
+		return transmute(T)intrinsics.atomic_load_explicit((^u8)(p), .Relaxed)
+	}
+}
+
+// An actor's store to a field another thread reads directly (#424).
+tuckPoke :: #force_inline proc(p: ^$T, v: T) {
+	when size_of(T) == 8 {
+		intrinsics.atomic_store_explicit((^u64)(p), transmute(u64)v, .Relaxed)
+	} else when size_of(T) == 4 {
+		intrinsics.atomic_store_explicit((^u32)(p), transmute(u32)v, .Relaxed)
+	} else when size_of(T) == 2 {
+		intrinsics.atomic_store_explicit((^u16)(p), transmute(u16)v, .Relaxed)
+	} else {
+		intrinsics.atomic_store_explicit((^u8)(p), transmute(u8)v, .Relaxed)
+	}
+}
+
 // A read of a text, list or record of another actor (`Log.name`): `read` copies
 // it, on the ACTOR's thread, between two messages, so it never sees one the
 // handler is replacing (issue #282). Like a ping it passes the mailbox, and it

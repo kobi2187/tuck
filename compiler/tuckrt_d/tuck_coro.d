@@ -1991,6 +1991,36 @@ T tuckPeek(T)(T x)
     static if (tuckBatchMode) tuckFlushDueStaged();
     return x;
 }
+
+/// The same of a field, which has an address: an atomic load, as the owner's
+/// store to it is atomic (tuckPoke), so the two are no data race (#424).
+/// Relaxed, at the word's size: on x86-64 and ARM64 the plain load it was.
+T tuckPeekAt(T)(T* p)
+{
+    import core.atomic : atomicLoad, MemoryOrder;
+    lookAgain();
+    static if (tuckBatchMode) tuckFlushDueStaged();
+    alias W = WordOf!T;
+    W w = atomicLoad!(MemoryOrder.raw)(*cast(shared(W)*) p);
+    return *cast(T*) &w;
+}
+
+/// An actor's store to a field another thread reads directly (#424).
+void tuckPoke(T, V)(ref T x, V v)
+{
+    import core.atomic : atomicStore, MemoryOrder;
+    T t = v;
+    alias W = WordOf!T;
+    atomicStore!(MemoryOrder.raw)(*cast(shared(W)*) &x, *cast(W*) &t);
+}
+
+private template WordOf(T)
+{
+    static if (T.sizeof == 8) alias WordOf = ulong;
+    else static if (T.sizeof == 4) alias WordOf = uint;
+    else static if (T.sizeof == 2) alias WordOf = ushort;
+    else alias WordOf = ubyte;
+}
 version (LDC) private void lookAgain()
 {
     import ldc.llvmasm : __asm;

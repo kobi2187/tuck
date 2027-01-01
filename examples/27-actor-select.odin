@@ -21,9 +21,9 @@ handleMsg_tuckˑactorˑAccumulator :: proc(self: ^tuckˑactorˑAccumulator, msg:
 	switch msg.tuckTag {
 	case .msgAdd:
 		n := msg.n
-self.total = rt.tuckArith(self.total, n, .Add, .Trap, "int")
+rt.tuckPoke(&self.total, rt.tuckArith(self.total, n, .Add, .Trap, "int"))
 	case .msgFinish:
-self.done = true
+rt.tuckPoke(&self.done, true)
 	}
 }
 
@@ -51,7 +51,7 @@ sendFinish_tuckˑactorˑAccumulator :: proc(self: ^tuckˑactorˑAccumulator) {
 }
 
 tuckˑfnˑready :: proc () -> bool {
-  return rt.tuckPeek(tuckˑactorˑAccumulatorSingleton.done)
+  return rt.tuckPeekAt(&tuckˑactorˑAccumulatorSingleton.done)
 }
 
 tuckˑfnˑmain :: proc () -> int {
@@ -60,7 +60,7 @@ tuckˑfnˑmain :: proc () -> int {
   }
   sendFinish_tuckˑactorˑAccumulator(&tuckˑactorˑAccumulatorSingleton)
   rt.tuckWaitOn(tuckˑactorˑAccumulatorSlot, tuckˑfnˑready)
-  return rt.tuckPeek(tuckˑactorˑAccumulatorSingleton.total)
+  return rt.tuckPeekAt(&tuckˑactorˑAccumulatorSingleton.total)
 }
 
 main :: proc() {

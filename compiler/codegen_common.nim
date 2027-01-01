@@ -1380,3 +1380,12 @@ proc edgeNames*(fields: seq[FieldDef]): string =
   ## value (`toStr`) has to tell it from a list.
   for f in fields:
     if isEdge(f.typ): result.add (if result == "": " " else: "") & f.name & " "
+
+proc peekHasPlace*(res: Resolution, e: Expr): bool =
+  ## A word of another actor's read directly (`othersWord`) is a place of its
+  ## own, read with an atomic load (#424), unless it is the length of a text
+  ## or a list: that is a call on every backend but C, with no address.
+  if e == nil or e.kind != exkField: return false
+  if e.fieldName != "len": return true
+  let t = res.typeFor(e.receiver)
+  not (seqElem(t) != nil or t != nil and t.kind == tkNamed and t.name == "str")

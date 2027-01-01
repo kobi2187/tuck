@@ -169,6 +169,8 @@ proc genAssign*(ctx: var OdinCodegenCtx, e: Expr): string =
   let threaded = threadedCall(e)
   if threaded != nil: return ctx.genThreadedAssign(e, threaded)
   let valStr = ctx.genOdinExpr(e.assignVal)
+  if ctx.res.isPeekedStore(e):      # read directly by another thread (#424)
+    return "rt.tuckPoke(&" & ctx.genOdinAssignTarget(e.target) & ", " & valStr & ")"
   if e.target.kind == exkVar and e.target.name notin ctx.definedVars and
      not ctx.res.isOwnerField(e.target):
     return ctx.genOdinVarDecl(e, valStr)

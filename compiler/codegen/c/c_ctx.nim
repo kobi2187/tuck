@@ -25,6 +25,7 @@
 # in when it is loaded, as in the other backends' *_ctx.nim.
 import std/[json, tables, sets, strutils]
 import ../../[ast, resolution, codegen_common, stages]
+from ../../type_layout import floatName
 
 type
   Owed* = object
@@ -232,7 +233,10 @@ var cStmtGen*: proc(ctx: var CCodegenCtx, s: Expr) {.nimcall.}
 proc genCExpr*(ctx: var CCodegenCtx, e: Expr): string =
   ## One expression as C text; what must run before it is already in `buf`.
   result = cExprGen(ctx, e)
-  if ctx.res.isOthersWord(e): result = "tk_peek(" & result & ")"
+  # An atomic load (#424): a float's is its own, as __atomic_load_n takes none.
+  if ctx.res.isOthersWord(e):
+    let f = floatName(ctx.res, ctx.module, ctx.res.typeFor(e))
+    result = (if f == "": "tk_peek(" else: "tk_peek_" & f & "(&") & result & ")"
 
 proc genCStmt*(ctx: var CCodegenCtx, s: Expr) =
   ## One statement, written to `buf`.

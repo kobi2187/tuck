@@ -196,6 +196,7 @@ proc prepareCommon(prog: seq[LoadedModule], semLayer: Resolution,
   semLayer.indexTypes(result.mods.mapIt(it.m))
   let t0 = vBegin(psLowering)
   for lm in result.mods.mitems: askActors(semLayer, lm.m)
+  for lm in result.mods.mitems: markPeekedStores(semLayer, lm.m)   # every read known
                                          #    another actor's text is asked for
   for lm in result.mods:
     let ts = epochTime()

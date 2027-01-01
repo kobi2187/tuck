@@ -43,8 +43,8 @@ handleMsg_tuckˑactorˑResult :: proc(self: ^tuckˑactorˑResult, msg: tuckˑact
 	switch msg.tuckTag {
 	case .msgPut:
 		c := msg.c
-    self.code = c
-    self.ready = true
+    rt.tuckPoke(&self.code, c)
+    rt.tuckPoke(&self.ready, true)
 	}
 }
 
@@ -110,7 +110,7 @@ tuckˑtaskˑclient :: proc(port: int) {
 }
 
 tuckˑfnˑdone :: proc () -> bool {
-  return rt.tuckPeek(tuckˑactorˑResultSingleton.ready)
+  return rt.tuckPeekAt(&tuckˑactorˑResultSingleton.ready)
 }
 
 tuckˑfnˑmain :: proc () -> int {
@@ -135,7 +135,7 @@ tuckˑfnˑmain :: proc () -> int {
       tuckˑmodˑnet.close(tuckˑvˑl.value.fd)
       rt.tuckTurn()
       tuckˑmodˑscheduler.stop()
-      return rt.tuckPeek(tuckˑactorˑResultSingleton.code)
+      return rt.tuckPeekAt(&tuckˑactorˑResultSingleton.code)
   }
   return 1
 }

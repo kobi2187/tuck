@@ -148,6 +148,11 @@ proc isFloat*(res: Resolution, m: Module, t: Type): bool =
   ## `f64`, `f32`, or a type declared as one (`distinct Metres = f64`).
   res.layoutOf(m, t).kind == lyFloat
 
+proc floatName*(res: Resolution, m: Module, t: Type): string =
+  ## "f32" or "f64" for a float, or a type declared as one; "" for any other.
+  let l = res.layoutOf(m, t)
+  if l.kind != lyFloat: "" elif l.name == "f32": "f32" else: "f64"
+
 # --- does a value own storage? --------------------------------------------------
 
 proc mayOwn(res: Resolution, m: Module, t: Type, depth: int): bool

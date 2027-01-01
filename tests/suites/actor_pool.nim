@@ -264,6 +264,36 @@ fn main() -> int:
   return 0
 """
 
+const words = """
+type Mode = {Idle, Busy}
+
+actor Gauge:
+  level: f64 = 0.0
+  small: f32 = 0.0
+  lit: bool = false
+  mode: Mode = Idle
+  count: i32 = 0
+  on tick({by: f64}):
+    level = level + by
+    small = small + 1.0
+    lit = true
+    mode = Busy
+    count = count + 1
+
+fn settled() -> bool:
+  return Gauge.count == 4 and Gauge.lit and Gauge.mode == Busy and Gauge.level > 1.5 and Gauge.small > 3.5
+
+fn main() -> int:
+  for i in 0 ..< 4:
+    Gauge send tick {by: 0.5}
+  Gauge.waitUntil {pred: :settled}
+  return Gauge.count ^int
+"""
+  ## Another actor's words of each kind, read while their owner writes them:
+  ## an atomic load beside an atomic store (#424). c_sanitizers' thread
+  ## sanitizer run is what sees a race; this is that each kind builds and
+  ## answers right on every backend.
+
 const spread = """
 import console
 
@@ -363,6 +393,12 @@ proc run*(t: var T) =
   t.both "an actor whose handler sleeps is pinned, and trades with a pooled one", 20
   t.src asleep
   t.both "a pinned actor asleep in its handler leaves its worker to the others", 4
+  t.src words
+  t.both "another actor's words of every kind, read while it writes them", 4
+  t.emits "an actor's store to a word another reads is atomic (Nim)", r"tuckPoke\(self\.count, "
+  t.emits "and the read is an atomic load (Nim)", r"tuckPeekAt\(addr tuckˑactorˑGaugeSingleton\.level\)"
+  t.emitsOdin "the same on Odin", r"rt\.tuckPoke\(&self\.mode, "
+  t.emitsD "the same on D", r"rt\.tuckPoke\(self\.lit, "
   t.src spread
   t.both "tasks a handler starts spread over the workers, each awaiting its own", 8
   t.src exits

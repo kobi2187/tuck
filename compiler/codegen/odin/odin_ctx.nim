@@ -11,6 +11,7 @@
 # cycle. The same arrangement as the Nim backend's nim_ctx.nim.
 import std/[tables, sets, strutils]
 import ../../[shape_pool, name_prefix, ast, ast_query, resolution, decl_index]
+from ../../codegen_common import peekHasPlace
 export decl_index
 
 type
@@ -369,7 +370,8 @@ var odinExprGen*: proc(ctx: var OdinCodegenCtx, e: Expr): string {.nimcall.}
 proc genOdinExpr*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## One expression as Odin text: the dispatch in odin_expr.nim.
   result = odinExprGen(ctx, e)
-  if ctx.res.isOthersWord(e): result = "rt.tuckPeek(" & result & ")"
+  if ctx.res.isOthersWord(e):     # an atomic load where it is a place (#424)
+    result = (if peekHasPlace(ctx.res, e): "rt.tuckPeekAt(&" else: "rt.tuckPeek(") & result & ")"
 
 var odinDeclGen*: proc(ctx: var OdinCodegenCtx, d: Decl): string {.nimcall.}
   ## The declaration dispatch, installed by odin_decl.nim at load.

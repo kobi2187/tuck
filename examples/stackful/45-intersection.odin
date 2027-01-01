@@ -221,7 +221,7 @@ tuckˑfnˑpoll :: proc (d: Detector) -> tuckˑtypeˑDemand {
 }
 
 tuckˑfnˑsettled :: proc () -> bool {
-  return (rt.tuckPeek(tuckˑactorˑSignalsSingleton.cycles) > 2)
+  return (rt.tuckPeekAt(&tuckˑactorˑSignalsSingleton.cycles) > 2)
 }
 
 tuckˑfnˑreport :: proc (d: Detector) {
@@ -250,7 +250,7 @@ tuckˑfnˑmain :: proc () -> int {
   tuckˑfnˑdrive()
   rt.tuckTurn()
   rt.tuckWaitOn(tuckˑactorˑSignalsSlot, tuckˑfnˑsettled)
-  return tuckˑfnˑphaseIndex(rt.tuckPeek(tuckˑactorˑSignalsSingleton.phase))
+  return tuckˑfnˑphaseIndex(rt.tuckPeekAt(&tuckˑactorˑSignalsSingleton.phase))
 }
 
 main :: proc() {

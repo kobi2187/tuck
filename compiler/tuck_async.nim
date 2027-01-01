@@ -1172,14 +1172,40 @@ proc tuckFlushDueStaged*() {.gcsafe.} = ({.cast(gcsafe).}:
     if h.flushDue(h.data): handedOver = true
   if handedOver: wakeAllParked())
 
-proc tuckPeek*[T](x: T): T {.inline.} =
-  ## A number of an actor's, which its thread may change at any time: the C
-  ## compiler may keep no copy of it from one look to the next (#367). A loop
-  ## that waits for one sends nothing meanwhile, so this looks at the deadline
-  ## of what is staged.
+proc tuckPeeked*() {.inline.} =
+  ## Ahead of a look at a number of an actor's, which its thread may change at
+  ## any time: the C compiler may keep no copy of it from one look to the next
+  ## (#367). A loop that waits for one sends nothing meanwhile, so this looks
+  ## at the deadline of what is staged.
   {.emit: "__asm__ volatile(\"\" ::: \"memory\");".}
   when TuckActorsBatch: tuckFlushDueStaged()
+
+template tuckWordAs[T](p: ptr T, op: untyped): untyped =
+  ## `op` on `p` as the integer of T's size: the atomics take no float or enum.
+  when sizeof(T) == 8: op(cast[ptr int64](p))
+  elif sizeof(T) == 4: op(cast[ptr int32](p))
+  elif sizeof(T) == 2: op(cast[ptr int16](p))
+  else: op(cast[ptr int8](p))
+
+proc tuckPeek*[T](x: T): T {.inline.} =
+  ## A look at a length, which has no address of its own.
+  tuckPeeked()
   x
+
+proc tuckPeekAt*[T](p: ptr T): T {.inline.} =
+  ## A look at a field: an atomic load, as the owner's store to it is atomic
+  ## (tuckPoke), so the two are no data race (#424). Relaxed: on x86-64 and
+  ## ARM64 the plain load it was.
+  tuckPeeked()
+  template load(q): untyped = cast[T](atomicLoadN(q, ATOMIC_RELAXED))
+  tuckWordAs(p, load)
+
+proc tuckPoke*[T](x: var T, v: T) {.inline.} =
+  ## An actor's store to a field another thread reads directly (#424): atomic,
+  ## as that read is, so the two are no data race. Relaxed: on x86-64 and ARM64
+  ## the plain store it was.
+  template store(q): untyped = atomicStoreN(q, cast[typeof(q[])](v), ATOMIC_RELAXED)
+  tuckWordAs(addr x, store)
 
 # A COROUTINE NEVER MIGRATES BETWEEN THREADS, and that is now load-bearing.
 #

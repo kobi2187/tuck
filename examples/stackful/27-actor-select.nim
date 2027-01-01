@@ -25,9 +25,9 @@ proc handleMsg*(self: tuckˑactorˑAccumulator, msg: tuckˑactorˑAccumulatorMsg
   case msg.tuckTag
   of msgAdd:
     let n = msg.n
-    self.total = tuckArith(self.total, n, ovAdd, ovTrap, "int")
+    tuckPoke(self.total, tuckArith(self.total, n, ovAdd, ovTrap, "int"))
   of msgFinish:
-    self.done = true
+    tuckPoke(self.done, true)
 
 proc draintuckˑactorˑAccumulator(): bool {.gcsafe.} =
   {.cast(gcsafe).}:
@@ -42,7 +42,7 @@ proc registerActortuckˑactorˑAccumulator*() =
   tuckˑactorˑAccumulatorSlot = tuckStartActor(draintuckˑactorˑAccumulator)
 
 proc tuckˑfnˑready*(): bool =
-  return tuckPeek(tuckˑactorˑAccumulatorSingleton.done)
+  return tuckPeekAt(addr tuckˑactorˑAccumulatorSingleton.done)
 
 proc tuckˑfnˑmain*(): int =
   for tuckˑvˑi in (1 .. 10):
@@ -55,5 +55,5 @@ proc tuckˑfnˑmain*(): int =
   tuckNotifySend(tuckˑactorˑAccumulatorSlot)
   tuckTurn()
   tuckWaitOn(tuckˑactorˑAccumulatorSlot, tuckˑfnˑready)
-  return tuckPeek(tuckˑactorˑAccumulatorSingleton.total)
+  return tuckPeekAt(addr tuckˑactorˑAccumulatorSingleton.total)
 

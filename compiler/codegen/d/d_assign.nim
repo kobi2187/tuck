@@ -201,6 +201,8 @@ proc genDAssign*(ctx: var DCodegenCtx, e: Expr): string =
   # reads as an ordinary call at the source level, which is the point
   # (spec §9.2): the effect marker is the async annotation, there is no
   # await keyword.
+  if ctx.res.isPeekedStore(e):      # read directly by another thread (#424)
+    return "rt.tuckPoke(" & ctx.genDAssignTarget(e.target) & ", " & ctx.genDExpr(e.assignVal) & ")"
   let bound = ctx.genDBoundTaskCall(e)
   if bound != "": return bound
   let inPlace = ctx.genDInPlaceAssign(e)
