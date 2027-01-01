@@ -1881,7 +1881,12 @@ beside the .tuck), compiled for every backend. Such a file says which
 libraries it needs itself, with `#pragma comment(lib, "sqlite3")` lines: every
 backend links what they name (compiler/c_sources.nim). `std.db`'s sqlite
 driver is one: a plain C file keeping sqlite's pointers in tables, declared
-with guarded buffers for its text, the same C on Nim, Odin, D and C.
+with guarded buffers for its text, the same C on Nim, Odin, D and C. Such a
+file keeps a library's pointers in `tuck_handles.h` tables (locked, since tasks
+and actors may run on other threads; `compiler/tuckrt_c/`, on every backend's
+include path for these files), and Tuck holds the handles. The stdlib-project's
+secret buffers, ALSA playback, disk calls and zlib formats are shims of this
+kind too.
 
 Types declared *inside* an extern block are foreign. Structs by value both
 directions, C enums with explicit values (`= 10` is load-bearing — a

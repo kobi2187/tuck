@@ -2451,7 +2451,7 @@ when isMainModule:
       ## The program's own C, for the machine it will run on.
       let compile = if metalBuild: "arm-none-eabi-gcc -c -mthumb -mno-unaligned-access -mcpu=" & board.cpu
                     else: "cc -c -fPIC"
-      try: result = mods.buildCObjects(outDir, compile)
+      try: result = mods.buildCObjects(outDir, compile & " -I" & quoteShell(shimIncludeDir()))
       except IOError as e: die("tuck: " & e.msg)
     createDir(outDir)
     let base = extractFilename(path).changeFileExt("")
@@ -2698,7 +2698,7 @@ when isMainModule:
       echo "wrote ", cPath
       vEnd(psEmitting, t0)
       for f in ["tuck_rt.h", "tuck_rt.c", "tuck_sys.c", "tuck_store.h", "tuck_store.c",
-                "tuck_shim.h", "tuck_net.c", "tuck_task.h", "tuck_task.c", "tuck_gate.c", "tuck_threads.h", "tuck_pool.h",
+                "tuck_shim.h", "tuck_handles.h", "tuck_net.c", "tuck_task.h", "tuck_task.c", "tuck_gate.c", "tuck_threads.h", "tuck_pool.h",
                 "tuck_metal.c", "tuck_region.c"]:
         copyFile(getAppDir() / "compiler" / "tuckrt_c" / f, outDir / f)
       copyFile(getAppDir() / "compiler" / "vendor" / "minicoro" / "minicoro.h",
@@ -3061,6 +3061,7 @@ when isMainModule:
         let panicFlag = if libBuild: "" else: "--panics:on "
         let nimOpts = "nim c --hints:off --warnings:off --mm:none -d:useMalloc --exceptions:goto " & panicFlag & nimFlags & asyncFlags & osDefine(emittedNim) &
                      prog.cLibraries.mapIt(" --passL:" & quoteShell("-l" & it)).join &
+                     (if prog.cSources.len > 0: " --passC:" & quoteShell("-I" & shimIncludeDir()) else: "") &
                      # The gate makes the shared scheduler safe, which Nim cannot see.
                      (if libGated: " -d:tuckLib --threadAnalysis:off" else: "") &
                      systemSlotFlags &

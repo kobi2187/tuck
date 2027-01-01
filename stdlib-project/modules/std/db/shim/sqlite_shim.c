@@ -2,51 +2,17 @@
  * says what each fn takes and gives). Only what Tuck cannot hold is here: the
  * two pointer tables, and the calls that need a pointer from them. */
 #include "sqlite_shim.h"
-#include <pthread.h>
+#include "tuck_handles.h"
 #include <sqlite3.h>
 #include <stdlib.h>
 #include <string.h>
 #pragma comment(lib, "sqlite3")
 
-/* A table of pointers. An entry stays where it was made, NULL once closed, so a
- * handle never names another connection. Locked: actors may run on threads. */
-typedef struct { void **at; int64_t len, cap; } table;
-static table dbs, stmts;
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+/* sqlite's connections and statements, Tuck holding their handles. */
+static tuck_handles dbs = TUCK_HANDLES, stmts = TUCK_HANDLES;
 
-static int64_t add(table *t, void *p) {
-  int64_t h;
-  pthread_mutex_lock(&lock);
-  if (t->len == t->cap) {
-    t->cap = t->cap ? t->cap * 2 : 8;
-    t->at = realloc(t->at, (size_t)t->cap * sizeof *t->at);
-    if (!t->at) abort();
-  }
-  h = t->len++;
-  t->at[h] = p;
-  pthread_mutex_unlock(&lock);
-  return h;
-}
-
-static void *at(table *t, int64_t h) {
-  void *p;
-  pthread_mutex_lock(&lock);
-  p = h >= 0 && h < t->len ? t->at[h] : NULL;
-  pthread_mutex_unlock(&lock);
-  return p;
-}
-
-static void *take(table *t, int64_t h) {
-  void *p;
-  pthread_mutex_lock(&lock);
-  p = h >= 0 && h < t->len ? t->at[h] : NULL;
-  if (p) t->at[h] = NULL;
-  pthread_mutex_unlock(&lock);
-  return p;
-}
-
-#define DB(h) ((sqlite3 *)at(&dbs, h))
-#define ST(h) ((sqlite3_stmt *)at(&stmts, h))
+#define DB(h) ((sqlite3 *)tuck_handle_at(&dbs, h))
+#define ST(h) ((sqlite3_stmt *)tuck_handle_at(&stmts, h))
 
 /* What sqlite reads to a NUL, copied from bytes that end without one. */
 static char *text(const uint8_t *p, uint64_t size) {
@@ -69,13 +35,13 @@ int64_t tk_sqlite_open(const uint8_t *path, uint64_t size) {
   char *name = text(path, size);
   int rc = sqlite3_open(name, &db);
   free(name);
-  if (rc == SQLITE_OK) return add(&dbs, db);
+  if (rc == SQLITE_OK) return tuck_handle_add(&dbs, db);
   sqlite3_close(db);
   return -1;
 }
 
 /* close_v2: statements still open finish the connection when they do. */
-void tk_sqlite_close(int64_t db) { sqlite3_close_v2(take(&dbs, db)); }
+void tk_sqlite_close(int64_t db) { sqlite3_close_v2(tuck_handle_take(&dbs, db)); }
 
 uint64_t tk_sqlite_error_size(int64_t db) { return DB(db) ? strlen(sqlite3_errmsg(DB(db))) : 0; }
 
@@ -88,10 +54,10 @@ int64_t tk_sqlite_prepare(int64_t db, const uint8_t *sql, uint64_t size) {
   sqlite3_stmt *st = NULL;
   if (!DB(db) || sqlite3_prepare_v2(DB(db), (const char *)sql, (int)size, &st, NULL) != SQLITE_OK)
     return -1;
-  return add(&stmts, st);
+  return tuck_handle_add(&stmts, st);
 }
 
-void tk_sqlite_finalize(int64_t st) { sqlite3_finalize(take(&stmts, st)); }
+void tk_sqlite_finalize(int64_t st) { sqlite3_finalize(tuck_handle_take(&stmts, st)); }
 
 int64_t tk_sqlite_bind_int(int64_t st, int64_t idx, int64_t v) {
   return ST(st) ? sqlite3_bind_int64(ST(st), (int)idx, v) : -1;

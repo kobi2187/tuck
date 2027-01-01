@@ -9,68 +9,80 @@ import seq str text encoding fs iter
 errors [policy: strict]
 
 # Each answers bytes: a digit saying what went wrong, or what is described.
-extern [impl: nim "./shim/disk_shim", odin "./shim", d "./shim/disk_shim", c "./shim/disk_shim"]:
-  # Every name after a `/`, which no name holds.
-  fn diskNames({path: str}) -> Seq[u8] [io: fs]
+# One C file, shim/disk_shim.c, the same on every backend. A result below zero
+# says what went wrong.
+extern [c, header: "shim/disk_shim.h", lib: "shim/disk_shim.c"]:
+  fn tk_dir_open({path: BufRead [size: size], size: u64}) -> int [io: fs]
+  # The next name, at most 255 bytes; 0 at the end.
+  fn tk_dir_next({h: int, dst: BufWrite [size: cap], cap: u64}) -> int [io: fs, gives: dst, length: result]
+  fn tk_dir_close({h: int}) -> void [io: fs]
   # The new folder's path.
-  fn diskUnique({start: str}) -> Seq[u8] [io: fs]
-  # 0, or what went wrong.
-  fn diskLike({src: str, dst: str}) -> int [io: fs]
-  fn diskLink({src: str, dst: str}) -> int [io: fs]
+  fn tk_disk_unique({start: BufRead [size: size], size: u64,
+                     dst: BufWrite [size: cap], cap: u64}) -> int [io: fs, gives: dst, length: result]
+  fn tk_disk_like({src: BufRead [size: srcSize], srcSize: u64,
+                   dst: BufRead [size: dstSize], dstSize: u64}) -> int [io: fs]
+  fn tk_disk_link({src: BufRead [size: srcSize], srcSize: u64,
+                   dst: BufRead [size: dstSize], dstSize: u64}) -> int [io: fs]
 
+# What went wrong, from the code a call answered: at or above zero, nothing.
 fn checked({code: int}) -> !void [io: fs, error: FsError]:
-  match code:
-    0: return
+  if code >= 0:
+    return
+  match 0 - code:
     1: err NotFound
     2: err AccessDenied
     3: err NotEmpty
     _: err IoFailed
 
-# The digit an answer opens with; 0 when it is an answer.
-fn codeOf({bytes: Seq[u8]}) -> int:
-  if bytes.len == 0 or bytes[0] < 48 or bytes[0] > 57:
-    return 0
-  return bytes[0] ^int - 48
-
 # The names (not paths) directly inside the folder `path`, sorted. A folder that
 # is missing, is no folder or may not be read is an error, never an empty one.
 fn folderNames({path: str}) -> !Seq[str] [io: fs, error: FsError]:
-  let raw = {path: path} diskNames
-  let code = raw.codeOf
-  let done = {code: code} checked
+  let name = {t: path} bytesOf
+  let h = {path: name} tk_dir_open
+  let opened = {code: h} checked
+  if not opened.ok:
+    err opened.err
+  var names: Seq[str] = []
+  var last = 1
+  for last > 0:
+    let got = {h: h, dst: 256} tk_dir_next
+    last = got.result
+    if last > 0:
+      names ..push {value: got.dst.fromBytes}
+  {h: h} tk_dir_close
+  let done = {code: last} checked
   if not done.ok:
     err done.err
-  var names: Seq[str] = []
-  let parts = {t: raw.fromBytes, at: "/"} split
-  for part in parts:
-    if part != "":
-      names ..push {value: part}
   return names.sort
 
 # An empty file at `dst`, in place of any there, that whoever may use `src` may
 # use, and nobody else.
 fn createLike({src: str, dst: str}) -> !void [io: fs, error: FsError]:
-  let code = {src: src, dst: dst} diskLike
-  let done = {code: code} checked
+  let from = {t: src} bytesOf
+  let to = {t: dst} bytesOf
+  let r = {src: from, dst: to} tk_disk_like
+  let done = {code: r} checked
   if not done.ok:
     err done.err
 
 # The symbolic link `src`, made again at `dst`: it points where that one does.
 fn copyLink({src: str, dst: str}) -> !void [io: fs, error: FsError]:
-  let code = {src: src, dst: dst} diskLink
-  let done = {code: code} checked
+  let from = {t: src} bytesOf
+  let to = {t: dst} bytesOf
+  let r = {src: from, dst: to} tk_disk_link
+  let done = {code: r} checked
   if not done.ok:
     err done.err
 
 # A new folder whose path is `start` and six random characters. It is this
 # program's own: it did not exist before, and only its user may look inside.
 fn uniqueFolder({start: str}) -> !str [io: fs, error: FsError]:
-  let raw = {start: start} diskUnique
-  let code = raw.codeOf
-  let done = {code: code} checked
+  let pre = {t: start} bytesOf
+  let got = {start: pre, dst: pre.len + 6} tk_disk_unique
+  let done = {code: got.result} checked
   if not done.ok:
     err done.err
-  return raw.fromBytes
+  return got.dst.fromBytes
 
 # --- checks ---------------------------------------------------------------------
 fn checkNames() -> int [io: fs]:

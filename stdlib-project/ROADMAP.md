@@ -48,11 +48,11 @@ blocks compile in. Without the flag nothing changes: the blessed `std/` is used.
 | std | reflect (the runtime half: schemas over `Json`, validation with paths, leaf paths, structural diff; the compile-time half needs introspection Tuck does not have) | yes | pass | pass | pass |
 | core | slice, ptr, atomic, sync-cell; alloc box, rc, allocator, fmt | dissolved: the language does the job, designs recommend dropping (see INDEX.md); `slice`'s verbs moved to core.array | | | |
 | platform | interrupt (simulated controller: enable/mask/raise, nested critical sections hold and flush), rtos (priorities, ticks, stack watermarks over a simulated kernel) | yes | pass | pass | pass |
-| std | net-tls (`verifyChain`: validity window, wildcard host match, link order, trusted root; OpenSSL driver `openssl` with shims on all three backends, handshake checked against a local server), db (SQL builder: identifier and text quoting, select/insert/update/delete, `?` binding and rendering; sqlite3 driver `sqlite` with shims on all three backends) | yes | pass | pass | pass |
+| std | net-tls (`verifyChain`: validity window, wildcard host match, link order, trusted root; OpenSSL driver `openssl` with shims on all three backends, handshake checked against a local server), db (SQL builder: identifier and text quoting, select/insert/update/delete, `?` binding and rendering; sqlite3 driver `sqlite` over one C shim for every backend) | yes | pass | pass | pass |
 | sys | window (headless: held-key bitset, lossless events with ack and drop-oldest, scripted replay), audio (frame maths, PCM16 conversion with clipping, tone, ring buffer, 16-bit WAV file sink), ble (scan filter, dedup window, `fresh` stage, recorded-scan replay) | yes | pass | pass | pass |
 | core | simd (lane-wise ops, reductions and masks over `Array[N, f64]`; the C/D/Odin compiler vectorises the loops) | yes | pass | pass | pass |
 | sys | fs | no module: the flat fd verbs are `std/fs`, the rest is `sys.files` (DECISIONS.md) | | | |
-| core | mem (secret buffers in shim-owned, locked memory behind a handle; constant-time compare; explicit wipe) | yes | pass | pass | pass |
+| core | mem (secret buffers in locked memory a C shim owns, behind a handle; constant-time compare; explicit wipe) | yes | pass | pass | pass |
 | sys, std | drivers: audio `alsa`, window `x11`, ble `hci` | yes (ALSA null device, Xvfb, HCI packet parser; no live adapter) | pass | pass | pass |
 | std | serde-derive (needs compile-time type introspection) | deferred by the owner, reason in DECISIONS.md | | | |
 | sys, std, platform | everything else | no | | | |
