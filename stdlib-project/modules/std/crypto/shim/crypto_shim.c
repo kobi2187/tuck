@@ -1,6 +1,7 @@
-/* C impl module for std.crypto, the twin of crypto_shim.nim. libcrypto's
- * algorithms; bytes in, bytes out, nothing outlives a call. */
-#include "tuck_shim.h"
+/* std.crypto's libcrypto algorithms, the one C file every backend links
+ * (crypto_shim.h says what each fn takes and gives). */
+#include "crypto_shim.h"
+#include <string.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -14,114 +15,115 @@ static const EVP_MD *digest_of(int64_t kind) {
   case 3: return EVP_sha3_256();
   case 4: return EVP_blake2b512();
   case 5: return EVP_sha1();
-  default: return 0;
+  default: return NULL;
   }
 }
-static tk_seq room(int64_t n) {        /* owned, and n long */
-  tk_seq s = {0, 0, 0};
-  tk_seq_room(&s, n, 1);
-  s.len = n;
-  return s;
-}
+static int fits(uint64_t n) { return n <= 0x7fffffff; }    /* libcrypto's ints */
 
-/* The digest, or empty for an unknown kind. */
-tk_seq tuck_cryptoHash(int64_t kind, tk_seq data) {
+int64_t tk_crypto_hash(int64_t kind, const uint8_t *data, uint64_t size, uint8_t *dst, uint64_t cap) {
   uint8_t md[EVP_MAX_MD_SIZE];
   unsigned n = 0;
   const EVP_MD *d = digest_of(kind);
-  if (!d || EVP_Digest(data.p, (size_t)data.len, md, &n, d, 0) != 1) return tuck_none;
-  return tuck_bytes(md, n);
+  if (!d || EVP_Digest(data, (size_t)size, md, &n, d, NULL) != 1 || n > cap) return -1;
+  memcpy(dst, md, n);
+  return n;
 }
-tk_seq tuck_cryptoHmac(int64_t kind, tk_seq key, tk_seq data) {
+
+int64_t tk_crypto_hmac(int64_t kind, const uint8_t *key, uint64_t keySize, const uint8_t *data,
+                       uint64_t size, uint8_t *dst, uint64_t cap) {
   uint8_t md[EVP_MAX_MD_SIZE];
   unsigned n = 0;
   const EVP_MD *d = digest_of(kind);
   /* a NULL key means "the key of the last call", which there is none of */
-  if (!d || !HMAC(d, key.len ? key.p : "", (int)key.len, data.p, (size_t)data.len, md, &n))
-    return tuck_none;
-  return tuck_bytes(md, n);
-}
-tk_seq tuck_cryptoPbkdf2(int64_t kind, tk_seq pass, tk_seq salt, int64_t iterations, int64_t outLen) {
-  const EVP_MD *d = digest_of(kind);
-  tk_seq key;
-  if (!d || outLen <= 0 || iterations <= 0) return tuck_none;
-  key = room(outLen);
-  if (PKCS5_PBKDF2_HMAC(pass.p, (int)pass.len, salt.p, (int)salt.len, (int)iterations, d,
-                        (int)outLen, key.p) != 1) tk_seq_free(&key);
-  return key;
-}
-tk_seq tuck_cryptoRandom(int64_t n) {
-  tk_seq r;
-  if (n <= 0) return tuck_none;
-  r = room(n);
-  if (RAND_bytes(r.p, (int)n) != 1) tk_seq_free(&r);
-  return r;
-}
-bool tuck_cryptoSame(tk_seq a, tk_seq b) {
-  return a.len == b.len && (a.len == 0 || CRYPTO_memcmp(a.p, b.p, (size_t)a.len) == 0);
+  if (!d || !fits(keySize) ||
+      !HMAC(d, keySize ? key : (const uint8_t *)"", (int)keySize, data, (size_t)size, md, &n) ||
+      n > cap)
+    return -1;
+  memcpy(dst, md, n);
+  return n;
 }
 
-static bool seal(EVP_CIPHER_CTX *c, tk_seq key, tk_seq nonce, tk_seq aad, tk_seq plain, uint8_t *out) {
+int64_t tk_crypto_pbkdf2(int64_t kind, const uint8_t *pass, uint64_t passSize, const uint8_t *salt,
+                         uint64_t saltSize, int64_t iterations, uint8_t *dst, uint64_t cap) {
+  const EVP_MD *d = digest_of(kind);
+  if (!d || cap == 0 || iterations <= 0 || iterations > 0x7fffffff || !fits(passSize) ||
+      !fits(saltSize) || !fits(cap))
+    return -1;
+  return PKCS5_PBKDF2_HMAC((const char *)pass, (int)passSize, salt, (int)saltSize, (int)iterations,
+                           d, (int)cap, dst) == 1 ? (int64_t)cap : -1;
+}
+
+int64_t tk_crypto_random(uint8_t *dst, uint64_t cap) {
+  if (cap == 0 || !fits(cap)) return -1;
+  return RAND_bytes(dst, (int)cap) == 1 ? (int64_t)cap : -1;
+}
+
+int64_t tk_crypto_same(const uint8_t *a, uint64_t aSize, const uint8_t *b, uint64_t bSize) {
+  return aSize == bSize && (aSize == 0 || CRYPTO_memcmp(a, b, (size_t)aSize) == 0);
+}
+
+static int seal(EVP_CIPHER_CTX *c, const uint8_t *key, const uint8_t *nonce, const uint8_t *aad,
+                uint64_t aadSize, const uint8_t *plain, uint64_t size, uint8_t *out) {
   int n;
-  return EVP_EncryptInit_ex(c, EVP_chacha20_poly1305(), 0, key.p, nonce.p) == 1 &&
-         (!aad.len || EVP_EncryptUpdate(c, 0, &n, aad.p, (int)aad.len) == 1) &&
-         (!plain.len || EVP_EncryptUpdate(c, out, &n, plain.p, (int)plain.len) == 1) &&
-         EVP_EncryptFinal_ex(c, out + plain.len, &n) == 1 &&
-         EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_GET_TAG, 16, out + plain.len) == 1;
+  return EVP_EncryptInit_ex(c, EVP_chacha20_poly1305(), NULL, key, nonce) == 1 &&
+         (!aadSize || EVP_EncryptUpdate(c, NULL, &n, aad, (int)aadSize) == 1) &&
+         (!size || EVP_EncryptUpdate(c, out, &n, plain, (int)size) == 1) &&
+         EVP_EncryptFinal_ex(c, out + size, &n) == 1 &&
+         EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_GET_TAG, 16, out + size) == 1;
 }
-/* ChaCha20-Poly1305 (32-byte key, 12-byte nonce): ciphertext then the 16-byte
- * tag. Empty on a bad key or nonce size. */
-tk_seq tuck_cryptoSeal(tk_seq key, tk_seq nonce, tk_seq aad, tk_seq plain) {
+
+int64_t tk_crypto_seal(const uint8_t *key, uint64_t keySize, const uint8_t *nonce, uint64_t nonceSize,
+                       const uint8_t *aad, uint64_t aadSize, const uint8_t *plain, uint64_t size,
+                       uint8_t *dst, uint64_t cap) {
   EVP_CIPHER_CTX *c;
-  tk_seq out;
-  if (key.len != 32 || nonce.len != 12) return tuck_none;
+  int ok;
+  if (keySize != 32 || nonceSize != 12 || !fits(aadSize) || !fits(size) || cap < size + 16)
+    return -1;
   c = EVP_CIPHER_CTX_new();
-  out = room(plain.len + 16);
-  if (!seal(c, key, nonce, aad, plain, out.p)) tk_seq_free(&out);
+  ok = c && seal(c, key, nonce, aad, aadSize, plain, size, dst);
   EVP_CIPHER_CTX_free(c);
-  return out;
+  return ok ? (int64_t)(size + 16) : -1;
 }
-static bool unseal(EVP_CIPHER_CTX *c, tk_seq key, tk_seq nonce, tk_seq aad, const uint8_t *in,
-                   int64_t len, uint8_t *out) {
+
+static int unseal(EVP_CIPHER_CTX *c, const uint8_t *key, const uint8_t *nonce, const uint8_t *aad,
+                  uint64_t aadSize, const uint8_t *in, uint64_t len, uint8_t *out) {
   int n;
   uint8_t end[16], tag[16];
   memcpy(tag, in + len, 16);
-  return EVP_DecryptInit_ex(c, EVP_chacha20_poly1305(), 0, key.p, nonce.p) == 1 &&
-         (!aad.len || EVP_DecryptUpdate(c, 0, &n, aad.p, (int)aad.len) == 1) &&
+  return EVP_DecryptInit_ex(c, EVP_chacha20_poly1305(), NULL, key, nonce) == 1 &&
+         (!aadSize || EVP_DecryptUpdate(c, NULL, &n, aad, (int)aadSize) == 1) &&
          (!len || EVP_DecryptUpdate(c, out, &n, in, (int)len) == 1) &&
          EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_SET_TAG, 16, tag) == 1 &&
          EVP_DecryptFinal_ex(c, end, &n) == 1;
 }
-/* 1 then the plaintext when the tag verifies; a single 0 when it does not. */
-tk_seq tuck_cryptoOpen(tk_seq key, tk_seq nonce, tk_seq aad, tk_seq boxed) {
-  static const uint8_t failed[1] = {0};
+
+int64_t tk_crypto_open(const uint8_t *key, uint64_t keySize, const uint8_t *nonce, uint64_t nonceSize,
+                       const uint8_t *aad, uint64_t aadSize, const uint8_t *boxed, uint64_t size,
+                       uint8_t *dst, uint64_t cap) {
   EVP_CIPHER_CTX *c;
-  tk_seq out;
-  bool ok;
-  if (key.len != 32 || nonce.len != 12 || boxed.len < 16) return tuck_bytes(failed, 1);
+  int ok;
+  if (keySize != 32 || nonceSize != 12 || size < 16 || !fits(aadSize) || !fits(size) ||
+      cap < size - 16)
+    return -1;
   c = EVP_CIPHER_CTX_new();
-  out = room(boxed.len - 16 + 1);
-  ok = unseal(c, key, nonce, aad, boxed.p, boxed.len - 16, (uint8_t *)out.p + 1);
+  ok = c && unseal(c, key, nonce, aad, aadSize, boxed, size - 16, dst);
   EVP_CIPHER_CTX_free(c);
   if (!ok) {
-    tk_seq_free(&out);
-    return tuck_bytes(failed, 1);
+    memset(dst, 0, (size_t)(size - 16));  /* no unverified plaintext stays behind */
+    return -1;
   }
-  ((uint8_t *)out.p)[0] = 1;
-  return out;
+  return (int64_t)(size - 16);
 }
 
-/* Each 16-byte block of `data` by itself, under AES-128. Empty on a bad size. */
-tk_seq tuck_cryptoAes(tk_seq key, tk_seq data, bool undo) {
+int64_t tk_crypto_aes(const uint8_t *key, uint64_t keySize, const uint8_t *data, uint64_t size,
+                      int64_t undo, uint8_t *dst, uint64_t cap) {
   EVP_CIPHER_CTX *c;
-  tk_seq out;
-  int n;
-  if (key.len != 16 || data.len == 0 || data.len % 16 != 0) return tuck_none;
+  int n, ok;
+  if (keySize != 16 || size == 0 || size % 16 != 0 || !fits(size) || cap < size) return -1;
   c = EVP_CIPHER_CTX_new();
-  out = room(data.len);
-  if (EVP_CipherInit_ex(c, EVP_aes_128_ecb(), 0, key.p, 0, !undo) != 1 ||
-      EVP_CIPHER_CTX_set_padding(c, 0) != 1 ||
-      EVP_CipherUpdate(c, out.p, &n, data.p, (int)data.len) != 1) tk_seq_free(&out);
+  ok = c && EVP_CipherInit_ex(c, EVP_aes_128_ecb(), NULL, key, NULL, !undo) == 1 &&
+       EVP_CIPHER_CTX_set_padding(c, 0) == 1 &&
+       EVP_CipherUpdate(c, dst, &n, data, (int)size) == 1;
   EVP_CIPHER_CTX_free(c);
-  return out;
+  return ok ? (int64_t)size : -1;
 }

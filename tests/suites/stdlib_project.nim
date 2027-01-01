@@ -227,17 +227,18 @@ fn main() -> int [io]:
     if apps.len > 0 and broken.len == 0: t.ok "every app checks"
     else: t.no "every app checks", broken.join("\n")
 
-  # An IMPORTED module whose externs live in per-backend shims (sys.mmap): the
-  # shims are found beside the module, not beside the program (A82).
+  # An IMPORTED module whose externs live in a shim (sys.mmap's C file): the
+  # shim is found beside the module, not beside the program (A82). Each run
+  # maps a file in its own folder: the runs may go at once.
   t.addFile "mapuse.tuck", """
 import mmap
 import fs
 
 fn main() -> int [io: fs]:
-  let w = {path: "/tmp/tuck-mapuse.txt", content: "a\nb\nc\n"} writeFile
+  let w = {path: "mapuse.txt", content: "a\nb\nc\n"} writeFile
   if not w.ok:
     return 1
-  let m = {path: "/tmp/tuck-mapuse.txt"} mapFile
+  let m = {path: "mapuse.txt"} mapFile
   if not m.ok:
     return 2
   let n = {m: m.value} lineCount

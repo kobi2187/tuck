@@ -18,7 +18,10 @@ There are three ways to write a satisfier, and one program can use all three:
 
 - a **shim**: `extern [impl: nim "...", odin "...", d "...", c "..."]`, binding each backend's own
   library (`tests/suites/extern_impl.nim`);
-- an **ffi** extern: `extern [c, header: "..."]`, one C source for primitive operations;
+- an **ffi** extern: `extern [c, header: "...", lib: "..."]`, one C source for every backend.
+  The blessed drivers take this form: a library's pointers stay in the C file's
+  `tuck_handles.h` tables, Tuck holds handles, and bytes cross only through guarded
+  `BufRead`/`BufWrite` buffers;
 - **pure Tuck**, over whatever primitives sit below it, possibly replacing them.
 
 Progress is gradual and per group. A group's blessed satisfier moves from shim to ffi to

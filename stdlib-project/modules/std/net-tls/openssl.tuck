@@ -1,7 +1,8 @@
 # std.net-tls (module `openssl`) — the OpenSSL driver behind `tls`' verdicts.
 #
-# An `SSL*` and an `X509*` may not be held by Tuck, so the shims
-# (shim/openssl_shim.{nim,odin,d}) keep them in tables and Tuck holds HANDLES.
+# An `SSL*` and an `X509*` may not be held by Tuck, so a C shim
+# (shim/openssl_shim.c, the one file every backend links) keeps them in tables
+# and Tuck holds HANDLES.
 # What crosses back is text and numbers: a certificate's CommonName for subject
 # and issuer, and its validity as milliseconds since the epoch, exactly the
 # `CertInfo` that `tls.verifyChain` judges. So a connection's chain goes:
@@ -23,32 +24,33 @@ type TlsFault:
   | VerifyFailed
   | BadCertificate
 
-extern [impl: nim "./shim/openssl_shim", odin "./shim", d "./shim/openssl_shim", c "./shim/openssl_shim"]:
-  fn certFromPem({pem: str}) -> int [io: net]
-  fn certSubject({h: int}) -> Seq[u8] [io: net]
-  fn certIssuer({h: int}) -> Seq[u8] [io: net]
-  fn certNotBeforeMs({h: int}) -> int [io: net]
-  fn certNotAfterMs({h: int}) -> int [io: net]
-  fn tlsConnect({host: str, port: int, verify: int}) -> int [io: net]
-  fn tlsChainLen({c: int}) -> int [io: net]
-  fn tlsChainCert({c: int, i: int}) -> int [io: net]
-  fn tlsSend({c: int, data: str}) -> int [io: net]
-  fn tlsRecv({c: int, max: int}) -> Seq[u8] [io: net]
-  fn tlsClose({c: int}) -> void [io: net]
+extern [c, header: "shim/openssl_shim.h", lib: "shim/openssl_shim.c"]:
+  fn tk_cert_from_pem({pem: BufRead [size: size], size: u64}) -> int [io: net]
+  fn tk_cert_name({h: int, which: int, dst: BufWrite [size: cap], cap: u64}) -> int [io: net, gives: dst, length: result]
+  fn tk_cert_time_ms({h: int, which: int}) -> int [io: net]
+  fn tk_cert_free({h: int}) -> void [io: net]
+  fn tk_tls_connect({host: BufRead [size: size], size: u64, port: int, verify: int}) -> int [io: net]
+  fn tk_tls_chain_len({c: int}) -> int [io: net]
+  fn tk_tls_chain_cert({c: int, i: int}) -> int [io: net]
+  fn tk_tls_send({c: int, data: BufRead [size: size], size: u64}) -> int [io: net]
+  fn tk_tls_recv({c: int, dst: BufWrite [size: cap], cap: u64}) -> int [io: net, gives: dst, length: result]
+  fn tk_tls_close({c: int}) -> void [io: net]
 
-# The CertInfo behind a certificate handle.
+# The CertInfo behind a certificate handle, which it lets go of.
 fn infoOf({h: int}) -> CertInfo [io: net]:
-  let subject = {h: h} certSubject
-  let issuer = {h: h} certIssuer
-  let from0 = {h: h} certNotBeforeMs
-  let to0 = {h: h} certNotAfterMs
-  let s = {bytes: subject} fromBytes
-  let i = {bytes: issuer} fromBytes
+  let subject = {h: h, which: 0, dst: 256} tk_cert_name
+  let issuer = {h: h, which: 1, dst: 256} tk_cert_name
+  let from0 = {h: h, which: 0} tk_cert_time_ms
+  let to0 = {h: h, which: 1} tk_cert_time_ms
+  {h: h} tk_cert_free
+  let s = {bytes: subject.dst} fromBytes
+  let i = {bytes: issuer.dst} fromBytes
   return {subject: s, issuer: i, notBeforeMs: (from0 ~u64), notAfterMs: (to0 ~u64)} CertInfo
 
 # Read one certificate from PEM text; absent when it is not one.
 fn parsePem({pem: str}) -> CertInfo? [io: net]:
-  let h = {pem: pem} certFromPem
+  let text = {t: pem} bytesOf
+  let h = {pem: text} tk_cert_from_pem
   if h < 0:
     return none
   return {h: h} infoOf
@@ -63,7 +65,8 @@ fn connectTls({host: str, port: int, verify: bool}) -> !Chain [io: net, error: T
   var flag = 0
   if verify:
     flag = 1
-  let c = {host: host, port: port, verify: flag} tlsConnect
+  let name = {t: host} bytesOf
+  let c = {host: name, port: port, verify: flag} tk_tls_connect
   if c == 0 - 1:
     err NoTcp
   if c == 0 - 3:
@@ -71,16 +74,16 @@ fn connectTls({host: str, port: int, verify: bool}) -> !Chain [io: net, error: T
   if c < 0:
     err HandshakeRefused
   var certs: Seq[CertInfo] = []
-  let n = {c: c} tlsChainLen
+  let n = {c: c} tk_tls_chain_len
   for i in 0 .. n - 1:
-    let h = {c: c, i: i} tlsChainCert
+    let h = {c: c, i: i} tk_tls_chain_cert
     if h >= 0:
       let one = {h: h} infoOf
       certs = {items: certs, value: one} push
   return {conn: c, certs: certs} Chain
 
 fn closeTls({chain: Chain}) -> void [io: net]:
-  {c: chain.conn} tlsClose
+  {c: chain.conn} tk_tls_close
 
 # --- self-check (offline: parses a fixed self-signed certificate) -----------------
 

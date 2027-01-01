@@ -1,60 +1,77 @@
-/* C impl module for std.net-tls' OpenSSL driver, the twin of openssl_shim.nim.
- * X509 and SSL pointers stay in these tables; Tuck holds handles. */
+/* std.net-tls' OpenSSL driver, the one C file every backend links
+ * (openssl_shim.h says what each fn takes and gives). */
 #define _DEFAULT_SOURCE 1
-#include "tuck_shim.h"
+#include "openssl_shim.h"
+#include "tuck_handles.h"
 #include <netdb.h>
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <signal.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #pragma comment(lib, "ssl")
 #pragma comment(lib, "crypto")
 
-typedef struct { SSL *ssl; SSL_CTX *ctx; int fd; } Conn;    /* no ssl: closed */
-TUCK_TABLE(X509 *, certs)
-TUCK_TABLE(Conn, conns)
+typedef struct { SSL *ssl; SSL_CTX *ctx; int fd; } conn;
+static tuck_handles certs = TUCK_HANDLES, conns = TUCK_HANDLES;
+#define CERT(h) ((X509 *)tuck_handle_at(&certs, h))
+#define CONN(c) ((conn *)tuck_handle_at(&conns, c))
 
-static X509 *cert_of(int64_t h) { return certs_at(h) ? *certs_at(h) : 0; }
-static Conn *conn_of(int64_t c) { return conns_at(c) && conns_at(c)->ssl ? conns_at(c) : 0; }
+static int fits(uint64_t n) { return n <= 0x7fffffff; }
 
-/* A certificate handle >= 0, or -1 when the text is not a PEM certificate. */
-int64_t tuck_certFromPem(tk_str pem) {
-  BIO *bio = BIO_new_mem_buf(pem.len ? pem.p : "", (int)pem.len);
-  X509 *x = bio ? PEM_read_bio_X509(bio, 0, 0, 0) : 0;
+static char *cstr(const uint8_t *p, uint64_t size) {
+  char *s = malloc((size_t)size + 1);
+  if (!s) abort();
+  memcpy(s, p, (size_t)size);
+  s[size] = 0;
+  return s;
+}
+
+int64_t tk_cert_from_pem(const uint8_t *pem, uint64_t size) {
+  BIO *bio;
+  X509 *x;
+  if (!fits(size)) return -1;
+  bio = BIO_new_mem_buf(size ? (const void *)pem : "", (int)size);
+  x = bio ? PEM_read_bio_X509(bio, NULL, NULL, NULL) : NULL;
   BIO_free(bio);
-  return x ? certs_add(x) : -1;
+  return x ? tuck_handle_add(&certs, x) : -1;
 }
-static tk_seq name_text(X509_NAME *n) {
+
+int64_t tk_cert_name(int64_t h, int64_t which, uint8_t *dst, uint64_t cap) {
+  X509 *x = CERT(h);
   char buf[256];
-  return tuck_bytes(buf, X509_NAME_get_text_by_NID(n, NID_commonName, buf, sizeof buf));
+  int n;
+  if (!x) return -1;
+  n = X509_NAME_get_text_by_NID(which ? X509_get_issuer_name(x) : X509_get_subject_name(x),
+                                NID_commonName, buf, sizeof buf);
+  if (n < 0 || (uint64_t)n > cap) return -1;
+  memcpy(dst, buf, (size_t)n);
+  return n;
 }
-tk_seq tuck_certSubject(int64_t h) {
-  return cert_of(h) ? name_text(X509_get_subject_name(cert_of(h))) : tuck_none;
-}
-tk_seq tuck_certIssuer(int64_t h) {
-  return cert_of(h) ? name_text(X509_get_issuer_name(cert_of(h))) : tuck_none;
-}
-static int64_t epoch_ms(const ASN1_TIME *t) {
-  ASN1_TIME *epoch = ASN1_TIME_set(0, 0);
-  int days = 0, secs = 0;
-  int ok = ASN1_TIME_diff(&days, &secs, epoch, t);
+
+int64_t tk_cert_time_ms(int64_t h, int64_t which) {
+  X509 *x = CERT(h);
+  ASN1_TIME *epoch;
+  int days = 0, secs = 0, ok;
+  if (!x) return 0;
+  epoch = ASN1_TIME_set(NULL, 0);
+  ok = ASN1_TIME_diff(&days, &secs, epoch, which ? X509_get0_notAfter(x) : X509_get0_notBefore(x));
   ASN1_TIME_free(epoch);
   return ok == 1 ? (int64_t)days * 86400000 + (int64_t)secs * 1000 : 0;
 }
-int64_t tuck_certNotBeforeMs(int64_t h) {
-  return cert_of(h) ? epoch_ms(X509_get0_notBefore(cert_of(h))) : 0;
-}
-int64_t tuck_certNotAfterMs(int64_t h) {
-  return cert_of(h) ? epoch_ms(X509_get0_notAfter(cert_of(h))) : 0;
+
+void tk_cert_free(int64_t h) {
+  X509_free(tuck_handle_take(&certs, h));    /* X509_free(NULL) does nothing */
 }
 
 static int dial(const char *host, int64_t port) {
-  struct addrinfo want = {0}, *all = 0;
+  struct addrinfo want, *all = NULL;
   char service[24];
   int fd = -1;
+  memset(&want, 0, sizeof want);
   want.ai_family = AF_INET;
   want.ai_socktype = SOCK_STREAM;
   snprintf(service, sizeof service, "%d", (int)(uint16_t)port);
@@ -69,65 +86,73 @@ static int dial(const char *host, int64_t port) {
   freeaddrinfo(all);
   return fd;
 }
-static int64_t handshake(Conn c, const char *host, bool verify) {
-  SSL_CTX_set_default_verify_paths(c.ctx);
-  SSL_CTX_set_verify(c.ctx, verify ? SSL_VERIFY_PEER : SSL_VERIFY_NONE, 0);
-  c.ssl = SSL_new(c.ctx);
-  SSL_set_fd(c.ssl, c.fd);
-  SSL_set_tlsext_host_name(c.ssl, host);
+
+static int64_t handshake(conn *c, const char *host, int verify) {
+  int named;
+  int64_t bad;
+  SSL_CTX_set_default_verify_paths(c->ctx);
+  SSL_CTX_set_verify(c->ctx, verify ? SSL_VERIFY_PEER : SSL_VERIFY_NONE, NULL);
+  c->ssl = SSL_new(c->ctx);
+  SSL_set_fd(c->ssl, c->fd);
+  SSL_set_tlsext_host_name(c->ssl, host);
   /* A trusted certificate is not enough: it must be this host's (or address's). */
-  bool named = !verify || SSL_set1_host(c.ssl, host) == 1;
-  if (named && SSL_connect(c.ssl) == 1) return conns_add(c);
-  int64_t bad = !named || (verify && SSL_get_verify_result(c.ssl) != X509_V_OK) ? -3 : -2;
-  SSL_free(c.ssl);
+  named = !verify || SSL_set1_host(c->ssl, host) == 1;
+  if (named && SSL_connect(c->ssl) == 1) return tuck_handle_add(&conns, c);
+  bad = !named || (verify && SSL_get_verify_result(c->ssl) != X509_V_OK) ? -3 : -2;
+  SSL_free(c->ssl);
   return bad;
 }
-/* A connection handle >= 0; -1 no TCP, -2 handshake refused, -3 verification
- * failed (only when `verify` is 1). */
-int64_t tuck_tlsConnect(tk_str host, int64_t port, int64_t verify) {
-  char *name = tuck_cstr(host);
-  Conn c = {0, 0, dial(name, port)};
+
+int64_t tk_tls_connect(const uint8_t *host, uint64_t size, int64_t port, int64_t verify) {
+  char *name = cstr(host, size);
+  conn *c = calloc(1, sizeof *c);
   int64_t r = -1;
-  if (c.fd >= 0) {
+  if (!c) abort();
+  c->fd = dial(name, port);
+  if (c->fd >= 0) {
     signal(SIGPIPE, SIG_IGN);  /* OpenSSL writes to the socket itself: a peer that left is an error, not a kill */
-    c.ctx = SSL_CTX_new(TLS_client_method());
-    r = c.ctx ? handshake(c, name, verify == 1) : -2;
+    c->ctx = SSL_CTX_new(TLS_client_method());
+    r = c->ctx ? handshake(c, name, verify == 1) : -2;
     if (r < 0) {
-      SSL_CTX_free(c.ctx);
-      close(c.fd);
+      SSL_CTX_free(c->ctx);
+      close(c->fd);
     }
   }
+  if (r < 0) free(c);
   free(name);
   return r;
 }
-int64_t tuck_tlsChainLen(int64_t c) {
-  STACK_OF(X509) *st = conn_of(c) ? SSL_get_peer_cert_chain(conn_of(c)->ssl) : 0;
+
+int64_t tk_tls_chain_len(int64_t c) {
+  conn *at = CONN(c);
+  STACK_OF(X509) *st = at ? SSL_get_peer_cert_chain(at->ssl) : NULL;
   return st ? sk_X509_num(st) : 0;
 }
-/* A handle for the i-th certificate the peer sent (leaf first), or -1. */
-int64_t tuck_tlsChainCert(int64_t c, int64_t i) {
-  if (i < 0 || i >= tuck_tlsChainLen(c)) return -1;
-  return certs_add(sk_X509_value(SSL_get_peer_cert_chain(conn_of(c)->ssl), (int)i));
+
+int64_t tk_tls_chain_cert(int64_t c, int64_t i) {
+  X509 *x;
+  if (i < 0 || i >= tk_tls_chain_len(c)) return -1;
+  x = sk_X509_value(SSL_get_peer_cert_chain(CONN(c)->ssl), (int)i);
+  X509_up_ref(x);    /* the handle's own reference, good after the connection closes */
+  return tuck_handle_add(&certs, x);
 }
-int64_t tuck_tlsSend(int64_t c, tk_str data) {
-  return conn_of(c) && data.len ? SSL_write(conn_of(c)->ssl, data.p, (int)data.len) : 0;
+
+int64_t tk_tls_send(int64_t c, const uint8_t *data, uint64_t size) {
+  conn *at = CONN(c);
+  return at && size && fits(size) ? SSL_write(at->ssl, data, (int)size) : 0;
 }
-tk_seq tuck_tlsRecv(int64_t c, int64_t max) {
-  tk_seq r = {0, 0, 0};
-  int n;
-  if (!conn_of(c) || max <= 0) return r;
-  tk_seq_room(&r, max, 1);
-  n = SSL_read(conn_of(c)->ssl, r.p, (int)max);
-  if (n <= 0) tk_seq_free(&r);
-  else r.len = n;
-  return r;
+
+int64_t tk_tls_recv(int64_t c, uint8_t *dst, uint64_t cap) {
+  conn *at = CONN(c);
+  return at && cap && fits(cap) ? SSL_read(at->ssl, dst, (int)cap) : 0;
 }
-void tuck_tlsClose(int64_t c) {
-  Conn *at = conn_of(c);
+
+void tk_tls_close(int64_t c) {
+  conn *at = tuck_handle_take(&conns, c);
   if (!at) return;
   SSL_shutdown(at->ssl);
   SSL_free(at->ssl);
   SSL_CTX_free(at->ctx);
   close(at->fd);
-  at->ssl = 0;
+  free(at);
 }

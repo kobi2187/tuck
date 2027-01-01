@@ -1,6 +1,6 @@
 # std.compress — DEFLATE (RFC 1951), zlib (RFC 1950), gzip (RFC 1952) and
-# Zstandard: zlib through a SHIM (shim/compress_shim.{nim,odin,d,c}), libzstd
-# declared, its bytes in guarded buffers.
+# Zstandard: zlib through a SHIM (shim/compress_shim.c, one C file for every
+# backend), libzstd declared, both with their bytes in guarded buffers.
 #
 # Compression is algorithm-heavy and the vetted libraries are faster and
 # smaller than anything written here, so `pack` and `unpack` are theirs. The

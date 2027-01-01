@@ -2,8 +2,9 @@
 #
 # The point of a mapping is ZERO COPY: the OS pages the file in on demand, and
 # a scan of it never builds a second copy. Tuck may not hold the pointer a
-# mapping is, so the mapped bytes stay behind a handle in a backend shim
-# (shim/mmap_shim.{nim,odin,d}) and the work runs there, over the mapping:
+# mapping is, so the mapped bytes stay behind a handle in a C shim
+# (shim/mmap_shim.c, the one file every backend links) and the work runs
+# there, over the mapping:
 # reading a byte, finding a pattern, counting a byte. What crosses into Tuck is
 # an offset, a count — or, from `window` only, a copy of the bytes asked for.
 #
@@ -12,6 +13,7 @@
 # it was when mapped, as far as the OS keeps those pages.
 import seq
 import str
+import text
 import encoding
 import fs
 
@@ -22,15 +24,14 @@ type MapError:
   | AccessDenied
   | MapFailed
 
-extern [impl: nim "./shim/mmap_shim", odin "./shim", d "./shim/mmap_shim", c "./shim/mmap_shim"]:
-  fn mapOpen({path: str}) -> int [io: fs]
-  fn mapSize({handle: int}) -> int [io: fs]
-  fn mapClose({handle: int}) -> void [io: fs]
-  fn mapByte({handle: int, at: int}) -> int [io: fs]
-  fn mapFind({handle: int, what: str, start: int}) -> int [io: fs]
-  fn mapCount({handle: int, value: int}) -> int [io: fs]
-  fn mapCountRange({handle: int, value: int, start: int, n: int}) -> int [io: fs]
-  fn mapCopy({handle: int, start: int, n: int}) -> Seq[u8] [io: fs]
+extern [c, header: "shim/mmap_shim.h", lib: "shim/mmap_shim.c"]:
+  fn tk_map_open({path: BufRead [size: size], size: u64}) -> int [io: fs]
+  fn tk_map_size({h: int}) -> int [io: fs]
+  fn tk_map_close({h: int}) -> void [io: fs]
+  fn tk_map_byte({h: int, at: int}) -> int [io: fs]
+  fn tk_map_find({h: int, what: BufRead [size: size], size: u64, start: int}) -> int [io: fs]
+  fn tk_map_count({h: int, value: int, start: int, n: int}) -> int [io: fs]
+  fn tk_map_copy({h: int, start: int, n: int, dst: BufWrite [size: cap], cap: u64}) -> int [io: fs, gives: dst, length: result]
 
 # A mapped file: its handle and its size in bytes.
 type Mapping:
@@ -38,29 +39,31 @@ type Mapping:
   size: int
 
 fn mapFile({path: str}) -> !Mapping [io: fs, error: MapError]:
-  let h = {path: path} mapOpen
+  let name = {t: path} bytesOf
+  let h = {path: name} tk_map_open
   if h == -1:
     err NotFound
   if h == -2:
     err AccessDenied
   if h < 0:
     err MapFailed
-  let size = {handle: h} mapSize
+  let size = {h: h} tk_map_size
   return {handle: h, size: size} Mapping
 
 fn unmapFile({m: Mapping}) -> void [io: fs]:
-  {handle: m.handle} mapClose
+  {h: m.handle} tk_map_close
 
 # The byte at `at`; none outside the file.
 fn mappedByte({m: Mapping, at: int}) -> u8? [io: fs]:
-  let b = {handle: m.handle, at: at} mapByte
+  let b = {h: m.handle, at: at} tk_map_byte
   if b < 0:
     return none
   return b ~u8
 
 # Where `what` first occurs at or after `start`; none if it does not.
 fn findIn({m: Mapping, what: str, start: int}) -> int? [io: fs]:
-  let at = {handle: m.handle, what: what, start: start} mapFind
+  let pattern = {t: what} bytesOf
+  let at = {h: m.handle, what: pattern, start: start} tk_map_find
   if at < 0:
     return none
   return at
@@ -71,18 +74,19 @@ fn allMatches({m: Mapping, what: str}) -> Seq[int] [io: fs]:
   let step = {t: what} byteCount
   if step == 0:
     return out
-  var at = {handle: m.handle, what: what, start: 0} mapFind
+  let pattern = {t: what} bytesOf
+  var at = {h: m.handle, what: pattern, start: 0} tk_map_find
   for at >= 0:
     out = {items: out, value: at} push
-    at = {handle: m.handle, what: what, start: at + step} mapFind
+    at = {h: m.handle, what: pattern, start: at + step} tk_map_find
   return out
 
 # How many lines: newline count, plus one for a last line without one.
 fn lineCount({m: Mapping}) -> int [io: fs]:
   if m.size == 0:
     return 0
-  let newlines = {handle: m.handle, value: 10} mapCount
-  let last = {handle: m.handle, at: m.size - 1} mapByte
+  let newlines = {h: m.handle, value: 10, start: 0, n: m.size} tk_map_count
+  let last = {h: m.handle, at: m.size - 1} tk_map_byte
   if last == 10:
     return newlines
   return newlines + 1
@@ -90,11 +94,21 @@ fn lineCount({m: Mapping}) -> int [io: fs]:
 # How many bytes in [start, start + n) equal `value`, counted in place.
 fn countIn({m: Mapping, value: u8, start: int, n: int}) -> int [io: fs]:
   let v = value ^int
-  return {handle: m.handle, value: v, start: start, n: n} mapCountRange
+  return {h: m.handle, value: v, start: start, n: n} tk_map_count
 
 # A copy of bytes [start, start + n), clamped to the file.
 fn window({m: Mapping, start: int, n: int}) -> Seq[u8] [io: fs]:
-  return {handle: m.handle, start: start, n: n} mapCopy
+  var a = start
+  if a < 0:
+    a = 0
+  var b = start + n
+  if b > m.size:
+    b = m.size
+  if b <= a:
+    let nothing: Seq[u8] = []
+    return nothing
+  let got = {h: m.handle, start: a, n: b - a, dst: b - a} tk_map_copy
+  return got.dst
 
 # The text of the line that contains offset `at`, without its newline; none
 # outside the file. Only that line is copied.
@@ -102,10 +116,10 @@ fn lineAround({m: Mapping, at: int}) -> str? [io: fs]:
   if at < 0 or at >= m.size:
     return none
   var a = at
-  for a > 0 and {handle: m.handle, at: a - 1} mapByte != 10:
+  for a > 0 and {h: m.handle, at: a - 1} tk_map_byte != 10:
     a = a - 1
   var b = at
-  for b < m.size and {handle: m.handle, at: b} mapByte != 10:
+  for b < m.size and {h: m.handle, at: b} tk_map_byte != 10:
     b = b + 1
   let bytes = {m: m, start: a, n: b - a} window
   return {bytes: bytes} fromBytes
