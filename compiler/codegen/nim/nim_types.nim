@@ -45,6 +45,14 @@ proc genTransitionProcs*(d: Decl, kindName: string, hasPayload: bool,
           "  self = target\n")
   return res
 
+proc genericsOf(d: Decl): string =
+  ## `[H]` for a generic sum (#407), "" for any other: its payload objects,
+  ## the sum and the procs over it all take its parameters.
+  if d.generics.len > 0: "[" & d.generics.join(", ") & "]" else: ""
+
+proc sumOf(d: Decl): string = d.name & genericsOf(d)
+  ## The sum as a type: `Resource[H]`.
+
 proc genSumEquality(d: Decl): string =
   ## `==` for a payload sum.
   ##
@@ -64,7 +72,7 @@ proc genSumEquality(d: Decl): string =
   ## comparing two `Add`s compares their `seq[Expr]` edges, which compares
   ## two more Exprs. Without the pragma that reported "'==' can have side
   ## effects" from inside Nim's own comparisons.nim.
-  result = "\nproc `==`*(a, b: " & d.name & "): bool {.noSideEffect.} =\n" &
+  result = "\nproc `==`*" & genericsOf(d) & "(a, b: " & sumOf(d) & "): bool {.noSideEffect.} =\n" &
            "  if a.kind != b.kind: return false\n" &
            "  case a.kind\n"
   for v in d.typeBody.variants:
@@ -79,7 +87,7 @@ proc genSumDrop(d: Decl): string =
   ## deeply. Nim's `fields` does not work over a CASE object, so the runtime's
   ## generic drop cannot reach the variants; this overload is the one a drop
   ## of the sum (or of anything holding it) finds.
-  result = "\nproc tuckDrop*(x: var " & d.name & ") =\n  case x.kind\n"
+  result = "\nproc tuckDrop*" & genericsOf(d) & "(x: var " & sumOf(d) & ") =\n  case x.kind\n"
   for v in d.typeBody.variants:
     if v.fields.len == 0:
       result.add("  of " & v.name & ": discard\n")
@@ -96,16 +104,16 @@ proc genPayloadUnion(d: Decl, kindName: string): string =
   result.add("type\n  " & kindName & "* = enum " & tags.join(", ") & "\n")
   for v in d.typeBody.variants:
     if v.fields.len == 0: continue
-    result.add("  " & sumPayloadType(d.name, v.name) & "* = object\n")
+    result.add("  " & sumPayloadType(d.name, v.name) & "*" & genericsOf(d) & " = object\n")
     for f in v.fields:
       result.add("    " & f.name & "*: " & genType(f.typ) & "\n")
-  result.add("  " & d.name & "* = object\n    case kind*: " & kindName & "\n")
+  result.add("  " & d.name & "*" & genericsOf(d) & " = object\n    case kind*: " & kindName & "\n")
   for v in d.typeBody.variants:
     if v.fields.len == 0:
       result.add("    of " & v.name & ": discard\n")
     else:
       result.add("    of " & v.name & ": " & sumPayloadField(v.name) & "*: " &
-                 sumPayloadType(d.name, v.name) & "\n")
+                 sumPayloadType(d.name, v.name) & genericsOf(d) & "\n")
 
 proc genEdgeNames(d: Decl): string =
   ## Tells the runtime's `toStr` which payload fields are a recursive child.
@@ -120,8 +128,8 @@ proc genSharedFields(d: Decl): string =
   ## be in more than one of them finds it in the live one. The `var` form is
   ## the place a write goes to.
   for f in sharedFields(d.typeBody):
-    for (param, ret) in {d.name: "lent ", "var " & d.name: "var "}:
-      result.add("\nproc " & sharedAccessor(d.name, f) & "*(x: " & param & "): " &
+    for (param, ret) in {sumOf(d): "lent ", "var " & sumOf(d): "var "}:
+      result.add("\nproc " & sharedAccessor(d.name, f) & "*" & genericsOf(d) & "(x: " & param & "): " &
                  ret & genType(f.typ) & " {.inline.} =\n  case x.kind\n")
       for o in f.owners:
         result.add("  of " & o & ": result = x." & sumPayloadField(o) & "." & f.name & "\n")
@@ -348,11 +356,11 @@ proc sumEqForwardDecls*(ctx: var CodegenCtx, m: Module): string =
     # module that declares it. Forward-declaring them here left a declaration
     # with no body, so any module importing one failed to build.
     if d.origin != NoModule: continue
-    result.add("proc `==`*(a, b: " & d.name & "): bool {.noSideEffect.}\n")
+    result.add("proc `==`*" & genericsOf(d) & "(a, b: " & sumOf(d) & "): bool {.noSideEffect.}\n")
     # And its drop: the runtime's generic walk of a Seq[Other] instantiates
     # where it is first used, so a sum's drop has to be visible before any
     # sum that holds it is defined.
-    result.add("proc tuckDrop*(x: var " & d.name & ")\n")
+    result.add("proc tuckDrop*" & genericsOf(d) & "(x: var " & sumOf(d) & ")\n")
   # An interface's `==` too: a sum that holds one is defined before it (#262).
   for d in m.decls(dkInterface):
     if d.origin == NoModule and ctx.satisfiersOf(d.name).len > 0:

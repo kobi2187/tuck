@@ -79,22 +79,33 @@ proc genCombinator*(ctx: var CodegenCtx, e: Expr): string =
 # (object variant: kind enum + per-variant payload tuple). Fieldless-only
 # sums are plain Nim enums, where Type.Variant is already valid — returns ""
 # and the caller falls through to plain emission.
+proc instanceArgs(built: Type, typeName: string): string =
+  ## `[int]` when `built` is the generic sum `typeName` applied (#407): Nim
+  ## does not infer a generic object's parameters from its fields.
+  if built == nil or built.kind != tkApp or built.base == nil or
+     built.base.kind != tkNamed or built.base.name != typeName: return ""
+  var parts: seq[string]
+  for a in built.args: parts.add genType(a)
+  "[" & parts.join(", ") & "]"
+
 proc sumVariantCtor(ctx: var CodegenCtx, typeName, variantName: string,
-                    payload: Expr): string =
+                    payload: Expr, built: Type): string =
   ## `{payload} Type.Variant` for a payload-carrying sum: the case object with
   ## its `kind` set and the variant's payload tuple in DECLARED field order. ""
   ## for a payload-free sum, whose `Type.Variant` is already valid Nim.
+  ## `built` is the value's type, which a generic sum's arguments come from.
   let found = payloadSumVariant(ctx.module, typeName, variantName)
   if found.isNone: return ""
   let v = found.get
+  let inst = instanceArgs(built, typeName)
   if v.fields.len == 0 or payload == nil:
-    return typeName & "(kind: " & variantName & ")"
+    return typeName & inst & "(kind: " & variantName & ")"
   # payload tuple in DECLARED field order
   var parts: seq[string]
   for (name, value) in payloadInDeclOrder(v, payload):
     parts.add(name & ": " & (if value == nil: "" else: ctx.genExpr(value)))
-  "tuckSum(" & typeName & ", " & variantName & ", " &
-    sumPayloadField(variantName) & ", " & sumPayloadType(typeName, variantName) &
+  "tuckSum(" & typeName & inst & ", " & variantName & ", " &
+    sumPayloadField(variantName) & ", " & sumPayloadType(typeName, variantName) & inst &
     "(" & parts.join(", ") & "))"
 
 proc bangInfo*(t: Type): tuple[wrapped: bool, inner: string, innerT: Type] =
@@ -148,7 +159,8 @@ proc asSumVariantCall(ctx: var CodegenCtx, e: Expr): string =
      e.callee.receiver == nil or e.callee.receiver.kind != exkVar: return ""
   let payload = if e.args.len == 1 and e.args[0].kind == exkStruct: e.args[0]
                 else: nil
-  ctx.sumVariantCtor(e.callee.receiver.name, e.callee.fieldName, payload)
+  ctx.sumVariantCtor(e.callee.receiver.name, e.callee.fieldName, payload,
+                     ctx.res.typeFor(e))
 
 proc genCallArgs*(ctx: var CodegenCtx, e: Expr): seq[string] =
   ## A call's arguments: a payload's as call_args.payloadArgs orders them,
@@ -290,7 +302,7 @@ proc genIfaceCall*(ctx: var CodegenCtx, e: Expr, ind: string): string =
 proc genTypeVariantCtor(ctx: var CodegenCtx, e: Expr): string =
   ## Bare Type.Variant of a payload sum when receiver is exkVar.
   if e.receiver == nil or e.receiver.kind != exkVar: return ""
-  ctx.sumVariantCtor(e.receiver.name, e.fieldName, e.dotArg)
+  ctx.sumVariantCtor(e.receiver.name, e.fieldName, e.dotArg, ctx.res.typeFor(e))
 
 proc genPayloadSumField(ctx: var CodegenCtx, e: Expr): string =
   ## Field access on a payload sum, in the variant that holds it here.

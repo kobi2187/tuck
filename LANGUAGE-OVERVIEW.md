@@ -431,6 +431,21 @@ Inference flows through calls and construction: `{value: 5} Box` infers the
 instantiation (`tests/suites/typecheck.nim`); `{} Box` → `cannot infer` (`:1372`). A
 binding conflict — `{a: 1, b: "s"} pair` — errors naming `'T'` (`:1327`).
 
+A sum takes parameters too, and its variants are built and read at the
+instance's types (#407):
+
+```tuck
+type Either[L, R]:
+  | Left({l: L})
+  | Right({r: R})
+
+let e: Either[int, str] = {l: 40} Either.Left    # R from the declared type
+```
+
+A variant's payload binds the parameters it mentions; the rest come from the
+type the value is declared with or returned as. `let e = {l: 1} Either.Left`
+cannot tell `R` and is refused, saying so (`tests/suites/generics.nim`).
+
 A bound is a `group` (§5.5 of the spec) or, since 2026-09-27, an
 **interface**: `fn join[T: AudioSource]({a: T, b: T})` takes two values of
 ONE object type satisfying `AudioSource`. Each object type it is called with

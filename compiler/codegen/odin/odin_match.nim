@@ -106,8 +106,9 @@ proc genPayloadUnionMatch(ctx: var OdinCodegenCtx, e: Expr,
   ctx.indent += 1
   for arm in e.arms:
     let patStr = genPatternStr(arm.pattern)
-    let sumPrefix = ctx.importPrefix(sumName) & sumName & "_"
-    let labels = arm.pattern.alternatives.mapIt(sumPrefix & genPatternStr(it))
+    let subjT = ctx.res.typeFor(e.subject)
+    let labels = arm.pattern.alternatives.mapIt(
+      ctx.variantType(sumName, genPatternStr(it), subjT))
     ctx.unionBinds[^1].variant = if arm.pattern.namesTag: patStr else: ""
     let armVars = ctx.definedVars     # each arm is its own scope (#143)
     let bodyStr = ctx.genOdinExpr(arm.body)

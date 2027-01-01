@@ -90,24 +90,30 @@ proc genDPayloadSum*(ctx: var DCodegenCtx, d: Decl, body: Type): string =
   ## native tagged union that carries its own tag and has no `.kind` field
   ## (the Odin backend's `X :: union {...}`), so the three backends do NOT
   ## share a representation here and a fix for one is not a fix for another.
+  # A generic sum (#407) is a template struct, and so is each variant's
+  # payload: inside the template its own name is the instance, so the members
+  # below need no arguments; only the payload types name theirs.
+  let (params, args) = if d.generics.len == 0: ("", "")
+                       else: ("(" & d.generics.join(", ") & ")",
+                              "!(" & d.generics.join(", ") & ")")
   var res = "enum " & d.name & "Kind { "
   var tags: seq[string]
   for v in body.variants: tags.add(v.name)
   res.add(tags.join(", ") & " }\n\n")
   for v in body.variants:
     if v.fields.len == 0: continue
-    res.add("struct " & d.name & "_" & v.name & " {\n")
+    res.add("struct " & d.name & "_" & v.name & params & " {\n")
     for f in v.fields:
       res.add("    " & ctx.dType(f.typ) & " " & f.name & ";\n")
     let edges = edgeNames(v.fields)
     if edges != "": res.add("    enum tuckEdges = \"" & edges & "\";\n")
     res.add("}\n\n")
-  res.add("struct " & d.name & " {\n")
+  res.add("struct " & d.name & params & " {\n")
   res.add("    " & d.name & "Kind kind;\n")
   res.add("    union {\n")
   for v in body.variants:
     if v.fields.len == 0: continue
-    res.add("        " & d.name & "_" & v.name & " " &
+    res.add("        " & d.name & "_" & v.name & args & " " &
             sumPayloadField(v.name) & ";\n")
   res.add("    }\n")
   # A struct's DEFAULT opEquals compares a union bitwise, which is right by
@@ -200,9 +206,11 @@ proc genDObjectDecl*(ctx: var DCodegenCtx, d: Decl): string =
 proc genDGenericRecord(ctx: var DCodegenCtx, d: Decl, body: Type): string =
   ## A generic RECORD is a D template struct — `struct Pair(K, V)`. Same
   ## answer the generic-fn fix reached: D's parameterisation IS templates,
-  ## and the type params stay as written inside the body. Only a record: a
-  ## parameterised enum has no meaning, and a parameterised payload sum is a
-  ## separate shape this has not been asked for yet.
+  ## and the type params stay as written inside the body. A payload sum is a
+  ## template struct too (genDPayloadSum); a parameterised enum has no
+  ## meaning.
+  if body != nil and body.kind == tkSum and sumHasPayload(body):
+    return ctx.genDPayloadSum(d, body)
   if body == nil or body.kind != tkRecord:
     return dUnsupported("generic type " & d.name)
   var res = "struct " & d.name & "(" & d.generics.join(", ") & ") {\n"
