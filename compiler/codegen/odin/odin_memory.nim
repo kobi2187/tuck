@@ -107,7 +107,7 @@ proc odinDrop*(ctx: var OdinCodegenCtx, t: Type, path: string,
   let elem = if t == nil: nil else: seqElem(t)
   if t.isEdge and ctx.payloadSumNamed(elem):
     return "if " & path & ".at != nil { " & ctx.odinType(elem) & "_drop(" & path &
-           ".at^); free(" & path & ".at) }"
+           ".at^); rt.tuckEdgeFree(" & path & ".at) }"
   if elem != nil and ctx.payloadSumNamed(elem):
     # One statement (a block), because a scope-end drop is `defer`red and a
     # `defer` covers exactly one.

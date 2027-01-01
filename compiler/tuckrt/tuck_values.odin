@@ -285,7 +285,7 @@ tuckCopyAt :: proc(p: rawptr, ti: ^runtime.Type_Info) {
 		if elem := edgeElem(v); elem != nil {
 			at := (^rawptr)(p)
 			if at^ == nil do return
-			bytes, _ := runtime.mem_alloc_non_zeroed(elem.size, elem.align, context.allocator)
+			bytes := tuckBlockNew(elem.size, elem.align, context.allocator)
 			runtime.mem_copy_non_overlapping(raw_data(bytes), at^, elem.size)
 			at^ = raw_data(bytes)
 			tuckCopyAt(at^, elem)
@@ -387,11 +387,17 @@ TuckEdge :: struct($T: typeid) {
 	owned: TuckOwned,
 }
 
+// The box is the arena's when it is the allocator: short of the allocator
+// interface, whose two calls and a switch were half of binary-trees (#206).
 tuckEdge :: proc($T: typeid, value: T) -> TuckEdge(T) {
-	bytes, _ := runtime.mem_alloc_non_zeroed(size_of(T), align_of(T), context.allocator)
-	at := (^T)(raw_data(bytes))
+	at := (^T)(raw_data(tuckBlockNew(size_of(T), align_of(T), context.allocator)))
 	at^ = value
 	return TuckEdge(T){at = at}
+}
+
+// Gives an edge's box back, as it was taken (tuckEdge).
+tuckEdgeFree :: #force_inline proc(at: ^$T) {
+	tuckBlockFree(at, size_of(T), context.allocator)
 }
 
 // What an edge points at, or nil when `v` is any other struct.

@@ -879,7 +879,7 @@ fn main() -> int:
 """
   t.emitsOdin "a payload sum gets a drop derived from its type",
               r"tuckˑtypeˑTree_drop :: proc\(x: tuckˑtypeˑTree\)"
-  t.emitsOdin "...its edge is dropped by calling it", r"tuckˑtypeˑTree_drop\(v\.left\.at\^\); free\(v\.left\.at\)"
+  t.emitsOdin "...its edge is dropped by calling it", r"tuckˑtypeˑTree_drop\(v\.left\.at\^\); rt\.tuckEdgeFree\(v\.left\.at\)"
   t.emitsOdin "...and a value of the sum by calling it",
               r"defer tuckˑtypeˑTree_drop\(tuckˑvˑt\)"
   t.omitsOdin "...with no walk of type information left for it",
