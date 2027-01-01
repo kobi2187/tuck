@@ -67,7 +67,7 @@ proc nimFnParams*(res: Resolution, m: Module, d: Decl): seq[string] =
   ## end of the scope frees it, as in Odin and D.
   for p in d.fnParams:
     let byRef = if p.name in d.refParams: "var " else: ""
-    result.add(p.name & ": " & byRef & genType(p.typ))
+    result.add(nimParamName(p.name) & ": " & byRef & genType(p.typ))
 
 proc adoptedParams(d: Decl, ind: string): string =
   ## `var x = tuckBits(x)` for each parameter the body owns: a variable of
@@ -76,7 +76,8 @@ proc adoptedParams(d: Decl, ind: string): string =
   ## value in; a plain `var x = x` would copy it again and lose the original.
   for p in d.fnParams:
     if p.name in d.ownedParams:
-      result.add(ind & "var " & p.name & " = tuckBits(" & p.name & ")\n")
+      let n = nimParamName(p.name)
+      result.add(ind & "var " & n & " = tuckBits(" & n & ")\n")
 
 proc groupMixins(ctx: CodegenCtx, d: Decl): string =
   ## `mixin` for every requirement a group-bounded generic may call.
@@ -279,7 +280,7 @@ proc genTaskDecl*(ctx: var CodegenCtx, d: Decl): string =
   ctx.currentParams = paramFields(d)
   var params: seq[string]
   for p in d.fnParams:
-    params.add(p.name & ": " & genType(p.typ))
+    params.add(nimParamName(p.name) & ": " & genType(p.typ))
   let retTypeStr = if d.fnReturnType != nil: genType(d.fnReturnType) else: "void"
   let header = "proc " & d.name & "*(" & params.join(", ") & "): " &
                retTypeStr & " ="

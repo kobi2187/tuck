@@ -291,7 +291,7 @@ proc implVarDecls(ctx: CodegenCtx, d: Decl, sats: seq[Decl]): string =
     for i, p in v.mem.fnParams:
       let ty = if isSelfType(p.typ): (if i == 0 and v.selfByRef: "var " else: "") & v.sat.name
                else: genType(p.typ)
-      params.add(p.name & ": " & ty)
+      params.add(nimParamName(p.name) & ": " & ty)
     let ret = if v.mem.fnReturnType == nil: "void"
               elif isSelfType(v.mem.fnReturnType): v.sat.name
               else: genType(v.mem.fnReturnType)

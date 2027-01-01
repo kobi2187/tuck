@@ -90,7 +90,7 @@ proc genLit*(ctx: CodegenCtx, e: Expr): string =
 proc genInputPayload(ctx: CodegenCtx): string =
   ## `input` — the whole incoming payload, rebuilt as a tuple.
   var parts: seq[string]
-  for p in ctx.currentParams: parts.add(p.name & ": " & p.name)
+  for p in ctx.currentParams: parts.add(p.name & ": " & nimParamName(p.name))
   "(" & parts.join(", ") & ")"
 
 proc genVar*(ctx: var CodegenCtx, e: Expr): string =
@@ -99,7 +99,7 @@ proc genVar*(ctx: var CodegenCtx, e: Expr): string =
   if ctx.res.hasCall(e): ctx.genExpr(ctx.res.call(e))
   elif isInputRef(e, ctx.currentParams): ctx.genInputPayload()
   elif ctx.res.isOwnerField(e): "self." & e.name
-  else: nimRtCallee(e.name)
+  else: nimRtCallee(nimParamName(e.name))
 
 proc genStruct*(ctx: var CodegenCtx, e: Expr): string =
   ## A payload/record literal as a Nim named tuple: `(a: 1, b: x)`.

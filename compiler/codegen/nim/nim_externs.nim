@@ -4,6 +4,7 @@
 
 import std/[strutils]
 import ../../[ast, ast_query, extern_bufs]
+from ../../codegen_common import nimParamName
 import ./nim_type, ./nim_ctx, ./nim_expr
 import ./nim_fns
 
@@ -25,10 +26,10 @@ type GuardedCall = object
 proc guardedBuffer(g: var GuardedCall, m: Decl, p: Param) =
   ## A buffer: its pages mapped before the call, C given their start.
   let role = bufRole(p.typ)
-  g.rawParams.add(p.name & ": ptr uint8")
+  g.rawParams.add(nimParamName(p.name) & ": ptr uint8")
   let names = ", \"" & m.name & "\", \"" & p.name & "\")"   # for a fault's message
-  let fill = if role == "BufRead": "tuckRegionIn(" & p.name & names
-             else: "tuckRegionOut(" & p.name & names
+  let fill = if role == "BufRead": "tuckRegionIn(" & nimParamName(p.name) & names
+             else: "tuckRegionOut(" & nimParamName(p.name) & names
   g.prelude.add("  let tuckˑgˑ" & p.name & " = " & fill)
   g.args.add("tuckˑgˑ" & p.name & ".start")
   g.after.add("  tuckRegionDrop(tuckˑgˑ" & p.name & ")")
@@ -39,14 +40,14 @@ proc guardedOther(g: var GuardedCall, m: Decl, p: Param) =
   let owner = m.sizeOwner(p.name)
   let t = genType(p.typ)
   if owner == "":
-    g.rawParams.add(p.name & ": " & t)
-    g.args.add(p.name)
+    g.rawParams.add(nimParamName(p.name) & ": " & t)
+    g.args.add(nimParamName(p.name))
   elif m.lengthByAddress and p.name == m.externLength:
-    g.rawParams.add(p.name & ": ptr " & t)
+    g.rawParams.add(nimParamName(p.name) & ": ptr " & t)
     g.prelude.add("  var tuckˑgˑlength = " & t & "(tuckˑgˑ" & owner & ".size)")
     g.args.add("tuckˑgˑlength.addr")
   else:
-    g.rawParams.add(p.name & ": " & t)
+    g.rawParams.add(nimParamName(p.name) & ": " & t)
     g.args.add(t & "(tuckˑgˑ" & owner & ".size)")
 
 proc guardedAnswer(m: Decl): string =
@@ -76,7 +77,7 @@ proc genGuardedNim*(m: Decl): string =
   result = "proc " & raw & "(" & g.rawParams.join(", ") & "): " & retStr &
            " {.importc: \"" & cName & "\", header: \"" & m.externHeader & "\".}\n"
   var shown: seq[string]
-  for p in m.fnParams: shown.add(p.name & ": " & genType(p.typ))
+  for p in m.fnParams: shown.add(nimParamName(p.name) & ": " & genType(p.typ))
   let shownRet = if m.fnReturnType.returnsNothing: "void" else: genType(m.fnReturnType)
   result.add "proc " & m.name & "*(" & shown.join(", ") & "): " & shownRet & " =\n"
   result.add g.prelude.join("\n") & "\n"

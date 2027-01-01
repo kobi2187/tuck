@@ -685,6 +685,13 @@ const RtIntrinsicNames* = [
   ## somewhere else entirely. Qualifying the runtime side closes the whole
   ## class rather than renaming one helper out of the way.
 
+proc nimParamName*(name: string): string =
+  ## A parameter's name as Nim is given it. Nim declares `result` in every
+  ## proc that returns a value, so a parameter called that is a second
+  ## declaration there (#429); on Nim alone it takes another name. Only a
+  ## parameter can reach Nim spelled `result`: every local is mangled.
+  if name == "result": "tuckˑresult" else: name
+
 proc nimRtCallee*(name: string): string =
   ## A runtime intrinsic, spelled so Nim cannot fold a user fn into it.
   if name in RtIntrinsicNames: "tuck_rt." & name else: name

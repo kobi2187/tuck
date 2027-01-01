@@ -15,6 +15,7 @@
 #   TuckSˑfˑK        stage K: `proc (env: pointer): TuckHop`
 import std/[strutils, sets, tables]
 import ../../[ast, stages]
+from ../../codegen_common import nimParamName
 import ./nim_ctx, ./nim_type, ./nim_expr
 
 proc frameType*(name: string): string = "TuckFˑ" & name
@@ -55,7 +56,7 @@ proc genFrameType(ctx: var CodegenCtx, d: Decl, plan: StagePlan): string =
   result = ctx.genSubUnion(d, plan) & "type " & frameType(d.name) & "* = object\n" &
            "    tuckHdr*: TuckFrameHdr\n    tuckRes*: ptr TuckSlot[" & r & "]\n" &
            "    tuckDest*: ptr " & r & "\n"
-  for p in d.fnParams: result.add "    " & p.name & ": " & genType(p.typ) & "\n"
+  for p in d.fnParams: result.add "    " & nimParamName(p.name) & ": " & genType(p.typ) & "\n"
   for f in plan.fields: result.add fieldLine(f)
   for k in 0 ..< plan.defers.len: result.add "    tuckDefer" & $k & ": bool\n"
   if plan.subs.len > 0: result.add "    tuckSub: TuckUˑ" & d.name & "\n"
@@ -66,7 +67,7 @@ proc genFrameNew(d: Decl): string =
   let r = resultType(d)
   var params = @["tuckAt: ptr " & frameType(d.name), "tuckRes: ptr TuckSlot[" & r & "]",
                  "tuckDest: ptr " & r]
-  for p in d.fnParams: params.add p.name & ": " & genType(p.typ)
+  for p in d.fnParams: params.add nimParamName(p.name) & ": " & genType(p.typ)
   # `tuckAt`: storage the caller provides — its own frame's `tuckSub`, or
   # main's stack — or nil for the heap (#219).
   result = "proc " & frameNew(d.name) & "*(" & params.join(", ") & "): ptr " &
@@ -76,7 +77,9 @@ proc genFrameNew(d: Decl): string =
            "    result = tuckAt\n    result.tuckHdr.embedded = true\n" &
            "  result.tuckHdr.stage = " & stageName(d.name, 0) & "\n" &
            "  result.tuckRes = tuckRes\n  result.tuckDest = tuckDest\n"
-  for p in d.fnParams: result.add "  tuckStore(result." & p.name & ", " & p.name & ")\n"
+  for p in d.fnParams:
+    let n = nimParamName(p.name)
+    result.add "  tuckStore(result." & n & ", " & n & ")\n"
 
 # --- terminators -----------------------------------------------------------------
 
@@ -195,7 +198,9 @@ proc genTerm(ctx: var CodegenCtx, d: Decl, plan: StagePlan, t: Term): string =
 
 proc aliases(d: Decl, plan: StagePlan): string =
   ## Every param and frame field, readable by its own name in the stage.
-  for p in d.fnParams: result.add "  template " & p.name & ": untyped = tuckF." & p.name & "\n"
+  for p in d.fnParams:
+    let n = nimParamName(p.name)
+    result.add "  template " & n & ": untyped = tuckF." & n & "\n"
   for f in plan.fields:
     if not f.isSlot: result.add "  template " & f.name & ": untyped = tuckF." & f.name & "\n"
 
