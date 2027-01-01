@@ -507,12 +507,35 @@ fn spawn({pile: Seq[Thread], sp: int, pc: int, pos: int, caps: Seq[int]}) -> Seq
     s = {items: s, value: t} push
   return s
 
+# What a thread of `execute` carries: every slot for a pattern with groups, and
+# nothing for one without. A run starts at one position, so its whole match is
+# that position to where it ends, and a split or a pop allocates nothing.
+fn threadCaps({groups: int}) -> Seq[int]:
+  if groups == 0:
+    let none0: Seq[int] = []
+    return none0
+  return {groups: groups} blankCaps
+
+# A run, and the pile of threads it used, handed back so that the next start
+# position reuses its room instead of allocating its own.
+type Tried:
+  run: Run
+  pile: Seq[Thread]
+
 # Run `re` against `subject` starting at `start`. `whole`: only a match that
 # ends at the end of the subject counts. At most `budget` instructions.
 fn execute({re: Regex, subject: str, start: int, whole: bool, budget: int}) -> Run:
+  let spare: Seq[Thread] = []
+  let t = {re: re, subject: subject, start: start, whole: whole, budget: budget, pile: spare} executeIn
+  return t.run
+
+# `execute` on a pile of threads that earlier starts left behind: what is in it
+# past the live count is overwritten.
+fn executeIn({re: Regex, subject: str, start: int, whole: bool, budget: int,
+              pile: Seq[Thread]}) -> Tried:
   let n = {t: subject} byteCount
-  var threads: Seq[Thread] = []
-  let first = {groups: re.groups} blankCaps
+  var threads = pile
+  let first = {groups: re.groups} threadCaps
   threads = {pile: threads, sp: 0, pc: 0, pos: start, caps: first} spawn
   var sp = 1
   var steps = 0
@@ -525,12 +548,16 @@ fn execute({re: Regex, subject: str, start: int, whole: bool, budget: int}) -> R
     for true:
       steps = steps + 1
       if steps > budget:
-        return overran
+        let over = overran
+        return {run: over, pile: threads} Tried
       let ins = re.prog[pc]
       if ins.op == 8:
         if whole and pos != n:
           break
-        return {ok: true, caps: caps, tooComplex: false, steps: steps} Run
+        if caps.len == 0:
+          caps = [start, pos]
+        let won = {ok: true, caps: caps, tooComplex: false, steps: steps} Run
+        return {run: won, pile: threads} Tried
       elif ins.op == 0:
         if pos >= n:
           break
@@ -561,7 +588,8 @@ fn execute({re: Regex, subject: str, start: int, whole: bool, budget: int}) -> R
       elif ins.op == 4:
         pc = ins.x
       elif ins.op == 5:
-        caps = {caps: caps, slot: ins.x, value: pos} withCap
+        if caps.len > 0:
+          caps = {caps: caps, slot: ins.x, value: pos} withCap
         pc = pc + 1
       elif ins.op == 6:
         if pos != 0:
@@ -571,7 +599,8 @@ fn execute({re: Regex, subject: str, start: int, whole: bool, budget: int}) -> R
         if pos != n:
           break
         pc = pc + 1
-  return {steps: steps} failed
+  let lost = {steps: steps} failed
+  return {run: lost, pile: threads} Tried
 
 # --- all ways at once --------------------------------------------------------------
 # Does `ins`, which takes a byte, take `c`?
@@ -648,9 +677,12 @@ fn search({re: Regex, subject: str, start: int}) -> Run:
   let n = {t: subject} byteCount
   var s = start
   var left = stepBudget
+  var pile: Seq[Thread] = []
   for s <= n:
     if {re: re, subject: subject, at: s, n: n} canStart:
-      let r = {re: re, subject: subject, start: s, whole: false, budget: left} execute
+      let tried = {re: re, subject: subject, start: s, whole: false, budget: left, pile: pile} executeIn
+      pile = tried.pile
+      let r = tried.run
       if r.tooComplex:
         return {re: re, subject: subject, start: s, whole: false} advance
       if r.ok:

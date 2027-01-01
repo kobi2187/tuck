@@ -444,6 +444,15 @@ tuckSetAt :: proc{tuckSetAt_slice, tuckSetAt_dyn, tuckSetAt_edge}
 
 setAt :: proc{tuckSetAt_slice, tuckSetAt_dyn}
 
+// `xs[i] = v` over elements that own: the element it replaces, handed back for
+// the caller to drop by its type's plan (drop_plan).
+tuckSwapAt :: #force_inline proc(items: [dynamic]$T, index: int, value: T, loc := #caller_location) -> T {
+	if index < 0 || index >= len(items) { tuckOutOfBounds(index, len(items), "setAt", loc) }
+	old := items[index]
+	items[index] = value
+	return old
+}
+
 // `xs[i] = v` where the compiler knows an element owns nothing: a store.
 tuckPutAt :: proc(items: [dynamic]$T, index: int, value: T, loc := #caller_location) {
 	if index < 0 || index >= len(items) { tuckOutOfBounds(index, len(items), "setAt", loc) }
@@ -749,7 +758,7 @@ tuckRoom :: proc(a: ^runtime.Raw_Dynamic_Array, room, size, alignment: int) {
 }
 
 // Frees a Seq's one buffer: `delete`, straight to the arena.
-tuckFree :: proc(xs: [dynamic]$T) {
+tuckFree :: #force_inline proc(xs: [dynamic]$T) {
 	a := transmute(runtime.Raw_Dynamic_Array)xs
 	if a.data != nil do tuckBlockFree(a.data, a.cap * size_of(T), a.allocator)
 }

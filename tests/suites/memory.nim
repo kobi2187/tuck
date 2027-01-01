@@ -612,7 +612,8 @@ fn makeLabel({n: int}) -> Label:
 """
   t.emitsOdin "a store over plain elements is only a store", r"tuckPutAt\(tuckˑvˑps"
   t.emitsOdin "...and one over an imported type that owns text drops it", r"tuckSetAt\(tuckˑvˑls"
-  t.emitsOdin "...inside a sum too", r"tuckSetAt\(tuckˑvˑms"
+  t.emitsOdin "...inside a sum too, by the sum's own drop (#427)",
+              r"tuckOld := rt\.tuckSwapAt\(tuckˑvˑms, .*tuckˑtypeˑMark_drop\(tuckOld\)"
   t.hostRuns("...with the same answer everywhere", 38)
   t.odinTracked("...and every block freed", 38)
 

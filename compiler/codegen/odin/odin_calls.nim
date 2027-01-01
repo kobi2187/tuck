@@ -298,6 +298,30 @@ proc storeName(ctx: OdinCodegenCtx, e: Expr, calleeStr: string): string =
   let elem = seqElem(ctx.res.typeFor(e.args[0].fields[0].value))   # `items`
   if elem != nil and not ctx.res.owning(ctx.module, elem): result = "tuckPutAt"
 
+proc storeElem(ctx: OdinCodegenCtx, e: Expr, calleeStr: string): Type =
+  ## The element type of a `setAt` store (`xs[i] = v`, std.seq's `setAt`),
+  ## or nil for any other call.
+  if calleeStr[calleeStr.rfind('.') + 1 .. ^1] notin ["tuckSetAt", "setAt"]: return nil
+  if e.isPayloadCall and e.args.len == 1 and e.args[0].fields.len == 3:
+    return seqElem(ctx.res.typeFor(e.args[0].fields[0].value))   # `items`
+  if not e.isPayloadCall and e.args.len == 3:                    # lowered: positional
+    return seqElem(ctx.res.typeFor(e.args[0]))
+
+proc planStore(ctx: var OdinCodegenCtx, elem: Type, args: seq[string]): string =
+  ## A store over elements that own: the old element is swapped out and
+  ## dropped by its type's plan (drop_plan, #427), not by the runtime's walk
+  ## over type information. "" when the plan is that walk anyway.
+  if elem == nil or not ctx.res.owning(ctx.module, elem) or args.len != 3 or
+     ctx.odinDrop(elem, "x", true) == "rt.tuckDrop(x)": return ""
+  "{ tuckOld := rt.tuckSwapAt(" & args.join(", ") & "); " &
+    ctx.odinDrop(elem, "tuckOld", true) & " }"
+
+proc storeOrCall(ctx: var OdinCodegenCtx, e: Expr, calleeStr: string,
+                 args: seq[string]): string =
+  ## A store its element's drop plan prints, else the call as it is.
+  result = ctx.planStore(ctx.storeElem(e, calleeStr), args)
+  if result == "": result = ctx.genCallWithArgs(e, ctx.storeName(e, calleeStr), args)
+
 proc genOdinCall*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## A call in Odin, trying the special shapes first: `waitOn`, a sum
   ## variant, a member or combinator call. A member call passes `&receiver`,
@@ -334,7 +358,7 @@ proc genOdinCall*(ctx: var OdinCodegenCtx, e: Expr): string =
   if args.len > 0 and callWritesSelf(ctx.res, ctx.module, e):
     args[0] = "&" & args[0]
   args.passAddresses(e.refArgs)
-  let emitted = ctx.genCallWithArgs(e, ctx.storeName(e, calleeStr), args)
+  let emitted = ctx.storeOrCall(e, calleeStr, args)
   if emitted != "": return emitted
   # Stackless (#216): a task call reached here is never bound, so it spawns
   # a frame — with arguments or without (a frame holds them, nothing captures).
