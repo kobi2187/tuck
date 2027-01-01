@@ -67,8 +67,10 @@ proc isFixedArray*(t: Type): bool =
 const EdgeName* = "tuckEdge"
   ## The container `lowering_recursive` gives a recursive sum's edge: a Seq of
   ## exactly one to every rule about values (`seqElem`), and to the emitters a
-  ## type of its own, which C and Odin print as a pointer (#205). No type of a
-  ## program has the name: theirs are mangled.
+  ## type of its own, which C, Odin and D print as a pointer (#205). Nim still
+  ## prints a seq: under `--mm:none` its `=` copies a seq of trees through type
+  ## information, which no pointer's copy hook would see. No type of a program
+  ## has the name: theirs are mangled.
 
 proc isEdge*(t: Type): bool =
   t != nil and t.kind == tkApp and t.base != nil and

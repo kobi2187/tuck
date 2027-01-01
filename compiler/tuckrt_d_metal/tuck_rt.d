@@ -359,6 +359,55 @@ void tuckSetAt(T)(ref T[] items, ptrdiff_t index, T value, string file = __FILE_
     items[cast(size_t) index] = value;
 }
 
+/// The edge of a recursive sum (#205), as in tuckrt_d: one pointer to a block
+/// of its own, to every rule a Seq of exactly one.
+struct TuckEdge(T)
+{
+    T* at;
+    enum tuckEdgeOf = true;
+    ref inout(T) opIndex(ptrdiff_t index) inout
+    {
+        tuckSeqBounds(index, 1, "at");
+        return *at;
+    }
+    @property ptrdiff_t length() const { return 1; }
+    void tuckFree()
+    {
+        if (at is null) return;
+        tuckDrop(*at);
+        free(cast(void*) at);
+        at = null;
+    }
+    TuckEdge tuckDup() { return at is null ? this : tuckEdge!T(tuckCopy(*at)); }
+    bool opEquals(const TuckEdge o) const
+    {
+        if (at is o.at) return true;
+        if (at is null || o.at is null) return false;
+        return *at == *o.at;
+    }
+}
+
+TuckEdge!T tuckEdge(T)(auto ref T v)
+{
+    auto p = cast(T*) malloc(T.sizeof);
+    if (p is null) tuckFatal("tuck heap exhausted");
+    (cast(ubyte*) p)[0 .. T.sizeof] = (cast(ubyte*) &v)[0 .. T.sizeof];
+    return TuckEdge!T(p);
+}
+
+ref T tuckAt(T)(TuckEdge!T e, ptrdiff_t index, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+{
+    tuckSeqBounds(index, 1, "at", file, line);
+    return *e.at;
+}
+
+void tuckSetAt(T)(ref TuckEdge!T e, ptrdiff_t index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__)
+{
+    tuckSeqBounds(index, 1, "setAt", file, line);
+    tuckDrop(*e.at);
+    *e.at = value;
+}
+
 void setAt(T)(ref T[] items, ptrdiff_t index, T value, string file = __FILE_FULL_PATH__, size_t line = __LINE__) { tuckSetAt(items, index, value, file, line); }
 
 /// std/seq's `takeOut`: the element at `index`, moved out; `none` is left.

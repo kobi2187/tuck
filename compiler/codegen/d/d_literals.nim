@@ -204,6 +204,8 @@ proc genDList*(ctx: var DCodegenCtx, e: Expr): string =
   # The element type is named: a list of integer literals bound for a ulong[]
   # would otherwise be inferred long[] by the template.
   let elem = seqElem(ctx.res.typeFor(e))
+  if ctx.res.typeFor(e).isEdge:             # one block of its element (#205)
+    return "rt.tuckEdge!(" & ctx.dType(elem) & ")(" & parts[0] & ")"
   var ty = ""
   if elem != nil:
     let t = ctx.dType(elem)

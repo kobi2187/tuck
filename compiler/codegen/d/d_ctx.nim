@@ -248,7 +248,8 @@ proc dAppType*(ctx: var DCodegenCtx, t: Type, mode: TypeMode): string =
   let elem = seqElem(t)
   if elem != nil:
     let elemStr = ctx.dTypeIn(elem, mode)
-    return if elemStr == "": "" else: elemStr & "[]"
+    if elemStr == "": return ""
+    return if t.isEdge: "rt.TuckEdge!(" & elemStr & ")" else: elemStr & "[]"
   let arr = ctx.dFixedArray(t, mode)
   if arr != "": return arr
   let baseName = if t.base != nil and t.base.kind == tkNamed: t.base.name

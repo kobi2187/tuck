@@ -885,6 +885,8 @@ fn main() -> int:
   t.omitsOdin "...with no walk of type information left for it",
               r"rt\.tuckDrop\(tuckˑvˑt\)"
   t.emitsOdin "an edge is one block of its element", r"rt\.tuckEdge\(tuckˑtypeˑTree, "
+  t.emitsD "...on D too, a pointer and not a slice (#205)", r"rt\.TuckEdge!\(tuckˑtypeˑTree\) left;"
+  t.emitsD "...built as one block", r"rt\.tuckEdge!\(tuckˑtypeˑTree\)\("
   t.hostRuns("...and the tree is built, counted and freed", 7)
 
   # The commonest bound of all, `xs.len`, qualifies: reading a length is not a
