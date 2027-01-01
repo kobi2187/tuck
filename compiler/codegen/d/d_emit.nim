@@ -81,7 +81,9 @@ proc dBootSequence*(ctx: DCodegenCtx, m: Module, real: ModuleMap, hasTasks: bool
   for p in bootMods: daemons.add("    " & ctx.pkgQualifierD(p) & ActorsBootProc & "();\n")
   if not hasTasks and daemons.len == 0: return ""
   (if ctx.res.awaitsSignals(m, real): "    rt." & AwaitSignalsProc & "();\n" else: "") &
-    "    rt.tuckAsyncInit();\n" & daemons.join("")
+    "    rt.tuckAsyncInit();\n" &
+    (if mainSpreads(ctx.res, hasTasks): "    rt.tuckSpreadMain();\n" else: "") &
+    daemons.join("")
 
 proc moduleImports(ctx: DCodegenCtx): seq[string] =
   ## One import per module the file reached through (`pkgQualifierD` records

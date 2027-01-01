@@ -85,7 +85,7 @@ proc genStructLit*(ctx: var OdinCodegenCtx, e: Expr): string =
 # (kind + per-variant TRec struct field). Fieldless-only sums are plain Odin
 # enums, where Type.Variant is already valid — returns "" to fall through.
 proc sumVariantCtor(ctx: var OdinCodegenCtx, typeName, variantName: string,
-                    payload: Expr): string =
+                    payload: Expr, built: Type): string =
   ## `{payload} Type.Variant` for a payload-carrying sum: the variant's own
   ## struct, which the Odin union tags by itself. "" when the sum has no
   ## payloads (a plain enum, where `Type.Variant` is already valid).
@@ -96,7 +96,7 @@ proc sumVariantCtor(ctx: var OdinCodegenCtx, typeName, variantName: string,
   # carries the tag itself, so there is no kind field to set and no
   # per-variant payload slot to name.
   # In the declaring module's package when the sum is imported (A91).
-  let vName = ctx.importPrefix(typeName) & typeName & "_" & v.name
+  let vName = ctx.variantType(typeName, v.name, built)
   if v.fields.len == 0 or payload == nil:
     return vName & "{}"
   var vals: seq[string]
@@ -135,7 +135,7 @@ proc asSumVariantCall(ctx: var OdinCodegenCtx, e: Expr): string =
      e.callee.receiver == nil or e.callee.receiver.kind != exkVar: return ""
   let payload = if e.args.len == 1 and e.args[0].kind == exkStruct: e.args[0]
                 else: nil
-  ctx.sumVariantCtor(e.callee.receiver.name, e.callee.fieldName, payload)
+  ctx.sumVariantCtor(e.callee.receiver.name, e.callee.fieldName, payload, ctx.res.typeFor(e))
 
 proc genericCtorName(ctx: var OdinCodegenCtx, e: Expr, base: string): string =
   ## A generic type: the checker's ty stamp carries the inferred instantiation.
@@ -298,6 +298,30 @@ proc storeName(ctx: OdinCodegenCtx, e: Expr, calleeStr: string): string =
   let elem = seqElem(ctx.res.typeFor(e.args[0].fields[0].value))   # `items`
   if elem != nil and not ctx.res.owning(ctx.module, elem): result = "tuckPutAt"
 
+proc storeElem(ctx: OdinCodegenCtx, e: Expr, calleeStr: string): Type =
+  ## The element type of a `setAt` store (`xs[i] = v`, std.seq's `setAt`),
+  ## or nil for any other call.
+  if calleeStr[calleeStr.rfind('.') + 1 .. ^1] notin ["tuckSetAt", "setAt"]: return nil
+  if e.isPayloadCall and e.args.len == 1 and e.args[0].fields.len == 3:
+    return seqElem(ctx.res.typeFor(e.args[0].fields[0].value))   # `items`
+  if not e.isPayloadCall and e.args.len == 3:                    # lowered: positional
+    return seqElem(ctx.res.typeFor(e.args[0]))
+
+proc planStore(ctx: var OdinCodegenCtx, elem: Type, args: seq[string]): string =
+  ## A store over elements that own: the old element is swapped out and
+  ## dropped by its type's plan (drop_plan, #427), not by the runtime's walk
+  ## over type information. "" when the plan is that walk anyway.
+  if elem == nil or not ctx.res.owning(ctx.module, elem) or args.len != 3 or
+     ctx.odinDrop(elem, "x", true) == "rt.tuckDrop(x)": return ""
+  "{ tuckOld := rt.tuckSwapAt(" & args.join(", ") & "); " &
+    ctx.odinDrop(elem, "tuckOld", true) & " }"
+
+proc storeOrCall(ctx: var OdinCodegenCtx, e: Expr, calleeStr: string,
+                 args: seq[string]): string =
+  ## A store its element's drop plan prints, else the call as it is.
+  result = ctx.planStore(ctx.storeElem(e, calleeStr), args)
+  if result == "": result = ctx.genCallWithArgs(e, ctx.storeName(e, calleeStr), args)
+
 proc genOdinCall*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## A call in Odin, trying the special shapes first: `waitOn`, a sum
   ## variant, a member or combinator call. A member call passes `&receiver`,
@@ -334,7 +358,7 @@ proc genOdinCall*(ctx: var OdinCodegenCtx, e: Expr): string =
   if args.len > 0 and callWritesSelf(ctx.res, ctx.module, e):
     args[0] = "&" & args[0]
   args.passAddresses(e.refArgs)
-  let emitted = ctx.genCallWithArgs(e, ctx.storeName(e, calleeStr), args)
+  let emitted = ctx.storeOrCall(e, calleeStr, args)
   if emitted != "": return emitted
   # Stackless (#216): a task call reached here is never bound, so it spawns
   # a frame — with arguments or without (a frame holds them, nothing captures).
@@ -506,7 +530,7 @@ proc fieldByReceiverKind(ctx: var OdinCodegenCtx, e: Expr): string =
   of exkVar:
     # The payload, if any, arrives as `.fn {args}`'s dotArg — passing nil here
     # silently dropped every field a `Type.Variant {payload}` supplied.
-    ctx.sumVariantCtor(e.receiver.name, e.fieldName, e.dotArg)
+    ctx.sumVariantCtor(e.receiver.name, e.fieldName, e.dotArg, ctx.res.typeFor(e))
   of exkRegisterRef:
     let prefix = registerAccessorPrefix(ctx.module, e.receiver.refName,
                                         e.fieldName)
@@ -536,7 +560,8 @@ proc assertedVariantField(ctx: var OdinCodegenCtx, e: Expr): string =
   if f.sum == "": return ""
   let pre = ctx.importPrefix(f.sum)
   if f.accessor != "": pre & f.accessor & "(" & ctx.genOdinExpr(e.receiver) & ")"
-  else: ctx.genOdinExpr(e.receiver) & ".(" & pre & f.sum & "_" & f.owner & ")." & e.fieldName
+  else: ctx.genOdinExpr(e.receiver) & ".(" &
+         ctx.variantType(f.sum, f.owner, ctx.res.typeFor(e.receiver)) & ")." & e.fieldName
 
 proc leaseField(ctx: var OdinCodegenCtx, e: Expr): string =
   ## A Lease IS its buffer's address; `.release` is a fence.

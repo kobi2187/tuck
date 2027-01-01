@@ -652,6 +652,56 @@ proc checkVariantPayload(tc: var TypeChecker, declared: Type, variant: string,
       tc.checkVariantField("variant '" & variant & "' field '" & pf.name & "'",
                            declaredT, vt, pf.value)
 
+proc seedFromExpected(tc: var TypeChecker, calleeName: string,
+                      gs: seq[string], bindings: var Table[string, Type])
+  ## Forward-declared: with generic record construction, below.
+
+proc genericVariant(tc: var TypeChecker, name, variant: string, payload: Expr,
+                    declared: Type, gs: seq[string], sp: Span): Type =
+  ## `Resource.Open {handle: 7}` of a generic sum (#407): its parameters are
+  ## bound as a generic record construction's are, from the type the context
+  ## expects and then from the payload's fields. The payload is checked
+  ## against the variant with them substituted, and the value is
+  ## `Resource[int]`. A parameter nothing binds (`Resource.Closed` where no
+  ## type is expected) cannot be inferred.
+  var bindings = initTable[string, Type]()
+  tc.seedFromExpected(name, gs, bindings)
+  var fields: seq[FieldDef]
+  for v in declared.variants:
+    if v.name == variant: fields = v.fields
+  var given: seq[(FieldDef, Expr, Type)]
+  if payload != nil and payload.kind == exkStruct:
+    for pf in payload.fields:
+      var df: FieldDef
+      var found = false
+      for f in fields:
+        if f.name == pf.name: (df, found) = (f, true)
+      if not found:
+        fail(dcTyVariantPayload, "variant '" & variant & "' has no field '" &
+             pf.name & "' — it declares " &
+             (if fields.len == 0: "no payload at all" else: fields.mapIt(it.name).join(", ")),
+             pf.value.span)
+      var got: Type
+      tc.withExpected(substType(df.typ, bindings)):
+        got = tc.synthesize(pf.value)
+      tc.inferBindings(df.typ, got, gs, bindings, name, pf.value.span)
+      given.add((df, pf.value, got))
+  var args: seq[Type]
+  for g in gs:
+    if not bindings.hasKey(g):
+      fail("Type Error: cannot infer generic parameter '" & g & "' of '" & name &
+           "' from `" & name & "." & variant & "` — give the value a type: `let r: " &
+           name & "[...] = ...`", sp)
+    args.add bindings[g]
+  for (df, value, got) in given:
+    tc.checkVariantField("variant '" & variant & "' field '" & df.name & "'",
+                         substType(df.typ, bindings), got, value)
+  Type(span: sp, kind: tkApp, args: args, base: tc.namedType(name, sp))
+
+proc variantHasFields(sum: Type, variant: string): bool =
+  for v in sum.variants:
+    if v.name == variant: return v.fields.len > 0
+
 proc asVariantConstruction(tc: var TypeChecker, e: Expr): Type =
   ## `Type.Variant` — constructing a sum type's variant by name.
   if e.receiver == nil or e.receiver.kind != exkVar or
@@ -664,6 +714,11 @@ proc asVariantConstruction(tc: var TypeChecker, e: Expr): Type =
          declared.variants[0].name & "'; reach '" & e.fieldName &
          "' via transitions, or mark [unsafe] for deserialization", e.span)
   tc.checkBuild(e.receiver.name, e.fieldName, e, tc.isMove(e))
+  let gs = tc.typeGenerics.getOrDefault(e.receiver.name)
+  # Without its payload, a variant that carries one is the callee of
+  # `{payload} Type.Variant`, which asVariantPayloadCall finishes.
+  if gs.len > 0 and (e.dotArg != nil or not declared.variantHasFields(e.fieldName)):
+    return tc.genericVariant(e.receiver.name, e.fieldName, e.dotArg, declared, gs, e.span)
   tc.checkVariantPayload(declared, e.fieldName, e.dotArg, e.span)
   tc.namedType(e.receiver.name, e.span)
 
@@ -933,7 +988,7 @@ proc asStateField(tc: var TypeChecker, e: Expr, tn: string, body: Type): Type =
 
 proc payloadHere(tc: var TypeChecker, recvT: Type, e: Expr): bool =
   ## Has a variant the receiver of `e` can hold here a field of that name?
-  let body = tc.resolve(recvT)
+  let body = tc.appliedBody(recvT)
   if body == nil or body.kind != tkSum: return false
   let tn = tc.transType(recvT)
   let (known, narrowed) = if tn != "": (true, tc.exprVariants(tn, e.receiver))
@@ -955,7 +1010,7 @@ proc asVariantPayloadField(tc: var TypeChecker, e: Expr, recvT: Type): Type =
   ## outside, the variant DECLARING the name does — the same rule codegen
   ## follows, and the same first-wins ambiguity, which is why narrowing is
   ## consulted first.
-  let body = tc.resolve(recvT)
+  let body = tc.appliedBody(recvT)
   if body == nil or body.kind != tkSum: return nil
   # By the receiver's type as written: `recvT` is resolved, its name gone.
   let tn = tc.transType(semLayer.typeFor(e.receiver))
@@ -2835,7 +2890,7 @@ proc bindArmPattern(tc: var TypeChecker, arm: var MatchArm, subjT: Type,
   if arm.pattern == nil or arm.pattern.kind notin {pkVar, pkBind, pkOr}: return
   # The subject synthesizes as `tkNamed "Door"`, not the tkSum body, so the
   # name is resolved first.
-  let subjBody = tc.resolve(subjT)
+  let subjBody = tc.appliedBody(subjT)
   let variants = variantsNamed(arm.pattern, subjBody)
   if arm.pattern.kind == pkOr: tc.failIfAlternativeBinds(arm.pattern, variants)
   if variants.len > 0: tc.canBe(trackedVar, variants)
@@ -2870,7 +2925,7 @@ proc variantHint(tc: TypeChecker, subjT: Type): Type =
   ## asked for and can only be wrong: `match r.err: Empty: 42 sys::exit`
   ## has a u16 subject, and offering that width to the arm made the literal
   ## `42'u16`, which Nim's `exit(int)` then refused.
-  let r = tc.resolve(subjT)
+  let r = tc.appliedBody(subjT)
   if r == nil: return nil
   if r.kind == tkSum: return subjT
   if r.kind == tkNamed and tc.typeDecls.hasKey(r.name) and
@@ -2923,7 +2978,7 @@ proc synthArms(tc: var TypeChecker, e: Expr, subjT: Type, trackedVar,
   let entryHoles = tc.holeState()
   let subjName = if e.subject != nil and e.subject.kind == exkVar: e.subject.name
                  else: ""
-  let subjBody = tc.resolve(subjT)
+  let subjBody = tc.appliedBody(subjT)
   let outerArm = tc.armVariants
   let left = tc.statesLeft(e, trackedVar, trackedType)
   for arm in e.arms.mitems:
@@ -3138,7 +3193,7 @@ proc checkArmShapes(tc: TypeChecker, e: Expr, subjT: Type) =
   ## after a catch-all, one matched twice, a misspelled variant read as a
   ## binding that caught every value, and a literal against a sum. A
   ## qualified arm of the subject's own sum is counted as its variant.
-  let body = tc.resolve(subjT)
+  let body = tc.appliedBody(subjT)
   var seen: HashSet[string]
   var caught = false
   for arm in e.arms.mitems:
@@ -4953,6 +5008,9 @@ proc asVariantPayloadCall(tc: var TypeChecker, e: Expr): Type =
     return nil
   if e.args.len != 1 or e.args[0] == nil or e.args[0].kind != exkStruct:
     return nil
+  let gs = tc.typeGenerics.getOrDefault(recv.name)
+  if gs.len > 0:
+    return tc.genericVariant(recv.name, e.callee.fieldName, e.args[0], declared, gs, e.span)
   tc.checkVariantPayload(declared, e.callee.fieldName, e.args[0], e.span)
   tc.namedType(recv.name, e.span)
 

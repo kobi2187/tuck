@@ -45,7 +45,8 @@ proc genOdinAssignTarget*(ctx: var OdinCodegenCtx, e: Expr): string =
     let pre = ctx.importPrefix(f.sum)
     # A union's payload is written through its address: `x.(T).f` is a value.
     if f.accessor != "": pre & f.accessor & "_at(&" & base & ")^"
-    elif f.owner != "": "(&" & base & ".(" & pre & f.sum & "_" & f.owner & "))." & e.fieldName
+    elif f.owner != "": "(&" & base & ".(" &
+      ctx.variantType(f.sum, f.owner, ctx.res.typeFor(e.receiver)) & "))." & e.fieldName
     else: base & "." & e.fieldName
   else: ctx.genOdinExpr(e)
 
@@ -169,6 +170,8 @@ proc genAssign*(ctx: var OdinCodegenCtx, e: Expr): string =
   let threaded = threadedCall(e)
   if threaded != nil: return ctx.genThreadedAssign(e, threaded)
   let valStr = ctx.genOdinExpr(e.assignVal)
+  if ctx.res.isPeekedStore(e):      # read directly by another thread (#424)
+    return "rt.tuckPoke(&" & ctx.genOdinAssignTarget(e.target) & ", " & valStr & ")"
   if e.target.kind == exkVar and e.target.name notin ctx.definedVars and
      not ctx.res.isOwnerField(e.target):
     return ctx.genOdinVarDecl(e, valStr)

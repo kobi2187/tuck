@@ -876,6 +876,60 @@ T at(T)(T[] items, long index)
     return tuckAt(items, index);
 }
 
+/// The edge of a recursive sum (`| Node({left: Tree})`, #205): to every rule
+/// a Seq of exactly one, to the machine one pointer to a block of its own. A
+/// slice was a header of two words and a block with a length to keep.
+struct TuckEdge(T)
+{
+    T* at;
+    enum tuckEdgeOf = true;
+    ref inout(T) opIndex(long index) inout
+    {
+        tuckSeqBounds(index, 1, "at");
+        return *at;
+    }
+    @property long length() const { return 1; }
+    void tuckFree()                       // the drop (rule D): deep, then the block
+    {
+        if (at is null) return;
+        tuckDrop(*at);
+        if (!tuckArenaFreeStart(cast(void*) at)) tuckFreeBlock(cast(void*) at);
+        at = null;
+    }
+    TuckEdge tuckDup()                    // the copy (rule G): its own block
+    {
+        return at is null ? this : tuckEdge!T(tuckCopy(*at));
+    }
+    bool opEquals(const TuckEdge o) const
+    {
+        if (at is o.at) return true;
+        if (at is null || o.at is null) return false;
+        return *at == *o.at;
+    }
+}
+
+/// A block of the arena (the collector's when too big) holding `v`, moved in.
+TuckEdge!T tuckEdge(T)(auto ref T v)
+{
+    auto p = cast(T*) tuckArenaAlloc(T.sizeof);
+    if (p is null) p = cast(T*) (new ubyte[](T.sizeof)).ptr;
+    tuckBytesCopy(p, &v, T.sizeof);
+    return TuckEdge!T(p);
+}
+
+ref T tuckAt(T)(TuckEdge!T e, long index)
+{
+    tuckSeqBounds(index, 1, "at");
+    return *e.at;
+}
+
+void tuckSetAt(T)(ref TuckEdge!T e, long index, T value)
+{
+    tuckSeqBounds(index, 1, "setAt");
+    tuckDrop(*e.at);                      // the value it replaces is the edge's
+    *e.at = value;
+}
+
 void tuckSetAt(T)(ref T[] items, long index, T value)
 {
     tuckSeqBounds(index, cast(long) items.length, "setAt");

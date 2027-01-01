@@ -28,10 +28,10 @@ struct tuckˑtypeˑLogin {
         tuckˑtypeˑLogin_Refused tuckˑvariantˑrefused;
     }
     void tuckFree() {
-        final switch (kind) {
-        case tuckˑtypeˑLoginKind.Asked: rt.tuckDrop(tuckˑvariantˑasked); break;
-        case tuckˑtypeˑLoginKind.Accepted: rt.tuckDrop(tuckˑvariantˑaccepted); break;
-        case tuckˑtypeˑLoginKind.Refused: rt.tuckDrop(tuckˑvariantˑrefused); break;
+        switch (kind) {
+        case tuckˑtypeˑLoginKind.Asked: rt.tuckDrop(tuckˑvariantˑasked.name); break;
+        case tuckˑtypeˑLoginKind.Accepted: rt.tuckDrop(tuckˑvariantˑaccepted.name); break;
+        default: break;
         }
     }
     tuckˑtypeˑLogin tuckDup() {
@@ -86,11 +86,6 @@ struct tuckˑtypeˑConn {
         tuckˑtypeˑConn_Authed tuckˑvariantˑauthed;
     }
     void tuckFree() {
-        final switch (kind) {
-        case tuckˑtypeˑConnKind.Open: rt.tuckDrop(tuckˑvariantˑopen); break;
-        case tuckˑtypeˑConnKind.Authed: rt.tuckDrop(tuckˑvariantˑauthed); break;
-        case tuckˑtypeˑConnKind.Closed: break;
-        }
     }
     tuckˑtypeˑConn tuckDup() {
         tuckˑtypeˑConn r = this;

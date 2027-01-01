@@ -285,7 +285,7 @@ tuckCopyAt :: proc(p: rawptr, ti: ^runtime.Type_Info) {
 		if elem := edgeElem(v); elem != nil {
 			at := (^rawptr)(p)
 			if at^ == nil do return
-			bytes, _ := runtime.mem_alloc_non_zeroed(elem.size, elem.align, context.allocator)
+			bytes := tuckBlockNew(elem.size, elem.align, context.allocator)
 			runtime.mem_copy_non_overlapping(raw_data(bytes), at^, elem.size)
 			at^ = raw_data(bytes)
 			tuckCopyAt(at^, elem)
@@ -331,6 +331,12 @@ tuckDrop :: proc(value: $T) {
 }
 
 // A str of its own; an empty one owns no block.
+tuckStrFree :: #force_inline proc(s: string) {
+	// A str's bytes, freed straight (drop_plan's dsText): `tuckDrop`'s branch
+	// for a string, without the call through its `when` chain.
+	if raw_data(s) != nil do tuckBlockFree(raw_data(s), len(s), context.allocator)
+}
+
 tuckStrClone :: proc(s: string) -> string {
 	bytes := tuckBlockNew(len(s), 1, context.allocator)
 	copy(bytes, s)
@@ -387,11 +393,17 @@ TuckEdge :: struct($T: typeid) {
 	owned: TuckOwned,
 }
 
+// The box is the arena's when it is the allocator: short of the allocator
+// interface, whose two calls and a switch were half of binary-trees (#206).
 tuckEdge :: proc($T: typeid, value: T) -> TuckEdge(T) {
-	bytes, _ := runtime.mem_alloc_non_zeroed(size_of(T), align_of(T), context.allocator)
-	at := (^T)(raw_data(bytes))
+	at := (^T)(raw_data(tuckBlockNew(size_of(T), align_of(T), context.allocator)))
 	at^ = value
 	return TuckEdge(T){at = at}
+}
+
+// Gives an edge's box back, as it was taken (tuckEdge).
+tuckEdgeFree :: #force_inline proc(at: ^$T) {
+	tuckBlockFree(at, size_of(T), context.allocator)
 }
 
 // What an edge points at, or nil when `v` is any other struct.
@@ -431,6 +443,15 @@ tuckSetAt_edge :: proc(edge: TuckEdge($T), index: int, value: T, loc := #caller_
 tuckSetAt :: proc{tuckSetAt_slice, tuckSetAt_dyn, tuckSetAt_edge}
 
 setAt :: proc{tuckSetAt_slice, tuckSetAt_dyn}
+
+// `xs[i] = v` over elements that own: the element it replaces, handed back for
+// the caller to drop by its type's plan (drop_plan).
+tuckSwapAt :: #force_inline proc(items: [dynamic]$T, index: int, value: T, loc := #caller_location) -> T {
+	if index < 0 || index >= len(items) { tuckOutOfBounds(index, len(items), "setAt", loc) }
+	old := items[index]
+	items[index] = value
+	return old
+}
 
 // `xs[i] = v` where the compiler knows an element owns nothing: a store.
 tuckPutAt :: proc(items: [dynamic]$T, index: int, value: T, loc := #caller_location) {
@@ -737,7 +758,7 @@ tuckRoom :: proc(a: ^runtime.Raw_Dynamic_Array, room, size, alignment: int) {
 }
 
 // Frees a Seq's one buffer: `delete`, straight to the arena.
-tuckFree :: proc(xs: [dynamic]$T) {
+tuckFree :: #force_inline proc(xs: [dynamic]$T) {
 	a := transmute(runtime.Raw_Dynamic_Array)xs
 	if a.data != nil do tuckBlockFree(a.data, a.cap * size_of(T), a.allocator)
 }

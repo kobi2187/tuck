@@ -111,6 +111,10 @@ type
     othersWord: bool
       ## A number of another actor's, whose thread may change it at any time: it
       ## is read again each time it is asked for (compiler/actor_reads.nim).
+    peekedStore: bool
+      ## An assignment by an actor to one of its own fields that another
+      ## thread reads directly: an atomic store, as that read is an atomic
+      ## load, so the two are no data race (#424, compiler/actor_reads.nim).
     rare: RareFacts
 
   Resolution* = ref object
@@ -121,6 +125,9 @@ type
     facts: Table[NodeId, NodeFacts]
       ## What the checker and the passes after it found out about each node.
     anyIfaceInstance*: bool            ## some node has `ifaceInstance` facts
+    peekedFields*: HashSet[string]
+      ## `Actor.field`, for each word field another thread reads directly
+      ## (actor_reads: `othersWord`). Its owner's stores are `peekedStore`.
     unlinked: seq[Type]
       # the types recorded for nodes that no module has linked to their
       # declarations yet
@@ -195,6 +202,11 @@ type
     poolNames*: Table[string, Decl]
     slabNames*: Table[string, Decl]
     arenaNames*: Table[string, Decl]
+    mainTasksShare*: bool
+      ## Some task main starts reaches memory of main's thread (a top-level
+      ## slab, arena, pool or buffer), or waits on a descriptor or a signal,
+      ## which a thread holds (slab_owner.markMainSharing). Then main's tasks
+      ## keep its thread; else, under pool, they spread over the workers.
     mixinNames*: Table[string, Decl]
     handleTypes*: HashSet[string]       ## what each resource kind hands out
     typeDecls*: Table[string, Decl]
@@ -431,6 +443,12 @@ template read(r: Resolution, node: NodeId, missing, value: untyped): untyped =
 
 proc isOthersWord*(r: Resolution, e: Expr): bool =
   e != nil and r.read(e.id, false, it.othersWord)
+
+proc markPeekedStore*(r: Resolution, e: Expr) = r.fact(e).peekedStore = true
+
+proc isPeekedStore*(r: Resolution, e: Expr): bool =
+  ## An actor's store to a field another thread reads directly (#424).
+  e != nil and r.read(e.id, false, it.peekedStore)
 
 template readRare(r: Resolution, e: Expr, missing, value: untyped): untyped =
   ## The same over `it`, the rare facts of `e`.

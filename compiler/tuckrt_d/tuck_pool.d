@@ -427,6 +427,37 @@ void tuckPoolStart()
 /// fn around it, so every worker would see the last `i`.
 private Thread workerThread(int i) { return new Thread({ workerMain(i); }); }
 
+/// The tasks main starts go to the workers' queues (tuckPoolSpreadMain), and
+/// main runs theirs whenever it waits, as a worker does.
+__gshared bool gMainSpreads;
+private __gshared int gMainNext;    /// ATOMIC: whose queue main's next frame goes to
+
+/// Main has no queue on the pool: its ready frames go to the workers' in
+/// turn, where every worker takes from.
+private void putFromMain(TuckFrameHdr* f)
+{
+    immutable i = cast(uint) addInt(gMainNext, 1) % workers.length;
+    push(workers[i].frames, f);
+    wakeOne();
+}
+
+/// Main lends its thread while it waits: any worker's ready frame.
+private TuckFrameHdr* takeFromMain()
+{
+    foreach (o; workers) if (auto f = pop(o.frames)) return f;
+    return null;
+}
+
+/// Before main runs, when none of its tasks reaches memory of main's thread.
+void tuckPoolSpreadMain()
+{
+    tuckPoolStart();
+    gMainSpreads = true;
+    tuckSlPut = &putFromMain;
+    tuckSlTake = &takeFromMain;
+    tuckSlAny = &anyFrame;
+}
+
 int tuckPoolEpoch() { return ld!(MemoryOrder.acq)(gPoolEpoch); }
 
 /// Nothing queued or running, every worker asleep, and none with a task

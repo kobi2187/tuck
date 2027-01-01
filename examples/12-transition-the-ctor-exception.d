@@ -38,10 +38,11 @@ struct tuckˑtypeˑPlayerState {
         tuckˑtypeˑPlayerState_Ready tuckˑvariantˑready;
     }
     void tuckFree() {
-        final switch (kind) {
-        case tuckˑtypeˑPlayerStateKind.Unloaded: rt.tuckDrop(tuckˑvariantˑunloaded); break;
-        case tuckˑtypeˑPlayerStateKind.Loading: rt.tuckDrop(tuckˑvariantˑloading); break;
-        case tuckˑtypeˑPlayerStateKind.Ready: rt.tuckDrop(tuckˑvariantˑready); break;
+        switch (kind) {
+        case tuckˑtypeˑPlayerStateKind.Unloaded: rt.tuckDrop(tuckˑvariantˑunloaded.config); break;
+        case tuckˑtypeˑPlayerStateKind.Loading: rt.tuckDrop(tuckˑvariantˑloading.config); break;
+        case tuckˑtypeˑPlayerStateKind.Ready: rt.tuckDrop(tuckˑvariantˑready.config); rt.tuckDrop(tuckˑvariantˑready.feed); break;
+        default: break;
         }
     }
     tuckˑtypeˑPlayerState tuckDup() {
@@ -96,11 +97,10 @@ struct tuckˑtypeˑMqttSession {
         tuckˑtypeˑMqttSession_Subscribing tuckˑvariantˑsubscribing;
     }
     void tuckFree() {
-        final switch (kind) {
-        case tuckˑtypeˑMqttSessionKind.Disconnected: break;
-        case tuckˑtypeˑMqttSessionKind.Connecting: rt.tuckDrop(tuckˑvariantˑconnecting); break;
-        case tuckˑtypeˑMqttSessionKind.Connected: rt.tuckDrop(tuckˑvariantˑconnected); break;
-        case tuckˑtypeˑMqttSessionKind.Subscribing: rt.tuckDrop(tuckˑvariantˑsubscribing); break;
+        switch (kind) {
+        case tuckˑtypeˑMqttSessionKind.Connecting: rt.tuckDrop(tuckˑvariantˑconnecting.host); break;
+        case tuckˑtypeˑMqttSessionKind.Subscribing: rt.tuckDrop(tuckˑvariantˑsubscribing.topic); break;
+        default: break;
         }
     }
     tuckˑtypeˑMqttSession tuckDup() {

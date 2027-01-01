@@ -651,6 +651,20 @@ proc resolve*(tc: TypeChecker, t: Type, depth = 0): Type =
     return tc.resolve(tc.typeDecls[t.name], depth + 1)
   return t
 
+proc appliedBody*(tc: TypeChecker, t: Type): Type =
+  ## `t` resolved to its declared body, a generic type's with its arguments
+  ## substituted: `Resource[int]` is the sum whose `Open` holds an `int`
+  ## (#407). `resolve` leaves an application as it is.
+  result = tc.resolve(t)
+  if result == nil or result.kind != tkApp or result.base == nil or
+     result.base.kind != tkNamed: return
+  let gs = tc.typeGenerics.getOrDefault(result.base.name)
+  if gs.len == 0 or gs.len != result.args.len or
+     not tc.typeDecls.hasKey(result.base.name): return
+  var b = initTable[string, Type]()
+  for i, g in gs: b[g] = result.args[i]
+  result = tc.resolve(substType(tc.typeDecls[result.base.name], b))
+
 # Field list of a type, resolving named/union/rename via lowering's helper.
 # `Box[int]` resolves through the generic decl with T substituted.
 proc actorDeclOf(tc: TypeChecker, name: string): Decl =

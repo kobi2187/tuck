@@ -241,7 +241,7 @@ tuckˑfnˑfeed :: proc (nal: tuckˑtypeˑNalKind, midFrame: bool) {
 }
 
 tuckˑfnˑdrained :: proc () -> bool {
-  return (rt.tuckArith(rt.tuckPeek(tuckˑactorˑPipelineSingleton.decoded), rt.tuckPeek(tuckˑactorˑPipelineSingleton.dropped), .Add, .Trap, "int") >= 5)
+  return (rt.tuckArith(rt.tuckPeekAt(&tuckˑactorˑPipelineSingleton.decoded), rt.tuckPeekAt(&tuckˑactorˑPipelineSingleton.dropped), .Add, .Trap, "int") >= 5)
 }
 
 tuckˑfnˑconfig :: proc () {
@@ -265,7 +265,7 @@ tuckˑfnˑmain :: proc () -> int {
   _ = tuckˑvˑf
   tuckˑfnˑstream()
   rt.tuckWaitOn(tuckˑactorˑPipelineSlot, tuckˑfnˑdrained)
-  return rt.tuckArith(rt.tuckArith(rt.tuckPeek(tuckˑactorˑPipelineSingleton.decoded), 10, .Mul, .Trap, "int"), rt.tuckPeek(tuckˑactorˑPipelineSingleton.dropped), .Add, .Trap, "int")
+  return rt.tuckArith(rt.tuckArith(rt.tuckPeekAt(&tuckˑactorˑPipelineSingleton.decoded), 10, .Mul, .Trap, "int"), rt.tuckPeekAt(&tuckˑactorˑPipelineSingleton.dropped), .Add, .Trap, "int")
 }
 
 main :: proc() {

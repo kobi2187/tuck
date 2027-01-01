@@ -111,9 +111,9 @@ tuckˑtypeˑLoginˑnameˑAsked_at :: proc(x: ^tuckˑtypeˑLogin) -> ^string {
 tuckˑtypeˑLogin_drop :: proc(x: tuckˑtypeˑLogin) {
   #partial switch v in x {
   case tuckˑtypeˑLogin_Asked:
-    rt.tuckDrop(v.name)
+    rt.tuckStrFree(v.name)
   case tuckˑtypeˑLogin_Accepted:
-    rt.tuckDrop(v.name)
+    rt.tuckStrFree(v.name)
   }
 }
 canTransition_tuckˑtypeˑLogin :: proc(frm: tuckˑtypeˑLoginKind, to: tuckˑtypeˑLoginKind) -> bool {

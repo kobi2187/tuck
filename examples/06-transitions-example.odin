@@ -8,7 +8,7 @@ tuckˑtypeˑConfig :: struct {
 }
 
 tuckˑtypeˑConfig_drop :: proc(x: tuckˑtypeˑConfig) {
-  rt.tuckDrop(x.url)
+  rt.tuckStrFree(x.url)
 }
 
 tuckˑtypeˑConfig_eq :: proc(a, b: tuckˑtypeˑConfig) -> bool {
@@ -21,7 +21,7 @@ tuckˑtypeˑFeed :: struct {
 }
 
 tuckˑtypeˑFeed_drop :: proc(x: tuckˑtypeˑFeed) {
-  rt.tuckDrop(x.title)
+  rt.tuckStrFree(x.title)
 }
 
 tuckˑtypeˑFeed_eq :: proc(a, b: tuckˑtypeˑFeed) -> bool {

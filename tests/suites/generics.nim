@@ -679,4 +679,79 @@ fn main() -> int:
   t.hostBuilds "...and every backend emits it"
   t.runs "...and the mapping runs", 0
 
+  # #407: a generic SUM's payload. The checker read a variant's field off the
+  # declaration (`H`) instead of the instance (`int`), so neither
+  # `{handle: 7} Resource.Open` nor `r.handle` checked; Odin and D printed the
+  # sum unparameterised, and C had no layout for `Resource[int]`.
+  t.src """
+import seq
+import str
+
+type Either[L, R]:
+  | Left({l: L})
+  | Right({r: R})
+  | Neither
+
+fn wrap[T]({v: T}) -> Either[T, str]:
+  return {l: v} Either.Left
+
+fn score[L, R]({e: Either[L, R], whenLeft: int}) -> int:
+  match e:
+    Left: return whenLeft
+    Right: return 2
+    Neither: return 3
+
+fn main() -> int:
+  let a = {v: 40} wrap
+  let t = "te" + "xt"
+  let b: Either[int, str] = {r: t} Either.Right
+  let n: Either[int, str] = Either.Neither
+  var xs: Seq[Either[int, str]] = []
+  xs = {items: xs, value: a} push
+  xs = {items: xs, value: b} push
+  xs = {items: xs, value: n} push
+  var total = 0
+  for x in xs:
+    total = total + {e: x, whenLeft: 1} score
+  let same = a == a
+  let other = a == b
+  var got = 0
+  match a:
+    Left: got = a.l
+    Right: got = 0
+    Neither: got = 0
+  match b:
+    Left: got = got + 0
+    Right: got = got + b.r.len
+    Neither: got = got + 0
+  if same and not other:
+    return got + total
+  return 99
+"""
+  t.okCheck "a generic sum's variants are built and read at the instance's types (#407)"
+  t.hostRuns("...on every backend, built in a generic fn and matched in one", 50)
+  t.odinTracked("...and the text one variant owns is freed", 50)
+  t.src """
+type Either[L, R]:
+  | Left({l: L})
+  | Right({r: R})
+
+fn main() -> int:
+  let e = {l: 1} Either.Left
+  return 0
+"""
+  t.badCheck "...a variant that names only some parameters needs a declared type",
+             "cannot infer generic parameter 'R' of 'Either'"
+  t.src """
+type Either[L, R]:
+  | Left({l: L})
+  | Right({r: R})
+
+fn main() -> int:
+  let e: Either[int, int] = {l: true} Either.Left
+  return 0
+"""
+  t.badCheck "...and a payload of another type than the declared instance is refused",
+             "'L' of 'Either' bound to both int and bool"
+
   t.finish()

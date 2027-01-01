@@ -248,7 +248,8 @@ proc dAppType*(ctx: var DCodegenCtx, t: Type, mode: TypeMode): string =
   let elem = seqElem(t)
   if elem != nil:
     let elemStr = ctx.dTypeIn(elem, mode)
-    return if elemStr == "": "" else: elemStr & "[]"
+    if elemStr == "": return ""
+    return if t.isEdge: "rt.TuckEdge!(" & elemStr & ")" else: elemStr & "[]"
   let arr = ctx.dFixedArray(t, mode)
   if arr != "": return arr
   let baseName = if t.base != nil and t.base.kind == tkNamed: t.base.name
@@ -432,7 +433,8 @@ var dExprGen*: proc(ctx: var DCodegenCtx, e: Expr): string {.nimcall.}
 proc genDExpr*(ctx: var DCodegenCtx, e: Expr): string =
   ## One expression as D text: the dispatch in d_expr.nim.
   result = dExprGen(ctx, e)
-  if ctx.res.isOthersWord(e): result = "rt.tuckPeek(" & result & ")"
+  if ctx.res.isOthersWord(e):     # an atomic load where it is a place (#424)
+    result = (if peekHasPlace(ctx.res, ctx.module, e): "rt.tuckPeekAt(&" else: "rt.tuckPeek(") & result & ")"
 
 proc genDOperand*(ctx: var DCodegenCtx, e: Expr): string =
   ## `e` as what a `.member` follows: bracketed, unless it is a name. D reads

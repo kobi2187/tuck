@@ -410,7 +410,13 @@ uint64_t tk_key_str(tk_str s) {
 /* --- the system --------------------------------------------------------- */
 #ifndef __ANDROID__
 void tk_print(tk_str s) { if (s.len) fwrite(s.p, 1, (size_t)s.len, stdout); fflush(stdout); }
-void tk_print_line(tk_str s) { if (s.len) fwrite(s.p, 1, (size_t)s.len, stdout); putchar('\n'); }
+/* A line goes out whole, whatever another thread prints meanwhile (#426). */
+void tk_print_line(tk_str s) {
+  flockfile(stdout);
+  if (s.len) fwrite(s.p, 1, (size_t)s.len, stdout);
+  putc_unlocked('\n', stdout);
+  funlockfile(stdout);
+}
 void tk_print_error(tk_str s) { if (s.len) fwrite(s.p, 1, (size_t)s.len, stderr); fputc('\n', stderr); }
 #endif
 bool tk_read_line(tk_str *out) {

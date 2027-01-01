@@ -26,10 +26,10 @@ void handleMsg_tuckˑactorˑAccumulator(ref tuckˑactorˑAccumulator self, tuck�
     final switch (msg.tuckTag) {
         case tuckˑactorˑAccumulatorMsgKind.msgAdd:
             auto n = msg.n;
-            self.total = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(self.total, n, "int");
+            rt.tuckPoke(self.total, rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(self.total, n, "int"));
             break;
         case tuckˑactorˑAccumulatorMsgKind.msgFinish:
-            self.done = true;
+            rt.tuckPoke(self.done, true);
             break;
     }
 }
@@ -58,7 +58,7 @@ void sendFinish_tuckˑactorˑAccumulator(ref tuckˑactorˑAccumulator self) {
 
 
 bool tuckˑfnˑready() {
-    return rt.tuckPeek(tuckˑactorˑAccumulatorSingleton.done);
+    return rt.tuckPeekAt(&tuckˑactorˑAccumulatorSingleton.done);
 }
 
 long tuckˑfnˑmain() {
@@ -67,7 +67,7 @@ long tuckˑfnˑmain() {
     }
     sendFinish_tuckˑactorˑAccumulator(tuckˑactorˑAccumulatorSingleton);
     rt.tuckWaitOn(tuckˑactorˑAccumulatorSlot, &tuckˑfnˑready);
-    return rt.tuckPeek(tuckˑactorˑAccumulatorSingleton.total);
+    return rt.tuckPeekAt(&tuckˑactorˑAccumulatorSingleton.total);
 }
 
 int main(string[] args) {

@@ -263,6 +263,7 @@ proc bootLines(ctx: OdinCodegenCtx, m: Module, actorNames: seq[string], hasTasks
   if actorNames.len == 0 and not hasTasks and bootPkgs.len == 0: return ""
   if ctx.res.awaitsSignals(m, ctx.realModules): result = "\trt." & AwaitSignalsProc & "()\n"
   result.add "\trt.tuckAsyncInit()\n"
+  if mainSpreads(ctx.res, hasTasks): result.add "\trt.tuckSpreadMain()\n"
   # The slot is KEPT: `Actor.waitUntil` names the actor at the call site, so
   # the emitted call needs a handle to hand the predicate to.
   for a in actorNames:

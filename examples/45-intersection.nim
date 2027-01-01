@@ -217,7 +217,7 @@ proc tuckˑfnˑpoll*(d: Detector): tuckˑtypeˑDemand =
     return tuckˑtypeˑDemand.quiet)
 
 proc tuckˑfnˑsettled*(): bool =
-  return (tuckPeek(tuckˑactorˑSignalsSingleton.cycles) > 2)
+  return (tuckPeekAt(addr tuckˑactorˑSignalsSingleton.cycles) > 2)
 
 proc tuckˑfnˑreport*(d: Detector): void =
   var tuckˑvˑdemand = tuckˑfnˑpoll(d)
@@ -242,5 +242,5 @@ proc tuckˑfnˑmain*(): int =
       return 9
   tuckˑfnˑdrive()
   tuckWaitOn(tuckˑactorˑSignalsSlot, tuckˑfnˑsettled)
-  return tuckˑfnˑphaseIndex(tuckPeek(tuckˑactorˑSignalsSingleton.phase))
+  return tuckˑfnˑphaseIndex(tuckPeekAt(addr tuckˑactorˑSignalsSingleton.phase))
 

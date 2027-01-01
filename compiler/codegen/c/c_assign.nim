@@ -5,6 +5,7 @@
 import std/[tables, sets, strutils]
 import ../../[ast, ast_query, codegen_common, resolution, twin_calls]
 import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals, ./c_hardware
+from ../../type_layout import floatName
 
 proc declaredShape(ctx: var CCodegenCtx, e: Expr): Shape =
   ## A new local's type: the stated one, else its value's, else its name's.
@@ -37,7 +38,18 @@ proc genStore(ctx: var CCodegenCtx, e: Expr) =
   if owner != "" and ctx.hasInvariants(owner):
     ctx.line(ctx.requestValidator(owner) & "(" & ctx.genCExpr(e.target.receiver) & ");")
 
+proc genPeekedStore(ctx: var CCodegenCtx, e: Expr) =
+  ## A store to a word another thread reads directly: atomic, as that read is (#424).
+  let s = ctx.shapeFor(e.target)
+  let place = ctx.genCExpr(e.target)
+  let v = ctx.genAs(e.assignVal, s)
+  let f = floatName(ctx.res, ctx.module, ctx.res.typeFor(e.target))
+  ctx.line((if f == "": "tk_poke(" & place else: "tk_poke_" & f & "(&" & place) & ", " & v & ");")
+
 proc genCAssign*(ctx: var CCodegenCtx, e: Expr) =
+  if ctx.res.isPeekedStore(e):
+    ctx.genPeekedStore(e)
+    return
   if e.target.kind == exkField and e.target.receiver != nil and
      e.target.receiver.kind == exkRegisterRef:
     ctx.genCRegisterWrite(e)

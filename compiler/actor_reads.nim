@@ -155,7 +155,10 @@ proc askReset(p: Pass, e: Expr) =
 
 proc readAnew(p: Pass, e: Expr, actor, here: string) =
   ## `e` is one word of `actor`'s, whose thread may change it at any time.
-  if actorThreads() and actor != here and p.answers(actor): p.res.markOthersWord(e)
+  if actorThreads() and actor != here and p.answers(actor):
+    p.res.markOthersWord(e)
+    if e.kind == exkField and e.receiver.kind == exkActorRef:
+      p.res.peekedFields.incl actor & "." & e.fieldName
 
 proc visit(p: Pass, e: Expr, here: string)
 
@@ -199,3 +202,36 @@ proc askActors*(res: Resolution, m: var Module) =
   for d in m.decls:
     if d != nil: p.bodiesOf(d, "")
   m.decls.add p.made
+
+# --- the other side: the owner's stores (#424) ---------------------------------
+# A word another thread reads directly is read with an atomic load, so the
+# actor's own stores to it are atomic stores: a plain store beside it is a
+# data race by the C11 memory model (and LLVM's, and ThreadSanitizer's), even
+# where the hardware cannot tear the word. Only a store of the whole field is
+# one: a length or a word inside a record is written inside a larger value.
+
+proc storedField(res: Resolution, target: Expr, actor: string): string =
+  ## `Actor.field` when `target` is the whole of an actor's field, or "". A
+  ## bare name is a field of the actor it is written in; `Log.n` is Log's,
+  ## written on Log's thread (TK-AC14), in a handler or a `restart`.
+  if target == nil: return ""
+  if target.kind == exkVar and actor != "" and res.isOwnerField(target):
+    return actor & "." & target.name
+  if target.kind == exkField and target.dotArg == nil and target.receiver != nil and
+     target.receiver.kind == exkActorRef:
+    return target.receiver.refName & "." & target.fieldName
+  ""
+
+proc markPeekedStores*(res: Resolution, m: Module) =
+  ## After `askActors` has seen every module: each actor's stores to a field
+  ## another thread reads directly.
+  if res.peekedFields.len == 0: return
+  for top in m.decls:
+    if top == nil: continue
+    let actor = if top.kind == dkActor: top.name else: ""
+    for d in top.allUnder:
+      for body in d.ownExprs:
+        for n in body.nodes:
+          if n.kind == exkAssign and not n.isDecl and
+             res.storedField(n.target, actor) in res.peekedFields:
+            res.markPeekedStore(n)

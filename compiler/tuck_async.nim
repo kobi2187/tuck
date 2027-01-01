@@ -159,6 +159,37 @@ proc tuckSlOnStack*(f: ptr TuckFrameHdr, next: TuckStageFn,
   w.parked = true
   tuckNoStep
 
+var gStopped = false
+  ## `stop()` was called: tasks that still wait do not hold up the exit.
+
+when defined(tuckActorsPool):
+  var mainSpins {.threadvar.}: int
+
+  proc mainLooksAgain(): bool =
+    ## Main waits while its tasks run on the workers (tuckSpreadMain): true
+    ## while one may still finish, running, queued or waiting on a worker's
+    ## reactor. It spins a while, then sleeps a millisecond in its own reactor
+    ## at a time, where its own waits are served meanwhile.
+    ##
+    ## The queues FIRST: a worker woken for a frame counts itself busy only
+    ## once it is up, and one that took a frame already does.
+    if not tuckSlAny() and tuckPoolIdle(gStopped): return false
+    inc mainSpins
+    if mainSpins < 256: cpuRelax()
+    else:
+      mainSpins = 0
+      discard threadLoop().runOnce(1)
+    true
+
+  proc poolWaits(): bool =
+    ## A wait under pool that is no deadlock: on a worker, the task is in
+    ## flight on another (this one runs a turn meanwhile); on main, its tasks
+    ## may be on the workers.
+    if onPool():
+      if not tuckPoolHelp(): cpuRelax()
+      return true
+    gMainSpreads and mainLooksAgain()
+
 proc tuckSlAwaitMain*[T](s: ptr TuckSlot[T]): T =
   ## A fn that is not a frame (`main`) awaiting a stackless task: it lends
   ## its thread to the scheduler — frames, coroutines (the helper stacks of
@@ -178,10 +209,9 @@ proc tuckSlAwaitMain*[T](s: ptr TuckSlot[T]): T =
     when not defined(tuckLib) or not defined(tuckActorsSingle):
       if runNext(): continue
       when defined(tuckActorsPool):
-        if onPool():                   # in flight on another worker: no deadlock
-          if not tuckPoolHelp(): cpuRelax()
-          continue
+        if poolWaits(): continue
       if threadLoop().waiters.len == 0:
+        if tuckSlDoneYet(s): break       # it ended while the workers were looked at
         quit "tuck: deadlock — an awaited task can never finish (stackless)"
       discard threadLoop().runOnce(1)
   tuckMove(s.value)
@@ -406,6 +436,14 @@ template startedDeaf(start: untyped) =
     start
     discard tuckposix.pthread_sigmask(tuckposix.SIG_SETMASK, had, all)
 
+proc tuckSpreadMain*() =
+  ## Before main runs, when none of its tasks reaches memory of main's thread:
+  ## they spread over the workers, as a handler's do. Built without the pool,
+  ## they take turns on main's thread, as before.
+  when defined(tuckActorsPool):
+    startedDeaf: tuckPoolStart()
+    tuckPoolSpreadMain()
+
 proc ensureBlockingThread() =
   ## Start the worker on first use. A program that never blocks never pays for
   ## a thread.
@@ -474,9 +512,13 @@ proc tuckRun*() =
   ## Drive everything — scheduler + I/O reactor — until all tasks finish.
   ## Unifies arsenal's split scheduler/eventloop into one call.
   threadLoop().run()
+  when defined(tuckActorsPool):
+    # Main's tasks on the workers: theirs to finish, main's to wait for.
+    while gMainSpreads:
+      if runNext(): continue
+      if not mainLooksAgain(): break
+      if threadLoop().waiters.len > 0: threadLoop().run()
 
-var gStopped = false
-  ## `stop()` was called: tasks that still wait do not hold up the exit.
 
 proc tuckStop*() =
   ## Ask the loop to return after the current pass, even if coroutines are
@@ -1172,14 +1214,41 @@ proc tuckFlushDueStaged*() {.gcsafe.} = ({.cast(gcsafe).}:
     if h.flushDue(h.data): handedOver = true
   if handedOver: wakeAllParked())
 
-proc tuckPeek*[T](x: T): T {.inline.} =
-  ## A number of an actor's, which its thread may change at any time: the C
-  ## compiler may keep no copy of it from one look to the next (#367). A loop
-  ## that waits for one sends nothing meanwhile, so this looks at the deadline
-  ## of what is staged.
+proc tuckPeeked*() {.inline.} =
+  ## Ahead of a look at a number of an actor's, which its thread may change at
+  ## any time: the C compiler may keep no copy of it from one look to the next
+  ## (#367). A loop that waits for one sends nothing meanwhile, so this looks
+  ## at the deadline of what is staged.
   {.emit: "__asm__ volatile(\"\" ::: \"memory\");".}
   when TuckActorsBatch: tuckFlushDueStaged()
+
+template tuckWordAs[T](p: ptr T, op: untyped): untyped =
+  ## `op` on `p` as the integer of T's size: the atomics take no float or enum.
+  when sizeof(T) == 8: op(cast[ptr int64](p))
+  elif sizeof(T) == 4: op(cast[ptr int32](p))
+  elif sizeof(T) == 2: op(cast[ptr int16](p))
+  elif sizeof(T) == 1: op(cast[ptr int8](p))
+  else: {.error: "tuck: an atomic look at a value wider than a word (#424)".}
+
+proc tuckPeek*[T](x: T): T {.inline.} =
+  ## A look at a length, which has no address of its own.
+  tuckPeeked()
   x
+
+proc tuckPeekAt*[T](p: ptr T): T {.inline.} =
+  ## A look at a field: an atomic load, as the owner's store to it is atomic
+  ## (tuckPoke), so the two are no data race (#424). Relaxed: on x86-64 and
+  ## ARM64 the plain load it was.
+  tuckPeeked()
+  template load(q): untyped = cast[T](atomicLoadN(q, ATOMIC_RELAXED))
+  tuckWordAs(p, load)
+
+proc tuckPoke*[T](x: var T, v: T) {.inline.} =
+  ## An actor's store to a field another thread reads directly (#424): atomic,
+  ## as that read is, so the two are no data race. Relaxed: on x86-64 and ARM64
+  ## the plain store it was.
+  template store(q): untyped = atomicStoreN(q, cast[typeof(q[])](v), ATOMIC_RELAXED)
+  tuckWordAs(addr x, store)
 
 # A COROUTINE NEVER MIGRATES BETWEEN THREADS, and that is now load-bearing.
 #

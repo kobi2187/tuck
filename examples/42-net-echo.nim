@@ -27,8 +27,8 @@ proc handleMsg*(self: tuckˑactorˑResult, msg: tuckˑactorˑResultMsg) =
   of msgPut:
     let c = msg.c
     if true:
-      self.code = c
-      self.ready = true
+      tuckPoke(self.code, c)
+      tuckPoke(self.ready, true)
 
 proc draintuckˑactorˑResult(): bool {.gcsafe.} =
   {.cast(gcsafe).}:
@@ -433,7 +433,7 @@ proc TuckXˑtuckˑtaskˑclientˑ1(tuckF: ptr TuckFˑtuckˑtaskˑclient) =
 
 
 proc tuckˑfnˑdone*(): bool =
-  return tuckPeek(tuckˑactorˑResultSingleton.ready)
+  return tuckPeekAt(addr tuckˑactorˑResultSingleton.ready)
 
 proc tuckˑfnˑmain*(): int =
   var tuckˑvˑl = tuckˑmodˑnet.listen(34593)
@@ -444,6 +444,6 @@ proc tuckˑfnˑmain*(): int =
       tuckWaitOn(tuckˑactorˑResultSlot, tuckˑfnˑdone)
       tuckˑmodˑnet.close(tuckˑvˑl.value.fd)
       tuckˑmodˑscheduler.stop()
-      return tuckPeek(tuckˑactorˑResultSingleton.code)
+      return tuckPeekAt(addr tuckˑactorˑResultSingleton.code)
   return 1
 

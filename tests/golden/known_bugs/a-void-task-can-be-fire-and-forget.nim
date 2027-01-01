@@ -23,7 +23,7 @@ proc handleMsg*(self: tuckˑactorˑSink, msg: tuckˑactorˑSinkMsg) =
   of msgPing:
     let n = msg.n
     if true:
-      self.hits = tuckArith(self.hits, n, ovAdd, ovTrap, "int")
+      tuckPoke(self.hits, tuckArith(self.hits, n, ovAdd, ovTrap, "int"))
 
 proc draintuckˑactorˑSink(): bool {.gcsafe.} =
   {.cast(gcsafe).}:
@@ -75,11 +75,11 @@ proc tuckSlExit(tuckF: ptr TuckFˑtuckˑtaskˑfire) =
 
 
 proc tuckˑfnˑdone*(): bool =
-  return (tuckPeek(tuckˑactorˑSinkSingleton.hits) == 5)
+  return (tuckPeekAt(addr tuckˑactorˑSinkSingleton.hits) == 5)
 
 proc tuckˑfnˑmain*(): int =
   tuckSlReady(addr TuckNewˑtuckˑtaskˑfire(nil, nil, nil).tuckHdr)
   tuckWaitOn(tuckˑactorˑSinkSlot, tuckˑfnˑdone)
   tuckˑmodˑscheduler.stop()
-  return tuckPeek(tuckˑactorˑSinkSingleton.hits)
+  return tuckPeekAt(addr tuckˑactorˑSinkSingleton.hits)
 

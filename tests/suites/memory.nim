@@ -612,7 +612,8 @@ fn makeLabel({n: int}) -> Label:
 """
   t.emitsOdin "a store over plain elements is only a store", r"tuckPutAt\(tuckˑvˑps"
   t.emitsOdin "...and one over an imported type that owns text drops it", r"tuckSetAt\(tuckˑvˑls"
-  t.emitsOdin "...inside a sum too", r"tuckSetAt\(tuckˑvˑms"
+  t.emitsOdin "...inside a sum too, by the sum's own drop (#427)",
+              r"tuckOld := rt\.tuckSwapAt\(tuckˑvˑms, .*tuckˑtypeˑMark_drop\(tuckOld\)"
   t.hostRuns("...with the same answer everywhere", 38)
   t.odinTracked("...and every block freed", 38)
 
@@ -879,13 +880,48 @@ fn main() -> int:
 """
   t.emitsOdin "a payload sum gets a drop derived from its type",
               r"tuckˑtypeˑTree_drop :: proc\(x: tuckˑtypeˑTree\)"
-  t.emitsOdin "...its edge is dropped by calling it", r"tuckˑtypeˑTree_drop\(v\.left\.at\^\); free\(v\.left\.at\)"
+  t.emitsOdin "...its edge is dropped by calling it", r"tuckˑtypeˑTree_drop\(v\.left\.at\^\); rt\.tuckEdgeFree\(v\.left\.at\)"
   t.emitsOdin "...and a value of the sum by calling it",
               r"defer tuckˑtypeˑTree_drop\(tuckˑvˑt\)"
   t.omitsOdin "...with no walk of type information left for it",
               r"rt\.tuckDrop\(tuckˑvˑt\)"
   t.emitsOdin "an edge is one block of its element", r"rt\.tuckEdge\(tuckˑtypeˑTree, "
+  t.emitsD "...on D too, a pointer and not a slice (#205)", r"rt\.TuckEdge!\(tuckˑtypeˑTree\) left;"
+  t.emitsD "...built as one block", r"rt\.tuckEdge!\(tuckˑtypeˑTree\)\("
   t.hostRuns("...and the tree is built, counted and freed", 7)
+
+  # One drop plan per type, printed by each backend (#427): a str is freed
+  # straight, a record spelled out field by field, a sum's live variant by the
+  # fields that own, and none of it by a walk over type information.
+  t.src """
+import str
+
+type Msg:
+  | Text({t: str, n: int})
+  | Pair({a: str, b: str})
+  | Empty
+
+fn make({i: int}) -> Msg:
+  if i == 0: return Msg.Empty
+  if i == 1: return Msg.Pair {a: "a" + i toStr, b: "b"}
+  return Msg.Text {t: "t" + i toStr, n: i}
+
+fn main() -> int:
+  var total = 0
+  for i in 0 ..< 3:
+    let m = {i: i} make
+    let r = {name: "r" + i toStr, m: m}
+    total = total + r.name.len
+  return total
+"""
+  t.emitsOdin "a str inside a value is freed straight (#427)", r"rt\.tuckStrFree\("
+  t.emitsOdin "...and a sum by the drop derived from its type",
+              r"defer tuckˑtypeˑMsg_drop\(tuckˑvˑr\.m\)"
+  t.emitsD "a sum's live variant drops only the fields that own",
+           r"case tuckˑtypeˑMsgKind\.Text: rt\.tuckDrop\(tuckˑvariantˑtext\.t\); break;"
+  t.emitsD "...and a variant that owns nothing falls to the default",
+           r"Kind\.Pair: rt\.tuckDrop\(tuckˑvariantˑpair\.a\); rt\.tuckDrop\(tuckˑvariantˑpair\.b\); break;\n\s*default: break;"
+  t.hostRuns("...and every backend frees it all", 6)
 
   # The commonest bound of all, `xs.len`, qualifies: reading a length is not a
   # side effect, so evaluating it for the reservation and again for the loop is

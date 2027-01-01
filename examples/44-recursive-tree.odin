@@ -63,10 +63,10 @@ tuckˑtypeˑExpr_is_Add :: proc(x: tuckˑtypeˑExpr) -> bool {
 tuckˑtypeˑExpr_drop :: proc(x: tuckˑtypeˑExpr) {
   #partial switch v in x {
   case tuckˑtypeˑExpr_Neg:
-    if v.operand.at != nil { tuckˑtypeˑExpr_drop(v.operand.at^); free(v.operand.at) }
+    if v.operand.at != nil { tuckˑtypeˑExpr_drop(v.operand.at^); rt.tuckEdgeFree(v.operand.at) }
   case tuckˑtypeˑExpr_Add:
-    if v.left.at != nil { tuckˑtypeˑExpr_drop(v.left.at^); free(v.left.at) }
-    if v.right.at != nil { tuckˑtypeˑExpr_drop(v.right.at^); free(v.right.at) }
+    if v.left.at != nil { tuckˑtypeˑExpr_drop(v.left.at^); rt.tuckEdgeFree(v.left.at) }
+    if v.right.at != nil { tuckˑtypeˑExpr_drop(v.right.at^); rt.tuckEdgeFree(v.right.at) }
   }
 }
 

@@ -24,8 +24,8 @@ handleMsg_tuckˑactorˑResult :: proc(self: ^tuckˑactorˑResult, msg: tuckˑact
 	switch msg.tuckTag {
 	case .msgPut:
 		c := msg.c
-    self.code = c
-    self.ready = true
+    rt.tuckPoke(&self.code, c)
+    rt.tuckPoke(&self.ready, true)
 	}
 }
 
@@ -158,14 +158,14 @@ TuckSˑtuckˑtaskˑserveˑ7 :: proc(env: rawptr) -> rt.TuckHop {
 TuckExitˑtuckˑtaskˑserve :: proc(tuckF: ^TuckFˑtuckˑtaskˑserve) {
   using tuckF
   if tuckDefer0 {
-    rt.tuckDrop(tuckOwnTmp1)
+    { rt.tuckStrFree(tuckOwnTmp1.value.data) }
     tuckDefer0 = false
   }
 }
 TuckXˑtuckˑtaskˑserveˑ1 :: proc(tuckF: ^TuckFˑtuckˑtaskˑserve) {
   using tuckF
   if tuckDefer0 {
-    rt.tuckDrop(tuckOwnTmp1)
+    { rt.tuckStrFree(tuckOwnTmp1.value.data) }
     tuckDefer0 = false
   }
 }
@@ -353,20 +353,20 @@ TuckSˑtuckˑtaskˑclientˑ16 :: proc(env: rawptr) -> rt.TuckHop {
 TuckExitˑtuckˑtaskˑclient :: proc(tuckF: ^TuckFˑtuckˑtaskˑclient) {
   using tuckF
   if tuckDefer0 {
-    rt.tuckDrop(tuckˑvˑr)
+    { rt.tuckStrFree(tuckˑvˑr.value.data) }
     tuckDefer0 = false
   }
 }
 TuckXˑtuckˑtaskˑclientˑ1 :: proc(tuckF: ^TuckFˑtuckˑtaskˑclient) {
   using tuckF
   if tuckDefer0 {
-    rt.tuckDrop(tuckˑvˑr)
+    { rt.tuckStrFree(tuckˑvˑr.value.data) }
     tuckDefer0 = false
   }
 }
 
 tuckˑfnˑdone :: proc () -> bool {
-  return rt.tuckPeek(tuckˑactorˑResultSingleton.ready)
+  return rt.tuckPeekAt(&tuckˑactorˑResultSingleton.ready)
 }
 
 tuckˑfnˑmain :: proc () -> int {
@@ -377,7 +377,7 @@ tuckˑfnˑmain :: proc () -> int {
       rt.tuckWaitOn(tuckˑactorˑResultSlot, tuckˑfnˑdone)
       tuckˑmodˑnet.close(tuckˑvˑl.value.fd)
       tuckˑmodˑscheduler.stop()
-      return rt.tuckPeek(tuckˑactorˑResultSingleton.code)
+      return rt.tuckPeekAt(&tuckˑactorˑResultSingleton.code)
   }
   return 1
 }

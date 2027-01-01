@@ -223,11 +223,30 @@ bool tuckArenaFree(void* p) nothrow @nogc
     if (!tuckArenaContains(p)) return false;
     immutable off = cast(size_t)(cast(ubyte*) p - base);
     immutable c = off / SegBytes;
-    if ((off % SegBytes) % ClassBytes[c] != 0) return true;
+    // An interior slice is its block's business. Most classes are a power of
+    // two, where the test is a mask and not a division (Odin's arenaIsStart).
+    immutable cb = ClassBytes[c], inSeg = off & (SegBytes - 1);
+    if ((cb & (cb - 1)) == 0 ? (inSeg & (cb - 1)) != 0 : inSeg % cb != 0) return true;
+    give(c, p);
+    return true;
+}
+
+pragma(inline, true)
+private void give(size_t c, void* p) nothrow @nogc
+{
     if (mine[c].room == 0) spill(c);
     *cast(void**) p = mine[c].list;
     mine[c].list = p;
     mine[c].room--;
+}
+
+/// Frees a block known to start where `p` does (an edge's, #205), short of
+/// the interior-slice test; false when it is not the arena's.
+pragma(inline, true)
+bool tuckArenaFreeStart(void* p) nothrow @nogc
+{
+    if (!tuckArenaContains(p)) return false;
+    give(cast(size_t)(cast(ubyte*) p - base) / SegBytes, p);
     return true;
 }
 

@@ -29,8 +29,8 @@ void handleMsg_tuckˑactorˑResult(ref tuckˑactorˑResult self, tuckˑactorˑRe
     final switch (msg.tuckTag) {
         case tuckˑactorˑResultMsgKind.msgPut:
             auto c = msg.c;
-            self.code = c;
-            self.ready = true;
+            rt.tuckPoke(self.code, c);
+            rt.tuckPoke(self.ready, true);
             break;
     }
 }
@@ -498,7 +498,7 @@ void TuckXˑtuckˑtaskˑclientˑ1(TuckFˑtuckˑtaskˑclient* tuckF)
 }
 
 bool tuckˑfnˑdone() {
-    return rt.tuckPeek(tuckˑactorˑResultSingleton.ready);
+    return rt.tuckPeekAt(&tuckˑactorˑResultSingleton.ready);
 }
 
 long tuckˑfnˑmain() {
@@ -509,7 +509,7 @@ long tuckˑfnˑmain() {
         rt.tuckWaitOn(tuckˑactorˑResultSlot, &tuckˑfnˑdone);
         tuckˑmodˑnet.close(tuckˑvˑl.value.fd);
         tuckˑmodˑscheduler.stop();
-        return rt.tuckPeek(tuckˑactorˑResultSingleton.code);
+        return rt.tuckPeekAt(&tuckˑactorˑResultSingleton.code);
     }
     return 1L;
 }

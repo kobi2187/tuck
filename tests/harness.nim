@@ -297,7 +297,7 @@ proc lastLine(s: string): string =
   let ls = s.strip(leading = false).splitLines()
   if ls.len == 0: "" else: ls[^1]
 
-proc tailLines(s: string, n: int): string =
+proc tailLines*(s: string, n: int): string =
   ## The last `n` lines of a command's output, for a failure report.
   let ls = s.strip(leading = false).splitLines()
   ls[max(0, ls.len - n) .. ^1].join("\n")

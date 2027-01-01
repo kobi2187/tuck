@@ -61,7 +61,7 @@ tuckSlCannotPark :: proc() -> ! {
 
 tuckSlReady :: proc(f: ^TuckFrameHdr) {
 	// On a pool worker, where every worker takes from (#222).
-	when TUCK_ACTORS_POOL { if onPool() { poolPutFrame(f); return } }
+	when TUCK_ACTORS_POOL { if sharesFrames() { poolPutFrame(f); return } }
 	f.next = nil
 	s := side()
 	if s.slTail == nil {s.slHead = f} else {s.slTail.next = f}
@@ -84,7 +84,7 @@ tuckTurnOver :: proc() -> bool {
 tuckTurnEnds :: proc() {side().calls = TUCK_TURN}
 
 tuckSlHasReady :: proc() -> bool {
-	when TUCK_ACTORS_POOL { if onPool() && poolAnyFrame() do return true }
+	when TUCK_ACTORS_POOL { if sharesFrames() && poolAnyFrame() do return true }
 	return side().slHead != nil
 }
 
@@ -103,7 +103,7 @@ tuckSlRunOne :: proc() -> bool {
 		s.slHead = f.next
 		if s.slHead == nil do s.slTail = nil
 	}
-	when TUCK_ACTORS_POOL { if f == nil && onPool() do f = poolTakeFrame() }
+	when TUCK_ACTORS_POOL { if f == nil && sharesFrames() do f = poolTakeFrame() }
 	if f == nil do return false
 	when TUCK_LIB { if inLibrary() do tuck_gate_touch() }
 	s.calls = 0
@@ -192,8 +192,10 @@ tuckSlAwaitMain :: proc(s: ^TuckSlot($T)) -> T {
 				if !tuckPoolHelp() do intrinsics.cpu_relax()
 				continue
 			}
+			if gMainSpreads && mainLooksAgain() do continue
 		}
 		if len(gLoop.waiters) == 0 {
+			if tuckSlDoneYet(s) do break   // it ended while the workers were looked at
 			tuckErrln("tuck: deadlock — an awaited task can never finish (stackless)")
 			os.exit(1)
 		}

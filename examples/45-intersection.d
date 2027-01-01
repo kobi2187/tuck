@@ -223,7 +223,7 @@ tuckˑtypeˑDemand tuckˑfnˑpoll(Detector d) {
 }
 
 bool tuckˑfnˑsettled() {
-    return (rt.tuckPeek(tuckˑactorˑSignalsSingleton.cycles) > 2L);
+    return (rt.tuckPeekAt(&tuckˑactorˑSignalsSingleton.cycles) > 2L);
 }
 
 void tuckˑfnˑreport(Detector d) {
@@ -249,7 +249,7 @@ long tuckˑfnˑmain() {
     }
     tuckˑfnˑdrive();
     rt.tuckWaitOn(tuckˑactorˑSignalsSlot, &tuckˑfnˑsettled);
-    return tuckˑfnˑphaseIndex(rt.tuckPeek(tuckˑactorˑSignalsSingleton.phase));
+    return tuckˑfnˑphaseIndex(rt.tuckPeekAt(&tuckˑactorˑSignalsSingleton.phase));
 }
 
 int main(string[] args) {

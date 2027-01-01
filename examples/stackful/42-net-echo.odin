@@ -43,8 +43,8 @@ handleMsg_tuckˑactorˑResult :: proc(self: ^tuckˑactorˑResult, msg: tuckˑact
 	switch msg.tuckTag {
 	case .msgPut:
 		c := msg.c
-    self.code = c
-    self.ready = true
+    rt.tuckPoke(&self.code, c)
+    rt.tuckPoke(&self.ready, true)
 	}
 }
 
@@ -72,7 +72,7 @@ tuckˑtaskˑserve :: proc(lfd: int) {
   if (tuckˑvˑc.status == .Ok) {
       rt.tuckTurn()
       tuckOwnTmp1 := tuckˑmodˑnet.recv(tuckˑvˑc.value.fd, 256)
-      defer rt.tuckDrop(tuckOwnTmp1)
+      defer { rt.tuckStrFree(tuckOwnTmp1.value.data) }
       _ = tuckOwnTmp1
       rt.tuckTurn()
       _ = tuckˑmodˑnet.send(tuckˑvˑc.value.fd, "pong")
@@ -90,7 +90,7 @@ tuckˑtaskˑclient :: proc(port: int) {
       _ = tuckˑmodˑnet.send(tuckˑvˑc.value.fd, "ping")
       rt.tuckTurn()
       tuckˑvˑr := tuckˑmodˑnet.recv(tuckˑvˑc.value.fd, 256)
-      defer rt.tuckDrop(tuckˑvˑr)
+      defer { rt.tuckStrFree(tuckˑvˑr.value.data) }
       rt.tuckTurn()
       tuckˑmodˑnet.close(tuckˑvˑc.value.fd)
       if (tuckˑvˑr.status == .Ok) {
@@ -110,7 +110,7 @@ tuckˑtaskˑclient :: proc(port: int) {
 }
 
 tuckˑfnˑdone :: proc () -> bool {
-  return rt.tuckPeek(tuckˑactorˑResultSingleton.ready)
+  return rt.tuckPeekAt(&tuckˑactorˑResultSingleton.ready)
 }
 
 tuckˑfnˑmain :: proc () -> int {
@@ -135,7 +135,7 @@ tuckˑfnˑmain :: proc () -> int {
       tuckˑmodˑnet.close(tuckˑvˑl.value.fd)
       rt.tuckTurn()
       tuckˑmodˑscheduler.stop()
-      return rt.tuckPeek(tuckˑactorˑResultSingleton.code)
+      return rt.tuckPeekAt(&tuckˑactorˑResultSingleton.code)
   }
   return 1
 }

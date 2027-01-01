@@ -7,6 +7,7 @@
 import std/[strutils, sets]
 import ../../[ast, ast_query, codegen_common]
 from ../../ownership_elab import owning, dropsDeep
+import ../../drop_plan
 import ./odin_ctx, ./odin_expr
 import ./odin_fns
 
@@ -66,20 +67,20 @@ proc genVariantStruct*(ctx: var OdinCodegenCtx, d: Decl, v: VariantDef,
   let vName = d.name & "_" & v.name
   if v.fields.len == 0:
     let body = if d.typeBody.recursive: "_: u8" else: ""
-    return ind & vName & " :: struct {" & body & "}\n"
+    return ind & vName & " :: struct" & sumParams(d) & " {" & body & "}\n"
   var fieldLines: seq[string]
   for f in v.fields:
     fieldLines.add(ind & "\t" & f.name & ": " & ctx.odinType(f.typ) & ",")
-  ind & vName & " :: struct {\n" & fieldLines.join("\n") & "\n" & ind & "}\n"
+  ind & vName & " :: struct" & sumParams(d) & " {\n" & fieldLines.join("\n") & "\n" & ind & "}\n"
 
 proc genTagProjection*(d: Decl, kindName, ind: string): string =
   ## Transitions compare states, so a payload union also needs a tag enum and
   ## a projection from value to tag.
   result = ind & kindName & " :: enum { " & variantTagList(d) & " }\n"
-  result.add(ind & "tag_" & d.name & " :: proc(v: " & d.name & ") -> " &
+  result.add(ind & "tag_" & d.name & " :: proc(v: " & sumParam(d) & ") -> " &
              kindName & " {\n" & ind & "\tswitch _ in v {\n")
   for v in d.typeBody.variants:
-    result.add(ind & "\tcase " & d.name & "_" & v.name & ": return ." &
+    result.add(ind & "\tcase " & d.name & "_" & v.name & sumArgs(d) & ": return ." &
                v.name & "\n")
   result.add(ind & "\t}\n" & ind & "\treturn ." &
              d.typeBody.variants[0].name & "\n" & ind & "}\n")
@@ -92,8 +93,8 @@ proc genPayloadUnion*(ctx: var OdinCodegenCtx, d: Decl, kindName: string,
   var members: seq[string]
   for v in d.typeBody.variants:
     result.add(ctx.genVariantStruct(d, v, ind))
-    members.add(d.name & "_" & v.name)
-  result.add(ind & d.name & " :: union {" & members.join(", ") & "}\n")
+    members.add(d.name & "_" & v.name & sumArgs(d))
+  result.add(ind & d.name & " :: union" & sumParams(d) & " {" & members.join(", ") & "}\n")
   if hasTransitions:
     result.add(genTagProjection(d, kindName, ind))
 
@@ -113,10 +114,10 @@ proc genSumEqProc(ctx: OdinCodegenCtx, d: Decl, ind: string): string =
   ## `==`. So every field is compared explicitly. A type assertion on each
   ## side picks the ACTIVE variant; the union carries its own tag, so there is
   ## no kind field to check first.
-  result = "\n" & ind & d.name & "_eq :: proc(a, b: " & d.name &
+  result = "\n" & ind & d.name & "_eq :: proc(a, b: " & sumParam(d) &
            ") -> bool {\n"
   for v in d.typeBody.variants:
-    let vName = d.name & "_" & v.name
+    let vName = d.name & "_" & v.name & sumArgs(d)
     result.add(ind & "  if av, aok := a.(" & vName & "); aok {\n")
     result.add(ind & "    _ = av\n")
     result.add(ind & "    bv, bok := b.(" & vName & ")\n")
@@ -133,8 +134,8 @@ proc genSumIsProcs(d: Decl, ind: string): string =
   ## used as a VALUE — a ternary chain — calls these (audit T15: it compared
   ## the union against an `SKind` enum no payload sum declares).
   for v in d.typeBody.variants:
-    result.add("\n" & ind & d.name & "_is_" & v.name & " :: proc(x: " & d.name &
-               ") -> bool {\n" & ind & "  _, ok := x.(" & d.name & "_" & v.name &
+    result.add("\n" & ind & d.name & "_is_" & v.name & " :: proc(x: " & sumParam(d) &
+               ") -> bool {\n" & ind & "  _, ok := x.(" & d.name & "_" & v.name & sumArgs(d) &
                ")\n" & ind & "  return ok\n" & ind & "}\n")
 
 proc genSharedFields(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
@@ -142,12 +143,12 @@ proc genSharedFields(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
   ## live variant, and its address (`_at`) for a write.
   for f in sharedFields(d.typeBody):
     let (name, typ) = (sharedAccessor(d.name, f), ctx.odinType(f.typ))
-    for (suffix, param, ret, sw, get) in [("", d.name, typ, "v in x", "v."),
-        ("_at", "^" & d.name, "^" & typ, "&v in x^", "&v.")]:
+    for (suffix, param, ret, sw, get) in [("", sumParam(d), typ, "v in x", "v."),
+        ("_at", "^" & sumParam(d), "^" & typ, "&v in x^", "&v.")]:
       result.add("\n" & ind & name & suffix & " :: proc(x: " & param & ") -> " &
                  ret & " {\n" & ind & "  #partial switch " & sw & " {\n")
       for o in f.owners:
-        result.add(ind & "  case " & d.name & "_" & o & ": return " & get & f.name & "\n")
+        result.add(ind & "  case " & d.name & "_" & o & sumArgs(d) & ": return " & get & f.name & "\n")
       result.add(ind & "  }\n" & ind & "  unreachable()\n" & ind & "}\n")
 
 proc fieldDropLine(ctx: var OdinCodegenCtx, t: Type, path, ind: string): string =
@@ -162,13 +163,10 @@ proc genSumDropProc(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
   ## frees. A recursive sum's edge is a Seq of the sum, which calls back here.
   result = "\n" & ind & d.name & "_drop :: proc(x: " & d.name & ") {\n"
   result.add(ind & "  #partial switch v in x {\n")
-  for v in d.typeBody.variants:
-    var lines = ""
+  for v in ctx.res.dropPlan(ctx.module, d.typeBody).variants:    # #427
+    result.add(ind & "  case " & d.name & "_" & v.variant.name & ":\n")
     for f in v.fields:
-      lines.add(ctx.fieldDropLine(f.typ, "v." & f.name, ind & "    "))
-    if lines == "": continue
-    result.add(ind & "  case " & d.name & "_" & v.name & ":\n")
-    result.add(lines)
+      result.add(ctx.fieldDropLine(f.typ, "v." & f.name, ind & "    "))
   result.add(ind & "  }\n" & ind & "}\n")
 
 proc genRecordDropProc(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
@@ -176,7 +174,7 @@ proc genRecordDropProc(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
   ## shape (rule G) rather than by Odin's type information at every drop.
   if not ctx.recordOwns(d): return ""
   var lines = ""
-  for f in d.typeBody.fields:
+  for f in ctx.res.dropPlan(ctx.module, d.typeBody).fields:      # #427
     lines.add(ctx.fieldDropLine(f.typ, "x." & f.name, ind & "  "))
   "\n" & ind & d.name & "_drop :: proc(x: " & d.name & ") {\n" & lines &
     ind & "}\n"

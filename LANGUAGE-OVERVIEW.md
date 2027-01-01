@@ -431,6 +431,21 @@ Inference flows through calls and construction: `{value: 5} Box` infers the
 instantiation (`tests/suites/typecheck.nim`); `{} Box` → `cannot infer` (`:1372`). A
 binding conflict — `{a: 1, b: "s"} pair` — errors naming `'T'` (`:1327`).
 
+A sum takes parameters too, and its variants are built and read at the
+instance's types (#407):
+
+```tuck
+type Either[L, R]:
+  | Left({l: L})
+  | Right({r: R})
+
+let e: Either[int, str] = {l: 40} Either.Left    # R from the declared type
+```
+
+A variant's payload binds the parameters it mentions; the rest come from the
+type the value is declared with or returned as. `let e = {l: 1} Either.Left`
+cannot tell `R` and is refused, saying so (`tests/suites/generics.nim`).
+
 A bound is a `group` (§5.5 of the spec) or, since 2026-09-27, an
 **interface**: `fn join[T: AudioSource]({a: T, b: T})` takes two values of
 ONE object type satisfying `AudioSource`. Each object type it is called with
@@ -1373,8 +1388,15 @@ with its next message while the task waits for a socket or a timer, and the task
 reports back with a `send`. A task cannot write the actor's fields (`TK-AC14`)
 and takes its arguments by value, so the two never write the same thing; under
 `--actors:pool` it may run on any worker, beside the actor, and the tasks one
-handler starts spread over the cores (#222). Only an `await` waits for its task
-and goes on in order. The program ends when every task has finished.
+handler starts spread over the cores (#222). So do the tasks `main` starts,
+unless one of them reaches memory of main's thread (a top-level slab, arena,
+pool or buffer, which has no lock) or declares IO other than `console` and
+`clock` (a socket's wait lives in one thread's reactor, and a signal raised goes
+to one thread): then they all take turns on main's thread, as under
+`--actors:thread`. Main runs the workers' tasks whenever it waits. Only
+an `await` waits for its task and goes on in order; which of two tasks running
+beside each other prints first is theirs to settle. The program ends when every
+task has finished.
 
 ```tuck
 task pushOut({fd: int, data: str}) -> void [io: net]:
@@ -1408,7 +1430,10 @@ Counter.total                    # read public state
 = 0` from outside is refused: give the actor a handler that does it, and send.
 
 **A text, list or record is read by asking the actor** (ruled 2026-12-23, #282).
-`Counter.total` is a number: it is read directly and never waits. For `Log.name`
+`Counter.total` is a number: it is read directly and never waits. The read is
+an atomic load and the actor's own store to that field an atomic store (#424),
+so on another thread it sees the old number or the new one, never a torn one;
+on x86-64 and ARM64 each is the plain move it was. For `Log.name`
 the actor makes the copy itself, between two messages, so the reader waits until
 the message being handled is done and never sees one half-way through. It passes
 the messages still in the queue. A task that waits this way lets other tasks run,

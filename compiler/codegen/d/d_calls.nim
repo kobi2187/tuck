@@ -143,8 +143,15 @@ proc resolveDCallee*(ctx: var DCodegenCtx, e: Expr): string =
     return ctx.genDQualified(e.callee)
   ctx.genDExpr(e.callee)
 
+proc dInstArgs(ctx: var DCodegenCtx, t: Type): string =
+  ## `!(long)` when `t` applies a generic type to its arguments (#407), else "".
+  if t == nil or t.kind != tkApp: return ""
+  var parts: seq[string]
+  for a in t.args: parts.add ctx.dType(a)
+  "!(" & parts.join(", ") & ")"
+
 proc dSumVariantCtor(ctx: var DCodegenCtx, typeName, variantName: string,
-                     payload: Expr): string =
+                     payload: Expr, built: Type): string =
   ## `{payload} Type.Variant` — a tagged construction, not a call. A
   ## payload-FREE sum is a plain D enum, where `Type.Variant` is already
   ## valid, so this returns "" and the caller falls through.
@@ -153,8 +160,9 @@ proc dSumVariantCtor(ctx: var DCodegenCtx, typeName, variantName: string,
   let v = found.get
   # In the declaring module's package when the sum is imported (A91).
   let q = ctx.importPrefixD(typeName) & typeName
+  let inst = ctx.dInstArgs(built)
   if v.fields.len == 0 or payload == nil:
-    return q & "(" & q & "Kind." & variantName & ")"
+    return q & inst & "(" & q & "Kind." & variantName & ")"
   var parts: seq[string]
   for (name, value) in payloadInDeclOrder(v, payload):
     if value != nil: parts.add(name & ": " & ctx.genDExpr(value))
@@ -164,9 +172,9 @@ proc dSumVariantCtor(ctx: var DCodegenCtx, typeName, variantName: string,
   # slot and dmd rejected it — every payload variant after the first was
   # unbuildable on this backend. The union is anonymous, so its members are
   # members of the struct and a named literal reaches them.
-  q & "(kind: " & q & "Kind." & variantName & ", " &
+  q & inst & "(kind: " & q & "Kind." & variantName & ", " &
     sumPayloadField(variantName) & ": " &
-    q & "_" & variantName & "(" & parts.join(", ") & "))"
+    q & "_" & variantName & inst & "(" & parts.join(", ") & "))"
 
 proc asDSumVariantCall(ctx: var DCodegenCtx, e: Expr): string =
   ## `{payload} Sum.Variant` as a D tagged-struct construction, or "" when the
@@ -175,7 +183,8 @@ proc asDSumVariantCall(ctx: var DCodegenCtx, e: Expr): string =
      e.callee.receiver == nil or e.callee.receiver.kind != exkVar: return ""
   let payload = if e.args.len == 1 and e.args[0].kind == exkStruct: e.args[0]
                 else: nil
-  ctx.dSumVariantCtor(e.callee.receiver.name, e.callee.fieldName, payload)
+  ctx.dSumVariantCtor(e.callee.receiver.name, e.callee.fieldName, payload,
+                      ctx.res.typeFor(e))
 
 proc taskRetTypeD*(ctx: var DCodegenCtx, task: Decl): string =
   ## The D type a task hands back, for the result slot.
@@ -386,7 +395,7 @@ proc dPayloadSumField(ctx: var DCodegenCtx, e: Expr): string =
     # The payload, if any, arrives as `.fn {args}`'s dotArg — passing nil
     # here silently dropped every field a `Type.Variant {payload}`
     # construction supplied.
-    return ctx.dSumVariantCtor(e.receiver.name, e.fieldName, e.dotArg)
+    return ctx.dSumVariantCtor(e.receiver.name, e.fieldName, e.dotArg, ctx.res.typeFor(e))
   ""
 
 proc dBufferOrLeaseField(ctx: var DCodegenCtx, e: Expr): string =
@@ -474,7 +483,7 @@ proc genDField*(ctx: var DCodegenCtx, e: Expr): string =
   if e.receiver != nil and e.receiver.kind == exkVar:
     let pkg = ctx.pkgQualifierD(moduleDeclaringType(ctx.module, e.receiver.name))
     if pkg != "":
-      let ctor = ctx.dSumVariantCtor(e.receiver.name, e.fieldName, e.dotArg)
+      let ctor = ctx.dSumVariantCtor(e.receiver.name, e.fieldName, e.dotArg, ctx.res.typeFor(e))
       if ctor != "": return ctor
       return pkg & e.receiver.name & "." & e.fieldName
   ctx.genDFieldRead(e)

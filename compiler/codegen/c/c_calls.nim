@@ -21,11 +21,15 @@ proc validated*(ctx: var CCodegenCtx, typeName: string, s: Shape, value: string)
   result = ctx.temp(s, value)
   ctx.line(ctx.requestValidator(typeName) & "(" & result & ");")
 
-proc genVariant*(ctx: var CCodegenCtx, typeName, variant: string, payload: Expr): string =
+proc genVariant*(ctx: var CCodegenCtx, typeName, variant: string, payload: Expr,
+                 built: Type): string =
   ## `{payload} Sum.Variant`, or "" when `typeName` is no sum with that variant.
+  ## `built` is the value's type: a generic sum's instance is one per closed
+  ## type (#407), `Resource[int]`, which the name alone does not say.
   let d = ctx.res.typeDecls.getOrDefault(typeName)
   if d == nil or d.kind != dkType: return ""
-  let s = ctx.shapeOf(Type(kind: tkNamed, name: typeName))
+  let s = ctx.shapeOf(if d.generics.len > 0: built
+                      else: Type(kind: tkNamed, name: typeName))
   if s.kind notin {skEnum, skSum}: return ""
   for v in s.variants:
     if v.name != variant: continue
@@ -38,7 +42,7 @@ proc asVariantCall(ctx: var CCodegenCtx, e: Expr): string =
   let c = e.callee
   if c == nil or c.kind != exkField or c.receiver == nil or c.receiver.kind != exkVar: return ""
   let payload = if e.args.len == 1 and e.args[0].kind == exkStruct: e.args[0] else: nil
-  ctx.genVariant(c.receiver.name, c.fieldName, payload)
+  ctx.genVariant(c.receiver.name, c.fieldName, payload, ctx.res.typeFor(e))
 
 proc namedType(ctx: var CCodegenCtx, e: Expr): Type =
   ## The type a callee names, nil when it names none.
@@ -415,7 +419,7 @@ proc sharedAccess(ctx: var CCodegenCtx, s: Shape, e: Expr, owners: seq[string]):
 proc sumField(ctx: var CCodegenCtx, e: Expr): string =
   ## `v.field` on a sum that carries data: the live variant's.
   let t = ctx.typeAt(e.receiver)
-  if t == nil or t.kind != tkNamed: return ""
+  if t == nil or t.kind notin {tkNamed, tkApp}: return ""   # an applied sum too (#407)
   let s = ctx.shapeOf(t)
   if s.kind != skSum: return ""
   let recv = ctx.genCExpr(e.receiver)
@@ -454,7 +458,7 @@ proc genCField*(ctx: var CCodegenCtx, e: Expr): string =
   if result != "": return
   if e.receiver != nil and e.receiver.kind == exkVar and
      e.receiver.name notin ctx.locals:
-    result = ctx.genVariant(e.receiver.name, e.fieldName, e.dotArg)
+    result = ctx.genVariant(e.receiver.name, e.fieldName, e.dotArg, ctx.res.typeFor(e))
     if result != "": return
   result = ctx.sumField(e)
   if result != "": return

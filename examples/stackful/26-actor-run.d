@@ -24,7 +24,7 @@ void handleMsg_tuckˑactorˑCounter(ref tuckˑactorˑCounter self, tuckˑactorˑ
     final switch (msg.tuckTag) {
         case tuckˑactorˑCounterMsgKind.msgAdd:
             auto n = msg.n;
-            self.total = rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(self.total, n, "int");
+            rt.tuckPoke(self.total, rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(self.total, n, "int"));
             break;
     }
 }
@@ -48,7 +48,7 @@ void sendAdd_tuckˑactorˑCounter(ref tuckˑactorˑCounter self, long n) {
 
 
 bool tuckˑfnˑsumReady() {
-    return (rt.tuckPeek(tuckˑactorˑCounterSingleton.total) == 55L);
+    return (rt.tuckPeekAt(&tuckˑactorˑCounterSingleton.total) == 55L);
 }
 
 long tuckˑfnˑmain() {
@@ -58,7 +58,7 @@ long tuckˑfnˑmain() {
     }
     rt.tuckTurn();
     rt.tuckWaitOn(tuckˑactorˑCounterSlot, &tuckˑfnˑsumReady);
-    return rt.tuckPeek(tuckˑactorˑCounterSingleton.total);
+    return rt.tuckPeekAt(&tuckˑactorˑCounterSingleton.total);
 }
 
 int main(string[] args) {

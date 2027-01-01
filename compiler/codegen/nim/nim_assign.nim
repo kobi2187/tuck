@@ -124,6 +124,8 @@ proc genExprAssign*(ctx: var CodegenCtx, e: Expr): string =
   ## write. The value may be a task's, which is awaited here. (An append grown
   ## in place is no longer one of them: it reaches here as `exkAppend`.)
   let targetStr = ctx.genAssignTarget(e.target)
+  if ctx.res.isPeekedStore(e):      # read directly by another thread (#424)
+    return "tuckPoke(" & targetStr & ", " & ctx.genExpr(e.assignVal) & ")"
   var valStr = ctx.genAwaitedValue(e)
   if valStr == "": valStr = ctx.genExpr(e.assignVal)
   # A view (ownership_views) is the place's own bits, which Nim's assignment

@@ -24,7 +24,7 @@ proc handleMsg*(self: tuckˑactorˑCounter, msg: tuckˑactorˑCounterMsg) =
   of msgAdd:
     let n = msg.n
     if true:
-      self.total = tuckArith(self.total, n, ovAdd, ovTrap, "int")
+      tuckPoke(self.total, tuckArith(self.total, n, ovAdd, ovTrap, "int"))
 
 proc draintuckˑactorˑCounter(): bool {.gcsafe.} =
   {.cast(gcsafe).}:
@@ -39,7 +39,7 @@ proc registerActortuckˑactorˑCounter*() =
   tuckˑactorˑCounterSlot = tuckStartActor(draintuckˑactorˑCounter)
 
 proc tuckˑfnˑsumReady*(): bool =
-  return (tuckPeek(tuckˑactorˑCounterSingleton.total) == 55)
+  return (tuckPeekAt(addr tuckˑactorˑCounterSingleton.total) == 55)
 
 proc tuckˑfnˑmain*(): int =
   for tuckˑvˑi in (1 .. 10):
@@ -49,5 +49,5 @@ proc tuckˑfnˑmain*(): int =
       tuckNotifySend(tuckˑactorˑCounterSlot)
   tuckTurn()
   tuckWaitOn(tuckˑactorˑCounterSlot, tuckˑfnˑsumReady)
-  return tuckPeek(tuckˑactorˑCounterSingleton.total)
+  return tuckPeekAt(addr tuckˑactorˑCounterSingleton.total)
 

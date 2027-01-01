@@ -281,6 +281,25 @@ proc takeFrame(): ptr TuckFrameHdr {.nimcall, gcsafe.} =
     result = workers[(meP1 - 1 + k) mod nWorkers].frames.pop()
     if result != nil: return
 
+var
+  gMainSpreads*: bool
+    ## The tasks main starts go to the workers' queues (tuckSpreadMain).
+  gMainNext: int
+    ## Whose queue main's next ready frame goes to, in turn.
+
+proc putFromMain(f: ptr TuckFrameHdr) {.nimcall, gcsafe.} =
+  ## Main has no queue on the pool: its ready frames go to the workers' in
+  ## turn, where every worker takes from.
+  let i = atomicFetchAdd(addr gMainNext, 1, ATOMIC_RELAXED) mod nWorkers
+  workers[i].frames.push(f)
+  wakeOne()
+
+proc takeFromMain(): ptr TuckFrameHdr {.nimcall, gcsafe.} =
+  ## Main lends its thread while it waits: any worker's ready frame.
+  for i in 0 ..< nWorkers:
+    result = workers[i].frames.pop()
+    if result != nil: return
+
 proc tuckPoolHelp*(): bool =
   ## A worker that waits inside a turn runs another actor's turn meanwhile:
   ## with one worker, the actor it waits for has no other. False off the pool,
@@ -379,6 +398,15 @@ proc tuckPoolStart*() =
     discard pipe(workers[i].bell)
   discard atomicAddFetch(addr gPoolBusy, nWorkers, ATOMIC_SEQ_CST)
   for i in 0 ..< nWorkers: createThread(workers[i].thr, workerMain, i)
+
+proc tuckPoolSpreadMain*() =
+  ## Once the workers are started: the tasks main starts spread over them, and
+  ## main runs theirs whenever it waits (a slot, an actor, the end of the
+  ## program), as a worker does.
+  gMainSpreads = true
+  tuckSlPut = putFromMain
+  tuckSlTake = takeFromMain
+  tuckSlAny = anyFrame
 
 proc tuckPoolEpoch*(): int {.inline.} = atomicLoadN(addr gPoolEpoch, ATOMIC_ACQUIRE)
 

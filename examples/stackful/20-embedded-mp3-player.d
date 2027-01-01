@@ -79,11 +79,6 @@ struct tuckˑtypeˑPlayerState {
         tuckˑtypeˑPlayerState_Decoding tuckˑvariantˑdecoding;
     }
     void tuckFree() {
-        final switch (kind) {
-        case tuckˑtypeˑPlayerStateKind.Idle: break;
-        case tuckˑtypeˑPlayerStateKind.Decoding: rt.tuckDrop(tuckˑvariantˑdecoding); break;
-        case tuckˑtypeˑPlayerStateKind.Paused: break;
-        }
     }
     tuckˑtypeˑPlayerState tuckDup() {
         tuckˑtypeˑPlayerState r = this;

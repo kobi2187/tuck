@@ -67,8 +67,10 @@ proc isFixedArray*(t: Type): bool =
 const EdgeName* = "tuckEdge"
   ## The container `lowering_recursive` gives a recursive sum's edge: a Seq of
   ## exactly one to every rule about values (`seqElem`), and to the emitters a
-  ## type of its own, which C and Odin print as a pointer (#205). No type of a
-  ## program has the name: theirs are mangled.
+  ## type of its own, which C, Odin and D print as a pointer (#205). Nim still
+  ## prints a seq: under `--mm:none` its `=` copies a seq of trees through type
+  ## information, which no pointer's copy hook would see. No type of a program
+  ## has the name: theirs are mangled.
 
 proc isEdge*(t: Type): bool =
   t != nil and t.kind == tkApp and t.base != nil and
@@ -1559,11 +1561,14 @@ proc payloadSumTypeName*(m: Module, t: Type): string =
   ## payload field per variant — so a match dispatches on `.kind` and a
   ## variant's field is reached through the variant's own field, not off the
   ## value directly. A payload-FREE sum is a plain enum and needs neither.
-  if t == nil or t.kind != tkNamed: return ""
-  let d = m.findDecl(dkType, t.name)
+  ## A generic sum applied to its arguments (`Resource[int]`, #407) is that
+  ## sum: its variants are the same, at the argument's types.
+  let named = if t != nil and t.kind == tkApp and t.base != nil: t.base else: t
+  if named == nil or named.kind != tkNamed: return ""
+  let d = m.findDecl(dkType, named.name)
   if d == nil or d.typeBody == nil or d.typeBody.kind != tkSum: return ""
   if not sumHasPayload(d.typeBody): return ""
-  t.name
+  named.name
 
 proc variantOwningField*(m: Module, typeName, fieldName: string): string =
   ## Which variant of a payload sum declares `fieldName`, or "". The emitted

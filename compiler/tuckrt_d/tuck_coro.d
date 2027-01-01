@@ -693,6 +693,44 @@ private void stepOne()
 void tuckRun()
 {
     initLoop();
+    for (;;)
+    {
+        runHere();
+        // Main's tasks on the workers: theirs to finish, main's to wait for.
+        static if (tuckPool) if (gMainSpreads && mainLooksAgain()) continue;
+        // With no actor, nothing after this retires the workers, and exit
+        // unmaps the heap they run in (A394): retire them now.
+        static if (tuckPool) if (gMainSpreads && gSlotsLock is null) tuckPoolRetire();
+        return;
+    }
+}
+
+/// Before main runs, when none of its tasks reaches memory of main's thread:
+/// they spread over the workers, as a handler's do. Built without the pool,
+/// they take turns on main's thread, as before.
+void tuckSpreadMain() { static if (tuckPool) tuckPoolSpreadMain(); }
+
+static if (tuckPool)
+{
+    private int mainSpins;
+
+    /// Main waits while its tasks run on the workers: true while one may
+    /// still finish, running, queued or waiting on a worker's reactor. It
+    /// spins a while, then sleeps a millisecond in its own reactor at a time,
+    /// where its own waits are served meanwhile. The queues FIRST: a worker
+    /// woken for a frame counts itself busy only once it is up, and one that
+    /// took a frame already does.
+    private bool mainLooksAgain()
+    {
+        if (!tuckSlAny() && tuckPoolIdle(gStopped)) return false;
+        if (++mainSpins < 256) { import core.atomic : pause; pause(); }
+        else { mainSpins = 0; runOnce(1); }
+        return true;
+    }
+}
+
+private void runHere()
+{
     stopped = false;
     while (!stopped)
     {
@@ -937,9 +975,11 @@ T tuckSlAwaitMain(T)(TuckSlot!T* s)
                 if (!tuckPoolHelp()) { import core.atomic : pause; pause(); }
                 continue;
             }
+            if (gMainSpreads && mainLooksAgain()) continue;
         }
         if (gLoop.waiters.count == 0)
         {
+            if (tuckSlDoneYet(s)) break;   // it ended while the workers were looked at
             tuckSay("tuck: deadlock — an awaited task can never finish (stackless)");
             abort();
         }
@@ -1990,6 +2030,37 @@ T tuckPeek(T)(T x)
     lookAgain();
     static if (tuckBatchMode) tuckFlushDueStaged();
     return x;
+}
+
+/// The same of a field, which has an address: an atomic load, as the owner's
+/// store to it is atomic (tuckPoke), so the two are no data race (#424).
+/// Relaxed, at the word's size: on x86-64 and ARM64 the plain load it was.
+T tuckPeekAt(T)(T* p)
+{
+    import core.atomic : atomicLoad, MemoryOrder;
+    lookAgain();
+    static if (tuckBatchMode) tuckFlushDueStaged();
+    alias W = WordOf!T;
+    W w = atomicLoad!(MemoryOrder.raw)(*cast(shared(W)*) p);
+    return *cast(T*) &w;
+}
+
+/// An actor's store to a field another thread reads directly (#424).
+void tuckPoke(T, V)(ref T x, V v)
+{
+    import core.atomic : atomicStore, MemoryOrder;
+    T t = v;
+    alias W = WordOf!T;
+    atomicStore!(MemoryOrder.raw)(*cast(shared(W)*) &x, *cast(W*) &t);
+}
+
+private template WordOf(T)
+{
+    static if (T.sizeof == 8) alias WordOf = ulong;
+    else static if (T.sizeof == 4) alias WordOf = uint;
+    else static if (T.sizeof == 2) alias WordOf = ushort;
+    else static if (T.sizeof == 1) alias WordOf = ubyte;
+    else static assert(0, "tuck: an atomic look at a value wider than a word (#424)");
 }
 version (LDC) private void lookAgain()
 {

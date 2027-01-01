@@ -9,13 +9,13 @@ struct tuckˑtypeˑExpr_Num {
 }
 
 struct tuckˑtypeˑExpr_Neg {
-    tuckˑtypeˑExpr[] operand;
+    rt.TuckEdge!(tuckˑtypeˑExpr) operand;
     enum tuckEdges = " operand ";
 }
 
 struct tuckˑtypeˑExpr_Add {
-    tuckˑtypeˑExpr[] left;
-    tuckˑtypeˑExpr[] right;
+    rt.TuckEdge!(tuckˑtypeˑExpr) left;
+    rt.TuckEdge!(tuckˑtypeˑExpr) right;
     enum tuckEdges = " left right ";
 }
 
@@ -27,10 +27,10 @@ struct tuckˑtypeˑExpr {
         tuckˑtypeˑExpr_Add tuckˑvariantˑadd;
     }
     void tuckFree() {
-        final switch (kind) {
-        case tuckˑtypeˑExprKind.Num: rt.tuckDrop(tuckˑvariantˑnum); break;
-        case tuckˑtypeˑExprKind.Neg: rt.tuckDrop(tuckˑvariantˑneg); break;
-        case tuckˑtypeˑExprKind.Add: rt.tuckDrop(tuckˑvariantˑadd); break;
+        switch (kind) {
+        case tuckˑtypeˑExprKind.Neg: rt.tuckDrop(tuckˑvariantˑneg.operand); break;
+        case tuckˑtypeˑExprKind.Add: rt.tuckDrop(tuckˑvariantˑadd.left); rt.tuckDrop(tuckˑvariantˑadd.right); break;
+        default: break;
         }
     }
     tuckˑtypeˑExpr tuckDup() {
@@ -84,9 +84,9 @@ long tuckˑfnˑdepth(tuckˑtypeˑExpr e) {
 long tuckˑfnˑmain() {
     tuckˑtypeˑExpr tuckˑvˑthree = tuckˑtypeˑExpr(kind: tuckˑtypeˑExprKind.Num, tuckˑvariantˑnum: tuckˑtypeˑExpr_Num(value: 3L));
     tuckˑtypeˑExpr tuckˑvˑfour = tuckˑtypeˑExpr(kind: tuckˑtypeˑExprKind.Num, tuckˑvariantˑnum: tuckˑtypeˑExpr_Num(value: 4L));
-    tuckˑtypeˑExpr tuckˑvˑsum = tuckˑtypeˑExpr(kind: tuckˑtypeˑExprKind.Add, tuckˑvariantˑadd: tuckˑtypeˑExpr_Add(left: rt.tuckSeqOf!(tuckˑtypeˑExpr)([tuckˑvˑthree]), right: rt.tuckSeqOf!(tuckˑtypeˑExpr)([tuckˑvˑfour])));
-    tuckˑtypeˑExpr tuckˑvˑneg = tuckˑtypeˑExpr(kind: tuckˑtypeˑExprKind.Neg, tuckˑvariantˑneg: tuckˑtypeˑExpr_Neg(operand: rt.tuckSeqOf!(tuckˑtypeˑExpr)([rt.tuckCopy(tuckˑvˑsum)])));
-    tuckˑtypeˑExpr tuckˑvˑwhole = tuckˑtypeˑExpr(kind: tuckˑtypeˑExprKind.Add, tuckˑvariantˑadd: tuckˑtypeˑExpr_Add(left: rt.tuckSeqOf!(tuckˑtypeˑExpr)([tuckˑvˑsum]), right: rt.tuckSeqOf!(tuckˑtypeˑExpr)([tuckˑvˑneg])));
+    tuckˑtypeˑExpr tuckˑvˑsum = tuckˑtypeˑExpr(kind: tuckˑtypeˑExprKind.Add, tuckˑvariantˑadd: tuckˑtypeˑExpr_Add(left: rt.tuckEdge!(tuckˑtypeˑExpr)(tuckˑvˑthree), right: rt.tuckEdge!(tuckˑtypeˑExpr)(tuckˑvˑfour)));
+    tuckˑtypeˑExpr tuckˑvˑneg = tuckˑtypeˑExpr(kind: tuckˑtypeˑExprKind.Neg, tuckˑvariantˑneg: tuckˑtypeˑExpr_Neg(operand: rt.tuckEdge!(tuckˑtypeˑExpr)(rt.tuckCopy(tuckˑvˑsum))));
+    tuckˑtypeˑExpr tuckˑvˑwhole = tuckˑtypeˑExpr(kind: tuckˑtypeˑExprKind.Add, tuckˑvariantˑadd: tuckˑtypeˑExpr_Add(left: rt.tuckEdge!(tuckˑtypeˑExpr)(tuckˑvˑsum), right: rt.tuckEdge!(tuckˑtypeˑExpr)(tuckˑvˑneg)));
     scope(exit) rt.tuckDrop(tuckˑvˑwhole);
     return rt.tuckArith!(long, rt.OvOp.Sub, rt.OvPolicy.Trap)(rt.tuckArith!(long, rt.OvOp.Add, rt.OvPolicy.Trap)(tuckˑfnˑeval(tuckˑvˑwhole), tuckˑfnˑdepth(tuckˑvˑwhole), "int"), 4L, "int");
 }

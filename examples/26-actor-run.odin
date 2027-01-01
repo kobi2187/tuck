@@ -20,7 +20,7 @@ handleMsg_tuckˑactorˑCounter :: proc(self: ^tuckˑactorˑCounter, msg: tuckˑa
 	switch msg.tuckTag {
 	case .msgAdd:
 		n := msg.n
-    self.total = rt.tuckArith(self.total, n, .Add, .Trap, "int")
+    rt.tuckPoke(&self.total, rt.tuckArith(self.total, n, .Add, .Trap, "int"))
 	}
 }
 
@@ -43,7 +43,7 @@ sendAdd_tuckˑactorˑCounter :: proc(self: ^tuckˑactorˑCounter, n: int) {
 }
 
 tuckˑfnˑsumReady :: proc () -> bool {
-  return (rt.tuckPeek(tuckˑactorˑCounterSingleton.total) == 55)
+  return (rt.tuckPeekAt(&tuckˑactorˑCounterSingleton.total) == 55)
 }
 
 tuckˑfnˑmain :: proc () -> int {
@@ -51,7 +51,7 @@ tuckˑfnˑmain :: proc () -> int {
       sendAdd_tuckˑactorˑCounter(&tuckˑactorˑCounterSingleton, tuckˑvˑi)
   }
   rt.tuckWaitOn(tuckˑactorˑCounterSlot, tuckˑfnˑsumReady)
-  return rt.tuckPeek(tuckˑactorˑCounterSingleton.total)
+  return rt.tuckPeekAt(&tuckˑactorˑCounterSingleton.total)
 }
 
 main :: proc() {

@@ -29,7 +29,7 @@ tuckˑfnˑAppEvents_SensorFailure :: proc (port: u8, reason: string) {
   tuckˑvˑx := port
   _ = tuckˑvˑx
   tuckˑvˑy := reason
-  defer rt.tuckDrop(tuckˑvˑy)
+  defer rt.tuckStrFree(tuckˑvˑy)
 }
 
 tuckˑfnˑAppEvents_LowMemory :: proc (remaining: u32) {

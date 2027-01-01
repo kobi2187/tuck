@@ -19,7 +19,7 @@ foreign z {
 
 tuckˑfnˑmain :: proc () {
   tuckˑvˑv := zlibVersion()
-  defer rt.tuckDrop(tuckˑvˑv)
+  defer rt.tuckStrFree(tuckˑvˑv)
   tuckˑmodˑconsole.printLine(tuckˑvˑv)
   tuckˑvˑb := compressBound(u64(1000))
   if (tuckˑvˑb == u64(1013)) {

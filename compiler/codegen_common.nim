@@ -22,6 +22,9 @@
 # Sits below both backends in the dependency DAG, alongside ast_query and
 # lowering — it imports those and nothing that imports either codegen module.
 import resolution
+from actor_mode import actorPolicy, amPool
+from handover_types import recordFields
+from concurrency import concurrencyMode, cmStackless
 import ast, lowering, ast_query, ast_ops, strutils, sets, tables, options, algorithm
 import ./ast_query
 import twin_shape
@@ -1380,3 +1383,21 @@ proc edgeNames*(fields: seq[FieldDef]): string =
   ## value (`toStr`) has to tell it from a list.
   for f in fields:
     if isEdge(f.typ): result.add (if result == "": " " else: "") & f.name & " "
+
+proc peekHasPlace*(res: Resolution, m: Module, e: Expr): bool =
+  ## Is a word of another actor's read directly (`othersWord`) a place of its
+  ## own, read with an atomic load (#424)? A field the actor declares is, and
+  ## a field of a record in one. A length, or an option's `.ok`, is worked
+  ## out from the value on every backend but C, and has no address.
+  if e == nil or e.kind != exkField: return false
+  if e.receiver != nil and e.receiver.kind == exkActorRef: return true
+  for f in recordFields(res, m, res.typeFor(e.receiver)):
+    if f.name == e.fieldName: return true
+
+proc mainSpreads*(res: Resolution, hasTasks: bool): bool =
+  ## Do the tasks main starts spread over the pool's workers, as a handler's
+  ## do? Under pool and stackless, unless one of them reaches memory of
+  ## main's thread (slab_owner.markMainSharing). Every backend's entry point
+  ## asks this one question, and starts the spreading before main runs.
+  hasTasks and actorPolicy.mode == amPool and concurrencyMode == cmStackless and
+    not res.mainTasksShare

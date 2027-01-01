@@ -9,8 +9,9 @@
 # that odin_expr.nim and odin_decl.nim fill in when they are loaded: the
 # concerns recurse into the dispatch, and Nim modules cannot import in a
 # cycle. The same arrangement as the Nim backend's nim_ctx.nim.
-import std/[tables, sets, strutils]
+import std/[tables, sets, strutils, sequtils]
 import ../../[shape_pool, name_prefix, ast, ast_query, resolution, decl_index]
+from ../../codegen_common import peekHasPlace
 export decl_index
 
 type
@@ -171,6 +172,30 @@ proc importPrefix*(ctx: OdinCodegenCtx, name: string): string =
   ## `name` (R11), else "" — for the names derived from it (`<I>Tag`,
   ## `__validated_<T>`) that `importedTypeQualifier` cannot look up.
   ctx.pkgQualifier(moduleDeclaringType(ctx.module, name))
+
+proc sumParams*(d: Decl): string =
+  ## `($H: typeid)`: what a generic sum's union and variant structs take
+  ## (#407). Every variant takes every parameter, so a variant's name at a use
+  ## site is always the sum's arguments after it. "" for any other sum.
+  if d.generics.len == 0: "" else: "(" & d.generics.mapIt("$" & it & ": typeid").join(", ") & ")"
+
+proc sumArgs*(d: Decl): string =
+  ## `(H)`: a generic sum's parameters as arguments, inside its own procs.
+  if d.generics.len == 0: "" else: "(" & d.generics.join(", ") & ")"
+
+proc sumParam*(d: Decl): string =
+  ## The sum as a proc's parameter type: `R($H)`, which binds H; else `R`.
+  if d.generics.len == 0: d.name else: d.name & "(" & d.generics.mapIt("$" & it).join(", ") & ")"
+
+proc instArgs*(ctx: var OdinCodegenCtx, t: Type): string =
+  ## `(int)` when `t` applies a generic type to its arguments, else "".
+  if t == nil or t.kind != tkApp: return ""
+  "(" & t.args.mapIt(ctx.odinType(it)).join(", ") & ")"
+
+proc variantType*(ctx: var OdinCodegenCtx, sum, variant: string, t: Type): string =
+  ## A payload sum's variant struct at a use site, where the value has type
+  ## `t`: `pkg.R_Open`, or `R_Open(int)` for a generic sum's (#407).
+  ctx.importPrefix(sum) & sum & "_" & variant & ctx.instArgs(t)
 
 proc validatorName*(ctx: OdinCodegenCtx, typeName: string): string =
   ## The proc that validates an invariant-carrying type, qualified with its
@@ -369,7 +394,8 @@ var odinExprGen*: proc(ctx: var OdinCodegenCtx, e: Expr): string {.nimcall.}
 proc genOdinExpr*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## One expression as Odin text: the dispatch in odin_expr.nim.
   result = odinExprGen(ctx, e)
-  if ctx.res.isOthersWord(e): result = "rt.tuckPeek(" & result & ")"
+  if ctx.res.isOthersWord(e):     # an atomic load where it is a place (#424)
+    result = (if peekHasPlace(ctx.res, ctx.module, e): "rt.tuckPeekAt(&" else: "rt.tuckPeek(") & result & ")"
 
 var odinDeclGen*: proc(ctx: var OdinCodegenCtx, d: Decl): string {.nimcall.}
   ## The declaration dispatch, installed by odin_decl.nim at load.

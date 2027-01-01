@@ -18,7 +18,7 @@ tuckˑtypeˑEpisode :: struct {
 }
 
 tuckˑtypeˑEpisode_drop :: proc(x: tuckˑtypeˑEpisode) {
-  rt.tuckDrop(x.title)
+  rt.tuckStrFree(x.title)
 }
 
 tuckˑtypeˑEpisode_eq :: proc(a, b: tuckˑtypeˑEpisode) -> bool {

@@ -1129,6 +1129,7 @@ proc checkOrDie(path: string, loaded: var seq[LoadedModule],
     # because it reads the checker's stamps (slab ops, slab derefs, callee
     # decls), which typecheckProgram resets on entry.
     checkSlabOwnership(loaded)
+    markMainSharing(loaded)     # after: the same scan's answers, read by the backends
     # Which cells each fn may change (#281), for the ownership rules.
     noteCellChanges(loaded)
     # No arm reads its variant's fields once its subject may be another's
@@ -2816,6 +2817,7 @@ when isMainModule:
           let asyncImp = relativePath(getAppDir() / "compiler" / "tuck_async", outDir).replace('\\', '/')
           writeFile(mainNim, "import \"" & asyncImp & "\"\n" & readFile(mainNim))
           asyncInit = "  tuckAsyncInit()\n"
+          if mainSpreads(semLayer, hasTasks): asyncInit.add "  tuckSpreadMain()\n"
           if semLayer.awaitsSignals(m, realModules): asyncInit = "  " & AwaitSignalsProc & "()\n" & asyncInit
           # `registerActor<Name>` lives in the actor's module, so the entry
           # names that module even when only another module imports it (A18).

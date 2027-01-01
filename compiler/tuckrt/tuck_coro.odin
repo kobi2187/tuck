@@ -627,6 +627,16 @@ runOnce :: proc(timeoutMs: int = 100) -> bool {
 // Run until no coroutine is ready and nothing is waiting on the reactor.
 tuckRun :: proc() {
 	initLoop()
+	for {
+		runHere()
+		// Main's tasks on the workers: theirs to finish, main's to wait for.
+		when TUCK_ACTORS_POOL { if gMainSpreads && mainLooksAgain() do continue }
+		return
+	}
+}
+
+@(private)
+runHere :: proc() {
 	gLoop.stopped = false
 	for !gLoop.stopped {
 		for hasPending() {
@@ -639,6 +649,25 @@ tuckRun :: proc() {
 		if len(gLoop.waiters) == 0 && !hasPending() do break
 		runOnce(100)
 	}
+}
+
+// Main waits while its tasks run on the workers (tuckSpreadMain): true while
+// one may still finish, running, queued or waiting on a worker's reactor. It
+// spins a while, then sleeps a millisecond in its own reactor at a time, where
+// its own waits are served meanwhile. The queues FIRST: a worker woken for a
+// frame counts itself busy only once it is up, and one that took a frame
+// already does.
+@(private) mainSpins: int
+mainLooksAgain :: proc() -> bool {
+	if !poolAnyFrame() && tuckPoolIdle(gStopped) do return false
+	mainSpins += 1
+	if mainSpins < 256 {
+		intrinsics.cpu_relax()
+	} else {
+		mainSpins = 0
+		runOnce(1)
+	}
+	return true
 }
 
 @(private)
@@ -1538,6 +1567,38 @@ tuckPeek :: #force_inline proc(x: $T) -> T {
 	intrinsics.atomic_signal_fence(.Seq_Cst)
 	when TUCK_ACTORS_BATCH { tuckFlushDueStaged() }
 	return x
+}
+
+// The same of a field, which has an address: an atomic load, as the owner's
+// store to it is atomic (tuckPoke), so the two are no data race (#424).
+// Relaxed, at the word's size: on x86-64 and ARM64 the plain load it was.
+tuckPeekAt :: #force_inline proc(p: ^$T) -> T {
+	intrinsics.atomic_signal_fence(.Seq_Cst)
+	when TUCK_ACTORS_BATCH { tuckFlushDueStaged() }
+	when size_of(T) == 8 {
+		return transmute(T)intrinsics.atomic_load_explicit((^u64)(p), .Relaxed)
+	} else when size_of(T) == 4 {
+		return transmute(T)intrinsics.atomic_load_explicit((^u32)(p), .Relaxed)
+	} else when size_of(T) == 2 {
+		return transmute(T)intrinsics.atomic_load_explicit((^u16)(p), .Relaxed)
+	} else {
+		#assert(size_of(T) == 1, "tuck: an atomic look at a value wider than a word (#424)")
+		return transmute(T)intrinsics.atomic_load_explicit((^u8)(p), .Relaxed)
+	}
+}
+
+// An actor's store to a field another thread reads directly (#424).
+tuckPoke :: #force_inline proc(p: ^$T, v: T) {
+	when size_of(T) == 8 {
+		intrinsics.atomic_store_explicit((^u64)(p), transmute(u64)v, .Relaxed)
+	} else when size_of(T) == 4 {
+		intrinsics.atomic_store_explicit((^u32)(p), transmute(u32)v, .Relaxed)
+	} else when size_of(T) == 2 {
+		intrinsics.atomic_store_explicit((^u16)(p), transmute(u16)v, .Relaxed)
+	} else {
+		#assert(size_of(T) == 1, "tuck: an atomic store of a value wider than a word (#424)")
+		intrinsics.atomic_store_explicit((^u8)(p), transmute(u8)v, .Relaxed)
+	}
 }
 
 // A read of a text, list or record of another actor (`Log.name`): `read` copies
