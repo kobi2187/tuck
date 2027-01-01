@@ -1053,4 +1053,45 @@ fn main() -> int:
   t.src BufferBase.replace("Array[8, u16]", "Array[0, u16]")
   t.badCheck "a buffer holds at least one element", "TK-BF04"
 
+  # A parameter named `result` (#429): Nim declares one in every proc that
+  # returns a value, so its backend gives the parameter another name. Every
+  # place a parameter reaches Nim is here: a plain fn, one that owns what it
+  # is given, a member, a task's frame and an actor's handler.
+  t.src """
+fn checked({result: int}) -> bool:
+  let twice = result * 2
+  return twice >= 0
+
+fn kept({result: Seq[int]}) -> Seq[int]:
+  return result
+
+object Counter:
+  total: int
+  fn add({self: Self, result: int}) -> int:
+    self.total = self.total + result
+    return self.total
+
+fn step({n: int}) -> int [io]:
+  return n
+
+task later({result: int}) -> int [io]:
+  let a = {n: result} step
+  return a + 1
+
+actor Keeper:
+  seen: int = 0
+  on note({result: int}):
+    seen += result
+
+fn main() -> int [io]:
+  var c = {total: 0} Counter
+  let a = c.add {result: 2}
+  let xs = {result: [1, 2, 3]} kept
+  let t = {result: 9} later
+  if {result: 3} checked:
+    return a + xs.len + t
+  return 1
+"""
+  t.hostRuns("a parameter may be named `result`, on Nim too (#429)", 15)
+
   t.finish()
