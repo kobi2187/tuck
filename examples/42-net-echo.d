@@ -517,7 +517,6 @@ long tuckˑfnˑmain() {
 int main(string[] args) {
     rt.tuckSetArgs(args);
     rt.tuckAsyncInit();
-    rt.tuckSpreadMain();
     tuckˑactorˑResultSlot = rt.tuckStartActorFrame(&drain_tuckˑactorˑResult);
     rt.tuckLeakMark();
     auto mainRc = tuckˑfnˑmain();

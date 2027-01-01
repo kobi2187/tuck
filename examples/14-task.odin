@@ -95,7 +95,6 @@ TuckXˑtuckˑtaskˑfetchFeedˑ0 :: proc(tuckF: ^TuckFˑtuckˑtaskˑfetchFeed) {
 main :: proc() {
 	context.allocator = rt.tuckTrackAllocator()
 	rt.tuckAsyncInit()
-	rt.tuckSpreadMain()
 	rt.tuckSlRunAll()
 	rt.tuckRun()
 	rt.tuckTrackCheck()

@@ -1375,8 +1375,10 @@ and takes its arguments by value, so the two never write the same thing; under
 `--actors:pool` it may run on any worker, beside the actor, and the tasks one
 handler starts spread over the cores (#222). So do the tasks `main` starts,
 unless one of them reaches memory of main's thread (a top-level slab, arena,
-pool or buffer, which has no lock): then they all take turns on main's thread,
-as under `--actors:thread`. Main runs the workers' tasks whenever it waits. Only
+pool or buffer, which has no lock) or declares IO other than `console` and
+`clock` (a socket's wait lives in one thread's reactor, and a signal raised goes
+to one thread): then they all take turns on main's thread, as under
+`--actors:thread`. Main runs the workers' tasks whenever it waits. Only
 an `await` waits for its task and goes on in order; which of two tasks running
 beside each other prints first is theirs to settle. The program ends when every
 task has finished.

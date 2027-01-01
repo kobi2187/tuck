@@ -203,9 +203,10 @@ type
     slabNames*: Table[string, Decl]
     arenaNames*: Table[string, Decl]
     mainTasksShare*: bool
-      ## Some task main starts reaches memory of main's thread: a top-level
-      ## slab, arena, pool or buffer (slab_owner.markMainSharing). Then main's
-      ## tasks keep its thread; else, under pool, they spread over the workers.
+      ## Some task main starts reaches memory of main's thread (a top-level
+      ## slab, arena, pool or buffer), or waits on a descriptor or a signal,
+      ## which a thread holds (slab_owner.markMainSharing). Then main's tasks
+      ## keep its thread; else, under pool, they spread over the workers.
     mixinNames*: Table[string, Decl]
     handleTypes*: HashSet[string]       ## what each resource kind hands out
     typeDecls*: Table[string, Decl]

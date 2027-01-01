@@ -91,7 +91,6 @@ long tuckˑfnˑmain() {
 int main(string[] args) {
     rt.tuckSetArgs(args);
     rt.tuckAsyncInit();
-    rt.tuckSpreadMain();
     rt.tuckLeakMark();
     auto mainRc = tuckˑfnˑmain();
     rt.tuckSlRunAll();

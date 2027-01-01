@@ -52,9 +52,11 @@ run_one() {
   local out="$OUT_ROOT/$be"
   rm -rf "$out"; mkdir -p "$out"
   echo "=== $be: build ==="
-  # Stackless whatever TUCK_CONCURRENCY says: the host sim stands in for the
-  # metal build, which is stackless by profile (POL-5).
-  ./tuck b "$SRC" $flag --concurrency:stackless -o:"$out" 2>&1 | tail -5
+  # Stackless whatever TUCK_CONCURRENCY says, and on one thread: the host sim
+  # stands in for the metal build, which is stackless by profile (POL-5) and
+  # has one core. Under the pool two tasks waking on one tick would print in
+  # either order.
+  ./tuck b "$SRC" $flag --concurrency:stackless --actors:single -o:"$out" 2>&1 | tail -5
   if [ ! -f "$out/$bin" ]; then
     echo "!!! $be: no binary produced"
     return 1

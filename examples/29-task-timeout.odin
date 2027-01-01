@@ -80,7 +80,6 @@ tuckˑfnˑmain :: proc () -> int {
 main :: proc() {
 	context.allocator = rt.tuckTrackAllocator()
 	rt.tuckAsyncInit()
-	rt.tuckSpreadMain()
 	mainRc := tuckˑfnˑmain()
 	rt.tuckSlRunAll()
 	rt.tuckRun()

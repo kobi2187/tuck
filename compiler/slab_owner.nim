@@ -507,9 +507,23 @@ proc reachesMainMemory(s: var Scan, task: Decl): bool =
     let f = s.factsOf(r)
     if f.plainMemory or f.touches.anyIt(ownerOf(it.slab) == ""): return true
 
+const ThreadBound = {emIo, emIoNet, emIoFs, emIoSys}
+  ## What a thread holds for the program: a descriptor's wait sits in one
+  ## thread's reactor, where a `close` on another thread does not find it, and
+  ## `raise` signals the thread that calls it. Console and clock hold nothing.
+  ## The effects are declared, and a task declares what it calls.
+
+proc keepsThread(mods: seq[LoadedModule]): bool =
+  ## Does some task wait on a descriptor or a signal?
+  for lm in mods:
+    for d in lm.m.decls(dkTask):
+      if not isImportedCopy(d) and d.fnEffects.anyIt(it in ThreadBound): return true
+
 proc markMainSharing*(mods: seq[LoadedModule]) =
-  ## semLayer.mainTasksShare: does some task of main reach main's memory?
-  semLayer.mainTasksShare = false
+  ## semLayer.mainTasksShare: does some task of main reach main's memory, or
+  ## what main's thread holds?
+  semLayer.mainTasksShare = keepsThread(mods)
+  if semLayer.mainTasksShare: return
   if semLayer.slabNames.len == 0 and semLayer.arenaNames.len == 0 and
      semLayer.bufferNames.len == 0 and semLayer.poolNames.len == 0: return
   var s = programScan(mods)

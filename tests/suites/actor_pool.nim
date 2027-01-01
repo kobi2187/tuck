@@ -465,6 +465,25 @@ proc run*(t: var T) =
   t.both "tasks that reach a slab of main's keep main's thread", 4
   t.omitsOdin "...where the entry does not spread them (Odin)", r"tuckSpreadMain"
   t.omitsD "...nor on D", r"tuckSpreadMain"
+  # A task that declares net IO keeps main's tasks on main's thread: a wait on
+  # a descriptor sits in one thread's reactor, and a `close` on another thread
+  # would not find it (task_select's `Closed` test hung when they spread).
+  t.src """
+import net
+
+task listens({port: int}) -> int [io: net]:
+  let l = {port: port} listen
+  if l.ok:
+    return 4
+  return 4
+
+fn main() -> int [io: net]:
+  let n = {port: 0} listens
+  return n
+"""
+  t.both "a task that waits on a descriptor keeps main's thread", 4
+  t.omitsOdin "...so the entry does not spread (Odin)", r"tuckSpreadMain"
+  t.omitsD "...nor on D", r"tuckSpreadMain"
   t.src words
   t.both "another actor's words of every kind, read while it writes them", 4
   t.emits "an actor's store to a word another reads is atomic (Nim)", r"tuckPoke\(self\.count, "
