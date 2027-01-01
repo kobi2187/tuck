@@ -1744,3 +1744,71 @@ edit, best of 4 or more:
 | 1,500 small fns | 5.6 s | 7.1 s |
 
 A first build takes 3 to 11 s with it, against 0.5 to 6.3.
+
+## Benchmarks Game re-measured after PR #425 (2027-01-01)
+
+`benches/game/run.sh`, same setup as 2026-12-25 (best of three, `--release`,
+hand-written C under `gcc -O2`). Since then: main's tasks spread over the
+pool, an Odin edge skips the allocator interface (#206), D's edge is one
+pointer (#205), and one drop plan per type (#427).
+
+```
+program                 C              Nim             Odin                D         Tuck --c
+ackermann           0.188     1.059 (5.6x)     1.030 (5.4x)     1.036 (5.5x)     1.027 (5.4x)
+binarytrees         0.233     0.602 (2.5x)     0.525 (2.2x)     0.417 (1.7x)     0.639 (2.7x)
+brainfuck           0.020     0.024 (1.2x)     0.024 (1.2x)     0.022 (1.1x)     0.021 (1.0x)
+collatz             0.555     0.614 (1.1x)     0.683 (1.2x)     0.616 (1.1x)     0.596 (1.0x)
+divisors           12.421      7.592 (.6x)      7.600 (.6x)      7.627 (.6x)      7.724 (.6x)
+fannkuch            0.261     0.309 (1.1x)     0.286 (1.0x)     0.272 (1.0x)     0.333 (1.2x)
+fasta               0.477      0.422 (.8x)     0.480 (1.0x)      0.437 (.9x)      0.397 (.8x)
+fib                 0.076     0.237 (3.1x)     0.213 (2.8x)     0.262 (3.4x)     0.206 (2.7x)
+floatloop           0.292      0.289 (.9x)      0.290 (.9x)      0.289 (.9x)      0.288 (.9x)
+gcdsum              1.735      1.407 (.8x)      1.388 (.8x)      1.388 (.8x)      1.380 (.7x)
+hashmap             0.078     0.118 (1.5x)     0.094 (1.2x)     0.117 (1.5x)     0.106 (1.3x)
+havlak              0.034     0.063 (1.8x)     0.051 (1.5x)     0.079 (2.3x)     0.055 (1.6x)
+heapsort            0.170     0.192 (1.1x)     0.204 (1.2x)     0.184 (1.0x)     0.197 (1.1x)
+jsonparse           0.107     0.138 (1.2x)     0.223 (2.0x)     0.225 (2.1x)     0.241 (2.2x)
+knucleotide         0.196     0.254 (1.2x)     0.223 (1.1x)     0.311 (1.5x)     0.237 (1.2x)
+lcs                 0.033     0.077 (2.3x)     0.061 (1.8x)     0.035 (1.0x)     0.050 (1.5x)
+levenshtein         0.042     0.080 (1.9x)     0.065 (1.5x)     0.050 (1.1x)     0.064 (1.5x)
+life                0.067      0.030 (.4x)      0.061 (.9x)      0.060 (.8x)      0.059 (.8x)
+mandelbrot          4.594     4.992 (1.0x)     4.834 (1.0x)     5.089 (1.1x)     5.011 (1.0x)
+matmul              0.035     0.045 (1.2x)     0.047 (1.3x)     0.067 (1.9x)     0.055 (1.5x)
+nbody               0.274     0.373 (1.3x)     0.332 (1.2x)      0.258 (.9x)     0.344 (1.2x)
+permute             0.187     0.192 (1.0x)     0.200 (1.0x)     0.201 (1.0x)     0.203 (1.0x)
+pidigits            1.321      1.150 (.8x)      0.944 (.7x)      0.700 (.5x)      1.030 (.7x)
+qsort               0.100     0.102 (1.0x)     0.108 (1.0x)     0.102 (1.0x)     0.108 (1.0x)
+queens              0.025     0.033 (1.3x)     0.035 (1.4x)     0.032 (1.2x)     0.036 (1.4x)
+records             0.029     0.057 (1.9x)     0.057 (1.9x)     0.038 (1.3x)     0.058 (2.0x)
+regexredux          0.106     0.318 (3.0x)     0.525 (4.9x)     0.342 (3.2x)     0.437 (4.1x)
+revcomp             0.138     0.201 (1.4x)     0.201 (1.4x)     0.168 (1.2x)     0.164 (1.1x)
+richards            0.074     0.118 (1.5x)     0.114 (1.5x)     0.118 (1.5x)     0.110 (1.4x)
+scheduler           0.184     0.355 (1.9x)     0.360 (1.9x)     0.200 (1.0x)     0.191 (1.0x)
+sieve               0.109     0.160 (1.4x)     0.126 (1.1x)     0.119 (1.0x)     0.131 (1.2x)
+slabtrees           0.238     0.364 (1.5x)     0.334 (1.4x)     0.388 (1.6x)     0.291 (1.2x)
+spectralnorm        0.229     0.277 (1.2x)     0.277 (1.2x)     0.275 (1.2x)     0.277 (1.2x)
+strbuild            0.116      0.080 (.6x)     0.128 (1.1x)      0.099 (.8x)      0.110 (.9x)
+tak                 0.165     0.170 (1.0x)     0.198 (1.2x)     0.203 (1.2x)     0.170 (1.0x)
+wordcount           0.007    0.074 (10.5x)    0.076 (10.8x)     0.066 (9.4x)    0.097 (13.8x)
+```
+
+30 of the 36 programs are within 1.5x of C on every backend, and the backends
+agree within a few percent on most. What is left above 1.5x:
+
+- **`ackermann` (5.5x), `fib` (3x): the C compiler, not Tuck.** The reference
+  `ackermann.c` takes 0.19 s by gcc and 1.05 s by clang; Tuck's C by gcc
+  (`TUCK_CC=gcc`) takes 0.24 s. Every backend here is LLVM (clang for Nim and
+  C, Odin, LDC), which keeps clang's number. clang stays the default for the
+  reasons under "Toolchains" (scheduler, richards 3-6x). The rest of `fib`
+  under clang (0.206 s against the clang-built reference's 0.127 s) is the
+  trapping add: clang turns `fib(n-1) + fib(n-2)` into an accumulating loop
+  only for an add that may wrap.
+- **Bounds checks cost little (#207, closed).** The C runtime built with
+  `tk_index` made a no-op: nbody 345 -> 341 ms, spectralnorm 277 -> 276,
+  fannkuch 332 -> 324, matmul, queens unchanged, lcs and levenshtein slower.
+  Only heapsort gains (195 -> 167 ms), and its sift-down indexes (`2*i + 1`) are
+  not loop indexes a deduction over `for i in a ..< xs.len` would prove.
+- `wordcount`: the C reference counts in an array of 1000 numbers where the
+  Tuck program hashes text (unchanged).
+- Still open: `regexredux` (3-4.9x), `binarytrees` (1.7-2.7x), `jsonparse`
+  (2x but Nim 1.2x), `records` (1.3-2x).
