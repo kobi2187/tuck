@@ -1,6 +1,6 @@
 # std.compress — DEFLATE (RFC 1951), zlib (RFC 1950), gzip (RFC 1952) and
-# Zstandard: zlib through a SHIM (shim/compress_shim.{nim,odin,d,c}), libzstd
-# declared, its bytes in guarded buffers.
+# Zstandard: zlib through a SHIM (shim/compress_shim.c, one C file for every
+# backend), libzstd declared, both with their bytes in guarded buffers.
 #
 # Compression is algorithm-heavy and the vetted libraries are faster and
 # smaller than anything written here, so `pack` and `unpack` are theirs. The
@@ -31,15 +31,20 @@ import num
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
-extern [impl: nim "./shim/compress_shim", odin "./shim", d "./shim/compress_shim", c "./shim/compress_shim"]:
-  fn zCompress({format: int, level: int, data: Seq[u8]}) -> Seq[u8] [pure]
-  fn zUncompress({format: int, data: Seq[u8], limit: int}) -> Seq[u8] [pure]
+# zlib's formats through one C file, shim/compress_shim.c, the same on every
+# backend. zlib's `z_stream` keeps pointers between zlib's own calls, so the
+# shim makes them all within one call of its own: no stream and no pointer
+# into a buffer outlives it, and the buffers are guarded like libzstd's.
+extern [c, header: "shim/compress_shim.h", lib: "shim/compress_shim.c"]:
+  fn tk_z_compress({format: int, level: int, src: BufRead [size: size], size: u64,
+                    dst: BufWrite [size: cap], cap: u64}) -> int [pure, gives: dst, length: result]
+  fn tk_z_uncompress({format: int, src: BufRead [size: size], size: u64,
+                      dst: BufWrite [size: cap], cap: u64}) -> int [pure, gives: dst, length: result]
 
 # Zstandard is declared, not wrapped: what it reads and writes are guarded
 # buffers (compiler/extern_bufs.nim), mapped for each call alone, so libzstd
 # cannot write past the room it is given, into what it only reads, or keep a
-# pointer past its call. zlib stays a shim: its `z_stream` keeps pointers
-# between calls by design, which a guarded buffer refuses.
+# pointer past its call.
 extern [c, header: "zstd.h", lib: "zstd"]:
   fn ZSTD_compressBound({srcSize: usize}) -> usize [pure]
   fn ZSTD_isError({code: usize}) -> u32 [pure]
@@ -750,10 +755,34 @@ fn formatCode({format: Method}) -> int:
     Gzip: return 2
     Zstd: return 3
 
-fn tailOf({r: Seq[u8]}) -> Seq[u8]?:
-  if r.len == 0 or r[0] != 1:
+# A zlib-format stream of `data`: room for the worst case, which stored blocks
+# and the largest header bound.
+fn zPack({format: int, level: int, data: Seq[u8]}) -> Seq[u8]?:
+  let room = data.len + data.len /i 1000 + 64
+  let r = {format: format, level: level, src: data, dst: room} tk_z_compress
+  if r.result < 0:
     return none
-  return {data: r, start: 1} bytesFrom
+  return r.dst
+
+# `data` uncompressed. The length is known only at the end, so the room starts
+# at four times the input and doubles while zlib runs out of it, to one byte
+# past `limit`: what needs more than that is refused.
+fn zUnpack({format: int, data: Seq[u8], limit: int}) -> Seq[u8]?:
+  var room = data.len * 4
+  if room < 256:
+    room = 256
+  if room > limit + 1:
+    room = limit + 1
+  for room > 0:
+    let r = {format: format, src: data, dst: room} tk_z_uncompress
+    if r.result >= 0 and r.result <= limit:
+      return r.dst
+    if r.result != -2 or room > limit:
+      return none
+    room = room * 2
+    if room > limit + 1:
+      room = limit + 1
+  return none
 
 # A Zstandard frame of `data`, at libzstd's `level`; absent if it refuses.
 fn zstdPack({data: Seq[u8], level: int}) -> Seq[u8]?:
@@ -785,10 +814,7 @@ fn pack({data: Seq[u8], format: Method, level: Level}) -> Seq[u8]?:
     return {data: data, level: lv} zstdPack
   let code = {format: format} formatCode
   let lv = {level: level} levelCode
-  let r = {format: code, level: lv, data: data} zCompress
-  if r.len == 0:
-    return none
-  return r
+  return {format: code, level: lv, data: data} zPack
 
 # Decompress. Absent for a corrupt stream, a bad checksum, or a result over
 # `limitBytes`.
@@ -797,8 +823,7 @@ fn unpack({data: Seq[u8], format: Method}) -> Seq[u8]?:
   if format == Zstd:
     return {data: data, limit: lim} zstdUnpack
   let code = {format: format} formatCode
-  let r = {format: code, data: data, limit: lim} zUncompress
-  return {r: r} tailOf
+  return {format: code, data: data, limit: lim} zUnpack
 
 # --- checks ---------------------------------------------------------------------
 fn checkChecksums() -> int:
@@ -971,8 +996,33 @@ fn checkZstd() -> int:
     return 166
   return 0
 
+# Far more out than in: the room unpacking starts with is outgrown, and grows
+# until the whole result fits.
+fn checkGrowth() -> int:
+  let a: u8 = 97
+  var big: Seq[u8] = []
+  for i in 0 .. 99999:
+    big ..push {value: a}
+  var n = 0
+  for m in [Deflate, Zlib, Gzip]:
+    n = n + 1
+    let small = {data: big, format: m, level: Balanced} pack
+    if not small.ok:
+      return 160 + n
+    if small.value.len * 4 >= big.len:
+      return 165 + n
+    let back = {data: small.value, format: m} unpack
+    if not back.ok:
+      return 170 + n
+    if back.value != big:
+      return 175 + n
+  return 0
+
 fn main() -> int:
   var rc = checkChecksums
+  if rc != 0:
+    return rc
+  rc = checkGrowth
   if rc != 0:
     return rc
   rc = checkCross

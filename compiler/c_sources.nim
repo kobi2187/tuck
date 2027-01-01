@@ -11,6 +11,12 @@ import ast, modules, module_ids, name_prefix
 type CSource* = tuple[home: ModuleId, dir, file, header: string]
   ## The module naming it, that module's folder, and the paths as written.
 
+proc shimIncludeDir*(): string =
+  ## The runtime's C folder, on the include path of every compile of such a
+  ## file: a shim includes `tuck_handles.h` from there, whichever backend
+  ## builds it.
+  getAppDir() / "compiler" / "tuckrt_c"
+
 proc cSources*(prog: seq[LoadedModule]): seq[CSource] =
   ## Each C source of the program once, in module order, the entry's last.
   for lm in prog:

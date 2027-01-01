@@ -49,9 +49,10 @@ that does nothing the core has not already been checked against.
 ## Status after the shim pass (2026-11-08)
 
 Every module now has a checked core and, where hardware or a library is behind
-it, a driver with shims on Nim, Odin and D.
+it, a driver: one C file and its header, the same on Nim, Odin, D and C, with
+bytes crossing through guarded buffers.
 
-| Module | Core | Driver (shims on all three backends) | Verified how |
+| Module | Core | Driver (one C shim for every backend) | Verified how |
 |---|---|---|---|
 | `std.db` | `db` builder | `sqlite`: sqlite3 | in-memory database round trip |
 | `std.net-tls` | `tls` verdicts | `openssl`: X509 and TLS client | PEM parsing offline; a real handshake against a local `openssl s_server`, strict verify refuses the self-signed certificate |

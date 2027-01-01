@@ -1,6 +1,7 @@
 # sys.ble (module `hci`) — the Linux HCI scanner and the packet reader behind it.
 #
-# The scanner is a shim over BlueZ's raw HCI socket (shim/hci_shim.{nim,odin,d}):
+# The scanner is a C shim over BlueZ's raw HCI socket (shim/hci_shim.c, the
+# one file every backend links):
 # it opens an adapter, turns LE scanning on, and hands back whole HCI event
 # packets as bytes. READING those packets is pure, so it is Tuck and is checked
 # against hand-built packets on every backend: an LE Meta event (0x3E) carrying
@@ -18,10 +19,10 @@ import ble
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
-extern [impl: nim "./shim/hci_shim", odin "./shim", d "./shim/hci_shim", c "./shim/hci_shim"]:
-  fn hciOpen({adapter: int}) -> int [io: sys]
-  fn hciRead({h: int, timeoutMs: int}) -> Seq[u8] [io: sys]
-  fn hciClose({h: int}) -> void [io: sys]
+extern [c, header: "shim/hci_shim.h", lib: "shim/hci_shim.c"]:
+  fn tk_hci_open({adapter: int}) -> int [io: sys]
+  fn tk_hci_read({h: int, timeoutMs: int, dst: BufWrite [size: cap], cap: u64}) -> int [io: sys, gives: dst, length: result]
+  fn tk_hci_close({h: int}) -> void [io: sys]
 
 type ScanFault:
   | NoAdapter
@@ -131,12 +132,22 @@ fn adverts({packet: Seq[u8], atMs: u64}) -> Seq[Advert]:
 # --- the live scanner ------------------------------------------------------------
 
 fn openScanner({adapter: int}) -> !int [io: sys, error: ScanFault]:
-  let h = {adapter: adapter} hciOpen
+  let h = {adapter: adapter} tk_hci_open
   if h == 0 - 1:
     err NoAdapter
   if h < 0:
     err NotPermitted
   return h
+
+# The next HCI event packet (at most 260 bytes), for `adverts`; empty when none
+# came within `timeoutMs`.
+fn nextPacket({scanner: int, timeoutMs: int}) -> Seq[u8] [io: sys]:
+  let got = {h: scanner, timeoutMs: timeoutMs, dst: 260} tk_hci_read
+  return got.dst
+
+# Scanning off, and the adapter let go.
+fn closeScanner({scanner: int}) -> void [io: sys]:
+  {h: scanner} tk_hci_close
 
 # --- self-check --------------------------------------------------------------
 

@@ -8,8 +8,9 @@
 # a Seq unless it chooses to, that is locked against swapping, and that is
 # overwritten with a write the optimiser may not remove when told to.
 #
-# A secret therefore lives in the backend shim (shim/secret_shim.{nim,odin,d},
-# the same handle pattern as sys.mmap and the drivers), and Tuck holds a HANDLE.
+# A secret therefore lives in a C shim (shim/secret_shim.c, the one file every
+# backend links; the same handle pattern as the drivers), and Tuck holds a
+# HANDLE. Its bytes cross once, as a guarded buffer, when it is made.
 # The discipline is explicit and checkable by reading: `wipe` ends the secret.
 # What no library can do is stop a caller copying a byte out with `get` into an
 # ordinary variable; that copy is the caller's to keep short.
@@ -17,12 +18,11 @@ import seq
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
-extern [impl: nim "./shim/secret_shim", odin "./shim", d "./shim/secret_shim", c "./shim/secret_shim"]:
-  fn secretNew({n: int}) -> int [io: sys]
-  fn secretLen({h: int}) -> int [io: sys]
-  fn secretSet({h: int, i: int, v: int}) -> void [io: sys]
-  fn secretGet({h: int, i: int}) -> int [io: sys]
-  fn secretWipe({h: int}) -> void [io: sys]
+extern [c, header: "shim/secret_shim.h", lib: "shim/secret_shim.c"]:
+  fn tk_secret_new({bytes: BufRead [size: size], size: u64}) -> int [io: sys]
+  fn tk_secret_len({h: int}) -> int [io: sys]
+  fn tk_secret_byte({h: int, i: int}) -> int [io: sys]
+  fn tk_secret_wipe({h: int}) -> void [io: sys]
 
 type Secret:
   handle: int
@@ -30,17 +30,14 @@ type Secret:
 # A secret holding a copy of `bytes`. The caller's Seq is still theirs to clear
 # (drop it as soon as this returns).
 fn secretFrom({bytes: Seq[u8]}) -> Secret [io: sys]:
-  let h = {n: bytes.len} secretNew
-  for i in 0 .. bytes.len - 1:
-    let b = bytes[i] ^int
-    {h: h, i: i, v: b} secretSet
+  let h = {bytes: bytes} tk_secret_new
   return {handle: h} Secret
 
 fn size({s: Secret}) -> int [io: sys]:
-  return {h: s.handle} secretLen
+  return {h: s.handle} tk_secret_len
 
 fn byteAt({s: Secret, i: int}) -> int [io: sys]:
-  return {h: s.handle, i: i} secretGet
+  return {h: s.handle, i: i} tk_secret_byte
 
 # Compare two secrets in time that depends on the length, not on where they
 # first differ.
@@ -57,7 +54,7 @@ fn sameSecret({a: Secret, b: Secret}) -> bool [io: sys]:
 
 # Overwrite, unlock and free. Reads afterwards see an empty secret.
 fn wipe({s: Secret}) -> void [io: sys]:
-  {h: s.handle} secretWipe
+  {h: s.handle} tk_secret_wipe
 
 # --- self-check --------------------------------------------------------------
 

@@ -1,5 +1,6 @@
 # std.crypto — hashing, MACs, a passphrase KDF, random bytes and authenticated
-# encryption, as a SHIM over libcrypto (shim/crypto_shim.{nim,odin,d}).
+# encryption, as a SHIM over libcrypto (shim/crypto_shim.c, one C file for
+# every backend).
 #
 # Cryptography is the one place not to write the algorithm yourself: the
 # vetted implementation is faster, constant-time where it must be, and not ours
@@ -30,15 +31,29 @@ import num
 
 errors [policy: strict]  # finished: handles its own errors (ruling 2026-11-22)
 
-extern [impl: nim "./shim/crypto_shim", odin "./shim", d "./shim/crypto_shim", c "./shim/crypto_shim"]:
-  fn cryptoHash({kind: int, data: Seq[u8]}) -> Seq[u8] [pure]
-  fn cryptoHmac({kind: int, key: Seq[u8], data: Seq[u8]}) -> Seq[u8] [pure]
-  fn cryptoPbkdf2({kind: int, pass: Seq[u8], salt: Seq[u8], iterations: int, outLen: int}) -> Seq[u8] [pure]
-  fn cryptoRandom({n: int}) -> Seq[u8] [io: sys]
-  fn cryptoSame({a: Seq[u8], b: Seq[u8]}) -> bool [pure]
-  fn cryptoSeal({key: Seq[u8], nonce: Seq[u8], aad: Seq[u8], plain: Seq[u8]}) -> Seq[u8] [pure]
-  fn cryptoAes({key: Seq[u8], data: Seq[u8], undo: bool}) -> Seq[u8] [pure]
-  fn cryptoOpen({key: Seq[u8], nonce: Seq[u8], aad: Seq[u8], boxed: Seq[u8]}) -> Seq[u8] [pure]
+# libcrypto through one C file, shim/crypto_shim.c, the same on every backend:
+# bytes in as guarded `BufRead`s, out through a guarded `BufWrite`, and a
+# negative result (a refusal, a wrong size) brings no bytes back.
+extern [c, header: "shim/crypto_shim.h", lib: "shim/crypto_shim.c"]:
+  fn tk_crypto_hash({kind: int, data: BufRead [size: size], size: u64,
+                     dst: BufWrite [size: cap], cap: u64}) -> int [pure, gives: dst, length: result]
+  fn tk_crypto_hmac({kind: int, key: BufRead [size: keySize], keySize: u64, data: BufRead [size: size], size: u64,
+                     dst: BufWrite [size: cap], cap: u64}) -> int [pure, gives: dst, length: result]
+  fn tk_crypto_pbkdf2({kind: int, pass: BufRead [size: passSize], passSize: u64, salt: BufRead [size: saltSize], saltSize: u64,
+                       iterations: int, dst: BufWrite [size: cap], cap: u64}) -> int [pure, gives: dst, length: result]
+  fn tk_crypto_random({dst: BufWrite [size: cap], cap: u64}) -> int [io: sys, gives: dst, length: result]
+  fn tk_crypto_same({a: BufRead [size: aSize], aSize: u64, b: BufRead [size: bSize], bSize: u64}) -> int [pure]
+  fn tk_crypto_seal({key: BufRead [size: keySize], keySize: u64, nonce: BufRead [size: nonceSize], nonceSize: u64,
+                     aad: BufRead [size: aadSize], aadSize: u64, plain: BufRead [size: size], size: u64,
+                     dst: BufWrite [size: cap], cap: u64}) -> int [pure, gives: dst, length: result]
+  fn tk_crypto_open({key: BufRead [size: keySize], keySize: u64, nonce: BufRead [size: nonceSize], nonceSize: u64,
+                     aad: BufRead [size: aadSize], aadSize: u64, boxed: BufRead [size: size], size: u64,
+                     dst: BufWrite [size: cap], cap: u64}) -> int [pure, gives: dst, length: result]
+  fn tk_crypto_aes({key: BufRead [size: keySize], keySize: u64, data: BufRead [size: size], size: u64, undo: int,
+                    dst: BufWrite [size: cap], cap: u64}) -> int [pure, gives: dst, length: result]
+
+# Room for any digest this module names (SHA-512 and BLAKE2b-512 are 64 bytes).
+const digestRoom: int = 64
 
 const mask32: u64 = 4294967295
 
@@ -274,11 +289,13 @@ fn kindCode({kind: HashKind}) -> int:
 
 fn hash({kind: HashKind, data: Seq[u8]}) -> Seq[u8]:
   let code = {kind: kind} kindCode
-  return {kind: code, data: data} cryptoHash
+  let r = {kind: code, data: data, dst: digestRoom} tk_crypto_hash
+  return r.dst
 
 fn hmac({kind: HashKind, key: Seq[u8], data: Seq[u8]}) -> Seq[u8]:
   let code = {kind: kind} kindCode
-  return {kind: code, key: key, data: data} cryptoHmac
+  let r = {kind: code, key: key, data: data, dst: digestRoom} tk_crypto_hmac
+  return r.dst
 
 fn sha256({data: Seq[u8]}) -> Seq[u8]:
   return {kind: Sha256, data: data} hash
@@ -289,15 +306,23 @@ fn hmacSha256({key: Seq[u8], data: Seq[u8]}) -> Seq[u8]:
 # A key of `length` bytes from a passphrase (PBKDF2-HMAC-SHA256). Use a random
 # salt per secret and 600 000 iterations or more for anything stored.
 fn keyFromPassphrase({pass: Seq[u8], salt: Seq[u8], iterations: int, length: int}) -> Seq[u8]:
-  return {kind: 1, pass: pass, salt: salt, iterations: iterations, outLen: length} cryptoPbkdf2
+  let nothing: Seq[u8] = []
+  if length <= 0:
+    return nothing
+  let r = {kind: 1, pass: pass, salt: salt, iterations: iterations, dst: length} tk_crypto_pbkdf2
+  return r.dst
 
 # Cryptographically secure random bytes (the OS source, via libcrypto).
 fn randomBytes({n: int}) -> Seq[u8] [io: sys]:
-  return {n: n} cryptoRandom
+  let nothing: Seq[u8] = []
+  if n <= 0:
+    return nothing
+  let r = {dst: n} tk_crypto_random
+  return r.dst
 
 # Equal bytes, compared in constant time.
 fn sameSecret({a: Seq[u8], b: Seq[u8]}) -> bool:
-  return {a: a, b: b} cryptoSame
+  return {a: a, b: b} tk_crypto_same == 1
 
 # Authenticated encryption, ChaCha20-Poly1305: a 32-byte key, a 12-byte nonce
 # that must NEVER repeat under one key (use `randomBytes` or a counter), and
@@ -305,18 +330,18 @@ fn sameSecret({a: Seq[u8], b: Seq[u8]}) -> bool:
 # ciphertext followed by a 16-byte tag; empty when the key or nonce is the wrong
 # size.
 fn seal({key: Seq[u8], nonce: Seq[u8], aad: Seq[u8], plain: Seq[u8]}) -> Seq[u8]:
-  return {key: key, nonce: nonce, aad: aad, plain: plain} cryptoSeal
+  let r = {key: key, nonce: nonce, aad: aad, plain: plain, dst: plain.len + 16} tk_crypto_seal
+  return r.dst
 
 # The plaintext, or absent when the tag does not verify (wrong key, wrong
 # nonce, wrong associated data, or a changed byte).
 fn unseal({key: Seq[u8], nonce: Seq[u8], aad: Seq[u8], boxed: Seq[u8]}) -> Seq[u8]?:
-  let r = {key: key, nonce: nonce, aad: aad, boxed: boxed} cryptoOpen
-  if r.len == 0 or r[0] != 1:
+  if boxed.len < 16:
     return none
-  var out: Seq[u8] = []
-  for i in 1 .. r.len - 1:
-    out = {items: out, value: r[i]} push
-  return out
+  let r = {key: key, nonce: nonce, aad: aad, boxed: boxed, dst: boxed.len - 16} tk_crypto_open
+  if r.result < 0:
+    return none
+  return r.dst
 
 # --- self-check --------------------------------------------------------------
 
@@ -325,10 +350,12 @@ fn unseal({key: Seq[u8], nonce: Seq[u8], aad: Seq[u8], boxed: Seq[u8]}) -> Seq[u
 # an old protocol's own cipher is made of; anything new uses `seal`. Empty when
 # the key is not 16 bytes or `data` is no whole number of blocks.
 fn encryptBlocks({key: Seq[u8], data: Seq[u8]}) -> Seq[u8]:
-  return {key: key, data: data, undo: false} cryptoAes
+  let r = {key: key, data: data, undo: 0, dst: data.len} tk_crypto_aes
+  return r.dst
 
 fn decryptBlocks({key: Seq[u8], data: Seq[u8]}) -> Seq[u8]:
-  return {key: key, data: data, undo: true} cryptoAes
+  let r = {key: key, data: data, undo: 1, dst: data.len} tk_crypto_aes
+  return r.dst
 
 fn checkHashes() -> int:
   if {t: "", kind: Sha256} hexOf != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855":

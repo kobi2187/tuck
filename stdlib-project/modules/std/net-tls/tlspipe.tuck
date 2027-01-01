@@ -19,28 +19,77 @@ import iter
 
 errors [policy: strict]
 
-extern [impl: nim "./shim/pipe/tlspipe_shim", odin "./shim/pipe", d "./shim/pipe/tlspipe_shim", c "./shim/pipe/tlspipe_shim"]:
-  # A new key and a certificate it signs itself, in one PEM text.
-  fn newIdentity({name: str, days: int}) -> Seq[u8] [io: net]
-  # What a server's connections share, from such a text (a chain may follow).
-  fn tlsServer({pem: str}) -> int [io: net]
-  # A client that checks no certificate: for a peer that is known already.
-  fn tlsAnyClient() -> int [io: net]
-  # ...and one that shows this certificate, from `newIdentity`, when asked.
-  fn tlsClientAs({pem: str}) -> int [io: net]
-  # From now on a server's clients are asked for a certificate. Whoever signed it,
-  # it is taken, and a client without one is let in too.
-  fn askCertificate({ctx: int}) -> void [io: net]
-  fn pipeOpen({ctx: int}) -> int [io: net]
-  fn pipeFeed({p: int, data: str}) -> void [io: net]
-  fn pipeTake({p: int}) -> Seq[u8] [io: net]
-  fn pipeState({p: int}) -> int [io: net]
-  fn pipeRead({p: int}) -> Seq[u8] [io: net]
-  fn pipeWrite({p: int, data: Seq[u8]}) -> void [io: net]
-  fn pipePeer({p: int}) -> Seq[u8] [io: net]
-  fn pipeTrusted({p: int}) -> bool [io: net]
-  fn pipeEnd({p: int}) -> void [io: net]
-  fn pipeFree({p: int}) -> void [io: net]
+# OpenSSL through one C file, shim/pipe/tlspipe_shim.c, the same on every
+# backend: it keeps the `SSL_CTX*` and `SSL*` pointers, Tuck holds handles, and
+# bytes cross through guarded buffers. A result too big for the room it was
+# given comes back as minus the room it needs, and is asked for again.
+extern [c, header: "shim/pipe/tlspipe_shim.h", lib: "shim/pipe/tlspipe_shim.c"]:
+  fn tk_new_identity({name: BufRead [size: size], size: u64, days: int,
+                      dst: BufWrite [size: cap], cap: u64}) -> int [io: net, gives: dst, length: result]
+  fn tk_tls_server({pem: BufRead [size: size], size: u64}) -> int [io: net]
+  fn tk_tls_any_client() -> int [io: net]
+  fn tk_tls_client_as({pem: BufRead [size: size], size: u64}) -> int [io: net]
+  fn tk_ask_certificate({ctx: int}) -> void [io: net]
+  fn tk_pipe_open({ctx: int}) -> int [io: net]
+  fn tk_pipe_feed({p: int, data: BufRead [size: size], size: u64}) -> void [io: net]
+  fn tk_pipe_take({p: int, dst: BufWrite [size: cap], cap: u64}) -> int [io: net, gives: dst, length: result]
+  fn tk_pipe_state({p: int}) -> int [io: net]
+  fn tk_pipe_read({p: int, dst: BufWrite [size: cap], cap: u64}) -> int [io: net, gives: dst, length: result]
+  fn tk_pipe_write({p: int, data: BufRead [size: size], size: u64}) -> void [io: net]
+  fn tk_pipe_peer({p: int, dst: BufWrite [size: cap], cap: u64}) -> int [io: net, gives: dst, length: result]
+  fn tk_pipe_trusted({p: int}) -> int [io: net]
+  fn tk_pipe_end({p: int}) -> void [io: net]
+  fn tk_pipe_free({p: int}) -> void [io: net]
+
+# How much one call moves at most: a TLS record's worth and some.
+const Piece = 16384
+
+# A new key and a certificate it signs itself, in one PEM text; empty if
+# libcrypto refuses.
+fn newIdentity({name: str, days: int}) -> Seq[u8] [io: net]:
+  let cn = {t: name} bytesOf
+  let first = {name: cn, days: days, dst: 4096} tk_new_identity
+  if first.result >= 0:
+    return first.dst
+  let again = {name: cn, days: days, dst: 0 - first.result} tk_new_identity
+  return again.dst
+
+# What a server's connections share, from such a text (a chain may follow);
+# -1 when it holds no key and certificate that belong together.
+fn tlsServer({pem: str}) -> int [io: net]:
+  let text = {t: pem} bytesOf
+  return {pem: text} tk_tls_server
+
+# A client that checks no certificate: for a peer that is known already.
+fn tlsAnyClient() -> int [io: net]:
+  return tk_tls_any_client
+
+# ...and one that shows this certificate, from `newIdentity`, when asked.
+fn tlsClientAs({pem: str}) -> int [io: net]:
+  let text = {t: pem} bytesOf
+  return {pem: text} tk_tls_client_as
+
+# From now on a server's clients are asked for a certificate. Whoever signed it,
+# it is taken, and a client without one is let in too.
+fn askCertificate({ctx: int}) -> void [io: net]:
+  {ctx: ctx} tk_ask_certificate
+
+# All of a pipe's bytes that wait: the peer's own (`plain`) or what the socket
+# has to send; the pipe gives them a piece at a time.
+fn drained({p: int, plain: bool}) -> Seq[u8] [io: net]:
+  var all: Seq[u8] = []
+  var more = true
+  for more:
+    var piece: Seq[u8] = []
+    if plain:
+      let got = {p: p, dst: Piece} tk_pipe_read
+      piece = got.dst
+    else:
+      let got = {p: p, dst: Piece} tk_pipe_take
+      piece = got.dst
+    all = {items: all, other: piece} append
+    more = piece.len > 0
+  return all
 
 const StillShaking = 0
 const IsOpen = 1
@@ -61,21 +110,16 @@ type Certificate:
   der: Seq[u8]
   trusted: bool          # signed by somebody this system trusts
 
-# All the peer has said by now; the pipe gives it a piece at a time.
+# All the peer has said by now.
 fn plainBytes({p: int}) -> Seq[u8] [io: net]:
-  var all: Seq[u8] = []
-  var piece = {p: p} pipeRead
-  for piece.len > 0:
-    all = {items: all, other: piece} append
-    piece = {p: p} pipeRead
-  return all
+  return {p: p, plain: true} drained
 
 object TlsPipe:
   p: int
   state: Secrecy
 
   fn settle({self: Self}) -> void [io: net]:
-    let now = {p: self.p} pipeState
+    let now = {p: self.p} tk_pipe_state
     match self.state:
       Shaking:
         if now == IsOpen:
@@ -89,7 +133,8 @@ object TlsPipe:
 
   # What the socket read; the peer's own bytes in it, once there are any.
   fn arrived({self: Self, data: str}) -> Seq[u8] [io: net]:
-    {p: self.p, data: data} pipeFeed
+    let bytes = {t: data} bytesOf
+    {p: self.p, data: bytes} tk_pipe_feed
     self.settle
     var plain: Seq[u8] = []
     if self.isSealed:
@@ -101,23 +146,25 @@ object TlsPipe:
   fn say({self: Self, data: Seq[u8]}) -> bool [io: net]:
     if not self.isSealed:
       return false
-    {p: self.p, data: data} pipeWrite
+    {p: self.p, data: data} tk_pipe_write
     return true
 
   # What the socket has to send, in every state: a handshake and a goodbye too.
   fn leaving({self: Self}) -> str [io: net]:
-    let out = {p: self.p} pipeTake
+    let out = {p: self.p, plain: false} drained
     return {bytes: out} fromBytes
 
   # The peer's certificate, once the handshake has proven it.
   fn certificate({self: Self}) -> Certificate? [io: net]:
     if not self.isSealed:
       return none
-    let der = {p: self.p} pipePeer
-    if der.len == 0:
+    var der = {p: self.p, dst: 4096} tk_pipe_peer
+    if der.result < 0:
+      der = {p: self.p, dst: 0 - der.result} tk_pipe_peer
+    if der.dst.len == 0:
       return none
-    let trusted = {p: self.p} pipeTrusted
-    return {der: der, trusted: trusted} Certificate
+    let trusted = {p: self.p} tk_pipe_trusted == 1
+    return {der: der.dst, trusted: trusted} Certificate
 
   fn isSealed({self: Self}) -> bool:
     match self.state:
@@ -131,16 +178,16 @@ object TlsPipe:
 
   # Say goodbye; `leaving` has it. The pipe reads and says nothing more.
   fn finishTls({self: Self}) -> void [io: net]:
-    {p: self.p} pipeEnd
+    {p: self.p} tk_pipe_end
     match self.state:
       Over: discard
       _: self.state = Secrecy.Over
 
   fn freeTls({self: Self}) -> void [io: net]:
-    {p: self.p} pipeFree
+    {p: self.p} tk_pipe_free
 
 fn openPipe({ctx: int}) -> TlsPipe [io: net]:
-  let p = {ctx: ctx} pipeOpen
+  let p = {ctx: ctx} tk_pipe_open
   return {p: p, state: Secrecy.Shaking} TlsPipe
 
 type Talk:
