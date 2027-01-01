@@ -58,11 +58,12 @@ struct tuckˑtypeˑPodcastPlayerLifecycle {
         tuckˑtypeˑPodcastPlayerLifecycle_Error tuckˑvariantˑerror;
     }
     void tuckFree() {
-        final switch (kind) {
-        case tuckˑtypeˑPodcastPlayerLifecycleKind.Unloaded: rt.tuckDrop(tuckˑvariantˑunloaded); break;
-        case tuckˑtypeˑPodcastPlayerLifecycleKind.Loading: rt.tuckDrop(tuckˑvariantˑloading); break;
-        case tuckˑtypeˑPodcastPlayerLifecycleKind.Ready: rt.tuckDrop(tuckˑvariantˑready); break;
-        case tuckˑtypeˑPodcastPlayerLifecycleKind.Error: rt.tuckDrop(tuckˑvariantˑerror); break;
+        switch (kind) {
+        case tuckˑtypeˑPodcastPlayerLifecycleKind.Unloaded: rt.tuckDrop(tuckˑvariantˑunloaded.config); break;
+        case tuckˑtypeˑPodcastPlayerLifecycleKind.Loading: rt.tuckDrop(tuckˑvariantˑloading.config); break;
+        case tuckˑtypeˑPodcastPlayerLifecycleKind.Ready: rt.tuckDrop(tuckˑvariantˑready.config); rt.tuckDrop(tuckˑvariantˑready.feed); break;
+        case tuckˑtypeˑPodcastPlayerLifecycleKind.Error: rt.tuckDrop(tuckˑvariantˑerror.config); rt.tuckDrop(tuckˑvariantˑerror.reason); break;
+        default: break;
         }
     }
     tuckˑtypeˑPodcastPlayerLifecycle tuckDup() {

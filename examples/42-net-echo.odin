@@ -158,14 +158,14 @@ TuckSˑtuckˑtaskˑserveˑ7 :: proc(env: rawptr) -> rt.TuckHop {
 TuckExitˑtuckˑtaskˑserve :: proc(tuckF: ^TuckFˑtuckˑtaskˑserve) {
   using tuckF
   if tuckDefer0 {
-    rt.tuckDrop(tuckOwnTmp1)
+    { rt.tuckStrFree(tuckOwnTmp1.value.data) }
     tuckDefer0 = false
   }
 }
 TuckXˑtuckˑtaskˑserveˑ1 :: proc(tuckF: ^TuckFˑtuckˑtaskˑserve) {
   using tuckF
   if tuckDefer0 {
-    rt.tuckDrop(tuckOwnTmp1)
+    { rt.tuckStrFree(tuckOwnTmp1.value.data) }
     tuckDefer0 = false
   }
 }
@@ -353,14 +353,14 @@ TuckSˑtuckˑtaskˑclientˑ16 :: proc(env: rawptr) -> rt.TuckHop {
 TuckExitˑtuckˑtaskˑclient :: proc(tuckF: ^TuckFˑtuckˑtaskˑclient) {
   using tuckF
   if tuckDefer0 {
-    rt.tuckDrop(tuckˑvˑr)
+    { rt.tuckStrFree(tuckˑvˑr.value.data) }
     tuckDefer0 = false
   }
 }
 TuckXˑtuckˑtaskˑclientˑ1 :: proc(tuckF: ^TuckFˑtuckˑtaskˑclient) {
   using tuckF
   if tuckDefer0 {
-    rt.tuckDrop(tuckˑvˑr)
+    { rt.tuckStrFree(tuckˑvˑr.value.data) }
     tuckDefer0 = false
   }
 }

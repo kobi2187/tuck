@@ -331,6 +331,12 @@ tuckDrop :: proc(value: $T) {
 }
 
 // A str of its own; an empty one owns no block.
+tuckStrFree :: #force_inline proc(s: string) {
+	// A str's bytes, freed straight (drop_plan's dsText): `tuckDrop`'s branch
+	// for a string, without the call through its `when` chain.
+	if raw_data(s) != nil do tuckBlockFree(raw_data(s), len(s), context.allocator)
+}
+
 tuckStrClone :: proc(s: string) -> string {
 	bytes := tuckBlockNew(len(s), 1, context.allocator)
 	copy(bytes, s)

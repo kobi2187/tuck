@@ -27,10 +27,10 @@ struct tuckˑtypeˑExpr {
         tuckˑtypeˑExpr_Add tuckˑvariantˑadd;
     }
     void tuckFree() {
-        final switch (kind) {
-        case tuckˑtypeˑExprKind.Num: rt.tuckDrop(tuckˑvariantˑnum); break;
-        case tuckˑtypeˑExprKind.Neg: rt.tuckDrop(tuckˑvariantˑneg); break;
-        case tuckˑtypeˑExprKind.Add: rt.tuckDrop(tuckˑvariantˑadd); break;
+        switch (kind) {
+        case tuckˑtypeˑExprKind.Neg: rt.tuckDrop(tuckˑvariantˑneg.operand); break;
+        case tuckˑtypeˑExprKind.Add: rt.tuckDrop(tuckˑvariantˑadd.left); rt.tuckDrop(tuckˑvariantˑadd.right); break;
+        default: break;
         }
     }
     tuckˑtypeˑExpr tuckDup() {

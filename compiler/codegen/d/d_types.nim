@@ -5,6 +5,7 @@
 
 import std/[strutils]
 import ../../[ast, resolution, ast_query, codegen_common]
+import ../../drop_plan
 import ./d_ctx, ./d_expr
 import ./d_fns
 
@@ -65,6 +66,22 @@ proc genDSharedFields(ctx: var DCodegenCtx, sum: string, body: Type): string =
                  sumPayloadField(o) & "." & f.name & ";\n")
     result.add("        default: assert(0, \"unreachable variant\");\n        }\n    }\n")
 
+proc sumFreeMember(ctx: DCodegenCtx, d: Decl, body: Type): string =
+  ## A payload sum's `tuckFree`: the live variant's fields that own, each by
+  ## its own drop. Which fields of which variant own is the plan's
+  ## (drop_plan, #427); a variant that owns nothing falls to `default`.
+  result = "    void tuckFree() {\n"
+  let plan = ctx.res.dropPlan(ctx.module, body)
+  if plan.variants.len > 0:
+    result.add "        switch (kind) {\n"
+    for v in plan.variants:
+      var line = "        case " & d.name & "Kind." & v.variant.name & ":"
+      for f in v.fields:
+        line.add " rt.tuckDrop(" & sumPayloadField(v.variant.name) & "." & f.name & ");"
+      result.add line & " break;\n"
+    result.add "        default: break;\n        }\n"
+  result.add "    }\n"
+
 proc genDPayloadSum*(ctx: var DCodegenCtx, d: Decl, body: Type): string =
   ## A PAYLOAD-carrying sum: a discriminant plus one struct per variant,
   ## overlapped in a union.
@@ -103,16 +120,7 @@ proc genDPayloadSum*(ctx: var DCodegenCtx, d: Decl, body: Type): string =
   # A deep copy or a drop (rule G) walks the LIVE variant only: the inactive
   # arms hold whatever was last written there, which a field walk would
   # follow.
-  res.add("    void tuckFree() {\n")
-  res.add("        final switch (kind) {\n")
-  for v in body.variants:
-    let tag = "case " & d.name & "Kind." & v.name & ": "
-    if v.fields.len == 0:
-      res.add("        " & tag & "break;\n")
-    else:
-      let f = sumPayloadField(v.name)
-      res.add("        " & tag & "rt.tuckDrop(" & f & "); break;\n")
-  res.add("        }\n    }\n")
+  res.add(ctx.sumFreeMember(d, body))
   res.add("    " & d.name & " tuckDup() {\n")
   res.add("        " & d.name & " r = this;\n")
   res.add("        final switch (kind) {\n")

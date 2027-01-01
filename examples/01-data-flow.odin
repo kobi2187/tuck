@@ -43,13 +43,13 @@ tuckˑfnˑplayTrack :: proc(p0: $T0, p1: $T1, p2: $T2) {
 
 tuckˑfnˑmain :: proc () {
   tuckˑvˑrequest := tuckˑmodˑshapes_01_data_flow.TRec_url_timeout(string, tuckˑmodˑtime.tuckˑtypeˑMilliseconds){url = rt.tuckStrOwned("example.com"), timeout = tuckˑmodˑtime.tuckˑfnˑms(u32(5))}
-  defer rt.tuckDrop(tuckˑvˑrequest.url)
+  defer rt.tuckStrFree(tuckˑvˑrequest.url)
   tuckOwnTmp1 := tuckˑfnˑfetch(tuckˑvˑrequest.url)
-  defer rt.tuckDrop(tuckOwnTmp1.metadata)
+  defer rt.tuckStrFree(tuckOwnTmp1.metadata)
   tuckˑvˑresponse := tuckˑfnˑselectEpisodes(tuckˑfnˑparse(tuckOwnTmp1.hasNew, tuckOwnTmp1.episodes, tuckOwnTmp1.metadata))
   _ = tuckˑvˑresponse
   tuckˑvˑfeed := tuckˑfnˑfetch("https://example.com/feed")
-  defer rt.tuckDrop(tuckˑvˑfeed.metadata)
+  defer rt.tuckStrFree(tuckˑvˑfeed.metadata)
   if tuckˑvˑfeed.hasNew {
       tuckˑfnˑprocess(tuckˑvˑfeed.episodes)
   } else {
@@ -57,7 +57,7 @@ tuckˑfnˑmain :: proc () {
   }
   tuckˑvˑexternalTrack := tuckˑmodˑshapes_01_data_flow.TRec_trackId_title_durationMs(int, string, int){trackId = 101, title = rt.tuckStrOwned("Deep Dive"), durationMs = 212000}
   tuckˑvˑnormalizedTrack := tuckˑmodˑshapes_01_data_flow.TRec_id_name_length(int, string, int){id = tuckˑvˑexternalTrack.trackId, name = tuckˑvˑexternalTrack.title, length = tuckˑvˑexternalTrack.durationMs}
-  defer rt.tuckDrop(tuckˑvˑnormalizedTrack.name)
+  defer rt.tuckStrFree(tuckˑvˑnormalizedTrack.name)
   tuckˑfnˑplayTrack(tuckˑvˑnormalizedTrack.id, tuckˑvˑnormalizedTrack.name, tuckˑvˑnormalizedTrack.length)
   return
 }

@@ -7,6 +7,7 @@ import std/[strutils, tables]
 import ../../[ast, ast_query, codegen_common]
 from ../../ast_ops import pathOf, nodes
 from ../../ownership_elab import owning, dropsDeep, comparedDeep
+import ../../drop_plan
 import ./odin_ctx
 
 proc genOdinPoolOp*(ctx: var OdinCodegenCtx, e: Expr): string =
@@ -89,31 +90,71 @@ proc payloadSumNamed*(ctx: OdinCodegenCtx, t: Type): bool =
   if d.typeBody.kind == tkSum: return sumHasPayload(d.typeBody)
   ctx.recordOwns(d)
 
-proc derivedDrop(ctx: OdinCodegenCtx, t: Type): bool =
-  ## Does `t`, or a Seq of it, drop by procedures derived from its type?
-  ctx.payloadSumNamed(t) or (t != nil and ctx.payloadSumNamed(seqElem(t)))
+proc hasDropProc(ctx: OdinCodegenCtx, d: Decl): bool =
+  ## Is there a `_drop` for `d` this module can call (odin_types)? One of its
+  ## own payload sums or records that own storage, unless generic: another
+  ## module's may be one this module does not import (A226).
+  if d == nil or d.kind != dkType or d.typeBody == nil or d.generics.len > 0 or
+     d.typeExternHeader != "" or ctx.module.findDecl(dkType, d.name) != d: return false
+  if d.typeBody.kind == tkSum: return sumHasPayload(d.typeBody)
+  d.typeBody.kind == tkRecord
+
+proc planDrop(ctx: var OdinCodegenCtx, t: Type, path: string, depth: int): string
+
+proc fieldsDrop(ctx: var OdinCodegenCtx, fields: seq[FieldDef], path: string,
+                depth: int): string =
+  ## The fields' drops as one block, or "" when one has no name (a tuple).
+  var parts: seq[string]
+  for f in fields:
+    if f.name == "": return ""
+    parts.add ctx.planDrop(f.typ, path & "." & f.name, depth)
+  "{ " & parts.join("; ") & " }"
+
+proc declaredDrop(ctx: var OdinCodegenCtx, t: Type, p: DropPlan, path: string,
+                  depth: int): string =
+  ## A record's or a sum's drop: the `_drop` printed for its declaration, the
+  ## fields one by one, or the runtime's walk.
+  if t.kind == tkNamed and ctx.hasDropProc(p.decl):
+    return ctx.odinType(t) & "_drop(" & path & ")"
+  # Only a record spelled out has its fields dropped here: a value whose tree
+  # type is an object may be held as one of its interfaces (A307).
+  let inline = if p.step == dsFields and p.decl == nil: ctx.fieldsDrop(p.fields, path, depth)
+               else: ""
+  if inline != "": inline else: "rt.tuckDrop(" & path & ")"
+
+proc planDrop(ctx: var OdinCodegenCtx, t: Type, path: string, depth: int): string =
+  ## The drop of the value at `path` as one statement, printed from its plan
+  ## (drop_plan): one statement because a scope-end drop is `defer`red, and a
+  ## `defer` covers exactly one. Type information is walked at run time only
+  ## for a type nothing here sees through.
+  let p = ctx.res.dropPlan(ctx.module, t)
+  let el = "tuckEl" & (if depth == 0: "" else: $depth)
+  case p.step
+  of dsNothing: "{}"
+  of dsText: "rt.tuckStrFree(" & path & ")"
+  of dsBlock: "rt.tuckFree(" & path & ")"
+  of dsEach:
+    "{ for &" & el & " in " & path & " { " & ctx.planDrop(p.elem, el, depth + 1) &
+      " }; rt.tuckFree(" & path & ") }"
+  of dsBox:
+    "if " & path & ".at != nil { " & ctx.planDrop(p.elem, path & ".at^", depth + 1) &
+      "; rt.tuckEdgeFree(" & path & ".at) }"
+  of dsArray:
+    # By value: an Array parameter's elements have no address, and a copy of
+    # an element holds the same blocks.
+    "for " & el & " in " & path & " { " & ctx.planDrop(p.elem, el, depth + 1) & " }"
+  of dsCarrier:
+    # `none` and an error hold a zero value, which owns nothing.
+    ctx.planDrop(p.elem, path & ".value", depth)
+  of dsFields, dsVariants: ctx.declaredDrop(t, p, path, depth)
+  of dsOpen: "rt.tuckDrop(" & path & ")"
 
 proc odinDrop*(ctx: var OdinCodegenCtx, t: Type, path: string,
                deep: bool): string =
-  ## What releases the value at `path`: one buffer (`tuckFree`), a procedure
-  ## derived from its type when it is a payload sum or a Seq of them (rule G,
-  ## read off the type once instead of off Odin's type information on every
-  ## drop), else the runtime's walk.
+  ## What releases the value at `path`: one buffer (`tuckFree`) when the tree
+  ## says so, else the drop its type's plan prints (#427).
   if not deep: return "rt.tuckFree(" & path & ")"
-  if ctx.payloadSumNamed(t): return ctx.odinType(t) & "_drop(" & path & ")"
-  if t.isResultCarrierType and t.args.len == 1 and ctx.derivedDrop(t.args[0]):
-    # `none` and an error hold a zero value, which owns nothing.
-    return ctx.odinDrop(t.args[0], path & ".value", true)
-  let elem = if t == nil: nil else: seqElem(t)
-  if t.isEdge and ctx.payloadSumNamed(elem):
-    return "if " & path & ".at != nil { " & ctx.odinType(elem) & "_drop(" & path &
-           ".at^); rt.tuckEdgeFree(" & path & ".at) }"
-  if elem != nil and ctx.payloadSumNamed(elem):
-    # One statement (a block), because a scope-end drop is `defer`red and a
-    # `defer` covers exactly one.
-    return "{ for &tuckEl in " & path & " { " & ctx.odinType(elem) &
-           "_drop(tuckEl) }; rt.tuckFree(" & path & ") }"
-  "rt.tuckDrop(" & path & ")"
+  ctx.planDrop(t, path, 0)
 
 proc derivedEq(ctx: OdinCodegenCtx, t: Type): string =
   ## The `_eq` generated from `t`'s own shape (odin_types), or "".

@@ -16,10 +16,10 @@ tuckˑfnˑparse :: proc(p0: $T0) -> tuckˑmodˑshapes_14_task.TRec_feed(tuckˑty
 
 
 tuckˑtaskˑfetchFeed :: proc(url: string) -> rt.TuckResult(tuckˑmodˑshapes_14_task.TRec_feed(tuckˑtypeˑFeed)) {
-  defer rt.tuckDrop(url)
+  defer rt.tuckStrFree(url)
   rt.tuckTurn()
   tuckˑvˑresp := tuckˑmodˑhttp.tuckˑfnˑget(url)
-  defer rt.tuckDrop(tuckˑvˑresp)
+  defer { rt.tuckStrFree(tuckˑvˑresp.value.body) }
   if (tuckˑvˑresp.status == .Ok) {
       return rt.tok(tuckˑfnˑparse(tuckˑvˑresp.value.body))
   }

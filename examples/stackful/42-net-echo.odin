@@ -72,7 +72,7 @@ tuckˑtaskˑserve :: proc(lfd: int) {
   if (tuckˑvˑc.status == .Ok) {
       rt.tuckTurn()
       tuckOwnTmp1 := tuckˑmodˑnet.recv(tuckˑvˑc.value.fd, 256)
-      defer rt.tuckDrop(tuckOwnTmp1)
+      defer { rt.tuckStrFree(tuckOwnTmp1.value.data) }
       _ = tuckOwnTmp1
       rt.tuckTurn()
       _ = tuckˑmodˑnet.send(tuckˑvˑc.value.fd, "pong")
@@ -90,7 +90,7 @@ tuckˑtaskˑclient :: proc(port: int) {
       _ = tuckˑmodˑnet.send(tuckˑvˑc.value.fd, "ping")
       rt.tuckTurn()
       tuckˑvˑr := tuckˑmodˑnet.recv(tuckˑvˑc.value.fd, 256)
-      defer rt.tuckDrop(tuckˑvˑr)
+      defer { rt.tuckStrFree(tuckˑvˑr.value.data) }
       rt.tuckTurn()
       tuckˑmodˑnet.close(tuckˑvˑc.value.fd)
       if (tuckˑvˑr.status == .Ok) {

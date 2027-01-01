@@ -7,6 +7,7 @@
 import std/[strutils, sets]
 import ../../[ast, ast_query, codegen_common]
 from ../../ownership_elab import owning, dropsDeep
+import ../../drop_plan
 import ./odin_ctx, ./odin_expr
 import ./odin_fns
 
@@ -162,13 +163,10 @@ proc genSumDropProc(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
   ## frees. A recursive sum's edge is a Seq of the sum, which calls back here.
   result = "\n" & ind & d.name & "_drop :: proc(x: " & d.name & ") {\n"
   result.add(ind & "  #partial switch v in x {\n")
-  for v in d.typeBody.variants:
-    var lines = ""
+  for v in ctx.res.dropPlan(ctx.module, d.typeBody).variants:    # #427
+    result.add(ind & "  case " & d.name & "_" & v.variant.name & ":\n")
     for f in v.fields:
-      lines.add(ctx.fieldDropLine(f.typ, "v." & f.name, ind & "    "))
-    if lines == "": continue
-    result.add(ind & "  case " & d.name & "_" & v.name & ":\n")
-    result.add(lines)
+      result.add(ctx.fieldDropLine(f.typ, "v." & f.name, ind & "    "))
   result.add(ind & "  }\n" & ind & "}\n")
 
 proc genRecordDropProc(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
@@ -176,7 +174,7 @@ proc genRecordDropProc(ctx: var OdinCodegenCtx, d: Decl, ind: string): string =
   ## shape (rule G) rather than by Odin's type information at every drop.
   if not ctx.recordOwns(d): return ""
   var lines = ""
-  for f in d.typeBody.fields:
+  for f in ctx.res.dropPlan(ctx.module, d.typeBody).fields:      # #427
     lines.add(ctx.fieldDropLine(f.typ, "x." & f.name, ind & "  "))
   "\n" & ind & d.name & "_drop :: proc(x: " & d.name & ") {\n" & lines &
     ind & "}\n"

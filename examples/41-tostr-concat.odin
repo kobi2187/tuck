@@ -12,7 +12,7 @@ tuckˑtypeˑJar :: struct {
 }
 
 tuckˑtypeˑJar_drop :: proc(x: tuckˑtypeˑJar) {
-  rt.tuckDrop(x.label)
+  rt.tuckStrFree(x.label)
 }
 
 tuckˑtypeˑJar_eq :: proc(a, b: tuckˑtypeˑJar) -> bool {
@@ -24,24 +24,24 @@ tuckˑtypeˑJar_eq :: proc(a, b: tuckˑtypeˑJar) -> bool {
 tuckˑfnˑmain :: proc () {
   tuckˑvˑn := 99
   tuckOwnTmp1 := rt.toStr(tuckˑvˑn)
-  defer rt.tuckDrop(tuckOwnTmp1)
+  defer rt.tuckStrFree(tuckOwnTmp1)
   tuckˑvˑs := rt.tuckConcat(tuckOwnTmp1, " bottles")
-  defer rt.tuckDrop(tuckˑvˑs)
+  defer rt.tuckStrFree(tuckˑvˑs)
   tuckˑmodˑconsole.printLine(tuckˑvˑs)
   tuckOwnTmp2 := rt.toStr(tuckˑvˑn)
-  defer rt.tuckDrop(tuckOwnTmp2)
+  defer rt.tuckStrFree(tuckOwnTmp2)
   tuckˑvˑt := rt.tuckConcat(tuckOwnTmp2, " more")
-  defer rt.tuckDrop(tuckˑvˑt)
+  defer rt.tuckStrFree(tuckˑvˑt)
   tuckˑmodˑconsole.printLine(tuckˑvˑt)
   tuckˑvˑj := tuckˑtypeˑJar{count = 7, label = rt.tuckStrOwned("jam")}
-  defer rt.tuckDrop(tuckˑvˑj.label)
+  defer rt.tuckStrFree(tuckˑvˑj.label)
   tuckˑvˑc := tuckˑvˑj.count
   tuckOwnTmp3 := rt.tuckConcat(tuckˑvˑj.label, ": ")
-  defer rt.tuckDrop(tuckOwnTmp3)
+  defer rt.tuckStrFree(tuckOwnTmp3)
   tuckOwnTmp4 := rt.toStr(tuckˑvˑc)
-  defer rt.tuckDrop(tuckOwnTmp4)
+  defer rt.tuckStrFree(tuckOwnTmp4)
   tuckˑvˑu := rt.tuckConcat(tuckOwnTmp3, tuckOwnTmp4)
-  defer rt.tuckDrop(tuckˑvˑu)
+  defer rt.tuckStrFree(tuckˑvˑu)
   tuckˑmodˑconsole.printLine(tuckˑvˑu)
   if (tuckˑvˑs == "99 bottles") {
       if (tuckˑvˑu == "jam: 7") {

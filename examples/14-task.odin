@@ -72,22 +72,22 @@ TuckSˑtuckˑtaskˑfetchFeedˑ1 :: proc(env: rawptr) -> rt.TuckHop {
 TuckExitˑtuckˑtaskˑfetchFeed :: proc(tuckF: ^TuckFˑtuckˑtaskˑfetchFeed) {
   using tuckF
   if tuckDefer1 {
-    rt.tuckDrop(tuckˑvˑresp)
+    { rt.tuckStrFree(tuckˑvˑresp.value.body) }
     tuckDefer1 = false
   }
   if tuckDefer0 {
-    rt.tuckDrop(url)
+    rt.tuckStrFree(url)
     tuckDefer0 = false
   }
 }
 TuckXˑtuckˑtaskˑfetchFeedˑ0 :: proc(tuckF: ^TuckFˑtuckˑtaskˑfetchFeed) {
   using tuckF
   if tuckDefer1 {
-    rt.tuckDrop(tuckˑvˑresp)
+    { rt.tuckStrFree(tuckˑvˑresp.value.body) }
     tuckDefer1 = false
   }
   if tuckDefer0 {
-    rt.tuckDrop(url)
+    rt.tuckStrFree(url)
     tuckDefer0 = false
   }
 }

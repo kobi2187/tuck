@@ -9,7 +9,7 @@ tuckˑfnˑmain :: proc () {
   tuckˑvˑw := tuckˑmodˑfs.writeFile("/tmp/tuck-demo.txt", "hello from tuck")
   if (tuckˑvˑw.status == .Ok) {
       tuckˑvˑr := tuckˑmodˑfs.readFile("/tmp/tuck-demo.txt")
-      defer rt.tuckDrop(tuckˑvˑr)
+      defer { rt.tuckStrFree(tuckˑvˑr.value.content) }
       if (tuckˑvˑr.status == .Ok) {
           tuckˑmodˑconsole.printLine(tuckˑvˑr.value.content)
           return

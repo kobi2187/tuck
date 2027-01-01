@@ -8,7 +8,7 @@ tuckˑtypeˑConfig :: struct {
 }
 
 tuckˑtypeˑConfig_drop :: proc(x: tuckˑtypeˑConfig) {
-  rt.tuckDrop(x.url)
+  rt.tuckStrFree(x.url)
 }
 
 tuckˑtypeˑConfig_eq :: proc(a, b: tuckˑtypeˑConfig) -> bool {
@@ -21,7 +21,7 @@ tuckˑtypeˑFeed :: struct {
 }
 
 tuckˑtypeˑFeed_drop :: proc(x: tuckˑtypeˑFeed) {
-  rt.tuckDrop(x.title)
+  rt.tuckStrFree(x.title)
 }
 
 tuckˑtypeˑFeed_eq :: proc(a, b: tuckˑtypeˑFeed) -> bool {
@@ -42,7 +42,7 @@ tuckˑtypeˑEpisode :: struct {
 }
 
 tuckˑtypeˑEpisode_drop :: proc(x: tuckˑtypeˑEpisode) {
-  rt.tuckDrop(x.name)
+  rt.tuckStrFree(x.name)
 }
 
 tuckˑtypeˑEpisode_eq :: proc(a, b: tuckˑtypeˑEpisode) -> bool {
@@ -56,8 +56,8 @@ tuckˑtypeˑPair :: struct {
 }
 
 tuckˑtypeˑPair_drop :: proc(x: tuckˑtypeˑPair) {
-  rt.tuckDrop(x.key)
-  rt.tuckDrop(x.val)
+  rt.tuckStrFree(x.key)
+  rt.tuckStrFree(x.val)
 }
 
 tuckˑtypeˑPair_eq :: proc(a, b: tuckˑtypeˑPair) -> bool {
@@ -175,7 +175,7 @@ tuckˑtypeˑPodcastPlayerLifecycle_drop :: proc(x: tuckˑtypeˑPodcastPlayerLife
     tuckˑtypeˑFeed_drop(v.feed)
   case tuckˑtypeˑPodcastPlayerLifecycle_Error:
     tuckˑtypeˑConfig_drop(v.config)
-    rt.tuckDrop(v.reason)
+    rt.tuckStrFree(v.reason)
   }
 }
 

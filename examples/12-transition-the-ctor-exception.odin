@@ -8,7 +8,7 @@ tuckˑtypeˑConfig :: struct {
 }
 
 tuckˑtypeˑConfig_drop :: proc(x: tuckˑtypeˑConfig) {
-  rt.tuckDrop(x.url)
+  rt.tuckStrFree(x.url)
 }
 
 tuckˑtypeˑConfig_eq :: proc(a, b: tuckˑtypeˑConfig) -> bool {
@@ -21,7 +21,7 @@ tuckˑtypeˑFeed :: struct {
 }
 
 tuckˑtypeˑFeed_drop :: proc(x: tuckˑtypeˑFeed) {
-  rt.tuckDrop(x.title)
+  rt.tuckStrFree(x.title)
 }
 
 tuckˑtypeˑFeed_eq :: proc(a, b: tuckˑtypeˑFeed) -> bool {
@@ -244,9 +244,9 @@ tuckˑtypeˑMqttSessionˑsocketˑConnected_at :: proc(x: ^tuckˑtypeˑMqttSessio
 tuckˑtypeˑMqttSession_drop :: proc(x: tuckˑtypeˑMqttSession) {
   #partial switch v in x {
   case tuckˑtypeˑMqttSession_Connecting:
-    rt.tuckDrop(v.host)
+    rt.tuckStrFree(v.host)
   case tuckˑtypeˑMqttSession_Subscribing:
-    rt.tuckDrop(v.topic)
+    rt.tuckStrFree(v.topic)
   }
 }
 canTransition_tuckˑtypeˑMqttSession :: proc(frm: tuckˑtypeˑMqttSessionKind, to: tuckˑtypeˑMqttSessionKind) -> bool {
