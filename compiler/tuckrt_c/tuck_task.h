@@ -91,6 +91,7 @@ tk_hop tk_on_stack(tk_frame *f, tk_stage next, void (*body)(void *));
 
 void tk_run_frames(void);          /* until none is ready */
 void tk_run_tasks(void);           /* until none is ready and none waits */
+void tk_spread_main(void);         /* under pool: main's tasks spread too */
 void tk_stop(void);
 void tk_run_until(bool (*pred)(void));
 
@@ -158,6 +159,7 @@ void tk_peeked(void);
  * on x86-64 and ARM64 each is the plain load or store it was. A float's
  * are the generic builtins, which __atomic_load_n does not take. */
 #define tk_peek(x) (tk_peeked(), __atomic_load_n(&(x), __ATOMIC_RELAXED))
+#define tk_look(x) (tk_peeked(), (x))     /* no place of its own: `.ok` */
 #define tk_poke(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELAXED)
 static inline double tk_peek_f64(double *p) {
   double v;

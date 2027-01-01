@@ -36,7 +36,7 @@
 ## What is not cut yet is REFUSED, never run wrong: here, a pause inside a
 ## `defer`, at compile time with its line and the way out
 ## (--concurrency:stackful).
-import std/[os, strutils]
+import std/[algorithm, os, strutils]
 import ../harness
 
 const Programs = ["tests/stackless/order.tuck", "tests/stackless/values.tuck",
@@ -100,6 +100,28 @@ proc same(t: var T, name: string, a, b: int) =
   else:
     t.no name, "reference exit " & $rcA & ", this exit " & $rcB & "\n" &
                unifiedDiff(runOutput(outA), runOutput(outB), 5)
+
+proc sameLines(t: var T, name: string, a, b: int) =
+  ## Run `b` exits as reference run `a` does and prints the same lines, in
+  ## any order: tasks on the pool's workers run beside each other, and which
+  ## prints first is theirs to settle (#222).
+  if t.phase != pReport: return
+  if t.skippedCmd(a) or t.skippedCmd(b):
+    t.skip name
+    return
+  let (rcA, outA) = t.resultOf(a)
+  let (rcB, outB) = t.resultOf(b)
+  let linesA = runOutput(outA).splitLines.sorted
+  let linesB = runOutput(outB).splitLines.sorted
+  if rcA == rcB and linesA == linesB: t.ok name
+  else:
+    t.no name, "reference exit " & $rcA & ", this exit " & $rcB & "\n" &
+               unifiedDiff(linesA.join("\n"), linesB.join("\n"), 5)
+
+proc oneThread(b: Backend): seq[string] =
+  ## Main's tasks take turns on its thread, where the pause rule alone sets
+  ## the order: as under stackful. C's default, `single`, already does.
+  if b == bC: @[] else: @["--actors:thread"]
 
 proc refusedAtCompile(t: var T) =
   t.src readFile("tests/stackless/defer_refused.tuck")
@@ -223,18 +245,24 @@ proc run*(t: var T) =
   ## flags, on every backend, and the not-yet-built shapes refused.
   ##
   ## The REFERENCE is Nim stackful. Every backend pauses by the same rule
-  ## under both flags (spec 9.2), so each must match it line for line.
+  ## under both flags (spec 9.2), so each must match it line for line where
+  ## main's tasks take turns on one thread. On the pool, stackless's default,
+  ## they run beside each other: the same lines, in an order of their own.
   let others = t.toolchains()
   for p in Programs:
     t.src readFile(p)
     let name = p.extractFilename
     let reference = t.buildRun("stackful")
     t.same("Nim: same output and exit under both flags: " & name,
-           reference, t.buildRun("stackless"))
+           reference, t.buildRun("stackless", bNim, oneThread(bNim)))
+    t.sameLines("Nim on the pool: the same lines and exit, in any order: " & name,
+                reference, t.buildRun("stackless"))
     for b in others:
       for mode in (if b.label == "C": @["stackless"] else: @["stackless", "stackful"]):
         t.same(b.label & " " & mode & " matches the Nim reference: " & name,
-               reference, t.buildRun(mode, b))
+               reference, t.buildRun(mode, b, oneThread(b)))
+      t.sameLines(b.label & " on the pool: the same lines and exit, in any order: " & name,
+                  reference, t.buildRun("stackless", b, @["--actors:pool"]))
   t.actorThreads()
   t.actorFrames()
   t.actorModes(others)

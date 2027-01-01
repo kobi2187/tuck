@@ -234,9 +234,13 @@ proc genCExpr*(ctx: var CCodegenCtx, e: Expr): string =
   ## One expression as C text; what must run before it is already in `buf`.
   result = cExprGen(ctx, e)
   # An atomic load (#424): a float's is its own, as __atomic_load_n takes none.
+  # A length is a field in C; what has no place (an option's `.ok`) is a look.
   if ctx.res.isOthersWord(e):
     let f = floatName(ctx.res, ctx.module, ctx.res.typeFor(e))
-    result = (if f == "": "tk_peek(" else: "tk_peek_" & f & "(&") & result & ")"
+    if e.kind == exkField and not (peekHasPlace(ctx.res, ctx.module, e) or e.fieldName == "len"):
+      result = "tk_look(" & result & ")"
+    else:
+      result = (if f == "": "tk_peek(" else: "tk_peek_" & f & "(&") & result & ")"
 
 proc genCStmt*(ctx: var CCodegenCtx, s: Expr) =
   ## One statement, written to `buf`.

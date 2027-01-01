@@ -34,7 +34,7 @@
 #
 # ORDERING. After typecheck (it reads the semantic layer's stamps), over the
 # whole program at once, before mangling (names as written). checkOrDie.
-import tables, sets, strutils
+import tables, sets, strutils, sequtils
 import ast, ast_ops, ast_query
 import resolution
 import diagnostics
@@ -58,6 +58,7 @@ type
   Facts = object
     touches: seq[Touch]
     edges: seq[Edge]
+    plainMemory: bool     ## a buffer or a pool: no owner of its own, no lock
 
   Scan* = object
     mods*: seq[LoadedModule]
@@ -202,6 +203,7 @@ proc touchesAt(n: Expr, f: var Facts) =
   # library code all use it, and the runtime locks what changes it (ruled
   # 2026-12-30). What keeps two threads off one object is that a handle has one
   # owner at a time (resource_leaks, TK-RS18).
+  if n.kind in {exkBufferRef, exkPoolRef}: f.plainMemory = true
   let deref = semLayer.slabDerefOf(n)
   if deref != nil and not isResourceCells(deref):
     f.touches.add Touch(slab: deref, site: n, what: "." & n.fieldName &
@@ -490,3 +492,29 @@ proc checkSlabOwnership*(mods: seq[LoadedModule]) =
   var s = programScan(mods)
   s.checkCrossing()
   s.checkReach()
+
+# --- may main's tasks leave its thread? ------------------------------------------
+# A top-level slab, arena, pool or buffer is main's thread's, with no lock:
+# main, the fns it calls and its tasks take turns at it. Under pool a task
+# main starts may run on any worker, beside main, so it may spread only if
+# none of them reaches that memory. One answer for the whole program: a task
+# that keeps main's thread must keep it through every wait too, and a frame
+# records no thread of its own.
+
+proc reachesMainMemory(s: var Scan, task: Decl): bool =
+  ## Does a run of `task` touch a slab or arena of main's, a buffer or a pool?
+  for r in s.reachedFrom(task):
+    let f = s.factsOf(r)
+    if f.plainMemory or f.touches.anyIt(ownerOf(it.slab) == ""): return true
+
+proc markMainSharing*(mods: seq[LoadedModule]) =
+  ## semLayer.mainTasksShare: does some task of main reach main's memory?
+  semLayer.mainTasksShare = false
+  if semLayer.slabNames.len == 0 and semLayer.arenaNames.len == 0 and
+     semLayer.bufferNames.len == 0 and semLayer.poolNames.len == 0: return
+  var s = programScan(mods)
+  for lm in s.mods:
+    for d in lm.m.decls(dkTask):
+      if not isImportedCopy(d) and s.reachesMainMemory(d):
+        semLayer.mainTasksShare = true
+        return

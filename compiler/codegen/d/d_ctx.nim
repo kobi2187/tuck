@@ -433,7 +433,7 @@ proc genDExpr*(ctx: var DCodegenCtx, e: Expr): string =
   ## One expression as D text: the dispatch in d_expr.nim.
   result = dExprGen(ctx, e)
   if ctx.res.isOthersWord(e):     # an atomic load where it is a place (#424)
-    result = (if peekHasPlace(ctx.res, e): "rt.tuckPeekAt(&" else: "rt.tuckPeek(") & result & ")"
+    result = (if peekHasPlace(ctx.res, ctx.module, e): "rt.tuckPeekAt(&" else: "rt.tuckPeek(") & result & ")"
 
 proc genDOperand*(ctx: var DCodegenCtx, e: Expr): string =
   ## `e` as what a `.member` follows: bracketed, unless it is a name. D reads

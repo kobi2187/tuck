@@ -371,7 +371,7 @@ proc genOdinExpr*(ctx: var OdinCodegenCtx, e: Expr): string =
   ## One expression as Odin text: the dispatch in odin_expr.nim.
   result = odinExprGen(ctx, e)
   if ctx.res.isOthersWord(e):     # an atomic load where it is a place (#424)
-    result = (if peekHasPlace(ctx.res, e): "rt.tuckPeekAt(&" else: "rt.tuckPeek(") & result & ")"
+    result = (if peekHasPlace(ctx.res, ctx.module, e): "rt.tuckPeekAt(&" else: "rt.tuckPeek(") & result & ")"
 
 var odinDeclGen*: proc(ctx: var OdinCodegenCtx, d: Decl): string {.nimcall.}
   ## The declaration dispatch, installed by odin_decl.nim at load.

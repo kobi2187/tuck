@@ -264,6 +264,65 @@ fn main() -> int:
   return 0
 """
 
+const mainTasks = """
+actor Tally:
+  sum: int = 0
+  got: int = 0
+  on add({n: int}):
+    sum += n
+    got += 1
+
+task work({n: int}) -> void:
+  var acc = 0
+  var i = 0
+  for i < n:
+    acc = (acc * 31 + i) % 1000003
+    i += 1
+  Tally send add {n: acc % 7}
+
+fn allIn() -> bool:
+  return Tally.got == 16
+
+fn main() -> int:
+  for k in 0 ..< 16:
+    {n: 20_000 + k} work
+  Tally.waitUntil {pred: :allIn}
+  return Tally.got
+"""
+  ## Tasks main starts and nobody awaits spread over the workers, as a
+  ## handler's do, and main runs theirs while it waits for the actor.
+
+const mainLate = """
+import time
+import console
+
+task later({n: int}) -> void [io]:
+  {ms: 30} sleepMs
+  {text: "late"} printLine
+
+fn main() -> int [io]:
+  {n: 1} later
+  {text: "main done"} printLine
+  return 0
+"""
+  ## Main returns while its task sleeps on a worker's reactor: the program
+  ## waits for it.
+
+const mainSlab = """
+type Node = {v: int}
+slab Nodes = Node [leaks: ok]
+
+task keep({n: int}) -> void:
+  let r = Nodes.new {v: n}
+
+fn main() -> int:
+  for k in 0 ..< 50:
+    {n: k} keep
+  return 4
+"""
+  ## A task that reaches a slab of main's thread, which has no lock: main's
+  ## tasks keep its thread (slab_owner.markMainSharing).
+
 const words = """
 type Mode = {Idle, Busy}
 
@@ -393,6 +452,19 @@ proc run*(t: var T) =
   t.both "an actor whose handler sleeps is pinned, and trades with a pooled one", 20
   t.src asleep
   t.both "a pinned actor asleep in its handler leaves its worker to the others", 4
+  t.src mainTasks
+  t.both "tasks main starts spread over the workers", 16
+  if stacklessRun():     # pool is the default only for stackless
+    t.emitsOdin "main's entry starts the spreading (Odin)", r"rt\.tuckSpreadMain\(\)"
+    t.emitsD "main's entry starts the spreading (D)", r"rt\.tuckSpreadMain\(\);"
+  t.src mainLate
+  for (backend, on) in Backends:
+    t.prints "a task of main still sleeping when main returns is waited for" & on,
+             Pool, "late", backend
+  t.src mainSlab
+  t.both "tasks that reach a slab of main's keep main's thread", 4
+  t.omitsOdin "...where the entry does not spread them (Odin)", r"tuckSpreadMain"
+  t.omitsD "...nor on D", r"tuckSpreadMain"
   t.src words
   t.both "another actor's words of every kind, read while it writes them", 4
   t.emits "an actor's store to a word another reads is atomic (Nim)", r"tuckPoke\(self\.count, "

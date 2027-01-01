@@ -151,7 +151,9 @@ proc genMain(ctx: var CCodegenCtx, m: Module, mains, boot: string, handler: bool
   if mainFn == nil and mains == "": return ""
   if bareBuild(): return ctx.genBoardMain(m, mainFn, mains, boot, handler)
   result = "int main(int argc, char **argv) {\n  tk_set_args(argc, argv);\n" &
-    ctx.starting(handler) & "  tk_leak_mark();\n" & boot & mains
+    ctx.starting(handler) &
+    (if mainSpreads(ctx.res, programHasTasks(m, ctx.realModules)): "  tk_spread_main();\n" else: "") &
+    "  tk_leak_mark();\n" & boot & mains
   let call = ctx.mainCall(mainFn)
   let answers = mainFn != nil and mainFn.returnsValue
   if answers: result.add "  int rc = (int)" & call & ";\n"

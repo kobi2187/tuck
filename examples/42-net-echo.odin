@@ -387,6 +387,7 @@ main :: proc() {
 	tuckˑactorˑResultSingleton.code = 0
 	tuckˑactorˑResultSingleton.ready = false
 	rt.tuckAsyncInit()
+	rt.tuckSpreadMain()
 	tuckˑactorˑResultSlot = rt.tuckStartActorFrame(drain_tuckˑactorˑResult)
 	mainRc := tuckˑfnˑmain()
 	rt.tuckSlRunAll()

@@ -194,19 +194,26 @@ static bool any_queued(pool_worker *w) {
   return any_frame();
 }
 /* On a worker, a task's ready frame goes where every worker takes from: tasks
- * spread (#222). Off the pool (main) it stays on this thread's list. */
+ * spread (#222). Main's do too once it spreads (tk_spread_main), to the
+ * workers' queues in turn; else they stay on its own list. */
+static int main_next;                 /* ATOMIC: whose queue main's next frame goes to */
 static bool pool_on(void) { return me_p1 != 0; }
 static bool pool_put_frame(tk_frame *f) {
-  if (!me_p1) return false;
-  frames_push(&workers[me_p1 - 1].frames, f);
+  int i;
+  if (me_p1) i = me_p1 - 1;
+  else if (main_spreads)
+    i = (int)((unsigned)__atomic_fetch_add(&main_next, 1, __ATOMIC_RELAXED) % (unsigned)n_workers);
+  else return false;
+  frames_push(&workers[i].frames, f);
   wake_one();
   return true;
 }
 static tk_frame *pool_take_frame(void) {   /* this worker's own first, then the others' */
   tk_frame *f;
-  if (!me_p1) return 0;
+  if (!me_p1 && !main_spreads) return 0;
+  int own = me_p1 ? me_p1 - 1 : 0;
   for (int k = 0; k < n_workers; k++)
-    if ((f = frames_pop(&workers[(me_p1 - 1 + k) % n_workers].frames))) return f;
+    if ((f = frames_pop(&workers[(own + k) % n_workers].frames))) return f;
   return 0;
 }
 /* A worker that waits inside a turn runs another actor's turn meanwhile: with
@@ -296,12 +303,20 @@ static void pool_start(void) {
  * waits. One look is enough: every actor's state is in the count, and what
  * wakes a worker is a push, which counts first, or a task, which its flag
  * already says. */
-static bool pool_quiet(void) {
+static bool pool_idle(bool stopped) {  /* after stop(), a task that waits holds nothing up */
   if (!workers) return true;
   if (__atomic_load_n(&pool_busy, __ATOMIC_SEQ_CST)) return false;
+  if (stopped) return true;
   for (int i = 0; i < n_workers; i++)
     if (__atomic_load_n(&workers[i].waits, __ATOMIC_ACQUIRE)) return false;
   return true;
+}
+static bool pool_quiet(void) { return pool_idle(false); }
+/* Before main runs, when none of its tasks reaches memory of main's thread:
+ * they spread over the workers, and main runs theirs whenever it waits. */
+void tk_spread_main(void) {
+  pool_start();
+  main_spreads = true;
 }
 static void ring_workers(void) {
   for (int i = 0; i < n_workers; i++) ring(&workers[i].bell);

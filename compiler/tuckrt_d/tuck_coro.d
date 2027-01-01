@@ -693,6 +693,44 @@ private void stepOne()
 void tuckRun()
 {
     initLoop();
+    for (;;)
+    {
+        runHere();
+        // Main's tasks on the workers: theirs to finish, main's to wait for.
+        static if (tuckPool) if (gMainSpreads && mainLooksAgain()) continue;
+        // With no actor, nothing after this retires the workers, and exit
+        // unmaps the heap they run in (A394): retire them now.
+        static if (tuckPool) if (gMainSpreads && gSlotsLock is null) tuckPoolRetire();
+        return;
+    }
+}
+
+/// Before main runs, when none of its tasks reaches memory of main's thread:
+/// they spread over the workers, as a handler's do. Built without the pool,
+/// they take turns on main's thread, as before.
+void tuckSpreadMain() { static if (tuckPool) tuckPoolSpreadMain(); }
+
+static if (tuckPool)
+{
+    private int mainSpins;
+
+    /// Main waits while its tasks run on the workers: true while one may
+    /// still finish, running, queued or waiting on a worker's reactor. It
+    /// spins a while, then sleeps a millisecond in its own reactor at a time,
+    /// where its own waits are served meanwhile. The queues FIRST: a worker
+    /// woken for a frame counts itself busy only once it is up, and one that
+    /// took a frame already does.
+    private bool mainLooksAgain()
+    {
+        if (!tuckSlAny() && tuckPoolIdle(gStopped)) return false;
+        if (++mainSpins < 256) { import core.atomic : pause; pause(); }
+        else { mainSpins = 0; runOnce(1); }
+        return true;
+    }
+}
+
+private void runHere()
+{
     stopped = false;
     while (!stopped)
     {
@@ -937,9 +975,11 @@ T tuckSlAwaitMain(T)(TuckSlot!T* s)
                 if (!tuckPoolHelp()) { import core.atomic : pause; pause(); }
                 continue;
             }
+            if (gMainSpreads && mainLooksAgain()) continue;
         }
         if (gLoop.waiters.count == 0)
         {
+            if (tuckSlDoneYet(s)) break;   // it ended while the workers were looked at
             tuckSay("tuck: deadlock — an awaited task can never finish (stackless)");
             abort();
         }
@@ -2019,7 +2059,8 @@ private template WordOf(T)
     static if (T.sizeof == 8) alias WordOf = ulong;
     else static if (T.sizeof == 4) alias WordOf = uint;
     else static if (T.sizeof == 2) alias WordOf = ushort;
-    else alias WordOf = ubyte;
+    else static if (T.sizeof == 1) alias WordOf = ubyte;
+    else static assert(0, "tuck: an atomic look at a value wider than a word (#424)");
 }
 version (LDC) private void lookAgain()
 {

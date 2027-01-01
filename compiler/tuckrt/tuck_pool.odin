@@ -104,6 +104,23 @@ fifoPop :: proc "contextless" (q: ^Fifo($T)) -> ^T {
 // Is this thread one of the pool's workers?
 onPool :: #force_inline proc "contextless" () -> bool { return meP1 > 0 }
 
+// The tasks main starts go to the workers' queues (tuckSpreadMain), and main
+// runs theirs whenever it waits, as a worker does.
+gMainSpreads: bool
+@(private) gMainNext: int    // whose queue main's next ready frame goes to
+
+// Do this thread's ready frames go where every worker takes from?
+sharesFrames :: #force_inline proc "contextless" () -> bool { return meP1 > 0 || gMainSpreads }
+
+// Before main runs, when none of its tasks reaches memory of main's thread.
+// Built without the pool, they take turns on main's thread, as before.
+tuckSpreadMain :: proc() {
+	when TUCK_ACTORS_POOL {
+		tuckPoolStart()
+		gMainSpreads = true
+	}
+}
+
 @(private)
 rouse :: proc(w: ^PoolWorker) {
 	// Wake `w`, asleep in its reactor. Under poolIdleLk.
@@ -270,7 +287,9 @@ poolAnyFrame :: proc "contextless" () -> bool {
 // A task's frame is ready on this worker: queued where the others steal
 // from, as an actor's node is (tasks spread, #222).
 poolPutFrame :: proc(f: ^TuckFrameHdr) {
-	fifoPush(&poolWorkers[meP1 - 1].frames, f)
+	i := meP1 - 1
+	if i < 0 do i = intrinsics.atomic_add(&gMainNext, 1) % len(poolWorkers)   // main: in turn
+	fifoPush(&poolWorkers[i].frames, f)
 	wakeOne()
 }
 
@@ -278,7 +297,7 @@ poolPutFrame :: proc(f: ^TuckFrameHdr) {
 poolTakeFrame :: proc "contextless" () -> ^TuckFrameHdr {
 	n := len(poolWorkers)
 	for k in 0 ..< n {
-		if f := fifoPop(&poolWorkers[(meP1 - 1 + k) % n].frames); f != nil do return f
+		if f := fifoPop(&poolWorkers[(max(meP1 - 1, 0) + k) % n].frames); f != nil do return f
 	}
 	return nil
 }

@@ -195,7 +195,7 @@ proc genExpr*(ctx: var CodegenCtx, e: Expr): string =
   ## One expression as Nim text: the dispatch in nim_expr.nim.
   result = nimExprGen(ctx, e)
   if ctx.res.isOthersWord(e):     # an atomic load where it is a place (#424)
-    result = (if peekHasPlace(ctx.res, e): "tuckPeekAt(addr " else: "tuckPeek(") & result & ")"
+    result = (if peekHasPlace(ctx.res, ctx.module, e): "tuckPeekAt(addr " else: "tuckPeek(") & result & ")"
 
 var nimDeclGen*: proc(ctx: var CodegenCtx, d: Decl): string {.nimcall.}
   ## The declaration dispatch, installed by nim_decl.nim at load. A record's

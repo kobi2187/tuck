@@ -177,6 +177,7 @@ void tk_frame_free(tk_frame *f) { tk_free(f); }
 #ifdef TUCK_POOL                      /* tasks spread over the workers (#222) */
 static bool pool_put_frame(tk_frame *f), pool_on(void);
 static tk_frame *pool_take_frame(void);
+static bool main_spreads;             /* main's tasks too (tk_spread_main) */
 #endif
 void tk_ready(tk_frame *f) {
 #ifdef TUCK_POOL
@@ -333,7 +334,7 @@ OWN int patience = LEAST_LOOKS;       /* looks before sleeping */
 #endif
 static int busy;                      /* actors with something still to do */
 #ifdef TUCK_POOL
-static bool pool_quiet(void), pool_help(void);
+static bool pool_quiet(void), pool_idle(bool stopped), pool_help(void);
 #endif
 
 static void ring(tk_bell *b) {
@@ -574,10 +575,30 @@ static void give_way(int64_t ms) {
   (void)ms;
 }
 void tk_stop(void) { my.stopped = true; }
+#ifndef TUCK_POOL
+void tk_spread_main(void) {}          /* without the pool: main's tasks keep its thread */
+#endif
+#ifdef TUCK_POOL
+/* Main waits while its tasks run on the workers (tk_spread_main): true while
+ * one may still finish, running, queued or waiting on a worker's reactor. It
+ * spins a while, then sleeps a millisecond in its own reactor at a time, where
+ * its own waits are served meanwhile. */
+static bool any_frame(void);
+static bool main_looks_again(void) {  /* the queues first: see tuck_async.nim */
+  static int spins;
+  if (!main_spreads || (!any_frame() && pool_idle(my.stopped))) return false;
+  if (++spins < 256) PAUSE();
+  else { spins = 0; react(1); }
+  return true;
+}
+#endif
 void tk_run_tasks(void) {
   my.stopped = false;
   for (;;) {
     if (my.stopped ? step() : turn()) continue;
+#ifdef TUCK_POOL
+    if (main_looks_again()) continue;   /* its tasks on the workers: theirs to finish */
+#endif
     if (my.stopped || !my.waiting) return;
     react(100);
   }
@@ -621,7 +642,9 @@ void tk_await_main(tk_slot *s) {
     if (turn()) continue;
 #ifdef TUCK_POOL
     if (pool_on()) { if (!pool_help()) PAUSE(); continue; }   /* in flight elsewhere */
+    if (main_looks_again()) continue;
 #endif
+    if (!my.waiting && !LIB && tk_slot_done(s)) break;   /* it ended meanwhile */
     if (!my.waiting && !LIB) die(134, "tuck: deadlock \xE2\x80\x94 an awaited task can never finish (stackless)");
     react(100);
   }

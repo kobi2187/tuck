@@ -392,15 +392,25 @@ proc print*(text: string) =
   ## Writes `text` to stdout with no newline.
   when defined(android): tuckLogPending.add text
   else: stdout.write(text)
+when not defined(android) and not defined(windows):
+  proc flockfile(f: File) {.importc, header: "<stdio.h>".}
+  proc funlockfile(f: File) {.importc, header: "<stdio.h>".}
+
 proc printLine*(text: string) =
   ## Writes `text` and a newline to stdout. Two plain writes: `writeLine` takes
-  ## a varargs of `$` conversions, which copies every string it is given.
+  ## a varargs of `$` conversions, which copies every string it is given. The
+  ## stream is held across both, so a line goes out whole whatever another
+  ## thread prints meanwhile (#426).
   when defined(android):
     tuckLog(tuckLogInfo, tuckLogPending & text)
     tuckLogPending.setLen(0)
+  elif defined(windows):
+    stdout.write(text & "\n")
   else:
+    flockfile(stdout)
     stdout.write(text)
     stdout.write("\n")
+    funlockfile(stdout)
 
 proc tuckEcho*[T](x: T) =
   ## `x echo`. Nim's `echo` builds a text of whatever it is given, a string
