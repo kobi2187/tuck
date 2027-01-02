@@ -506,6 +506,7 @@ proc mayWait*(res: Resolution, m: Module, n: Expr): bool =
   case n.kind
   of exkSelect, exkSend: true
   of exkFinish: n.finishKind in waitingKinds
+  of exkResConn: n.connOp == rcLeave and waitingKinds.len > 0   # its ends may close
   of exkAcquire: n.acquireKind in waitingKinds
   of exkIfaceCall: res.dispatchMayWait(m, n)
   else:

@@ -520,3 +520,122 @@ uint64_t tk_os_seed(void) {
   return v;
 }
 #endif
+
+/* --- holders (tuck_rt.h) ------------------------------------------------- */
+/* The registry lives as long as the program, so it is not counted as a leak:
+ * malloc, as tk_alloc's is, but uncounted. */
+#if defined __TINYC__ || defined TUCK_METAL
+#define TK_HOLDERS_ONE_THREAD 1
+uint32_t tk_holder_cur;
+#else
+_Thread_local uint32_t tk_holder_cur;
+#endif
+typedef struct { tk_holder_leave_fn leave; void *t; uint32_t slot, gen; } holder_conn;
+typedef struct {
+  uint32_t prev;       /* the holder that ran before it entered */
+  uint32_t next_free;  /* plus one */
+  bool leaves;         /* a task's: it lists its connections, to end them. Main
+                        * and actors never leave (the end closes what they hold) */
+  holder_conn *conns;
+  int32_t n, cap;
+} holder_rec;
+static holder_rec *holder_recs;
+static int32_t holder_len, holder_cap;
+static uint32_t holder_free;
+static int32_t holder_lock;
+static void lock_holders(void) {
+#ifndef TK_HOLDERS_ONE_THREAD
+  while (__atomic_exchange_n(&holder_lock, 1, __ATOMIC_SEQ_CST)) {}
+#endif
+}
+static void unlock_holders(void) {
+#ifndef TK_HOLDERS_ONE_THREAD
+  __atomic_store_n(&holder_lock, 0, __ATOMIC_SEQ_CST);
+#endif
+}
+/* `p` with room for one more than `n` elements of `z` bytes. */
+static void *holders_grown(void *p, int32_t n, int32_t *cap, size_t z) {
+  char *q;
+  int32_t more;
+  if (n < *cap) return p;
+  more = *cap < 4 ? 4 : 2 * *cap;
+  q = need(malloc((size_t)more * z));
+  memset(q, 0, (size_t)more * z);
+  if (p) { memcpy(q, p, (size_t)n * z); free(p); }
+  *cap = more;
+  return q;
+}
+/* A free record; record 0 is main's. Holders locked. */
+static uint32_t holder_take(void) {
+  uint32_t id;
+  if (holder_len == 0) {
+    holder_recs = holders_grown(holder_recs, 0, &holder_cap, sizeof *holder_recs);
+    holder_len = 1;
+  }
+  if (holder_free) {
+    id = holder_free - 1;
+    holder_free = holder_recs[id].next_free;
+  } else {
+    holder_recs = holders_grown(holder_recs, holder_len, &holder_cap, sizeof *holder_recs);
+    id = (uint32_t)holder_len++;
+  }
+  holder_recs[id].n = 0;
+  holder_recs[id].leaves = false;
+  return id;
+}
+uint32_t tk_holder_new(void) {
+  uint32_t id;
+  lock_holders();
+  id = holder_take();
+  unlock_holders();
+  return id;
+}
+void tk_holder_enter(void) {
+  uint32_t id;
+  lock_holders();
+  id = holder_take();
+  holder_recs[id].prev = tk_holder_cur;
+  holder_recs[id].leaves = true;
+  unlock_holders();
+  tk_holder_cur = id;
+}
+void tk_holder_add(uint32_t who, tk_holder_leave_fn leave, void *t, uint32_t slot, uint32_t gen) {
+  holder_rec *r;
+  lock_holders();
+  if ((int32_t)who >= holder_len || !holder_recs[who].leaves) { unlock_holders(); return; }
+  r = &holder_recs[who];
+  r->conns = holders_grown(r->conns, r->n, &r->cap, sizeof *r->conns);
+  r->conns[r->n++] = (holder_conn){leave, t, slot, gen};
+  unlock_holders();
+}
+void tk_holder_drop(uint32_t who, void *t, uint32_t slot, uint32_t gen) {
+  lock_holders();
+  if ((int32_t)who < holder_len && holder_recs[who].leaves) {
+    holder_rec *r = &holder_recs[who];
+    for (int32_t i = 0; i < r->n; i++) {
+      holder_conn *c = &r->conns[i];
+      if (c->t == t && c->slot == slot && c->gen == gen) { *c = r->conns[--r->n]; break; }
+    }
+  }
+  unlock_holders();
+}
+/* A closing fn runs here, in the task, as any `finish`'s does. */
+void tk_holder_leave(void) {
+  uint32_t who = tk_holder_cur;
+  for (;;) {
+    holder_rec *r;
+    holder_conn c;
+    lock_holders();
+    r = &holder_recs[who];
+    if (r->n == 0) {
+      tk_holder_cur = r->prev;
+      r->next_free = holder_free;
+      holder_free = who + 1;
+      unlock_holders();
+      return;
+    }
+    c = r->conns[--r->n];
+    unlock_holders();
+    c.leave(c.t, c.slot, c.gen, who);
+  }
+}

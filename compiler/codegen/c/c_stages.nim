@@ -9,7 +9,7 @@
 # call of another frame, are handed to the driver loop instead (tk_hop), so
 # that neither a long loop nor a deep recursion of frames grows the C stack.
 import std/[sets, tables]
-import ../../[ast, ast_query, codegen_common, stages]
+import ../../[ast, ast_query, codegen_common, resolution, stages]
 import ./c_bodies, ./c_expr, ./c_frames
 
 type Stages = object
@@ -148,10 +148,17 @@ proc genStatement(ctx: var CCodegenCtx, f: Stages, s: Expr) =
   if k >= 0: ctx.line("tuckF->tuckDefer" & $k & " = true;")
   else: ctx.genCStmt(s)
 
-proc genStage(ctx: var CCodegenCtx, f: Stages) =
-  let st = f.plan.stages[f.at]
+proc openFrame(ctx: var CCodegenCtx, f: Stages) =
+  ## A stage's first lines: its frame, and the holder it runs as
+  ## (lowering_connections), where the program has resources. The runtime's
+  ## tk_frame_new gave the frame its maker's.
   ctx.open(f)
   ctx.line(f.frameArg & " = env;")
+  if programHasResources(): ctx.line("tk_holder_cur = tuckF->tk_hdr.holder;")
+
+proc genStage(ctx: var CCodegenCtx, f: Stages) =
+  let st = f.plan.stages[f.at]
+  ctx.openFrame(f)
   ctx.genTakes(f)
   for s in st.stmts: ctx.genStatement(f, s)
   let last = if st.stmts.len > 0: st.stmts[^1] else: nil
@@ -161,8 +168,7 @@ proc genStage(ctx: var CCodegenCtx, f: Stages) =
 
 proc genOnStack(ctx: var CCodegenCtx, f: Stages, t: Term) =
   ## A statement that waits inside the runtime: a helper stack runs it.
-  ctx.open(f)
-  ctx.line(f.frameArg & " = env;")
+  ctx.openFrame(f)
   ctx.genStatement(f, t.stmt)
   ctx.payDownTo(0)
   ctx.prog.protos.add "static void " & f.ioName(t.site) & "(void *env);\n"

@@ -10,6 +10,7 @@
 module tuck_sl;
 
 import tuck_say : tuckSay;
+import tuck_holders : tuckHolderCur;   // the holder a stage runs as
 import tuck_gate : tuckLib, tuckOnActor, tuckInLibrary, TuckPerSide, tuck_gate_touch;
 import core.stdc.stdlib : exit;
 
@@ -27,6 +28,7 @@ struct TuckFrameHdr
     TuckFrameHdr* caller;
     TuckFrameHdr* next;
     bool embedded;   /// built inside another frame or on main's stack (#219)
+    uint holder;     /// who runs in it (tuck_holders): a task's own, or the caller's
 }
 
 /// A task's result. `waiter` is the awaiting frame, or tuckSlDone once the
@@ -117,9 +119,11 @@ bool tuckSlHasReady()
 
 void tuckSlDrive(TuckHop h)
 {
+    const holder = tuckHolderCur;   // each stage sets its own; the driver is itself after
     ++tuckSlDriving;
     while (h.fn !is null) h = h.fn(h.env);
     --tuckSlDriving;
+    tuckHolderCur = holder;
 }
 
 /// Run the first ready frame until it pauses or finishes; false when none.

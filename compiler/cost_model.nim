@@ -50,7 +50,7 @@ proc baseCycles(e: Expr): int =
      exkReturn, exkCombinator, exkValidate, exkIfaceIs, exkLatestIs, exkIs, exkIfacePayload,
      exkBlock, exkCritical, exkDefer: 2
   of exkStruct, exkList, exkFill, exkBracket, exkBracketAssign, exkChain,
-     exkSend, exkAcquire, exkFinish, exkHandleOpen, exkIfaceCall, exkRaise, exkSelect,
+     exkSend, exkAcquire, exkFinish, exkResConn, exkHandleOpen, exkIfaceCall, exkRaise, exkSelect,
      exkPoolOp, exkSlabRef, exkSlabOp, exkArenaRef, exkArenaReset,
      exkSlabCell, exkAppend, exkCopy, exkDrop, exkReset, exkProbe: 3
   of exkCall: CallOverhead

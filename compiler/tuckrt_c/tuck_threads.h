@@ -224,7 +224,7 @@ static void *actor_main(void *arg) {
 #endif
   hear(&a->bell);
   for (;;) {
-    if (a->drain()) continue;
+    if (tk_drain_held(a)) continue;
     if (__atomic_load_n(&a->asked, __ATOMIC_SEQ_CST)) {
       bool tell = attend(a);
       test_waits(a);
@@ -245,7 +245,7 @@ static void *actor_main(void *arg) {
  * reactor, and ends the turn itself. */
 static tk_actor *actor_of(tk_pool_node *n) { return (tk_actor *)((char *)n - offsetof(tk_actor, node)); }
 static void pass(tk_actor *a) {
-  a->drain();
+  tk_drain_held(a);
   if (__atomic_load_n(&a->asked, __ATOMIC_SEQ_CST)) {
     bool tell = attend(a);
     test_waits(a);

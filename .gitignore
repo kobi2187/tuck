@@ -47,6 +47,7 @@ examples/tuck_say.d
 examples/tuck_text.d
 examples/tuck_pool.d
 examples/tuck_workers.d
+examples/tuck_holders.d
 examples/minicoro.a
 tests/.smoke_*
 tools/__pycache__/

@@ -31,6 +31,20 @@ import ./d_ctx
 import ./d_assign, ./d_calls, ./d_control, ./d_literals, ./d_match, ./d_memory, ./d_ops, ./d_stmts
 export d_ctx, d_literals, d_calls, d_ops, d_memory, d_stmts, d_match, d_control, d_assign
 
+
+proc genDResConn(ctx: var DCodegenCtx, e: Expr): string =
+  ## A holder's connection (lowering_connections): one runtime call each.
+  case e.connOp
+  of rcEnter:
+    "rt.tuckHolderEnter()" &
+      (if ctx.frameVar != "": "; " & ctx.frameVar & ".tuckHdr.holder = rt.tuckHolderCur" else: "")
+  of rcLeave: "rt.tuckHolderLeave()"
+  of rcPass:
+    "rt.resourcePass(" & ctx.resourceTable(e.connKind) & ", " & ctx.genDExpr(e.connHandle) &
+      ", " & $e.connLast & ")"
+  of rcClaim:
+    "rt.resourceClaim(" & ctx.resourceTable(e.connKind) & ", " & ctx.genDExpr(e.connHandle) & ")"
+
 proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string
 
 proc dStmtDispatch(ctx: var DCodegenCtx, s: Expr): string =
@@ -187,6 +201,7 @@ proc dExprDispatch(ctx: var DCodegenCtx, e: Expr): string =
   of exkFinish:
     "rt.finishResource(" & ctx.resourceTable(e.finishKind) & ", " &
       ctx.genDExpr(e.finishHandle) & ")"
+  of exkResConn: ctx.genDResConn(e)
   of exkAcquire:
     "rt.acquireResource(" & ctx.resourceTable(e.acquireKind) & ", " &
       ctx.genDExpr(e.acquireRef) & ", " &

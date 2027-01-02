@@ -16,8 +16,10 @@
 #     TK-RS14 (an error: a finished slot may already belong to someone else);
 #   * returning it, storing it, or passing it to a fn that takes it over (one
 #     that finishes, stores, returns or passes it on itself; a body-less one
-#     that declares `[keeps: p]`) hands it on; passing it to any other fn
-#     lends it for the call;
+#     that declares `[keeps: p]`; any task, which is connected to it on
+#     receipt) hands it on; passing it to any other fn lends it for the call;
+#   * a task's end ends its connections (lowering_connections), so no path
+#     of a task's body leaves one open;
 #   * where `h is Open` (or a `match h:`) says `Closed`, the table closed the
 #     object under it: reading it is TK-RS14, but the handle is still the
 #     holder's to finish, hand on or `discard @h`. A handle in hand is open
@@ -58,6 +60,7 @@ type
     warned: HashSet[string]
     takes: Table[string, bool]      ## memo: "fn\0param" takes the handle over
     sends: Table[string, string]    ## memo: "fn\0param" -> the actor it sends it to
+    inTask: bool                    ## a task's end ends its connections: none is left open
 
 proc deadOf(t: typedesc[Env]): Env = Env(dead: true)
 proc isDead(s: Env): bool = s.dead
@@ -190,6 +193,7 @@ proc takesParam(w: var Walk, d: Decl, p: string): bool =
   ## a body-less one when it declares `[keeps: p]`.
   if d == nil: return false
   if d.fnBody == nil: return p in d.externKeeps
+  if d.kind == dkTask: return true             # it is connected on receipt (lowering_connections)
   let key = $d.id.uint32 & "\0" & d.name & "\0" & p
   if key in w.takes: return w.takes[key]
   w.takes[key] = false                         # asked again while answering: borrows
@@ -397,6 +401,7 @@ proc onReturn(w: var Walk, val: Expr, s: Env): Env =
 
 proc atExit(w: var Walk, s: Env, line: int) =
   ## The end of a path, its `defer:` blocks run: no handle may be open.
+  if w.inTask: return
   var names: seq[string]
   for h in s.hs.keys: names.add h
   for h in names.sorted:
@@ -421,6 +426,7 @@ proc checkFn(w: var Walk, d: Decl) =
   w.finishedSomewhere.clear
   w.plain.clear
   w.fnName = d.name
+  w.inTask = d.kind == dkTask
   for n in d.fnBody.nodes:                       # what some path finishes
     if n.kind == exkFinish and n.finishHandle != nil:
       let f = n.finishHandle

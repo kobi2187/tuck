@@ -39,6 +39,7 @@ import lowering_decisions   # a decision table becomes a match or an if chain
 import lowering_chains      # a `..` chain becomes statements
 import lowering_iface       # a call through an interface becomes a dispatch
 import lowering_alias       # an argument aliasing a by-reference receiver is copied
+import lowering_connections  # a task is a holder; handles given are passed
 import lowering_optional    # a plain T into a ?T place is wrapped; T? fields start absent
 import lowering_saturating  # a chain stored into a [saturating] type is clamped once
 import lowering_conversions # one node for every numeric conversion
@@ -376,7 +377,7 @@ proc lowerExpr(res: Resolution, e: Expr, m: Module) =
      exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef, exkSlabRef, exkArenaRef, exkMixinRef, exkCritical, exkDefer,
      exkFinish, exkHandleOpen, exkAcquire, exkOrdinal, exkValidate, exkIfaceCall,
      exkIfaceIs, exkLatestIs, exkIs, exkIfacePayload, exkWrapOk, exkAbsent, exkPoolOp, exkSlabCell, exkSlabOp, exkArenaReset,
-     exkAppend, exkCopy, exkDrop, exkReset, exkProbe, exkEmpty:
+     exkAppend, exkCopy, exkDrop, exkReset, exkProbe, exkEmpty, exkResConn:
     discard
 
   # flattenRegistryRaise runs BEFORE the recursive descent, not after: a
@@ -587,3 +588,7 @@ proc lowerModule*(res: Resolution, m: Module, real: ModuleMap) =
   # ownership, which read a tail `xs` as a dead local and freed the Seq the
   # fn was returning (#96).
   lowerTailReturns(res, m)
+  # After the tail returns: a task's end is a `defer` in front of them, and a
+  # handle given to a task or an actor is passed before the statement that
+  # gives it (lowering_connections).
+  lowerConnections(res, m)

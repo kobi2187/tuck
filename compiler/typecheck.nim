@@ -7438,6 +7438,7 @@ proc synthesizeKind(tc: var TypeChecker, e: Expr): Type =
     discard tc.synthesize(e.tagSubject)
     semLayer.typeFor(e)
   of exkLatestIs: tc.synthLatestIs(e)
+  of exkResConn: unitType(e.span)     # made after the check (lowering_connections)
   of exkAbsent:
     if e.optInner == nil: tc.synthNone(e)   # written `none`
     else: semLayer.typeFor(e)                # built by lowering_optional

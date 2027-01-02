@@ -14,7 +14,7 @@
 #   TuckNewˑf(...)   allocate and fill one, entry stage set
 #   TuckSˑfˑK        stage K: `proc (env: pointer): TuckHop`
 import std/[strutils, sets, tables]
-import ../../[ast, stages]
+import ../../[ast, resolution, stages]
 from ../../codegen_common import nimParamName
 import ./nim_ctx, ./nim_type, ./nim_expr
 
@@ -61,6 +61,11 @@ proc genFrameType(ctx: var CodegenCtx, d: Decl, plan: StagePlan): string =
   for k in 0 ..< plan.defers.len: result.add "    tuckDefer" & $k & ": bool\n"
   if plan.subs.len > 0: result.add "    tuckSub: TuckUˑ" & d.name & "\n"
 
+proc holderLine(field: string): string =
+  ## A frame runs as the holder it was made under, until its task enters one
+  ## of its own (lowering_connections); only where resources exist.
+  if programHasResources(): "  " & field & "\n" else: ""
+
 proc genFrameNew(d: Decl): string =
   ## The constructor: arguments are stored by their bits — the caller's
   ## rules moved or copied each one for this frame, as for a spawned job.
@@ -76,7 +81,8 @@ proc genFrameNew(d: Decl): string =
            "  else:\n    zeroMem(tuckAt, sizeof(" & frameType(d.name) & "))\n" &
            "    result = tuckAt\n    result.tuckHdr.embedded = true\n" &
            "  result.tuckHdr.stage = " & stageName(d.name, 0) & "\n" &
-           "  result.tuckRes = tuckRes\n  result.tuckDest = tuckDest\n"
+           "  result.tuckRes = tuckRes\n  result.tuckDest = tuckDest\n" &
+           holderLine("result.tuckHdr.holder = tuckHolderCur")
   for p in d.fnParams:
     let n = nimParamName(p.name)
     result.add "  tuckStore(result." & n & ", " & n & ")\n"
@@ -249,7 +255,8 @@ proc genExit(ctx: var CodegenCtx, d: Decl, plan: StagePlan): string =
 proc genStage(ctx: var CodegenCtx, d: Decl, plan: StagePlan, k: int): string =
   let st = plan.stages[k]
   result = "proc " & stageName(d.name, k) & "*(env: pointer): TuckHop {.nimcall.} =\n" &
-           "  let tuckF = cast[ptr " & frameType(d.name) & "](env)\n" & aliases(d, plan) &
+           "  let tuckF = cast[ptr " & frameType(d.name) & "](env)\n" &
+           holderLine("tuckHolderCur = tuckF.tuckHdr.holder") & aliases(d, plan) &
            ctx.elements(plan, st.inLoops, "  ") & ctx.takes(plan, k)
   for s in st.stmts: result.add ctx.genStageStmt(plan, s)
   let last = if st.stmts.len > 0: st.stmts[^1] else: nil
@@ -277,7 +284,8 @@ proc genIoHelper(ctx: var CodegenCtx, d: Decl, plan: StagePlan, st: Stage): stri
   ## A statement that may park, as a proc a worker runs with the frame as
   ## its environment (tuck_async's tuckSlOnStack).
   "proc " & ioName(d, st.term.site) & "*(env: pointer) {.nimcall.} =\n" &
-    "  let tuckF = cast[ptr " & frameType(d.name) & "](env)\n" & aliases(d, plan) &
+    "  let tuckF = cast[ptr " & frameType(d.name) & "](env)\n" &
+    holderLine("tuckHolderCur = tuckF.tuckHdr.holder") & aliases(d, plan) &
     ctx.elements(plan, st.inLoops, "  ") & ctx.genStageStmt(plan, st.term.stmt) & "  discard\n"
 
 proc genBodies(ctx: var CodegenCtx, d: Decl, plan: StagePlan): string =

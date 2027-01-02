@@ -15,6 +15,7 @@
 package tuckrt
 
 import "base:intrinsics"
+import "base:runtime"
 
 // Chunks a growing table may have: 8 << 27 rows in the last.
 RESOURCE_CHUNKS :: 28
@@ -46,8 +47,143 @@ ResourceRow :: struct($T: typeid) {
 	                 // row's `next` is the next free one
 	close:      ResourceCloser,
 	site:       string, // where it was acquired: the report's whole value
+	holders:    [dynamic]u32, // who is connected to it (the holders below)
+	pending:    i32, // handles passed on and not yet received
 	value:      T, // the object
 }
+
+// --- holders (docs/design/2027-01-02-resources-as-connections.md) -----------
+// A holder is main (0), an actor, or a task: whoever runs now is
+// tuckHolderCur, set by a task's frame stages, a coroutine's resume and an
+// actor's drain. A row lists the holders connected to it, and each holder its
+// connections, so a task's end ends every one. Both lists change under a
+// lock: a row's under its table's, a holder's under holder_lock, in that order.
+when ODIN_OS == .Freestanding {
+	tuckHolderCur: u32 // a board has one thread
+} else {
+	@(thread_local) tuckHolderCur: u32
+}
+
+HolderLeave :: #type proc(t: rawptr, slot, gen, who: u32)
+
+@(private)
+HolderConn :: struct {
+	leave:     HolderLeave, // ends `who`'s connection to row (slot, gen) of table `t`
+	t:         rawptr,
+	slot, gen: u32,
+}
+
+@(private)
+HolderRec :: struct {
+	prev:     u32, // the holder that ran before it entered
+	nextFree: u32, // plus one
+	leaves:   bool, // a task's: it lists its connections, to end them. Main and
+	                // actors never leave (the end closes what they hold)
+	conns:    [dynamic]HolderConn,
+}
+
+// The lists are the program's, whichever thread grows them: they allocate
+// from the runtime's own heap, not a caller's context (a board's heap there).
+@(private)
+holders_context :: proc "contextless" () -> runtime.Context {
+	when ODIN_OS == .Freestanding do return tuckMetalContext()
+	else do return runtime.default_context()
+}
+
+@(private) holder_recs: [dynamic]HolderRec
+@(private) holder_free: u32
+@(private) holder_lock: i32
+
+@(private)
+lock_holders :: #force_inline proc() {
+	when ODIN_OS != .Freestanding {
+		for intrinsics.atomic_exchange_explicit(&holder_lock, 1, .Acquire) != 0 do intrinsics.cpu_relax()
+	}
+}
+
+@(private)
+unlock_holders :: #force_inline proc() {
+	when ODIN_OS != .Freestanding do intrinsics.atomic_store_explicit(&holder_lock, 0, .Release)
+}
+
+// A free holder record; record 0 is main's. Holders locked.
+@(private)
+new_holder :: proc() -> u32 {
+	context = holders_context()
+	if len(holder_recs) == 0 do append(&holder_recs, HolderRec{})
+	id: u32
+	if holder_free != 0 {
+		id = holder_free - 1
+		holder_free = holder_recs[id].nextFree
+	} else {
+		id = u32(len(holder_recs))
+		append(&holder_recs, HolderRec{})
+	}
+	clear(&holder_recs[id].conns)
+	holder_recs[id].leaves = false
+	return id
+}
+
+// A lasting holder, such as an actor's: it never leaves.
+tuckHolderNew :: proc() -> u32 {
+	lock_holders()
+	defer unlock_holders()
+	return new_holder()
+}
+
+// A task begins: it is a holder of its own from here on.
+tuckHolderEnter :: proc() {
+	lock_holders()
+	id := new_holder()
+	holder_recs[id].prev = tuckHolderCur
+	holder_recs[id].leaves = true
+	unlock_holders()
+	tuckHolderCur = id
+}
+
+@(private)
+holder_add :: proc(who: u32, leave: HolderLeave, t: rawptr, slot, gen: u32) {
+	context = holders_context()
+	lock_holders()
+	defer unlock_holders()
+	if int(who) >= len(holder_recs) || !holder_recs[who].leaves do return
+	append(&holder_recs[who].conns, HolderConn{leave, t, slot, gen})
+}
+
+@(private)
+holder_drop :: proc(who: u32, t: rawptr, slot, gen: u32) {
+	lock_holders()
+	defer unlock_holders()
+	if int(who) >= len(holder_recs) || !holder_recs[who].leaves do return
+	cs := &holder_recs[who].conns
+	for c, i in cs {
+		if c.t == t && c.slot == slot && c.gen == gen {
+			unordered_remove(cs, i)
+			return
+		}
+	}
+}
+
+// A task ends: each of its connections ends, then the holder that ran before
+// it runs again. A closing fn runs here, in the task, as any `finish`'s does.
+tuckHolderLeave :: proc() {
+	who := tuckHolderCur
+	for {
+		lock_holders()
+		r := &holder_recs[who]
+		if len(r.conns) == 0 {
+			tuckHolderCur = r.prev
+			r.nextFree = holder_free
+			holder_free = who + 1
+			unlock_holders()
+			return
+		}
+		c := pop(&r.conns)
+		unlock_holders()
+		c.leave(c.t, c.slot, c.gen, who)
+	}
+}
+
 
 ResourceTable :: struct($T: typeid, $N: int) {
 	kind:          string,
@@ -155,14 +291,43 @@ acquireResource :: proc(t: ^ResourceTable($T, $N), v: T, site: string,
 	}
 	i := take_row(t)
 	r := row_at(t, i)
+	held := r.holders
+	clear(&held)
 	r^ = ResourceRow(T){state = .Open, gen = r.gen + 1, prev = t.last, close = close,
-		site = site, value = v}
+		site = site, holders = held, value = v}
 	if t.last != 0 do row_at(t, int(t.last - 1)).next = i32(i) + 1
 	t.last = i32(i) + 1
 	t.count += 1
 	h := SlabRef{slot = u32(i), gen = r.gen}
+	row_connect(t, h, tuckHolderCur) // whoever acquires it holds it
 	unlock_table(t)
 	return tok(h)
+}
+
+// `who` holds row `h` from here on, once. The table is locked.
+@(private)
+row_connect :: proc(t: ^ResourceTable($T, $N), h: SlabRef, who: u32) {
+	context = holders_context()
+	r := row_at(t, int(h.slot))
+	for x in r.holders do if x == who do return
+	append(&r.holders, who)
+	leave :: proc(t: rawptr, slot, gen, who: u32) {
+		leave_as((^ResourceTable(T, N))(t), SlabRef{slot = slot, gen = gen}, who, false)
+	}
+	holder_add(who, leave, t, h.slot, h.gen)
+}
+
+// `who` no longer holds row `h`; false if it did not. The table is locked.
+@(private)
+row_disconnect :: proc(t: ^ResourceTable($T, $N), h: SlabRef, who: u32) -> bool {
+	r := row_at(t, int(h.slot))
+	for x, i in r.holders {
+		if x == who {
+			unordered_remove(&r.holders, i)
+			return true
+		}
+	}
+	return false
 }
 
 // Close one object, then give up its row. Called with the table locked, and
@@ -179,6 +344,11 @@ resource_let_go :: proc(t: ^ResourceTable($T, $N), i: int) {
 	r.close(SlabRef{slot = u32(i), gen = r.gen})
 	if t.drop != nil do t.drop(&r.value)
 	lock_table(t)
+	{
+		context = holders_context()
+		delete(r.holders)
+	}
+	r.holders = nil
 	r.state = .Free
 	r.next = t.free
 	t.free = i32(i) + 1
@@ -198,12 +368,10 @@ resource_sweep :: proc(t: ^ResourceTable($T, $N)) {
 	}
 }
 
-// Every copy of `h` is dead from here on, whatever the policy says about when
-// the object is closed. A handle finished already is left alone.
-finishResource :: proc(t: ^ResourceTable($T, $N), h: SlabRef) {
-	lock_table(t)
-	defer unlock_table(t)
-	if !resourceOpen(t, h) do return
+// The last connection is gone: every copy of `h` is dead from here on,
+// whatever the policy says about when the object is closed. Locked.
+@(private)
+close_row :: proc(t: ^ResourceTable($T, $N), h: SlabRef) {
 	r := row_at(t, int(h.slot))
 	r.gen += 1
 	r.state = .Finished
@@ -216,6 +384,60 @@ finishResource :: proc(t: ^ResourceTable($T, $N), h: SlabRef) {
 		if t.cap > 0 && t.finishedCount * 4 >= t.cap * 3 do resource_sweep(t)
 	case .Exit:
 	}
+}
+
+// `who`'s connection to `h` ends; the last one out closes it. One that is not
+// connected (finished already, or never used it) changes nothing.
+@(private)
+leave_as :: proc(t: ^ResourceTable($T, $N), h: SlabRef, who: u32, listed: bool) {
+	lock_table(t)
+	defer unlock_table(t)
+	if !resourceOpen(t, h) || !row_disconnect(t, h, who) do return
+	if listed do holder_drop(who, t, h.slot, h.gen)
+	r := row_at(t, int(h.slot))
+	if len(r.holders) == 0 && r.pending == 0 do close_row(t, h)
+}
+
+// `finish h, kind`: the running holder's connection ends. A handle whose
+// object was closed already is left alone.
+finishResource :: proc(t: ^ResourceTable($T, $N), h: SlabRef) {
+	leave_as(t, h, tuckHolderCur, true)
+}
+
+// `h` is given to a task or an actor. Until it takes it, the row stays open;
+// given at the giver's last use of it, the giver's connection goes with it.
+resourcePass :: proc {resource_pass, resource_pass_maybe}
+
+@(private)
+resource_pass :: proc(t: ^ResourceTable($T, $N), h: SlabRef, last: bool) {
+	lock_table(t)
+	defer unlock_table(t)
+	if !resourceOpen(t, h) do return
+	row_at(t, int(h.slot)).pending += 1
+	if last && row_disconnect(t, h, tuckHolderCur) do holder_drop(tuckHolderCur, t, h.slot, h.gen)
+}
+
+@(private)
+resource_pass_maybe :: proc(t: ^ResourceTable($T, $N), h: TuckResult(SlabRef), last: bool) {
+	if h.status == .Ok do resource_pass(t, h.value, last)
+}
+
+// A task or an actor receives `h`: the running holder is connected to it.
+resourceClaim :: proc {resource_claim, resource_claim_maybe}
+
+@(private)
+resource_claim :: proc(t: ^ResourceTable($T, $N), h: SlabRef) {
+	lock_table(t)
+	defer unlock_table(t)
+	if !resourceOpen(t, h) do return
+	r := row_at(t, int(h.slot))
+	if r.pending > 0 do r.pending -= 1
+	row_connect(t, h, tuckHolderCur)
+}
+
+@(private)
+resource_claim_maybe :: proc(t: ^ResourceTable($T, $N), h: TuckResult(SlabRef)) {
+	if h.status == .Ok do resource_claim(t, h.value)
 }
 
 // The program's end: say what is still open, then close everything, last

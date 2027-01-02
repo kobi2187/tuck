@@ -13,7 +13,7 @@
 # function of its own (`TuckJˑfˑN`): D has no statement-expression to run
 # the scope exits and return in one place.
 import std/[strutils, sets, tables]
-import ../../[ast, stages]
+import ../../[ast, resolution, stages]
 from ../../codegen_common import metalBuild
 import ./d_ctx, ./d_expr
 
@@ -66,6 +66,11 @@ proc genFrameType(ctx: var DCodegenCtx, d: Decl, plan: StagePlan): string =
   if plan.subs.len > 0: result.add "    TuckUˑ" & d.name & " tuckSub;\n"
   result.add "}\n"
 
+proc holderLine(): string =
+  ## A stage runs as its frame's holder (lowering_connections), where the
+  ## program has resources.
+  if programHasResources(): "        rt.tuckHolderCur = tuckF.tuckHdr.holder;\n" else: ""
+
 proc genFrameNew(ctx: var DCodegenCtx, d: Decl): string =
   let r = ctx.resultType(d)
   var params = @[frameType(d.name) & "* tuckAt", "rt.TuckSlot!(" & r & ")* tuckRes",
@@ -81,7 +86,8 @@ proc genFrameNew(ctx: var DCodegenCtx, d: Decl): string =
             else: "    if (f is null) f = new " & frameType(d.name) & ";\n") &
            "    else { *f = " & frameType(d.name) & ".init; f.tuckHdr.embedded = true; }\n" &
            "    f.tuckHdr.stage = &" & stageName(d.name, 0) & ";\n" &
-           "    f.tuckRes = tuckRes;\n    f.tuckDest = tuckDest;\n"
+           "    f.tuckRes = tuckRes;\n    f.tuckDest = tuckDest;\n" &
+           (if programHasResources(): "    f.tuckHdr.holder = rt.tuckHolderCur;\n" else: "")
   for p in d.fnParams: result.add "    f." & p.name & " = " & p.name & ";\n"
   result.add "    return f;\n}\n"
 
@@ -208,7 +214,7 @@ proc genStageStmt(ctx: var DCodegenCtx, plan: StagePlan, s: Expr): string =
 proc genStage(ctx: var DCodegenCtx, d: Decl, plan: StagePlan, k: int): string =
   let st = plan.stages[k]
   result = "rt.TuckHop " & stageName(d.name, k) & "(void* env)\n{\n" &
-           "    auto tuckF = cast(" & frameType(d.name) & "*) env;\n    with (*tuckF)\n    {\n" &
+           "    auto tuckF = cast(" & frameType(d.name) & "*) env;\n    with (*tuckF)\n    {\n" & holderLine() &
            ctx.takes(plan, k)
   for s in st.stmts: result.add ctx.genStageStmt(plan, s)
   let last = if st.stmts.len > 0: st.stmts[^1] else: nil
@@ -262,7 +268,7 @@ proc genIoHelper(ctx: var DCodegenCtx, d: Decl, plan: StagePlan, t: Term): strin
   ## A statement that may park, as a function a worker runs with the frame
   ## as its environment (tuck_coro.d's tuckSlOnStack).
   "void " & ioName(d, t.site) & "(void* env)\n{\n" &
-    "    auto tuckF = cast(" & frameType(d.name) & "*) env;\n    with (*tuckF)\n    {\n" &
+    "    auto tuckF = cast(" & frameType(d.name) & "*) env;\n    with (*tuckF)\n    {\n" & holderLine() &
     ctx.genStageStmt(plan, t.stmt) & "    }\n}\n"
 
 proc genBodies(ctx: var DCodegenCtx, d: Decl, plan: StagePlan): string =

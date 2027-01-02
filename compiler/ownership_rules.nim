@@ -176,6 +176,7 @@ proc kindUses(res: Resolution, e: Expr): seq[ChildUse] =
   of exkIfaceIs: @[(e.tagSubject, uBorrow)]
   of exkIs: @[(e.isOf, uBorrow)]
   of exkLatestIs: @[]   # reads the registry's own slot, no local value
+  of exkResConn: @[(e.connHandle, uBorrow)]   # a handle is a plain value
   of exkIfacePayload: @[(e.tagSubject, uProject)]
   of exkWrapOk, exkAbsent: @[(e.optValue, uThrough)]
   of exkPoolOp:

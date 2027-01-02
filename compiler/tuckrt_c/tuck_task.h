@@ -41,6 +41,8 @@ typedef struct tk_frame {
   tk_stage stage;                  /* where it goes on */
   struct tk_frame *caller, *next;
   bool embedded;                   /* inside another frame, or on a stack */
+  uint32_t holder;                 /* who runs in it (tuck_rt.h's holders): a
+                                    * task's own, or its maker's */
 } tk_frame;
 /* A task somebody awaits: the awaiting frame, or TK_DONE once the task is done.
  * One word, so the handover is one swap on either side, and that swap is the
@@ -128,6 +130,7 @@ typedef struct tk_pool_node {
 #endif
 typedef struct tk_actor {           /* all zero is one not started yet */
   bool (*drain)(void);
+  uint32_t holder;                  /* the actor as a holder of resources, once it has one */
 #ifdef TUCK_POOL
   tk_pool_node node;                /* all its scheduling */
   struct tk_co *co;                 /* a pinned one's stack, on its home worker */
@@ -183,6 +186,7 @@ void tk_wait_on(tk_actor *a, bool (*pred)(void), bool wide);
 typedef struct tk_actor {
   tk_frame frame;                  /* first: an actor that never waits is a frame */
   bool (*drain)(void);
+  uint32_t holder;                 /* the actor as a holder of resources, once it has one */
   struct tk_co *co;                /* one that may wait has a stack */
   bool queued, working;
   int64_t probe, answered;
@@ -190,6 +194,17 @@ typedef struct tk_actor {
   struct tk_actor *next;
 } tk_actor;
 #endif
+/* One drain of `a`'s mailbox, run as the actor: its handlers hold what they
+ * use as one lasting holder. */
+static inline bool tk_drain_held(tk_actor *a) {
+  uint32_t prev = tk_holder_cur;
+  bool more;
+  if (!a->holder) a->holder = tk_holder_new();
+  tk_holder_cur = a->holder;
+  more = a->drain();
+  tk_holder_cur = prev;
+  return more;
+}
 enum { TK_WAIT, TK_ASSERT, TK_DROP,     /* a full mailbox: `on_full` */
        TK_NOW = 4 };                    /* and an urgent message: never kept in a run */
 

@@ -101,6 +101,7 @@ void *tk_frame_new(void *at, size_t size, tk_stage stage) {
   memset(f, 0, size);
   f->stage = stage;
   f->embedded = at != 0;
+  f->holder = tk_holder_cur;
   return f;
 }
 
@@ -130,7 +131,9 @@ static bool run_frame(void) {
   tuck_irq_restore(saved);
   if (!f) return false;
   tk_hop h = {f->stage, f};
+  uint32_t holder = tk_holder_cur;   /* each stage sets its own; the driver is itself after */
   while (h.fn) h = h.fn(h.env);
+  tk_holder_cur = holder;
   return true;
 }
 void tk_run_frames(void) { while (run_frame()) {} }
@@ -209,7 +212,7 @@ static tk_hop actor_stage(void *env) {
     if (quiet) a->queued = false;
     tuck_irq_restore(saved);
     if (quiet) return (tk_hop){0, 0};
-    while (a->drain()) {}
+    while (tk_drain_held(a)) {}
   }
 }
 static void notify(tk_actor *a) {

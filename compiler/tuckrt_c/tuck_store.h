@@ -115,6 +115,9 @@ typedef struct {
   uint8_t state;
   tk_closer close;
   const char *site;      /* where it was acquired */
+  uint32_t *holders;     /* who is connected to it (tuck_rt.h's holders) */
+  int32_t n_holders, cap_holders;
+  int32_t pending;       /* handles passed on and not yet received */
 } tk_row;
 typedef struct {
   const char *kind;
@@ -133,6 +136,11 @@ typedef struct {
 } tk_resources;
 /* A row to put the object in, and its handle; NULL when the table is full. */
 void *tk_acquire(tk_resources *t, const char *site, tk_closer close, tk_ref *h);
+/* `h` is given to a task or an actor: the row stays open until it is received,
+ * and given at the giver's last use (`last`), the giver's connection goes. */
+void tk_resource_pass(tk_resources *t, tk_ref h, bool last);
+/* A task or an actor receives `h`: the running holder is connected to it. */
+void tk_resource_claim(tk_resources *t, tk_ref h);
 static inline int tk_chunk_of(uint32_t i) {   /* which chunk row `i` is in */
 #if defined(__GNUC__) && !defined(__TINYC__)
   return 31 - __builtin_clz((i >> 3) + 1);

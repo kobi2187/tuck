@@ -18,6 +18,7 @@ TuckFrameHdr :: struct {
 	caller:   ^TuckFrameHdr,
 	next:     ^TuckFrameHdr,
 	embedded: bool, // built inside another frame or on main's stack: never freed
+	holder:   u32, // who runs in it (tuck_resources.odin): a task's own, or the caller's
 }
 
 // A task's result: `waiter` is the awaiting frame, or tuckSlDone() once the
@@ -53,9 +54,11 @@ tuckSlHasReady :: proc "contextless" () -> bool {return slHead != nil}
 
 tuckSlDrive :: proc(h: TuckHop) {
 	h := h
+	holder := tuckHolderCur // each stage sets its own; the driver is itself after
 	tuckSlDriving += 1
 	for h.fn != nil {h = h.fn(h.env)}
 	tuckSlDriving -= 1
+	tuckHolderCur = holder
 }
 
 // Run the first ready frame until it pauses or finishes; false when none.

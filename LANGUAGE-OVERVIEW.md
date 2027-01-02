@@ -2261,10 +2261,14 @@ Three things to know:
   `h is Open` is TK-RS14 too: the answer is known.
   A handle whose object is gone answers `Closed`, never another object, which
   closes the fd-reuse bug class by construction. Two kinds' handles are
-  different types. Sharing one handle among tasks, with each task's
-  connection and the last one out closing it, is the design in
-  `docs/design/2027-01-02-resources-as-connections.md`; today `finish` closes
-  it for every copy.
+  different types.
+- **`finish` ends YOUR connection; the last one out closes.** Main, each actor
+  and each task that uses a handle is connected to its object: on `acquire`,
+  and on receiving it (a task's argument, an actor's message). `finish h, k`
+  ends the running one's connection; the object closes when none is left. A
+  task's end ends its connections, finished or not. Giving a handle to a task
+  at your last use of it passes your connection on, so the task holds it
+  alone (`docs/design/2027-01-02-resources-as-connections.md`).
 - **One table per kind, for the whole program.** Main, actors and library code
   all use it, each on its own thread (the runtime locks what changes it).
 - **The three policies differ only in WHEN the closing fn runs.** The handle

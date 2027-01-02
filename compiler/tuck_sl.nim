@@ -15,6 +15,7 @@
 ## an fd, a timer or a mailbox is phase 4: until then a frame calling a
 ## parking extern blocks its thread exactly as `main` does.
 import ./tuck_mem
+import ./tuck_holders   # tuckHolderCur: the holder a stage runs as
 import ./tuck_say   # tuckSay: stderr, logcat on Android, the console on metal
 when defined(tuckLib): import ./tuck_gate
 import std/volatile   # the ISR slot: a polled flag must never be cached
@@ -59,6 +60,8 @@ type
     next*: ptr TuckFrameHdr
     embedded*: bool    ## built inside another frame or on main's stack
                        ## (#219): finishing it frees nothing
+    holder*: uint32    ## who runs in it (tuck_holders.nim): a task's own, or
+                       ## the caller's for a fn's frame
 
   TuckSlot*[T] = object
     ## A task's result. The task writes `value`, then sets `waiter` to
@@ -149,10 +152,14 @@ proc tuckSlCannotPark*() {.noreturn.} =
   quit 70
 
 proc tuckSlDrive*(h: TuckHop) {.inline.} =
+  ## Each stage sets the holder it runs as (tuck_holders); whoever drives them
+  ## is itself again after.
   var h = h
+  let holder = tuckHolderCur
   inc tuckSlDriving
   while h.fn != nil: h = h.fn(h.env)
   dec tuckSlDriving
+  tuckHolderCur = holder
 
 # --- whose turn it is -----------------------------------------------------------
 # A statement that may wait runs at once. Every one is counted, and the one after

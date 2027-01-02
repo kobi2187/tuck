@@ -30,6 +30,7 @@ type
     frame: TuckFrameHdr    ## first: the scheduler runs this header
     drain: DrainProc
     queued: bool
+    holder: uint32         ## the actor as a holder of resources, once it has one
 
 static: doAssert sizeof(Mailbox[uint8, 4]) == 4 + 4,
   "a metal mailbox is its messages plus two 16-bit indices"
@@ -95,6 +96,9 @@ proc actorFrameStage(env: pointer): TuckHop {.nimcall.} =
   let saved = tuckCriticalEnter()
   slot.queued = false
   tuckCriticalExit(saved)
+  # run as the actor: one lasting holder of what its handlers use
+  if slot.holder == 0: slot.holder = tuckHolderNew()
+  tuckHolderCur = slot.holder
   while slot.drain(): discard
   tuckNoStep
 

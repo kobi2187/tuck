@@ -21,6 +21,7 @@ module tuck_coro;
 import tuck_say : tuckSay;
 import tuck_arena;
 import tuck_sl;   // stackless frames are ready work too (#216)
+import tuck_holders;   // who is connected to a resource: an actor is, while it handles
 import tuck_gate;
 public import tuck_gate : tuckOnActor;   // a library's calls into the app ask it
 import core.stdc.stdlib : abort;
@@ -103,6 +104,8 @@ struct Coroutine
     Coroutine* nextIdle; /// a library's: the next one waiting for a condition
     void* owner;         /// --actors:pool: the pinned actor whose handlers run
                          /// here, so code inside them knows whom it serves
+    uint holder;         /// who runs in it (tuck_holders): its maker's, until
+                         /// its task enters a holder of its own
 }
 
 // PER THREAD, not per program. Each actor runs on its own OS thread with its
@@ -146,6 +149,7 @@ Coroutine* newCoroutine(void delegate() fn, size_t stackSize = TuckStackSize)
     *co = Coroutine.init;
     co.entryPoint = fn;
     co.state = CoroutineState.Ready;
+    co.holder = tuckHolderCur;
     // mco_desc_init fills coro_size/alignment/allocator internals that
     // mco_create validates; a hand-zeroed desc fails with INVALID_ARGUMENTS.
     auto desc = mco_desc_init(&trampoline, stackSize);
@@ -163,7 +167,11 @@ void resume(Coroutine* c)
     auto prev = activeCoroutine;
     activeCoroutine = c;
     c.state = CoroutineState.Running;
+    const holder = tuckHolderCur;
+    tuckHolderCur = c.holder;
     mco_resume(c.handle);
+    c.holder = tuckHolderCur;
+    tuckHolderCur = holder;
     activeCoroutine = prev;
     if (mco_status(c.handle) == MCO_DEAD)
         c.state = CoroutineState.Finished;
@@ -1063,6 +1071,7 @@ else
 private struct ActorSlot
 {
     TuckFrameHdr frame;   /// FIRST, so a frame actor's slot IS its frame
+    uint holder;          /// the actor as a holder of resources, once it has one
     Coroutine* co;        /// single mode: the actor's coroutine (null: a frame)
     bool queued;          /// single mode: queued already, so a send does not queue it twice
     bool pooled;          /// --actors:pool: it runs in turns on the workers,
@@ -1373,6 +1382,17 @@ private bool handleMail(ActorSlot* slot)
 {
     gHandling = true;
     scope (exit) gHandling = false;
+    return drainHeld(slot);
+}
+
+/// One drain of the mailbox, run as the actor: its handlers hold what they use
+/// as one lasting holder (tuck_holders).
+private bool drainHeld(ActorSlot* slot)
+{
+    if (slot.holder == 0) slot.holder = tuckHolderNew();
+    const prev = tuckHolderCur;
+    tuckHolderCur = slot.holder;
+    scope (exit) tuckHolderCur = prev;
     return slot.drain();
 }
 
@@ -1553,7 +1573,7 @@ private TuckHop actorFrameStage(void* env)
     auto slot = cast(ActorSlot*) env;
     auto outer = gFrameActor;
     gFrameActor = slot;
-    while (slot.drain()) {}
+    while (drainHeld(slot)) {}
     gFrameActor = outer;
     answerProbe(slot);
     slot.queued = false;
@@ -1584,7 +1604,7 @@ private void* startSingle(DrainProc drain, bool asFrame)
         slot.co = newCoroutine(delegate() {
             for (;;)
             {
-                while (slot.drain()) {}
+                while (drainHeld(slot)) {}
                 answerProbe(slot);
                 slot.queued = false;
                 suspend();       // until a send queues it again
