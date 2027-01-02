@@ -262,10 +262,16 @@ and `finish` a stream early to abandon a branch.
 
 ## 7. Order of work
 
-**The essence is connecting to the outside world (ruled 2027-01-02).** First
-the built-in machinery, then the basic connections: files, TCP and UDP sockets,
-listeners, child processes, stdio, devices. Helpers, abstractions, formats and
-specific algorithms come later, built on top, as ordinary Tuck.
+**Who is responsible for what (ruled 2027-01-02).**
+
+- **Safe and hard to get wrong is the language's and the compiler's job.**
+  Connections, holders, close order, whole operations, the checks: none of it
+  is left to a library's discipline or to the user's care.
+- **Reaching the outside world is the stdlib's important functionality:**
+  files, TCP and UDP sockets, listeners, child processes, stdio and devices.
+  It comes first.
+- **Ergonomics come later,** built on top as ordinary Tuck: helpers,
+  abstractions, formats, specific algorithms.
 
 1. Handles as plain names. `Holder`. Connections: connect on acquire, use or
    receipt; hand-off at last use; `finish` ends yours; last out closes; a
@@ -297,5 +303,6 @@ specific algorithms come later, built on top, as ordinary Tuck.
   built-in type, `Holder` (1.2).
 - Deterministic closing order: a resource closes after every resource that
   holds it.
-- Connecting to the outside world is the essence. The rest of the libraries
-  need no new language support.
+- Safety is the language's and compiler's responsibility. Reaching the
+  outside world is the stdlib's important functionality. Ergonomics come
+  later, on top.
