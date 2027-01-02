@@ -74,7 +74,7 @@ object holds another's handle.
   how a stream keeps each reader's position, and how a database could keep a
   transaction per holder. Inside the kind's module, `h.mine` is the calling
   holder's state:
-  ```tuck
+  ```tuck-rejected
   resources:
     pipe = Pipe [per_holder: Reader, leave: :dropReader]
   ```
@@ -140,7 +140,7 @@ fn addUser({name: str}) -> !void [io, resource: store, error: DbError]:
 A stream is a resource, and so is every buffer in a pipeline. The same table,
 the same closing fns and the same reports apply to them.
 
-```tuck
+```tuck-rejected
 fn rip({track: int, name: str}) -> !void [io, resource: pipe, error: RipError]:
   let pcm  = {track: track} cdda                            # a source: 2352-byte sectors
   let wav  = {s: pcm} toWav                                 # a stage

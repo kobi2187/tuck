@@ -108,8 +108,8 @@ fn withScratch({n: int}) -> int:
     scratch = 0
   return scratch + 1
 
-# A handle is handed over, never copied: it is bound with `@` (`let @sock`),
-# looked at by its plain name, and given away as `@sock`, once, on every path.
+# A handle is handed over, never copied: it is bound with `@` (`let sock`),
+# looked at by its plain name, and given away as `sock`, once, on every path.
 #
 # `finish` ends the object: the handle is the table's again HERE under every
 # policy, and the closing fn runs ONCE. Whether it runs now, at a sweep, or at
@@ -124,10 +124,10 @@ fn withScratch({n: int}) -> int:
 # release is read far more often than it is written, and the reader should not
 # have to find the declaration of `sock` to learn which table this touches.
 fn serve({port: u16}) -> int [io, resource: udp]:
-  let @sock = {port: port} openUdp
+  let sock = {port: port} openUdp
   if sock.ok:
     defer:
-      finish @sock.value, udp
+      finish sock.value, udp
     {sock: sock.value, bytes: 1} count
     return sock.value.sent
   return 0

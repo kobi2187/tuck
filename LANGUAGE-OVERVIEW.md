@@ -2252,24 +2252,21 @@ Three things to know:
   follows. A kind declared twice is TK-RS02 — its cap and policy belong to one
   table, so two blocks cannot both own it.
 - **The table holds the object; you hold a handle.** A `UdpHandle` is a small
-  ticket, and it is `[handover]`: never copied, in one hand at a time, bound
-  with `let @h = acquire ...` and given away as `@h`, exactly once on every
-  path (`finish @h.value, udp`, a send, a store, a return, `discard @h`).
-  `h.sent = 5` changes the one object. A list of them is emptied by `for @h in
-  @hs:`, a record holding one is taken apart by `let {conn: @c} = @s`, and an actor keeps one in a `?T` field, which
-  `@conn` leaves `none`. An object does the same: its `?T` field is handed
-  over by `@self.conn` in a member, which changes `self`, and the object says
-  so, `object Line [handover]:` (TK-TR07, as a `type` does).
+  ticket naming its table entry, a plain value copied like an int: store it,
+  pass it, send it to an actor, keep a list of them (ruled 2027-01-02). `@h`
+  on one is refused (TK-TR06: "write `h`"). `h.sent = 5` changes the one
+  object, seen through every copy. `h discard` lets one go on purpose.
   Where `h is Open` is false the table has closed the object under the
-  handle: it is not read there (TK-RS14), but the handle is still yours to
-  let go of.
-  A handle whose object is gone is a caught error rather than a write to the
-  wrong file, which closes the fd-reuse bug class by construction. Two kinds'
-  handles are different types.
+  handle: it is not read there (TK-RS14). After your own `finish`, asking
+  `h is Open` is TK-RS14 too: the answer is known.
+  A handle whose object is gone answers `Closed`, never another object, which
+  closes the fd-reuse bug class by construction. Two kinds' handles are
+  different types. Sharing one handle among tasks, with each task's
+  connection and the last one out closing it, is the design in
+  `docs/design/2027-01-02-resources-as-connections.md`; today `finish` closes
+  it for every copy.
 - **One table per kind, for the whole program.** Main, actors and library code
-  all use it, each on its own thread (the runtime locks what changes it). A
-  handle sent to an actor is the actor's from then on: the sender has handed it
-  over, and may not even look at it again (TK-TR06).
+  all use it, each on its own thread (the runtime locks what changes it).
 - **The three policies differ only in WHEN the closing fn runs.** The handle
   dies at `finish` under all of them, so buggy code behaves the same way in
   every mode. `strict` closes there; `lazy` at a ~75% watermark sweep, INLINE,

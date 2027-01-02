@@ -54,6 +54,7 @@ type
     kindOf: Table[string, string]   ## handle -> its kind
     lineOf: Table[string, int]      ## handle -> where it was bound
     finishedSomewhere: HashSet[string]
+    plain: HashSet[string]       ## names of a handle itself, not a `?H`
     warned: HashSet[string]
     takes: Table[string, bool]      ## memo: "fn\0param" takes the handle over
     sends: Table[string, string]    ## memo: "fn\0param" -> the actor it sends it to
@@ -249,6 +250,7 @@ proc renamed(w: var Walk, src, to: string, s: Env): Env =
     if now == src: result.aka[old] = to
   result.aka[src] = to
   w.bindHandle(to, w.kindOf[src], w.lineOf[src])
+  w.plain.incl to
 
 proc assignFlow(w: var Walk, e: Expr, s: Env): Env =
   let v = e.assignVal
@@ -313,9 +315,9 @@ proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
   of exkHandleOpen:                              # a test, not a use
     if named(e.openHandle, s) != "": return s
     result = w.flowChildren(e, s)
-  of exkDiscard:                                 # `discard @h`: let go on purpose
+  of exkDiscard:                                 # `h discard`: let go on purpose
     let v = e.discardVal
-    let h = if v != nil and v.kind == exkVar and v.handsOver: named(v, s) else: ""
+    let h = named(v, s)
     if h == "": return w.flowChildren(e, s)
     result = s
     result.hs[h] = {hMoved}
@@ -360,11 +362,13 @@ proc okTest(cond: Expr, s: Env): (string, bool) =
     return (c.receiver.name, negated)
   ("", false)
 
-proc openTest(cond: Expr, s: Env): (Env, Env) =
+proc openTest(w: var Walk, cond: Expr, s: Env): (Env, Env) =
   ## `match h:` — open in the `Open:` arm, whatever was finished before it;
-  ## finished in the `Closed:` one.
+  ## finished in the `Closed:` one. Asked after the holder's own `finish`, it
+  ## has one answer, so the question is a mistake (TK-RS14).
   let h = named(cond.openHandle, s)
   if h == "": return (s, s)
+  w.use(h, s, cond, "asked whether it is Open")
   var yes = s
   var no = s
   let st = s.hs[h]
@@ -375,7 +379,7 @@ proc openTest(cond: Expr, s: Env): (Env, Env) =
 
 proc narrowIf(w: var Walk, cond: Expr, s: Env): (Env, Env) =
   ## `if h.ok:` — the then-branch holds it, the else-branch does not.
-  if cond != nil and cond.kind == exkHandleOpen: return openTest(cond, s)
+  if cond != nil and cond.kind == exkHandleOpen: return w.openTest(cond, s)
   let (h, negated) = okTest(cond, s)
   if h == "": return (s, s)
   var yes = s
@@ -402,17 +406,20 @@ proc atExit(w: var Walk, s: Env, line: int) =
     let how = if h in w.finishedSomewhere:
                 "does not finish on every path: it can reach line " & $line & " still open"
               else: "never finishes and never hands on"
+    let fix = if h in w.plain: "`finish " & h & ", " & kind & "` once it is done with, " &
+                                 "or `" & h & " discard` to let it go on purpose"
+              else: "`finish " & h & ".value, " & kind & "` once it is done with — in a " &
+                    "`defer:` right after the `if " & h & ".ok:` guard, so every path releases it"
     w.warnOnce(h & $at, "'" & h & "' holds a " & kind & " handle that '" & w.fnName &
       "' " & how & ", so it stays open until exit, where OPEN RESOURCES reports it. " &
-      "Fix: `finish " & h & ".value, " & kind & "` once it is done with — in a " &
-      "`defer:` right after the `if " & h & ".ok:` guard, so every path releases it",
-      at, 1)
+      "Fix: " & fix, at, 1)
 
 proc checkFn(w: var Walk, d: Decl) =
   var s = Env()
   w.kindOf.clear
   w.lineOf.clear
   w.finishedSomewhere.clear
+  w.plain.clear
   w.fnName = d.name
   for n in d.fnBody.nodes:                       # what some path finishes
     if n.kind == exkFinish and n.finishHandle != nil:
@@ -424,6 +431,7 @@ proc checkFn(w: var Walk, d: Decl) =
     let kind = handleKind(p.typ, w.kinds)
     if kind == "": continue
     w.kindOf[p.name] = kind
+    w.plain.incl p.name
     # a parameter the fn takes over is held to every path; one it only reads
     # is the caller's (line 0: never reported at exit)
     w.lineOf[p.name] = if w.takesParam(d, p.name): d.span.line else: 0

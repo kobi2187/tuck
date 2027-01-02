@@ -21,7 +21,6 @@ proc declaresHandover*(t: Type): bool =
   t != nil and t.attrs.anyIt(it.name == "handover")
 
 proc handoverNamed(res: Resolution, m: Module, name: string): bool =
-  if name in res.handleTypes: return true
   let d = res.typeDeclOf(m, Type(kind: tkNamed, name: name))
   d != nil and (d.kind == dkType and d.typeBody.declaresHandover or
                 d.kind == dkObject and d.objAttrs.anyIt(it.name == "handover"))

@@ -86,6 +86,7 @@ import project_file
 import property_tests
 import protocol_manifest
 import recursive_types
+import handover
 import resources
 import resources_rt
 import roadmap
@@ -170,6 +171,7 @@ let registry: seq[Entry] = @[
   ("groups",              SuiteProc(groups.run),              false),
   ("guarded_buffers",     SuiteProc(guarded_buffers.run),     false),
   ("h2tuck",              SuiteProc(h2tuck.run),              false),
+  ("handover",            SuiteProc(handover.run),            false),
   ("identity",            SuiteProc(identity.run),            true),
   ("interface_call",      SuiteProc(interface_call.run),      true),
   ("interface_dispatch",  SuiteProc(interface_dispatch.run),  false),
