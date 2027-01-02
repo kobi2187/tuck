@@ -542,6 +542,40 @@ fn main() -> int [io, resource: conn]:
   t.src door.replace("{h: @old.value}", "{h: waiting.value}\n      discard @old")
   t.badCheck "...and a plain name of it only looks", "TK-TR06.*Hand over `@waiting.value`"
 
+  # `err` leaves the fn as `return` does (#433): a handle finished on a path
+  # that ends in `err` is not finished on the paths after it.
+  t.src """
+type Sock:
+  fd: int
+
+type Oops:
+  | Failed
+
+resources:
+  sock = Sock
+
+fn closeSock({s: Sock}) -> void:
+  return
+
+fn use({fd: int}) -> !int [io, resource: sock, error: Oops]:
+  let @h = acquire {fd: fd} Sock, sock, :closeSock
+  if not h.ok:
+    err Failed
+  if fd > 3:
+    finish @h.value, sock
+    err Failed
+  let n = h.value.fd
+  finish @h.value, sock
+  return n
+
+fn main() -> int [io, resource: sock]:
+  let r = {fd: 2} use
+  if not r.ok:
+    return 1
+  return r.value
+"""
+  t.okCheck "a path that ends in `err` does not go on (#433)"
+
   # An object's `?T` field is the same as an actor's: `@self.conn` hands over
   # what it holds and leaves `none`, so the member changes `self` and the
   # object is `[handover]` too (TK-TR07), declared as a `type` is.

@@ -322,10 +322,6 @@ proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
     if e.name in w.wholes: return        # a part of it is read: takePart's
     if e.handsOver: w.handOver(e, result)
     else: w.look(e, result)
-  of exkRaise:
-    handled = true
-    result = w.flowChildren(e, s)
-    if not result.dead: w.failLost(result)
   else: discard      # not a gap: nothing else declares or hands over
 
 # --- where each may be written ----------------------------------------------
