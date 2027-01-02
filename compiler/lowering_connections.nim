@@ -25,6 +25,8 @@
 # actor keeps its row open until the receiver claims it (the pass counts it),
 # and given at the giver's last use, the giver's connection goes with it. An
 # actor's handler claims what it receives; the actor is one lasting holder.
+# A task returning a handle passes its connection with it, and whoever binds
+# the task's result (`let h = {..} open`, or `return {..} open`) claims it.
 #
 # Only where the program declares resource kinds: elsewhere nothing changes.
 import std/sets
@@ -104,6 +106,38 @@ proc passesFor(res: Resolution, m: Module, s: Expr, stored: HashSet[string]): se
         b.name notin stored
       result.add conn(rcPass, v.span, kind, res.freshCopy(v), optional, last)
 
+proc taskResult(res: Resolution, m: Module, e: Expr): (string, bool) =
+  ## The kind of handle a task call `e` returns, and whether it is a `?H`.
+  if e == nil or e.kind != exkCall: return ("", false)
+  let d = calleeDecl(res, m, e)
+  if d == nil or d.kind != dkTask: return ("", false)
+  handleOf(res.typeFor(e))
+
+proc claimsAfter(res: Resolution, m: Module, s: Expr): seq[Expr] =
+  ## `let h = {..} open`, where the task `open` returns a handle: the task
+  ## passed its connection on, and the one that awaited it is connected now.
+  if s.kind != exkAssign or s.target == nil or s.target.kind != exkVar: return
+  let (kind, optional) = res.taskResult(m, s.assignVal)
+  if kind != "":
+    result.add conn(rcClaim, s.span, kind, res.freshCopy(s.target), optional)
+
+var leftCounter = 0
+
+proc boundResult(res: Resolution, s: Expr): Expr =
+  ## `return val` as `let tuckLeftN = val` (returned), with the return
+  ## reading the name.
+  inc leftCounter
+  let t = res.typeFor(s.returnVal)
+  let name = "tuckLeft" & $leftCounter
+  result = Expr(span: s.span, kind: exkAssign, isDecl: true, assignVal: s.returnVal,
+                target: res.typed(Expr(span: s.span, kind: exkVar, name: name), t))
+  s.returnVal = res.typed(Expr(span: s.span, kind: exkVar, name: name), t)
+
+proc returnsTaskHandle(res: Resolution, m: Module, s: Expr): seq[Expr] =
+  ## `return {..} open`: connected to what the task returns, then returning it.
+  let bound = res.boundResult(s)
+  @[bound] & res.claimsAfter(m, bound) & @[s]
+
 proc blocksOf(body: Expr): seq[Expr] =
   ## Every statement list under `body`, gathered before any is changed.
   for n in body.nodes:
@@ -114,21 +148,24 @@ proc passInBlocks(res: Resolution, m: Module, body: Expr, stored: HashSet[string
     var stmts: seq[Expr]
     for s in b.stmts:
       stmts.add res.passesFor(m, s, stored)
-      stmts.add s
+      if s.kind == exkReturn and res.taskResult(m, s.returnVal)[0] != "":
+        stmts.add res.returnsTaskHandle(m, s)
+      else:
+        stmts.add s
+        stmts.add res.claimsAfter(m, s)
     b.stmts = stmts
-
-var leftCounter = 0
 
 proc leaving(res: Resolution, s: Expr): seq[Expr] =
   ## A task's way out, with its connections ended first. A returned value is
   ## read before that: `return c.id` reads `c` while the task still holds it.
+  ## A returned handle takes the task's connection with it, for the one that
+  ## awaits the task to claim.
   if s.kind == exkReturn and s.returnVal != nil:
-    inc leftCounter
-    let t = res.typeFor(s.returnVal)
-    let name = "tuckLeft" & $leftCounter
-    result.add Expr(span: s.span, kind: exkAssign, isDecl: true, assignVal: s.returnVal,
-                    target: res.typed(Expr(span: s.span, kind: exkVar, name: name), t))
-    s.returnVal = res.typed(Expr(span: s.span, kind: exkVar, name: name), t)
+    let bound = res.boundResult(s)
+    result.add bound
+    let (kind, optional) = handleOf(res.typeFor(bound.target))
+    if kind != "":
+      result.add conn(rcPass, s.span, kind, res.freshCopy(bound.target), optional, last = true)
   result.add conn(rcLeave, s.span)
   result.add s
 

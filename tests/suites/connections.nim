@@ -84,6 +84,26 @@ fn main() -> int [io, resource: conn]:
   t.checkSilent "a handle given to a task is handed on, and a task leaves what it holds",
                 "TK-RS12"
 
+  # A task that returns a handle passes its connection with it: the task's
+  # end does not close what the one awaiting it now holds.
+  t.src kind & """
+task open({n: int}) -> ?ConnHandle [io, resource: conn]:
+  return acquire {id: n} Conn, conn, :hangUp
+fn opened() -> ?ConnHandle [io, resource: conn]:
+  return {n: 6} open
+fn main() -> int [io, resource: conn]:
+  let h = {} opened
+  if not h.ok:
+    return 1
+  let id = h.value.id
+  "got it" printLine
+  finish h.value, conn
+  "main done" printLine
+  return id
+"""
+  t.hostRuns "a handle a task returns is the awaiting one's", 6,
+             "got it\nclose 6\nmain done\n"
+
   # Two tasks share one handle: the first `finish` ends its own connection,
   # and the handle closes when the last holder is done.
   t.src kind & """
