@@ -781,7 +781,7 @@ proc implicitTailValue*(body: Expr): Expr =
     else: nil
   of exkReturn, exkRaise, exkFor, exkWhile, exkBreak, exkContinue,
      exkAssign, exkAppend, exkDrop, exkReset, exkProbe, exkBlock, exkSelect, exkSend, exkDiscard,
-     exkTripleDot, exkEnter, exkHandover, exkRestart:
+     exkTripleDot, exkEnter, exkHandover, exkRestart, exkResConn:
     nil
   of exkLit, exkVar, exkField, exkQualified, exkStruct, exkList, exkFill, exkCall,
      exkChain, exkBinary, exkUnary, exkCast, exkBracket, exkBracketAssign, exkImport,

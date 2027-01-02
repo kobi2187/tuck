@@ -86,6 +86,8 @@ import project_file
 import property_tests
 import protocol_manifest
 import recursive_types
+import connections
+import handover
 import resources
 import resources_rt
 import roadmap
@@ -142,6 +144,7 @@ let registry: seq[Entry] = @[
   ("c_sanitizers",        SuiteProc(c_sanitizers.run),        false),
   ("cli_smoke",           SuiteProc(cli_smoke.run),           false),
   ("complexity",          SuiteProc(complexity.run),          true),
+  ("connections",         SuiteProc(connections.run),         false),
   ("containers_bench",    SuiteProc(containers_bench.run),    false),
   ("crash_decode",        SuiteProc(crash_decode.run),        true),
   ("cross_module",        SuiteProc(cross_module.run),        false),
@@ -170,6 +173,7 @@ let registry: seq[Entry] = @[
   ("groups",              SuiteProc(groups.run),              false),
   ("guarded_buffers",     SuiteProc(guarded_buffers.run),     false),
   ("h2tuck",              SuiteProc(h2tuck.run),              false),
+  ("handover",            SuiteProc(handover.run),            false),
   ("identity",            SuiteProc(identity.run),            true),
   ("interface_call",      SuiteProc(interface_call.run),      true),
   ("interface_dispatch",  SuiteProc(interface_dispatch.run),  false),

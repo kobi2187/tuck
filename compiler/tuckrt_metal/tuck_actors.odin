@@ -21,6 +21,7 @@ ActorSlot :: struct {
 	frame:  TuckFrameHdr, // first: the scheduler runs this header
 	drain:  DrainProc,
 	queued: bool,
+	holder: u32,          // the actor as a holder of resources, once it has one
 }
 
 TUCK_MAX_ACTORS :: #config(TUCK_MAX_ACTORS, 16)
@@ -70,6 +71,9 @@ actorFrameStage :: proc(env: rawptr) -> TuckHop {
 	saved := tuck_irq_save()
 	slot.queued = false
 	tuck_irq_restore(saved)
+	// run as the actor: one lasting holder of what its handlers use
+	if slot.holder == 0 do slot.holder = tuckHolderNew()
+	tuckHolderCur = slot.holder
 	for slot.drain() {}
 	return TuckHop{}
 }

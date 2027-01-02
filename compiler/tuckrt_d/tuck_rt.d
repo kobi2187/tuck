@@ -22,6 +22,7 @@ import core.atomic : cas, atomicLoad, atomicStore, atomicFence;
 public import tuck_coro;
 public import tuck_sl;   // frames and stages: --concurrency:stackless (#216)
 public import tuck_arena;
+public import tuck_holders;   // who is connected to a resource (tuck_holders.d)
 import tuck_say : tuckSay;
 
 /// MEMORY IS THE PROGRAM'S. The ownership rules decide every copy, move and
@@ -1469,6 +1470,9 @@ struct ResourceRow(T)
                      /// row's `next` is the next free one
     ResourceCloser close;
     string site;     /// where it was acquired: the report's whole value
+    uint* holders;   /// who is connected to it (tuck_holders)
+    int nHolders, capHolders;
+    int pending;     /// handles passed on and not yet received
     T value;         /// the object
 }
 
@@ -1605,10 +1609,42 @@ TuckResult!SlabRef acquireResource(T, size_t N)(ref ResourceTable!(T, N) t, T v,
     r.close = close;
     r.site = site;
     r.value = v;
+    r.nHolders = 0;
+    r.pending = 0;
     if (t.last != 0) t.rowAt(t.last - 1).next = i + 1;
     t.last = i + 1;
     t.count++;
-    return tok(SlabRef(i, r.gen));
+    auto h = SlabRef(i, r.gen);
+    rowConnect(t, h, tuckHolderCur);   // whoever acquires it holds it
+    return tok(h);
+}
+
+/// `who` holds row `h` from here on, once. The table is locked.
+private void rowConnect(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h, uint who)
+{
+    auto r = t.rowAt(h.slot);
+    foreach (i; 0 .. r.nHolders) if (r.holders[i] == who) return;
+    r.holders = grown(r.holders, r.nHolders, r.capHolders);
+    r.holders[r.nHolders++] = who;
+    holderAdd(who, &leaveErased!(T, N), cast(void*) &t, h.slot, h.gen);
+}
+
+/// `who` no longer holds row `h`; false if it did not. The table is locked.
+private bool rowDisconnect(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h, uint who)
+{
+    auto r = t.rowAt(h.slot);
+    foreach (i; 0 .. r.nHolders)
+        if (r.holders[i] == who)
+        {
+            r.holders[i] = r.holders[--r.nHolders];
+            return true;
+        }
+    return false;
+}
+
+private void leaveErased(T, size_t N)(void* t, uint slot, uint gen, uint who)
+{
+    leaveAs(*cast(ResourceTable!(T, N)*) t, SlabRef(slot, gen), who, false);
 }
 
 /// Close one object, then give up its row. Called with the table locked, and
@@ -1625,6 +1661,8 @@ private void resourceLetGo(T, size_t N)(ref ResourceTable!(T, N) t, int i)
     r.close(SlabRef(i, r.gen));
     tuckDrop(r.value);
     t.lockTable();
+    grownFree(r.holders);
+    r.capHolders = 0;
     r.state = RowState.Free;
     r.next = t.free;
     t.free = i + 1;
@@ -1639,13 +1677,10 @@ private void resourceSweep(T, size_t N)(ref ResourceTable!(T, N) t)
         if (t.rowAt(i).state == RowState.Finished) { resourceLetGo(t, i); left--; }
 }
 
-/// Every copy of `h` is dead from here on, whatever the policy says about when
-/// the object is closed. A handle finished already is left alone.
-void finishResource(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
+/// The last connection is gone: every copy of `h` is dead from here on,
+/// whatever the policy says about when the object is closed. Locked.
+private void closeRow(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
 {
-    t.lockTable();
-    scope (exit) t.unlockTable();
-    if (!resourceOpen(t, h)) return;
     t.rowAt(h.slot).gen++;
     t.rowAt(h.slot).state = RowState.Finished;
     t.finishedCount++;
@@ -1658,6 +1693,59 @@ void finishResource(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
             break;
         case RtResourcePolicy.Exit: break;
     }
+}
+
+/// `who`'s connection to `h` ends; the last one out closes it. One that is not
+/// connected (finished already, or never used it) changes nothing.
+private void leaveAs(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h, uint who, bool listed)
+{
+    t.lockTable();
+    scope (exit) t.unlockTable();
+    if (!resourceOpen(t, h) || !rowDisconnect(t, h, who)) return;
+    if (listed) holderDrop(who, cast(void*) &t, h.slot, h.gen);
+    auto r = t.rowAt(h.slot);
+    if (r.nHolders == 0 && r.pending == 0) closeRow(t, h);
+}
+
+/// `finish h, kind`: the running holder's connection ends. A handle whose
+/// object was closed already is left alone.
+void finishResource(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
+{
+    leaveAs(t, h, tuckHolderCur, true);
+}
+
+/// `h` is given to a task or an actor. Until it takes it, the row stays open;
+/// given at the giver's last use of it, the giver's connection goes with it.
+void resourcePass(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h, bool last)
+{
+    t.lockTable();
+    scope (exit) t.unlockTable();
+    if (!resourceOpen(t, h)) return;
+    t.rowAt(h.slot).pending++;
+    if (last && rowDisconnect(t, h, tuckHolderCur))
+        holderDrop(tuckHolderCur, cast(void*) &t, h.slot, h.gen);
+}
+
+/// A `?H` is passed on only when it holds a handle.
+void resourcePass(T, size_t N)(ref ResourceTable!(T, N) t, TuckResult!SlabRef h, bool last)
+{
+    if (h.status == TuckStatus.Ok) resourcePass(t, h.value, last);
+}
+
+/// A task or an actor receives `h`: the running holder is connected to it.
+void resourceClaim(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
+{
+    t.lockTable();
+    scope (exit) t.unlockTable();
+    if (!resourceOpen(t, h)) return;
+    auto r = t.rowAt(h.slot);
+    if (r.pending > 0) r.pending--;
+    rowConnect(t, h, tuckHolderCur);
+}
+
+void resourceClaim(T, size_t N)(ref ResourceTable!(T, N) t, TuckResult!SlabRef h)
+{
+    if (h.status == TuckStatus.Ok) resourceClaim(t, h.value);
 }
 
 /// 7.4's OPEN RESOURCES: what is unfinished and WHERE it was acquired, oldest

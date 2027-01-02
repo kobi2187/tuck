@@ -85,6 +85,20 @@ proc handsOverType(w: Walk, e: Expr): bool =
 
 proc isMarked(e: Expr): bool = e != nil and e.kind == exkVar and e.handsOver
 
+proc selfField(w: Walk, e: Expr): string =
+  ## `self.conn` (or `@self.conn`) in a member, where `conn` is the object's
+  ## `?T` field of a value that is handed over: its name here, "self.conn".
+  ## Like an actor's field, it holds one or `none`, and `@self.conn` leaves
+  ## `none` there.
+  if e == nil or e.kind != exkField or e.dotArg != nil or e.receiver == nil or
+     e.receiver.kind != exkVar or e.receiver.name != "self": return ""
+  let t = w.res.typeFor(e)
+  if t.isAbsentable and w.res.isHandover(w.m, t): "self." & e.fieldName else: ""
+
+proc isMarkedField(w: Walk, e: Expr): bool =
+  ## `@self.conn`: the field's value handed over, not `self`.
+  w.selfField(e) != "" and e.receiver.isMarked
+
 proc isWhole(e: Expr): bool =
   ## `@s.value`: all of what is in `@s`.
   e.kind == exkField and e.fieldName == "value" and e.receiver.isMarked and e.dotArg == nil
@@ -98,7 +112,7 @@ proc fresh(w: Walk, e: Expr): bool =
   ## A `[handover]` value made here (a call's, a construction's), or one
   ## handed over by `@`: never a plain name, which would be a copy.
   w.handsOverType(e) and not w.res.isPlaceRead(e) or e.isMarked or
-    e != nil and e.isWhole
+    e != nil and e.isWhole or w.isMarkedField(e)
 
 proc failLost(w: Walk, s: Env) =
   ## Something still in hand, where its name ends.
@@ -135,6 +149,10 @@ proc whenEmpty(cond: Expr): (string, bool) =
     return (name, not there)
   if cond.kind == exkField and cond.fieldName == "ok" and cond.receiver.kind == exkVar:
     return (cond.receiver.name, true)
+  if cond.kind == exkField and cond.fieldName == "ok" and cond.receiver.kind == exkField and
+     cond.receiver.receiver != nil and cond.receiver.receiver.kind == exkVar and
+     cond.receiver.receiver.name == "self":
+    return ("self." & cond.receiver.fieldName, true)
 
 proc narrowIf(w: var Walk, cond: Expr, s: Env): (Env, Env) =
   result = (s, s)
@@ -213,8 +231,11 @@ proc declare(w: var Walk, e: Expr, s: var Env) =
   elif w.isPart(e.assignVal): w.takePart(e, s)
   else: w.declareOne(e, s)
 
-proc handOver(w: var Walk, e: Expr, s: var Env) =
-  if e.name notin s.names:
+proc handOver(w: var Walk, e: Expr, s: var Env, name = "") =
+  ## `@x`: `name` is what it hands over, where that is not `e.name`
+  ## (`@self.conn`).
+  let name = if name != "": name else: e.name
+  if name notin s.names:
     if w.res.isOwnerField(e):
       fail(dcTrTaken, "`" & e.name & "` is a field of this actor, and only a field " &
            "of a `?T` that is handed over can be: `@" & e.name & "` leaves `none` " &
@@ -222,14 +243,14 @@ proc handOver(w: var Walk, e: Expr, s: var Env) =
     fail(dcTrTaken, "`" & e.name & "` was not taken out of a list here, and is not " &
          "given to this fn to keep, so there is nothing to hand over. Write `" &
          e.name & "`", e.span)
-  if s.names[e.name] == {nothing}:
-    fail(dcTrTaken, "Here `" & e.name & "` is `none`: there is nothing to hand over", e.span)
-  if handedOver in s.names[e.name]:
-    fail(dcTrTaken, "`@" & e.name & "` was already handed over" &
-         (if inHand in s.names[e.name]: ", on one of the ways to here" else: "") &
-         ". It is in one place. To look at it, write `" & e.name & "`", e.span)
-  s.names[e.name] = {handedOver}
-  w.goneAt[e.name] = e.span
+  if s.names[name] == {nothing}:
+    fail(dcTrTaken, "Here `" & name & "` is `none`: there is nothing to hand over", e.span)
+  if handedOver in s.names[name]:
+    fail(dcTrTaken, "`@" & name & "` was already handed over" &
+         (if inHand in s.names[name]: ", on one of the ways to here" else: "") &
+         ". It is in one place. To look at it, write `" & name & "`", e.span)
+  s.names[name] = {handedOver}
+  w.goneAt[name] = e.span
 
 proc look(w: Walk, e: Expr, s: Env) =
   ## A plain name of a `[handover]` value looks at it: not once it is gone.
@@ -255,27 +276,52 @@ proc refill(w: var Walk, e: Expr, s: Env): Env =
   result.names[name] = {inHand}
   w.sites[name] = e.span
 
+proc refillField(w: var Walk, e: Expr, s: Env, name: string): Env =
+  ## `self.conn = @h`: only where the field is known to be empty, or was
+  ## handed over, and only with a value that is handed over.
+  result = w.flow(e.assignVal, s)
+  if result.dead: return
+  if inHand in result.names.getOrDefault(name):
+    fail(dcTrTaken, "`" & name & "` can still hold a value that is handed over, and " &
+         "this would lose it. Store it where it is empty (`if not " & name &
+         ".ok:`), or hand it over first (`@" & name & "`)", e.span)
+  if not w.fresh(e.assignVal) and e.assignVal.kind != exkAbsent:
+    fail(dcTrTaken, "That would copy a value that is handed over. Move it with `@`", e.span)
+  result.names[name] = {inHand}
+
+proc assignStep(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
+  ## A binding, or a store into a name or an object's `?T` field.
+  result = s
+  let field = w.selfField(e.target)
+  if field != "" and not e.isDecl:
+    handled = true
+    return w.refillField(e, s, field)
+  if e.target.kind != exkVar: return
+  if not e.isDecl:
+    if e.target.name notin w.handed and e.target.name notin w.fields: return
+    handled = true
+    return w.refill(e, s)
+  handled = true
+  result = w.flow(e.assignVal, s)
+  if not result.dead: w.declare(e, result)
+
+proc fieldStep(w: var Walk, e: Expr, s: var Env, handled: var bool) =
+  ## `@self.conn` hands over what the field holds; `self` itself stays.
+  let field = w.selfField(e)
+  if field == "": return
+  handled = true
+  if e.receiver.isMarked: w.handOver(e, s, field)
+
 proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
   result = s
   case e.kind
-  of exkAssign:
-    if e.target.kind != exkVar: return
-    if not e.isDecl:
-      if e.target.name notin w.handed and e.target.name notin w.fields: return
-      handled = true
-      return w.refill(e, s)
-    handled = true
-    result = w.flow(e.assignVal, s)
-    if not result.dead: w.declare(e, result)
+  of exkAssign: result = w.assignStep(e, s, handled)
+  of exkField: w.fieldStep(e, result, handled)
   of exkVar:
     handled = true
     if e.name in w.wholes: return        # a part of it is read: takePart's
     if e.handsOver: w.handOver(e, result)
     else: w.look(e, result)
-  of exkRaise:
-    handled = true
-    result = w.flowChildren(e, s)
-    if not result.dead: w.failLost(result)
   else: discard      # not a gap: nothing else declares or hands over
 
 # --- where each may be written ----------------------------------------------
@@ -337,7 +383,8 @@ proc checkPlace(w: Walk, n: Expr, tails: seq[Expr]) =
     for st in n.stmts:
       if st notin tails: failIfOnlyLooks(st)
   of exkField:
-    if not n.isWhole and not w.isPart(n): failIfOnlyLooks(n.receiver)
+    if not n.isWhole and not w.isPart(n) and w.selfField(n) == "":
+      failIfOnlyLooks(n.receiver)
   else:              # not a gap: every other node only looks at its parts
     for c in n.children: failIfOnlyLooks(c)
   for c in n.children: w.failUnbound(c)
@@ -346,10 +393,15 @@ proc checkPlace(w: Walk, n: Expr, tails: seq[Expr]) =
 
 proc paramHandedOver(d: Decl, p: string): bool =
   ## Does the body of `d` hand its parameter `p` over (`@p`, `@p.value`)?
+  ## `@self.conn` hands over what is in the field, and `self` stays.
   if d.kind == dkTask or d.ownsMessage: return true
   if d.fnBody == nil: return false
+  var fieldsOf: seq[Expr]
   for n in d.fnBody.nodes:
-    if n.isMarked and n.name == p: return true
+    if n.kind == exkField and n.fieldName != "value" and n.receiver.isMarked and
+       n.receiver.name == "self": fieldsOf.add n.receiver
+  for n in d.fnBody.nodes:
+    if n.isMarked and n.name == p and n notin fieldsOf: return true
 
 proc keepsArg(w: Walk, a: ArgOf): (bool, string) =
   ## Does the fn this argument is given to keep it? And its name.
@@ -361,7 +413,7 @@ proc keepsArg(w: Walk, a: ArgOf): (bool, string) =
 proc checkArg(w: Walk, v: Expr, a: ArgOf) =
   ## A `[handover]` value given to a fn: `@h` where it keeps it, `h` where it
   ## only looks.
-  let marked = v.isMarked or v.isWhole
+  let marked = v.isMarked or v.isWhole or w.isMarkedField(v)
   if not marked and not w.res.isPlaceRead(v): return
   if not w.handsOverType(v): return      # what `takeOut` gave: state_owner's
   let (kept, fn) = w.keepsArg(a)
@@ -373,17 +425,24 @@ proc checkArg(w: Walk, v: Expr, a: ArgOf) =
     fail(dcTrTaken, "`" & fn & "` only looks at what it is given here, so `" & name &
          "` stays yours: write `" & name & "`", v.span)
 
-proc failCopied(e: Expr) =
-  ## A plain name where a value is given away.
+proc failCopied(e: Expr, field = false) =
+  ## A plain name where a value is given away. `field`: it is an object's
+  ## `?T` field, handed over by itself (`@self.conn`).
   let path = pathOf(e)
   let parts = path.split('.')
   let how = if parts.len == 1 or parts.len == 2 and parts[1] == "value": "`@" & path & "`"
+            elif field: "`@" & path & "`, which leaves `none` there"
             else: "the whole of it, `@" & parts[0] & "`"
   fail(dcTrTaken, "`" & path & "` is handed over, never copied, so this would " &
        "make a second one. Hand over " & how & ", or give a part of it that is copied",
        e.span)
 
 proc checkGiven(w: Walk, e: Expr, use: Use, arg: ArgOf)
+
+proc givenAway(w: Walk, e: Expr): bool =
+  ## Is `e` written as the thing itself on the move: `@h`, `@s.value`, a
+  ## part of what a `let {...} = @t` took apart, `@self.conn`?
+  e.isMarked or e.isWhole or w.isPart(e) or w.isMarkedField(e)
 
 proc checkParts(w: Walk, e: Expr, use: Use, arg: ArgOf) =
   ## The values under `e`, each put to the use `e` makes of it (rule U).
@@ -402,8 +461,8 @@ proc checkGiven(w: Walk, e: Expr, use: Use, arg: ArgOf) =
   if e == nil: return
   if use == uArg and arg.call != nil: w.checkArg(e, arg)
   if w.res.isPlaceRead(e) or e.isMarked or e.isWhole:
-    if use == uSink and not (e.isMarked or e.isWhole or w.isPart(e)) and
-       w.handsOverType(e): failCopied(e)
+    if use == uSink and not w.givenAway(e) and w.handsOverType(e):
+      failCopied(e, w.selfField(e) != "")
     return
   if e.kind == exkChain:            # `xs ..push {...}`: the base is given back
     for st in e.steps: w.checkGiven(st.arg, uArg, NoArg)
@@ -437,6 +496,13 @@ proc fieldsInHand(w: var Walk, body: Expr, s: var Env) =
   ## The actor's `?T` fields of a handed-over value: each holds one, or
   ## `none`, so it is in hand until `@conn`, and is stored again only where
   ## it is known to be empty (`if not conn.ok:`) or after it is handed over.
+  ## An object's are the same, as `self.conn` in its members.
+  for n in body.nodes:
+    let field = w.selfField(n)
+    if field != "" and field notin w.fields:
+      w.fields.incl field
+      s.names[field] = {inHand}
+      w.sites[field] = n.span
   for n in body.nodes:
     if n.kind != exkVar or n.name in w.fields or not w.res.isOwnerField(n): continue
     let t = w.res.typeFor(n)

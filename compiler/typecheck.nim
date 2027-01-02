@@ -7438,6 +7438,7 @@ proc synthesizeKind(tc: var TypeChecker, e: Expr): Type =
     discard tc.synthesize(e.tagSubject)
     semLayer.typeFor(e)
   of exkLatestIs: tc.synthLatestIs(e)
+  of exkResConn: unitType(e.span)     # made after the check (lowering_connections)
   of exkAbsent:
     if e.optInner == nil: tc.synthNone(e)   # written `none`
     else: semLayer.typeFor(e)                # built by lowering_optional
@@ -9186,6 +9187,12 @@ proc externWritesSelf(res: Resolution, n: Expr): bool =
     if selfRooted(res, writtenArg(res, c, callee, param)): return true
   false
 
+proc takesSelfField(n: Expr): bool =
+  ## `@self.conn` hands over what the `?T` field holds, and leaves `none`
+  ## there (lowering_handover): a write.
+  n.kind == exkField and n.receiver != nil and n.receiver.kind == exkVar and
+    n.receiver.name == "self" and n.receiver.handsOver
+
 proc writesSelfDirectly(res: Resolution, fn: Decl): bool =
   ## Does member `fn`'s own body write its object: an assignment, an
   ## element write or a `..` chain on `self` or a field of it?
@@ -9194,7 +9201,7 @@ proc writesSelfDirectly(res: Resolution, fn: Decl): bool =
       return true
     if n.kind == exkBracketAssign and selfRooted(res, n.brTarget): return true
     if n.kind == exkChain and selfRooted(res, n.base): return true
-    if externWritesSelf(res, n): return true
+    if externWritesSelf(res, n) or n.takesSelfField: return true
   false
 
 proc selfCallees(res: Resolution, objs: Table[string, Decl], fn: Decl): seq[Decl] =

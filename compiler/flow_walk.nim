@@ -117,6 +117,19 @@ proc loopFlow[W, E](w: var W, s: E, cond, body: Expr, exitsAtCond: bool,
   result = lp.breaks
   if exitsAtCond: result = result.join(atCond)
 
+proc leaveFlow[W, E](w: var W, e: Expr, s: E, deferBase: int) =
+  ## `return` or `err X`: the fn is left here, its defers run. What `err`
+  ## carries is an error, not a value handed to the caller (#433).
+  mixin isDead, join, atExit, onReturn
+  var at = w.flow(if e.kind == exkReturn: e.returnVal else: e.raiseVal, s)
+  when compiles(w.onReturn(e.returnVal, at)):
+    if e.kind == exkReturn and not at.isDead: at = w.onReturn(e.returnVal, at)
+  at = w.runDefers(at, deferBase)
+  if w.fs.bodies.len > 0:
+    w.fs.bodies[^1].exits = w.fs.bodies[^1].exits.join(at)
+  when compiles(w.atExit(at, e.span.line)):
+    if w.atRoot and not at.isDead: w.atExit(at, e.span.line)
+
 proc jumpFlow[W, E](w: var W, e: Expr, s: E): E =
   mixin isDead, join, sameAs, deadOf
   mixin atExit, onReturn
@@ -129,15 +142,7 @@ proc jumpFlow[W, E](w: var W, e: Expr, s: E): E =
       let at = w.runDefers(s, lp.deferBase)
       if e.kind == exkBreak: w.fs.loops[^1].breaks = lp.breaks.join(at)
       else: w.fs.loops[^1].continues = lp.continues.join(at)
-  of exkReturn:
-    var at = w.flow(e.returnVal, s)
-    when compiles(w.onReturn(e.returnVal, at)):
-      if not at.isDead: at = w.onReturn(e.returnVal, at)
-    at = w.runDefers(at, body.deferBase)
-    if w.fs.bodies.len > 0:
-      w.fs.bodies[^1].exits = w.fs.bodies[^1].exits.join(at)
-    when compiles(w.atExit(at, e.span.line)):
-      if w.atRoot and not at.isDead: w.atExit(at, e.span.line)
+  of exkReturn, exkRaise: w.leaveFlow(e, s, body.deferBase)
   else:                                          # defer: runs when its block ends
     if w.fs.defers.len > 0: w.fs.defers[^1].add e.deferBody
     result = s
@@ -161,7 +166,7 @@ proc flow*[W, E](w: var W, e: Expr, s: E): E =
     result = w.loopFlow(w.flow(e.iterable, s), nil, e.body, true, e)
   of exkWhile:
     result = w.loopFlow(s, e.whileCond, e.whileBody, e.whileCond != nil)
-  of exkBreak, exkContinue, exkReturn, exkDefer:
+  of exkBreak, exkContinue, exkReturn, exkRaise, exkDefer:
     result = w.jumpFlow(e, s)
   else:
     var handled = false

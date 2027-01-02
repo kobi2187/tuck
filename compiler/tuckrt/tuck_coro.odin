@@ -87,6 +87,8 @@ Coroutine :: struct {
 	nextIdle:   ^Coroutine, // a library's: the next one waiting for a condition
 	owner:      rawptr,     // --actors:pool: the pinned actor whose handlers run
 	                        // here, so code inside them knows whom it serves
+	holder:     u32,        // who runs in it (tuck_resources.odin): its maker's
+	                        // until its task enters a holder of its own
 }
 
 // PER THREAD, not per program. Each actor runs on its own OS thread with its
@@ -130,6 +132,7 @@ newCoroutine :: proc(fn: proc(), stackSize: int = TuckStackSize) -> ^Coroutine {
 	co.entryPoint = fn
 	co.state = .Ready
 	co.ctx = context
+	co.holder = tuckHolderCur
 	// mco_desc_init fills coro_size/alignment/allocator internals that
 	// mco_create validates; a hand-zeroed desc fails with INVALID_ARGUMENTS.
 	desc := mco_desc_init(trampoline, c.size_t(stackSize))
@@ -145,7 +148,11 @@ resume :: proc(c: ^Coroutine) {
 	prev := activeCoroutine
 	activeCoroutine = c
 	c.state = .Running
+	holder := tuckHolderCur
+	tuckHolderCur = c.holder
 	mco_resume(c.handle)
+	c.holder = tuckHolderCur
+	tuckHolderCur = holder
 	activeCoroutine = prev
 	if mco_status(c.handle) == MCO_DEAD {
 		c.state = .Finished
@@ -838,6 +845,7 @@ TUCK_ACTORS_SINGLE :: #config(TUCK_ACTORS_SINGLE, false)
 
 ActorSlot :: struct {
 	frame:   TuckFrameHdr, // FIRST, so a frame actor's slot IS its frame
+	holder:  u32,          // the actor as a holder of resources, once it has one
 	co:      ^Coroutine,   // single mode: the actor's coroutine (nil: a frame)
 	queued:  bool,         // single mode: already queued, so a send does not queue it twice
 	pooled:  bool,         // --actors:pool: it runs in turns on the workers, and
@@ -1139,7 +1147,19 @@ handleMail :: proc(slot: ^ActorSlot) -> bool {
 	// Handle what is in the mailbox; false when it was empty.
 	gHandling = true
 	defer gHandling = false
-	return slot.drain()
+	return drain_held(slot)
+}
+
+// One drain of the mailbox, run as the actor: its handlers hold what they use
+// as one lasting holder (tuck_resources.odin).
+@(private)
+drain_held :: proc(slot: ^ActorSlot) -> bool {
+	if slot.holder == 0 do slot.holder = tuckHolderNew()
+	prev := tuckHolderCur
+	tuckHolderCur = slot.holder
+	more := slot.drain()
+	tuckHolderCur = prev
+	return more
 }
 
 @(private)
@@ -1256,7 +1276,7 @@ actorCoMain :: proc() {
 	// mark itself un-queued, sleep until a send queues it again.
 	slot := (^ActorSlot)(context.user_ptr)
 	for {
-		for slot.drain() {}
+		for drain_held(slot) {}
 		answerProbe(slot)
 		slot.queued = false
 		parkSuspend()
@@ -1320,7 +1340,7 @@ actorFrameStage :: proc(env: rawptr) -> TuckHop {
 	slot := (^ActorSlot)(env)
 	outer := gFrameActor
 	gFrameActor = slot
-	for slot.drain() {}
+	for drain_held(slot) {}
 	gFrameActor = outer
 	answerProbe(slot)
 	slot.queued = false

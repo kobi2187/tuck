@@ -136,9 +136,11 @@ static void co_resume(tk_co *c) {
   if (c->owner) me = c->owner;
 #endif
   TOUCH();
+  uint32_t holder = tk_holder_cur;      /* a stack's code sets its own holder */
   running = c;
   if (mco_resume(c->mc) != MCO_SUCCESS) die(70, "tuck: a task's stack could not be resumed");
   running = outer;
+  tk_holder_cur = holder;
 #ifdef TUCK_POOL
   me = served;
 #endif
@@ -171,6 +173,7 @@ void *tk_frame_new(void *at, size_t size, tk_stage stage) {
   memset(f, 0, size);
   f->stage = stage;
   f->embedded = at != 0;
+  f->holder = tk_holder_cur;
   return f;
 }
 void tk_frame_free(tk_frame *f) { tk_free(f); }
@@ -199,6 +202,7 @@ void tk_complete(tk_slot *s) {        /* the one swap that says the task is done
 static bool run_frame(void) {
   tk_frame *f = my.first;
   tk_hop h;
+  uint32_t holder;
   if (f) { if (!(my.first = f->next)) my.last = 0; }
 #ifdef TUCK_POOL
   else f = pool_take_frame();
@@ -206,9 +210,11 @@ static bool run_frame(void) {
   if (!f) return false;
   TOUCH();
   h = (tk_hop){f->stage, f};
+  holder = tk_holder_cur;              /* each stage sets its own; the driver is itself after */
   driving++;
   while (h.fn) h = h.fn(h.env);
   driving--;
+  tk_holder_cur = holder;
   return true;
 }
 void tk_run_frames(void) { while (run_frame()) {} }
@@ -795,7 +801,7 @@ void tk_handled(tk_actor *a) {
 }
 static void serve_mail(tk_actor *a) {
   a->working = true;
-  while (a->drain()) {}
+  while (tk_drain_held(a)) {}
   a->working = false;
   answer(a);
   a->queued = false;

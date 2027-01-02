@@ -13,6 +13,7 @@
 module tuck_rt;
 
 import core.volatile : volatileLoad, volatileStore;
+public import tuck_holders;   // who is connected to a resource (tuckrt_d/tuck_holders.d)
 
 extern (C) nothrow @nogc
 {
@@ -542,6 +543,7 @@ struct TuckFrameHdr
     TuckFrameHdr* caller;
     TuckFrameHdr* next;
     bool embedded;
+    uint holder;     /// who runs in it (tuck_holders): a task's own, or the caller's
 }
 
 /// A task's result: `waiter` is the awaiting frame, or tuckSlDone once the
@@ -572,7 +574,9 @@ bool tuckSlHasReady() { return slHead !is null; }
 
 void tuckSlDrive(TuckHop h)
 {
+    const holder = tuckHolderCur;   // each stage sets its own; the driver is itself after
     while (h.fn !is null) h = h.fn(h.env);
+    tuckHolderCur = holder;
 }
 
 void tuckTurn() {}              // nothing here is on a stack of its own
@@ -720,6 +724,7 @@ private struct ActorSlot
     TuckFrameHdr frame;   // first: the scheduler runs this header
     DrainProc drain;
     bool queued;
+    uint holder;          // the actor as a holder of resources, once it has one
 }
 
 import tuck_cfg : tuckMaxActors;   // exactly the program's running actors
@@ -733,6 +738,9 @@ private TuckHop actorFrameStage(void* env)
     immutable saved = tuck_irq_save();
     slot.queued = false;
     tuck_irq_restore(saved);
+    // run as the actor: one lasting holder of what its handlers use
+    if (slot.holder == 0) slot.holder = tuckHolderNew();
+    tuckHolderCur = slot.holder;
     while (slot.drain()) {}
     return TuckHop.init;
 }
@@ -1682,6 +1690,9 @@ struct ResourceRow(T)
                      /// row's `next` is the next free one
     ResourceCloser close;
     string site;     /// where it was acquired: the report's whole value
+    uint* holders;   /// who is connected to it (tuck_holders)
+    int nHolders, capHolders;
+    int pending;     /// handles passed on and not yet received
     T value;         /// the object
 }
 
@@ -1773,10 +1784,42 @@ TuckResult!SlabRef acquireResource(T, size_t N)(ref ResourceTable!(T, N) t, T v,
     r.close = close;
     r.site = site;
     r.value = v;
+    r.nHolders = 0;
+    r.pending = 0;
     if (t.last != 0) t.rowAt(t.last - 1).next = i + 1;
     t.last = i + 1;
     t.count++;
-    return tok(SlabRef(i, r.gen));
+    auto h = SlabRef(i, r.gen);
+    rowConnect(t, h, tuckHolderCur);   // whoever acquires it holds it
+    return tok(h);
+}
+
+/// `who` holds row `h` from here on, once.
+private void rowConnect(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h, uint who)
+{
+    auto r = t.rowAt(h.slot);
+    foreach (i; 0 .. r.nHolders) if (r.holders[i] == who) return;
+    r.holders = grown(r.holders, r.nHolders, r.capHolders);
+    r.holders[r.nHolders++] = who;
+    holderAdd(who, &leaveErased!(T, N), cast(void*) &t, h.slot, h.gen);
+}
+
+/// `who` no longer holds row `h`; false if it did not.
+private bool rowDisconnect(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h, uint who)
+{
+    auto r = t.rowAt(h.slot);
+    foreach (i; 0 .. r.nHolders)
+        if (r.holders[i] == who)
+        {
+            r.holders[i] = r.holders[--r.nHolders];
+            return true;
+        }
+    return false;
+}
+
+private void leaveErased(T, size_t N)(void* t, uint slot, uint gen, uint who)
+{
+    leaveAs(*cast(ResourceTable!(T, N)*) t, SlabRef(slot, gen), who, false);
 }
 
 /// Close one object, then give up its row. It is out of the open list first: a
@@ -1790,6 +1833,8 @@ private void resourceLetGo(T, size_t N)(ref ResourceTable!(T, N) t, int i)
     r.state = RowState.Open;           // for the closing fn, whose handle this is
     r.close(SlabRef(i, r.gen));
     tuckDrop(r.value);
+    grownFree(r.holders);
+    r.capHolders = 0;
     r.state = RowState.Free;
     r.next = t.free;
     t.free = i + 1;
@@ -1804,11 +1849,10 @@ private void resourceSweep(T, size_t N)(ref ResourceTable!(T, N) t)
         if (t.rowAt(i).state == RowState.Finished) { resourceLetGo(t, i); left--; }
 }
 
-/// Every copy of `h` is dead from here on, whatever the policy says about when
-/// the object is closed. A handle finished already is left alone.
-void finishResource(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
+/// The last connection is gone: every copy of `h` is dead from here on,
+/// whatever the policy says about when the object is closed.
+private void closeRow(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
 {
-    if (!resourceOpen(t, h)) return;
     t.rowAt(h.slot).gen++;
     t.rowAt(h.slot).state = RowState.Finished;
     t.finishedCount++;
@@ -1821,6 +1865,49 @@ void finishResource(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
             break;
         case RtResourcePolicy.Exit: break;
     }
+}
+
+/// `who`'s connection to `h` ends; the last one out closes it.
+private void leaveAs(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h, uint who, bool listed)
+{
+    if (!resourceOpen(t, h) || !rowDisconnect(t, h, who)) return;
+    if (listed) holderDrop(who, cast(void*) &t, h.slot, h.gen);
+    auto r = t.rowAt(h.slot);
+    if (r.nHolders == 0 && r.pending == 0) closeRow(t, h);
+}
+
+/// `finish h, kind`: the running holder's connection ends.
+void finishResource(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
+{
+    leaveAs(t, h, tuckHolderCur, true);
+}
+
+/// `h` is given to a task or an actor (the hosted runtime's twin).
+void resourcePass(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h, bool last)
+{
+    if (!resourceOpen(t, h)) return;
+    t.rowAt(h.slot).pending++;
+    if (last && rowDisconnect(t, h, tuckHolderCur))
+        holderDrop(tuckHolderCur, cast(void*) &t, h.slot, h.gen);
+}
+
+void resourcePass(T, size_t N)(ref ResourceTable!(T, N) t, TuckResult!SlabRef h, bool last)
+{
+    if (h.status == TuckStatus.Ok) resourcePass(t, h.value, last);
+}
+
+/// A task or an actor receives `h`: the running holder is connected to it.
+void resourceClaim(T, size_t N)(ref ResourceTable!(T, N) t, SlabRef h)
+{
+    if (!resourceOpen(t, h)) return;
+    auto r = t.rowAt(h.slot);
+    if (r.pending > 0) r.pending--;
+    rowConnect(t, h, tuckHolderCur);
+}
+
+void resourceClaim(T, size_t N)(ref ResourceTable!(T, N) t, TuckResult!SlabRef h)
+{
+    if (h.status == TuckStatus.Ok) resourceClaim(t, h.value);
 }
 
 /// The program's end: say what is still open, then close everything, last

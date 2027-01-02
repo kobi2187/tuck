@@ -143,6 +143,8 @@ proc parseObjectDecl(p: var Parser, sp: Span): Decl =
   ## out of the members into the decl's contract list.
   discard p.advance()
   let name = p.expectTypeName("object").value
+  var attrs: seq[TypeAttr]
+  p.parseDeclAttrs(attrs)              # `object Line [handover]:`
   discard p.expect(tkColon)
   var fields: seq[FieldDef]
   var members: seq[Decl]
@@ -150,7 +152,7 @@ proc parseObjectDecl(p: var Parser, sp: Span): Decl =
   var sats: seq[string]
   var renames: seq[(string, string, string)]
   let realMembers = siftSatisfies(members, sats, renames)
-  Decl(span: sp, kind: dkObject, name: name, objFields: fields,
+  Decl(span: sp, kind: dkObject, name: name, objFields: fields, objAttrs: attrs,
        satisfies: sats, satisfiesRenames: renames, objMembers: realMembers)
 
 proc parseActorDecl(p: var Parser, sp: Span): Decl =

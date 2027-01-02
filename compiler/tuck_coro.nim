@@ -21,6 +21,7 @@ import std/tables
 import ./tuck_mem
 import ./tuck_say   # tuckSay: stderr, logcat on Android, the console on metal
 import ./tuck_sl   # stackless frames are ready work too (#216)
+import ./tuck_holders   # who runs in a coroutine, as a holder of resources
 when defined(tuckLib): import ./tuck_gate
 
 # ===========================================================================
@@ -331,6 +332,8 @@ type
                                   ## condition (tuck_lib.nim)
     owner*: pointer     ## --actors:pool: the pinned actor whose handlers run
                         ## here, so code inside them knows whom it serves
+    holder: uint32      ## who runs in it (tuck_holders.nim): its spawner's
+                        ## until a task in it enters
 
 type
   Coroutine* = ptr CoroutineObj
@@ -445,6 +448,7 @@ proc newCoroutine*(fn: CoroutineProc, stackSize: int = DefaultStackSize): Corout
   result = cast[Coroutine](alloc0(sizeof(CoroutineObj)))
   result.state = csReady
   result.entryPoint = fn
+  result.holder = tuckHolderCur
   
   # Create backend with trampoline
   # We pass `result` (the Coroutine object) as user data
@@ -481,11 +485,15 @@ proc resume*(c: Coroutine) {.raises: [].} =
   # manually allocated) — no view/owner distinction, no cast needed.
   let prevCoro = activeCoroutine
   activeCoroutine = c
+  let prevHolder = tuckHolderCur
+  tuckHolderCur = c.holder
 
   # No try/finally: with `raises: []` nothing here can unwind, so the
   # restore below always runs and the guard only costs code size.
   resume(c.backend)
 
+  c.holder = tuckHolderCur
+  tuckHolderCur = prevHolder
   activeCoroutine = prevCoro
   if isFinished(c.backend):
     c.state = csFinished

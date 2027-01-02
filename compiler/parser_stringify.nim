@@ -45,6 +45,13 @@ proc varText(e: Expr): string =
 
 proc toString*(e: Expr): string
 
+proc connString(e: Expr): string =
+  ## A holder's connection (lowering_connections), which is never written:
+  ## `<rcPass h>`, in a dump.
+  result = "<" & $e.connOp
+  if e.connHandle != nil: result.add " " & e.connHandle.toString()
+  result.add ">"
+
 proc optToString(e: Expr, prefix = ""): string =
   ## An optional sub-expression: its text behind `prefix`, or nothing at all.
   ## `return`, `raise` and `send` all carry a payload that may be absent, and
@@ -210,6 +217,7 @@ proc toString*(e: Expr): string =
   of exkIs: return e.isOf.toString() & " is " & e.isName
   of exkLatestIs:
     return e.latestReg.toString() & ".latest is " & e.latestEvent
+  of exkResConn: return connString(e)
   of exkWrapOk:
     # Lowering-built: a plain value stored into a `?T` place.
     return "some(" & e.optValue.toString() & ")"

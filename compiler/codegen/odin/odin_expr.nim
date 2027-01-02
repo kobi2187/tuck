@@ -25,6 +25,20 @@ import ./odin_util, ./odin_ctx
 import ./odin_assign, ./odin_calls, ./odin_control, ./odin_literals, ./odin_match, ./odin_memory, ./odin_ops, ./odin_stmts
 export odinLibSpec, odin_ctx, odin_util, odin_literals, odin_calls, odin_ops, odin_memory, odin_match, odin_stmts, odin_control, odin_assign
 
+
+proc genOdinResConn(ctx: var OdinCodegenCtx, e: Expr): string =
+  ## A holder's connection (lowering_connections): one runtime call each.
+  case e.connOp
+  of rcEnter:
+    "rt.tuckHolderEnter()" &
+      (if ctx.frameVar != "": "; " & ctx.frameVar & ".tuckHdr.holder = rt.tuckHolderCur" else: "")
+  of rcLeave: "rt.tuckHolderLeave()"
+  of rcPass:
+    "rt.resourcePass(&" & ctx.resourceTable(e.connKind) & ", " & ctx.genOdinExpr(e.connHandle) &
+      ", " & $e.connLast & ")"
+  of rcClaim:
+    "rt.resourceClaim(&" & ctx.resourceTable(e.connKind) & ", " & ctx.genOdinExpr(e.connHandle) & ")"
+
 proc odinExprDispatch(ctx: var OdinCodegenCtx, e: Expr): string =
   ## The Odin backend's expression dispatch. An interface wrap is handled
   ## before the kind; every ExprKind has an arm, so a new kind fails to compile
@@ -101,6 +115,7 @@ proc odinExprDispatch(ctx: var OdinCodegenCtx, e: Expr): string =
   of exkFinish:
     "rt.finishResource(&" & ctx.resourceTable(e.finishKind) & ", " &
       ctx.genOdinExpr(e.finishHandle) & ")"
+  of exkResConn: ctx.genOdinResConn(e)
   of exkAcquire:
     "rt.acquireResource(&" & ctx.resourceTable(e.acquireKind) & ", " &
       ctx.genOdinExpr(e.acquireRef) & ", " &

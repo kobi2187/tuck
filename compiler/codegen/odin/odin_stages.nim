@@ -12,7 +12,7 @@
 # iteration. An Odin copy is by bits, so it is a view as far as ownership
 # goes: the rules never drop a loop element.
 import std/[strutils, sets, tables]
-import ../../[ast, stages]
+import ../../[ast, resolution, stages]
 from ../../codegen_common import metalBuild
 import ./odin_ctx, ./odin_expr
 
@@ -80,7 +80,8 @@ proc genFrameNew(ctx: var OdinCodegenCtx, d: Decl): string =
            (if metalBuild: "rt.tuckNewFrame(" & frameType(d.name) & ")" else: "new(" & frameType(d.name) & ")") &
            " } else { f^ = {}; f.tuckHdr.embedded = true }\n" &
            "\tf.tuckHdr.stage = " & stageName(d.name, 0) & "\n" &
-           "\tf.tuckRes = tuckRes\n\tf.tuckDest = tuckDest\n"
+           "\tf.tuckRes = tuckRes\n\tf.tuckDest = tuckDest\n" &
+           (if programHasResources(): "\tf.tuckHdr.holder = rt.tuckHolderCur\n" else: "")
   for p in d.fnParams: result.add "\tf." & p.name & " = " & p.name & "\n"
   result.add "\treturn f\n}\n"
 
@@ -197,7 +198,10 @@ proc genTerm(ctx: var OdinCodegenCtx, d: Decl, plan: StagePlan, t: Term): string
 # --- stages, exits ---------------------------------------------------------------
 
 proc opening(d: Decl): string =
-  "  tuckF := (^" & frameType(d.name) & ")(env)\n  using tuckF\n"
+  ## A stage's first lines: its frame, and the holder it runs as
+  ## (lowering_connections), where the program has resources.
+  "  tuckF := (^" & frameType(d.name) & ")(env)\n  using tuckF\n" &
+    (if programHasResources(): "  rt.tuckHolderCur = tuckF.tuckHdr.holder\n" else: "")
 
 proc takes(ctx: var OdinCodegenCtx, plan: StagePlan, k: int): string =
   for s in plan.stages:

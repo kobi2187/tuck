@@ -54,6 +54,21 @@ import ./nim_type, ./nim_ctx
 import ./nim_assign, ./nim_calls, ./nim_control, ./nim_literals, ./nim_match, ./nim_memory, ./nim_ops, ./nim_stmts
 export genType, nim_ctx, nim_stmts, nim_calls
 
+
+proc genResConn(ctx: var CodegenCtx, e: Expr): string =
+  ## A holder's connection (lowering_connections): one runtime call each.
+  case e.connOp
+  of rcEnter:
+    # In a frame the holder is the frame's, restored by each stage (#216).
+    "tuckHolderEnter()" &
+      (if ctx.frameVar != "": "; " & ctx.frameVar & ".tuckHdr.holder = tuckHolderCur" else: "")
+  of rcLeave: "tuckHolderLeave()"
+  of rcPass:
+    "resourcePass(" & resourceTableName(e.connKind) & ", " & ctx.genExpr(e.connHandle) &
+      ", " & $e.connLast & ")"
+  of rcClaim:
+    "resourceClaim(" & resourceTableName(e.connKind) & ", " & ctx.genExpr(e.connHandle) & ")"
+
 proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
   ## The Nim backend's expression dispatch. An interface wrap is emitted
   ## around the node first (`wrapping` stops it re-wrapping itself); every
@@ -139,6 +154,7 @@ proc nimExprDispatch(ctx: var CodegenCtx, e: Expr): string =
   of exkFinish:
     "finishResource(" & resourceTableName(e.finishKind) & ", " &
       ctx.genExpr(e.finishHandle) & ")"
+  of exkResConn: ctx.genResConn(e)
   of exkAcquire:
     # The acquire SITE is supplied here, from the span: it is what lets the
     # OPEN RESOURCES report say WHERE a leaked handle came from.

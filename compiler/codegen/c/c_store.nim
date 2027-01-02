@@ -3,7 +3,7 @@
 # Storage a program declares: slabs, arenas, pools, resource tables. Each is
 # one static of tuck_store.h's type, written the first time something uses it;
 # an operation is that runtime's fn, given the size of a cell.
-import std/[sets, tables]
+import std/[sets, strutils, tables]
 import ../../[ast, ast_query, codegen_common, name_prefix, resolution]
 import ./c_ctx, ./c_types, ./c_helpers, ./c_instances, ./c_literals
 
@@ -245,6 +245,24 @@ proc genCPoolOp*(ctx: var CCodegenCtx, e: Expr): string =
 proc genCFinish*(ctx: var CCodegenCtx, e: Expr): string =
   ctx.line("tk_finish(&" & ctx.tableFor(e.finishKind).name & ", " &
            ctx.genCExpr(e.finishHandle) & ");")
+
+proc genCResConn*(ctx: var CCodegenCtx, e: Expr): string =
+  ## A holder's connection (lowering_connections): one runtime call each. A
+  ## `?H` is passed and received only when it holds a handle.
+  case e.connOp
+  of rcEnter:
+    ctx.line("tk_holder_enter();")
+    if ctx.frameRet != "": ctx.line("tuckF->tk_hdr.holder = tk_holder_cur;")
+  of rcLeave: ctx.line("tk_holder_leave();")
+  of rcPass, rcClaim:
+    let t = "&" & ctx.tableFor(e.connKind).name
+    let h = ctx.genCExpr(e.connHandle)
+    let call = if e.connOp == rcPass: "tk_resource_pass(" & t & ", %s, " & $e.connLast & ");"
+               else: "tk_resource_claim(" & t & ", %s);"
+    if e.connOptional:
+      ctx.line("{ Resˑtk_ref tk_c = " & h & "; if (tk_c.status == TK_OK) " &
+               call.replace("%s", "tk_c.value") & " }")
+    else: ctx.line(call.replace("%s", h))
 
 proc genCHandleOpen*(ctx: var CCodegenCtx, e: Expr): string =
   "tk_resource_open(&" & ctx.tableFor(e.openKind).name & ", " &

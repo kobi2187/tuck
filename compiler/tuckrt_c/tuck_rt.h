@@ -96,6 +96,26 @@ void tk_report_unhandled(uint32_t code, tk_str site);
 void tk_route_unhandled(uint32_t code, tk_str site);
 extern void (*tk_unhandled_hook)(uint32_t code, tk_str site);
 
+/* --- holders (docs/design/2027-01-02-resources-as-connections.md) -------- */
+/* A holder is main (0), an actor, or a task: whoever runs now is
+ * tk_holder_cur, set by a task's frame stages and an actor's drain. A resource
+ * row lists the holders connected to it, and each holder its connections, so a
+ * task's end ends every one. Both lists change under a lock: a row's under its
+ * table's, a holder's under the registry's, in that order. TinyCC and a board
+ * have one thread. */
+#if defined __TINYC__ || defined TUCK_METAL
+extern uint32_t tk_holder_cur;
+#else
+extern _Thread_local uint32_t tk_holder_cur;
+#endif
+/* Ends `who`'s connection to row (slot, gen) of table `t`. */
+typedef void (*tk_holder_leave_fn)(void *t, uint32_t slot, uint32_t gen, uint32_t who);
+uint32_t tk_holder_new(void);      /* a lasting holder, such as an actor's */
+void tk_holder_enter(void);        /* a task begins: a holder of its own */
+void tk_holder_leave(void);        /* ...and ends: each connection ends */
+void tk_holder_add(uint32_t who, tk_holder_leave_fn leave, void *t, uint32_t slot, uint32_t gen);
+void tk_holder_drop(uint32_t who, void *t, uint32_t slot, uint32_t gen);
+
 /* --- memory ------------------------------------------------------------- */
 void *tk_alloc(size_t n);
 void tk_free(void *p);

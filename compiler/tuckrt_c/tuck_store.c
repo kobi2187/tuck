@@ -123,6 +123,30 @@ uint32_t tk_pool_fill(tk_pool *p, tk_ref h, const char *what) {
 
 /* --- resources ------------------------------------------------------------ */
 static void sweep(tk_resources *t);
+static void leave_as(tk_resources *t, tk_ref h, uint32_t who, bool listed);
+static void leave_erased(void *t, uint32_t slot, uint32_t gen, uint32_t who) {
+  leave_as(t, (tk_ref){slot, gen}, who, false);
+}
+/* `who` holds row `h` from here on, once. The table is locked. */
+static void row_connect(tk_resources *t, tk_ref h, uint32_t who) {
+  tk_row *r = tk_row_at(t, (int32_t)h.slot);
+  for (int32_t i = 0; i < r->n_holders; i++) if (r->holders[i] == who) return;
+  if (r->n_holders == r->cap_holders) {
+    int32_t more = r->cap_holders ? 2 * r->cap_holders : 4;
+    r->holders = grown(r->holders, (size_t)r->n_holders * sizeof *r->holders,
+                       (size_t)more * sizeof *r->holders);
+    r->cap_holders = more;
+  }
+  r->holders[r->n_holders++] = who;
+  tk_holder_add(who, leave_erased, t, h.slot, h.gen);
+}
+/* `who` no longer holds row `h`; false if it did not. The table is locked. */
+static bool row_disconnect(tk_resources *t, tk_ref h, uint32_t who) {
+  tk_row *r = tk_row_at(t, (int32_t)h.slot);
+  for (int32_t i = 0; i < r->n_holders; i++)
+    if (r->holders[i] == who) { r->holders[i] = r->holders[--r->n_holders]; return true; }
+  return false;
+}
 static void lock_table(tk_resources *t) {
 #ifndef TK_ONE_THREAD
   while (__atomic_exchange_n(&t->lock, 1, __ATOMIC_SEQ_CST)) {
@@ -189,6 +213,7 @@ void *tk_acquire(tk_resources *t, const char *site, tk_closer close, tk_ref *h) 
   t->last = i + 1;
   t->count++;
   *h = (tk_ref){(uint32_t)i, r->gen};
+  row_connect(t, *h, tk_holder_cur);   /* whoever acquires it holds it */
   unlock_table(t);
   return r;
 }
@@ -205,6 +230,9 @@ static void let_go(tk_resources *t, int32_t i) {
   r->close((tk_ref){(uint32_t)i, r->gen});
   if (t->drop) t->drop(r);
   lock_table(t);
+  if (r->holders) tk_free(r->holders);
+  r->holders = 0;
+  r->n_holders = r->cap_holders = 0;
   r->state = TK_ROW_FREE;
   r->next = t->free;
   t->free = i + 1;
@@ -215,16 +243,45 @@ static void sweep(tk_resources *t) {
   for (int32_t i = 0; i < t->len && left > 0; i++)
     if (tk_row_at(t, i)->state == TK_ROW_FINISHED) { let_go(t, i); left--; }
 }
-void tk_finish(tk_resources *t, tk_ref h) {
+/* The last connection is gone: every copy of `h` is dead from here on,
+ * whatever the policy says about when the object is closed. Locked. */
+static void close_row(tk_resources *t, tk_ref h) {
   int32_t i = (int32_t)h.slot;
-  lock_table(t);
-  if (!tk_resource_open(t, h)) { unlock_table(t); return; }
   tk_row_at(t, i)->gen++;
   tk_row_at(t, i)->state = TK_ROW_FINISHED;
   t->finished++;
   if (t->policy == TK_STRICT) let_go(t, i);
   else if (t->policy == TK_LAZY && t->cap > 0 && (int64_t)t->finished * 4 >= (int64_t)t->cap * 3)
     sweep(t);
+}
+/* `who`'s connection to `h` ends; the last one out closes it. One that is not
+ * connected (finished already, or never used it) changes nothing. */
+static void leave_as(tk_resources *t, tk_ref h, uint32_t who, bool listed) {
+  tk_row *r;
+  lock_table(t);
+  if (!tk_resource_open(t, h) || !row_disconnect(t, h, who)) { unlock_table(t); return; }
+  if (listed) tk_holder_drop(who, t, h.slot, h.gen);
+  r = tk_row_at(t, (int32_t)h.slot);
+  if (r->n_holders == 0 && r->pending == 0) close_row(t, h);
+  unlock_table(t);
+}
+/* `finish h, kind`: the running holder's connection ends. */
+void tk_finish(tk_resources *t, tk_ref h) { leave_as(t, h, tk_holder_cur, true); }
+void tk_resource_pass(tk_resources *t, tk_ref h, bool last) {
+  lock_table(t);
+  if (tk_resource_open(t, h)) {
+    tk_row_at(t, (int32_t)h.slot)->pending++;
+    if (last && row_disconnect(t, h, tk_holder_cur)) tk_holder_drop(tk_holder_cur, t, h.slot, h.gen);
+  }
+  unlock_table(t);
+}
+void tk_resource_claim(tk_resources *t, tk_ref h) {
+  lock_table(t);
+  if (tk_resource_open(t, h)) {
+    tk_row *r = tk_row_at(t, (int32_t)h.slot);
+    if (r->pending > 0) r->pending--;
+    row_connect(t, h, tk_holder_cur);
+  }
   unlock_table(t);
 }
 /* The program's end, or a kernel module's: say what is still open, then close

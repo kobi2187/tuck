@@ -6,6 +6,8 @@ import std/typetraits
 import ./tuck_mem
 export tuck_mem   # tuckDrop, tuckMove, tuckCopy, …: what emitted code calls
 import ./tuck_sl
+import ./tuck_holders
+export tuck_holders
 export tuck_sl    # frames and stages: `--concurrency:stackless` (#216)
 import ./tuck_say
 export tuck_say   # tuckSay, and tuckLog on Android
@@ -1120,6 +1122,9 @@ type
                          ## a free row's `next` is the next free one
     close: ResourceCloser
     site: string         ## where it was acquired: the report's whole value
+    holders: ptr UncheckedArray[uint32]
+    nHolders, capHolders: int32
+    pending: int32       ## handles passed on and not yet received
     value*: T            ## the object
 
   ResourceTable*[T; N: static int] = object
@@ -1223,6 +1228,29 @@ proc hasRoom[T; N: static int](t: var ResourceTable[T, N]): bool =
     tuckStop("TUCK RESOURCE [" & t.kind & "]: table is full (cap " & $t.cap &
              ") and the kind declares `on_full: error`")
 
+proc leaveErased[T; N: static int](t: pointer, slot, gen, who: uint32) {.nimcall.}
+
+proc connect[T; N: static int](t: var ResourceTable[T, N], h: SlabRef, who: uint32): bool =
+  ## `who` holds row `h` from here on, once. Locked.
+  let r = t.rowAt(int(h.slot))
+  for i in 0 ..< int(r.nHolders):
+    if r.holders[i] == who: return false
+  r.holders = holdersGrown(r.holders, int(r.nHolders), r.capHolders)
+  r.holders[r.nHolders] = who
+  inc r.nHolders
+  holderAdd(who, leaveErased[T, N], addr t, h.slot, h.gen)
+  true
+
+proc disconnect[T; N: static int](t: var ResourceTable[T, N], h: SlabRef, who: uint32): bool =
+  ## `who` no longer holds row `h`; false if it did not. Locked.
+  let r = t.rowAt(int(h.slot))
+  for i in 0 ..< int(r.nHolders):
+    if r.holders[i] == who:
+      r.holders[i] = r.holders[r.nHolders - 1]
+      dec r.nHolders
+      return true
+  false
+
 proc acquireResource*[T; N: static int](t: var ResourceTable[T, N], v: sink T, site: string,
                                         close: ResourceCloser): TuckResult[SlabRef] =
   ## `v`, held until it is finished; absent when the table is full.
@@ -1238,19 +1266,20 @@ proc acquireResource*[T; N: static int](t: var ResourceTable[T, N], v: sink T, s
   r.next = 0
   r.close = close
   r.site = site
+  r.nHolders = 0
+  r.pending = 0
   tuckStore(r.value, v)          # `v` was built or moved for this row
   if t.last != 0: t.rowAt(t.last - 1).next = int32(i) + 1
   t.last = int32(i) + 1
   t.count.inc
-  result = tok(SlabRef(slot: uint32(i), gen: r.gen))
+  let h = SlabRef(slot: uint32(i), gen: r.gen)
+  result = tok(h)
+  discard t.connect(h, tuckHolderCur)   # whoever acquires it holds it
   t.unlockTable()
 
-proc finishResource*[T; N: static int](t: var ResourceTable[T, N], h: SlabRef) =
-  ## Every copy of `h` is dead from here on, whatever the policy says about
-  ## when the object is closed. A handle finished already is left alone.
-  t.lockTable()
-  defer: t.unlockTable()
-  if not t.resourceOpen(h): return
+proc closeRow[T; N: static int](t: var ResourceTable[T, N], h: SlabRef) =
+  ## The last connection is gone: every copy of `h` is dead from here on,
+  ## whatever the policy says about when the object is closed. Locked.
   let i = int(h.slot)
   t.rowAt(i).gen.inc
   t.rowAt(i).state = rowFinished
@@ -1261,6 +1290,50 @@ proc finishResource*[T; N: static int](t: var ResourceTable[T, N], h: SlabRef) =
     # Swept inline, once ~75% of the cap is finished: no thread, no actor.
     if t.cap > 0 and t.finishedCount * 4 >= t.cap * 3: t.sweep()
   of rtExit: discard
+
+proc leaveAs[T; N: static int](t: var ResourceTable[T, N], h: SlabRef, who: uint32,
+                               listed: bool) =
+  ## `who`'s connection to `h` ends; the last one out closes it. One that is
+  ## not connected (finished already, or never used it) changes nothing.
+  t.lockTable()
+  defer: t.unlockTable()
+  if not t.resourceOpen(h) or not t.disconnect(h, who): return
+  if listed: holderDrop(who, addr t, h.slot, h.gen)
+  let r = t.rowAt(int(h.slot))
+  if r.nHolders == 0 and r.pending == 0: t.closeRow(h)
+
+proc leaveErased[T; N: static int](t: pointer, slot, gen, who: uint32) {.nimcall.} =
+  cast[ptr ResourceTable[T, N]](t)[].leaveAs(SlabRef(slot: slot, gen: gen), who, false)
+
+proc finishResource*[T; N: static int](t: var ResourceTable[T, N], h: SlabRef) =
+  ## `finish h, kind`: the running holder's connection ends. A handle whose
+  ## object was closed already is left alone.
+  t.leaveAs(h, tuckHolderCur, true)
+
+proc resourcePass*[T; N: static int](t: var ResourceTable[T, N], h: SlabRef, last: bool) =
+  ## `h` is given to a task or an actor. Until it takes it, the row stays open;
+  ## given at the giver's last use of it, the giver's connection goes with it.
+  t.lockTable()
+  defer: t.unlockTable()
+  if not t.resourceOpen(h): return
+  t.rowAt(int(h.slot)).pending.inc
+  if last and t.disconnect(h, tuckHolderCur): holderDrop(tuckHolderCur, addr t, h.slot, h.gen)
+
+proc resourceClaim*[T; N: static int](t: var ResourceTable[T, N], h: SlabRef) =
+  ## A task or an actor receives `h`: the running holder is connected to it.
+  t.lockTable()
+  defer: t.unlockTable()
+  if not t.resourceOpen(h): return
+  let r = t.rowAt(int(h.slot))
+  if r.pending > 0: r.pending.dec
+  discard t.connect(h, tuckHolderCur)
+
+proc resourcePass*[T; N: static int](t: var ResourceTable[T, N], h: TuckResult[SlabRef], last: bool) =
+  ## A `?H` is passed on only when it holds a handle.
+  if h.ok: t.resourcePass(h.value, last)
+
+proc resourceClaim*[T; N: static int](t: var ResourceTable[T, N], h: TuckResult[SlabRef]) =
+  if h.ok: t.resourceClaim(h.value)
 
 proc reportOpenResources[T; N: static int](t: ResourceTable[T, N]) =
   ## 7.4's OPEN RESOURCES: what is unfinished and WHERE it was acquired, oldest

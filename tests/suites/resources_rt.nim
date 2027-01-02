@@ -30,14 +30,14 @@ resources:
   file = File [cap: 8]
 
 fn main() -> int [io]:
-  let @a = acquire {fd: 100} File, file, :closeFile
+  let a = acquire {fd: 100} File, file, :closeFile
   if a.ok:
     {n: a.value.fd} say
-    finish @a.value, file
+    finish a.value, file
   {n: 1} say
-  let @b = acquire {fd: 101} File, file, :closeFile
+  let b = acquire {fd: 101} File, file, :closeFile
   if b.ok:
-    finish @b.value, file
+    finish b.value, file
   return 0
 """
   t.hostRuns "strict: the object is reached by its handle, and closed at `finish`", 0,
@@ -63,29 +63,28 @@ fn say({h: FileHandle}) -> int [io]:
 fn isOpen({h: FileHandle}) -> bool:
   return h is Open
 fn endIt({h: NetHandle}) -> void [resource: net]:
-  finish @h, net
+  finish h, net
 fn main() -> int [io]:
   let word = "a" + "b"
-  let @a = acquire {fd: 7, name: word} File, file, :closeFile
+  let a = acquire {fd: 7, name: word} File, file, :closeFile
   if not a.ok:
     return 1
   let one = {h: a.value} say
-  finish @a.value, file
-  let @b = acquire {fd: 9, name: word + "c"} File, file, :closeFile
+  finish a.value, file
+  let b = acquire {fd: 9, name: word + "c"} File, file, :closeFile
   if not b.ok:
     return 2
-  let @c = @b.value
+  let c = b.value
   if {h: c} isOpen:
     {text: "still " + c.name} printLine
-  finish @c, file
-  let @n = acquire {fd: 1, name: "n"} File, net, :closeFile
+  finish c, file
+  let n = acquire {fd: 1, name: "n"} File, net, :closeFile
   if n.ok:
-    {h: @n.value} endIt
+    {h: n.value} endIt
   return one
 """
-  # A handle in your hand is open: it is `[handover]`, so no copy of it can
-  # have been finished (ruled 2026-12-30). The `Closed` arm is the runtime's
-  # backstop, for a handle from C or a --lib caller, and is not reached here.
+  # The table answers: a handle whose object was closed through another copy
+  # takes the `Closed` arm (2027-01-02: a handle is a plain name).
   t.hostRuns "`match h:` and `h is Open` ask the table", 7,
              "open ab\nclose ab\nstill abc\nclose abc\nclose n\n"
 
@@ -97,31 +96,31 @@ fn open({fd: int}) -> NetHandle? [resource: net]:
   return acquire {fd: fd} File, net, :closeFile
 
 fn end({h: NetHandle}) -> void [resource: net]:
-  finish @h, net
+  finish h, net
 
 fn main() -> int [io]:
-  var @open4: Seq[NetHandle] = []
+  var open4: Seq[NetHandle] = []
   for i in 0 .. 3:
-    let @h = {fd: i} open
+    let h = {fd: i} open
     if h.ok:
-      open4 ..push {value: @h.value}
-  let @fifth = {fd: 9} open
+      open4 ..push {value: h.value}
+  let fifth = {fd: 9} open
   let full = not fifth.ok
-  discard @fifth
+  fifth discard
   var n = 0
-  for @g in @open4:
+  for g in open4:
     if n < 3:
-      {h: @g} end
+      {h: g} end
     else:
-      discard @g                # let go: the end closes it
+      g discard                # let go: the end closes it
     if n == 1:
       {n: 2} say
     n = n + 1
   {n: 3} say
-  let @again = {fd: 10} open
+  let again = {fd: 10} open
   if again.ok:
     {n: again.value.fd} say
-  discard @again
+  again discard
   if not full:
     return 1
   return 0
@@ -137,26 +136,26 @@ fn open({fd: int}) -> NetHandle? [resource: net]:
   return acquire {fd: fd} File, net, :closeFile
 
 fn main() -> int [io]:
-  let @a = {fd: 1} open
-  let @b = {fd: 2} open
-  let @c = {fd: 3} open
-  let @d = {fd: 4} open
+  let a = {fd: 1} open
+  let b = {fd: 2} open
+  let c = {fd: 3} open
+  let d = {fd: 4} open
   let oks = [b.ok, c.ok, d.ok]
-  discard @b                    # let go: the end closes these
-  discard @c
-  discard @d
+  b discard                    # let go: the end closes these
+  c discard
+  d discard
   if a.ok:
-    finish @a.value, net
+    finish a.value, net
   {n: 1} say
-  let @e = {fd: 5} open
+  let e = {fd: 5} open
   let eOk = e.ok
-  discard @e
+  e discard
   if not eOk:
     return 1
   {n: 2} say
-  let @f = {fd: 6} open
+  let f = {fd: 6} open
   let fOk = f.ok
-  discard @f
+  f discard
   if fOk:
     return 2
   if not oks[0]:
@@ -176,9 +175,9 @@ resources:
 
 fn main() -> int [io]:
   for i in 1 .. 4:
-    let @h = acquire {fd: i} File, net, :closeFile
+    let h = acquire {fd: i} File, net, :closeFile
     if h.ok:
-      finish @h.value, net
+      finish h.value, net
   {n: 0} say
   return 0
 """
@@ -191,11 +190,11 @@ resources:
 
 fn main() -> int [io]:
   for i in 1 .. 20:
-    let @h = acquire {fd: i} File, sock, :closeFile
+    let h = acquire {fd: i} File, sock, :closeFile
     if h.ok:
       if h.value.fd == 7:
         {n: 7} say
-    discard @h                  # let go: the table closes it at the end
+    h discard                  # let go: the table closes it at the end
   return 0
 """
   t.hostRuns "a table with no cap grows, and the end closes it newest first", 0,
@@ -211,15 +210,15 @@ fn closeIt({n: int}) -> void:
   return
 
 fn main() -> int [io]:
-  let @a = acquire 1, file, :closeIt
-  let @b = acquire 2, file, :closeIt
-  let @c = acquire 3, file, :closeIt
+  let a = acquire 1, file, :closeIt
+  let b = acquire 2, file, :closeIt
+  let c = acquire 3, file, :closeIt
   if a.ok:
-    finish @a.value, file
+    finish a.value, file
   let bOk = b.ok
   let cOk = c.ok
-  discard @b                    # let go unfinished: the report names them
-  discard @c
+  b discard                    # let go unfinished: the report names them
+  c discard
   if not bOk:
     return 1
   if not cOk:
@@ -246,21 +245,21 @@ fn closeStr({s: str}) -> void [io]:
   {text: "str " + s} printLine
 fn main() -> int [io]:
   for i in 1 .. 20:
-    let @a = acquire {fd: i, unsaved: "n" + "y"} File, file, :closeFile
+    let a = acquire {fd: i, unsaved: "n" + "y"} File, file, :closeFile
     if a.ok:
       a.value.unsaved = a.value.unsaved + "z"
       if i > 3:
-        finish @a.value, file
+        finish a.value, file
       else:
-        discard @a              # let go: the table closes it at the end
+        a discard              # let go: the table closes it at the end
   let s = "a" + "b"
   let u = "c" + "d"
-  let @one = acquire s, tiny, :closeStr
-  let @two = acquire u, tiny, :closeStr
+  let one = acquire s, tiny, :closeStr
+  let two = acquire u, tiny, :closeStr
   if one.ok:
-    finish @one.value, tiny
+    finish one.value, tiny
   if two.ok:
-    finish @two.value, tiny
+    finish two.value, tiny
     return 1
   return 0
 """
@@ -281,10 +280,10 @@ fn shut({i: Item}) -> void:
 fn churn({rounds: int}) -> int [resource: item]:
   var sum = 0
   for r in 1 .. rounds:
-    let @h = acquire {n: r} Item, item, :shut
+    let h = acquire {n: r} Item, item, :shut
     if h.ok:
       sum = sum + h.value.n
-      finish @h.value, item
+      finish h.value, item
   return sum
 actor Worker:
   total: int = 0
@@ -317,21 +316,21 @@ resources:
 fn shut({i: Item}) -> void:
   return
 fn hold({count: int}) -> Seq[ItemHandle] [resource: item]:
-  var @hs: Seq[ItemHandle] = []
+  var hs: Seq[ItemHandle] = []
   for r in 1 .. count:
-    let @h = acquire {n: r, name: "x"} Item, item, :shut
+    let h = acquire {n: r, name: "x"} Item, item, :shut
     if h.ok:
-      hs ..push {value: @h.value}
-  return @hs
+      hs ..push {value: h.value}
+  return hs
 fn total({hs: Seq[ItemHandle]}) -> int [resource: item]:
   var sum = 0
-  for @h in @hs:
+  for h in hs:
     sum = sum + h.n
-    finish @h, item
+    finish h, item
   return sum
 fn churn({count: int}) -> int [resource: item]:
-  let @hs = {count: count} hold
-  return {hs: @hs} total
+  let hs = {count: count} hold
+  return {hs: hs} total
 actor Worker:
   sum: int = 0
   done: bool = false
@@ -371,15 +370,15 @@ actor Keeper:
   done: bool = false
   on take({h: ConnHandle}) [io, resource: conn]:
     h.log = h.log + " used by the actor"
-    finish @h, conn
+    finish h, conn
     done = true
 fn finished() -> bool:
   return Keeper.done
 fn main() -> int [io]:
-  let @h = acquire {id: 7, log: "opened by main"} Conn, conn, :hangUp
+  let h = acquire {id: 7, log: "opened by main"} Conn, conn, :hangUp
   if not h.ok:
     return 1
-  Keeper send take {h: @h.value}
+  Keeper send take {h: h.value}
   Keeper.waitUntil {pred: :finished}
   return 0
 """

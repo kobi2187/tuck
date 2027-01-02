@@ -655,6 +655,12 @@ proc newResolution*(): Resolution =
 # suites) never see a previous program's entries.
 var semLayer* = newResolution()
 
+proc programHasResources*(): bool =
+  ## Does the program declare a resource kind? Only then does anything hold
+  ## one: connections (lowering_connections) and each backend's holder lines.
+  semLayer.handleTypes.len > 0
+
+
 proc resetResolution*() =
   ## Called by typecheckProgram, which owns this layer's lifecycle. A field
   ## added to Resolution is initialised in ONE place now — the two copies of

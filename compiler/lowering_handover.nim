@@ -14,6 +14,8 @@
 #     let @old = tuckTaken1
 #
 # so the four emitters print a read, a store and a name they already know.
+# An object's `?T` field, `@self.conn` in its members, is lowered the same
+# way: `self.conn` is read, and `none` stored in it.
 # The checker (taken.nim) has made sure nothing reads the old value through
 # the field again. Ownership is decided after lowering, so the read is the
 # copy or the move it would be anywhere else.
@@ -24,9 +26,20 @@ from handover_types import isAbsentable, isHandover
 var takenCounter = 0
 
 proc fieldTaken(res: Resolution, m: Module, e: Expr): bool =
-  ## `@conn`, where `conn` is the actor's `?T` field.
-  e != nil and e.kind == exkVar and e.handsOver and res.isOwnerField(e) and
-    res.typeFor(e).isAbsentable and res.isHandover(m, res.typeFor(e))
+  ## `@conn`, where `conn` is the actor's `?T` field, or `@self.conn`, the
+  ## object's.
+  if e == nil: return false
+  let t = res.typeFor(e)
+  if not (t.isAbsentable and res.isHandover(m, t)): return false
+  if e.kind == exkVar: return e.handsOver and res.isOwnerField(e)
+  e.kind == exkField and e.dotArg == nil and e.receiver != nil and
+    e.receiver.kind == exkVar and e.receiver.name == "self" and e.receiver.handsOver
+
+proc unmarked(res: Resolution, e: Expr): Expr =
+  ## A copy of `@conn` or `@self.conn`, written without the `@`.
+  result = res.freshCopy(e)
+  if result.kind == exkVar: result.handsOver = false
+  else: result.receiver.handsOver = false
 
 proc takeStmts(res: Resolution, e: Expr, pre: var seq[Expr]): Expr =
   ## `let tuckTakenN = conn` and `conn = none`, then a read of the temp in
@@ -34,13 +47,11 @@ proc takeStmts(res: Resolution, e: Expr, pre: var seq[Expr]): Expr =
   inc takenCounter
   let t = res.typeFor(e)
   let name = "tuckTaken" & $takenCounter
-  let read = res.freshCopy(e)
-  read.handsOver = false
+  let read = res.unmarked(e)
   pre.add Expr(span: e.span, kind: exkAssign, isDecl: true,
                target: res.typed(Expr(span: e.span, kind: exkVar, name: name), t),
                assignVal: read)
-  let place = res.freshCopy(e)
-  place.handsOver = false
+  let place = res.unmarked(e)
   pre.add Expr(span: e.span, kind: exkAssign, target: place,
                assignVal: res.typed(Expr(span: e.span, kind: exkAbsent,
                                          optInner: t.args[0]), t))

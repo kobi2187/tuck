@@ -35,6 +35,7 @@ import std/locks
 import ./tuck_clock
 import ./tuck_coro
 import ./tuck_sl   # stackless frames (#216): their parking statements run here
+import ./tuck_holders   # who is connected to a resource: an actor is, while it handles
 when defined(tuckActorsPool):
   import ./tuck_pool   # `--actors:pool` (#222): the workers, and the frames they share
 when defined(tuckLib):
@@ -1043,6 +1044,7 @@ type
     frame: TuckFrameHdr ## FIRST, so the slot IS the frame: single mode under
                         ## stackless runs a pure actor as one (#216), driven
                         ## by actorFrameStage with no coroutine and no stack
+    holder: uint32      ## the actor as a holder of resources, once it has one
     pooled: bool        ## --actors:pool: it runs in turns on the workers, and
                         ## `node` is all of its scheduling state
     when TuckActorsPool:
@@ -1383,6 +1385,15 @@ proc helpOnPool(): bool {.inline.} =
   ## A wait on a worker: run another actor's turn meanwhile. False elsewhere.
   when TuckActorsPool: tuckPoolHelp() else: false
 
+proc drainHeld(slot: ptr ActorSlot): bool {.inline.} =
+  ## One drain of the mailbox, run as the actor: its handlers hold what they
+  ## use as one lasting holder (tuck_holders.nim).
+  if slot.holder == 0: slot.holder = tuckHolderNew()
+  let prev = tuckHolderCur
+  tuckHolderCur = slot.holder
+  result = slot.drain()
+  tuckHolderCur = prev
+
 proc tuckCheckWaiters*() =
   ## Emitted in the drain loop after each handled message, so a predicate sees
   ## the EXACT moment it becomes true. Checking only once per drain pass would
@@ -1404,7 +1415,7 @@ proc tuckCheckWaiters*() =
 proc handleMail(slot: ptr ActorSlot): bool {.inline.} =
   ## Handle what is in the mailbox; false when it was empty.
   gHandling = true
-  result = slot.drain()
+  result = slot.drainHeld()
   gHandling = false
 
 proc runTask(steps: var uint32): bool {.gcsafe.} =
@@ -1623,7 +1634,7 @@ proc tuckStartActor*(drain: DrainProc, name = ""): pointer {.discardable.} =
     # is no lock, no condvar and no wake syscall anywhere in the mode.
     slot.co = newCoroutine(proc() {.gcsafe.} = ({.cast(gcsafe).}:
       while true:
-        if not slot.drain():
+        if not slot.drainHeld():
           answerProbe(slot)
           slot.queued = false
           coroYield()), TuckStackSize)
@@ -1663,7 +1674,7 @@ proc actorFrameStage(env: pointer): TuckHop {.nimcall.} =
   let slot = cast[ptr ActorSlot](env)
   let outer = gFrameActor
   gFrameActor = slot
-  while slot.drain(): discard
+  while slot.drainHeld(): discard
   gFrameActor = outer
   answerProbe(slot)
   slot.queued = false

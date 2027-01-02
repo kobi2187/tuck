@@ -587,6 +587,17 @@ type
                     # interface `is` (exkIfaceIs) nor a call: the checker
                     # validates the event name against the registry and each
                     # backend prints it against the registry's latest slot.
+    exkResConn      # a holder's connection to resources (lowering_connections,
+                    # docs/design/2027-01-02-resources-as-connections.md): a
+                    # task leaving, or a handle passed on or received. Made by
+                    # the lowering only; never written, parsed or checked.
+
+  ResConnOp* = enum
+    rcEnter   ## a task begins: it holds resources as itself from here on
+    rcLeave   ## a task ends: each of its connections ends
+    rcPass    ## `connHandle` is given to a task or an actor (`connLast`: at the
+              ## giver's last use of it, so the giver's connection goes with it)
+    rcClaim   ## a task or an actor receives `connHandle`
 
   CopyKind* = enum
     ## What an `exkCopy` copies (rule S: a sink copies when it is not the
@@ -906,6 +917,12 @@ type
     of exkLatestIs:
       latestReg*: Expr       # the registry (exkRegistryRef once resolved)
       latestEvent*: string   # the event name, as written
+    of exkResConn:
+      connOp*: ResConnOp
+      connKind*: string      # the resource kind, for rcPass / rcClaim
+      connHandle*: Expr      # the handle, for rcPass / rcClaim: `h` or `h.value`
+      connOptional*: bool    # `connHandle` is a `?H`: only when it holds one
+      connLast*: bool        # rcPass: the giver's last use of it
     of exkActorRef, exkRegisterRef, exkBufferRef, exkRegistryRef, exkPoolRef,
        exkMixinRef, exkSlabRef, exkArenaRef:
       refReads*: seq[string]
@@ -1121,6 +1138,8 @@ type
         ## not listed is implemented under its own name. Read through
         ## ast_query.implementingName, never directly.
       objMembers*: seq[Decl]
+      objAttrs*: seq[TypeAttr]  ## `object Line [handover]:`, the attributes
+                                ## a `type` takes (spec 4.4d)
     of dkRegistry:
       variants*: seq[VariantDef]
     of dkPool:

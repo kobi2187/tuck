@@ -5,7 +5,8 @@
 #
 # Each local holding a handle — from `acquire`, from a call that returns one,
 # or a parameter its fn takes over — is in one of four states on each path:
-# open, absent (a `?Handle` whose `.ok` is false), finished, or handed on.
+# open, absent (a `?Handle` whose `.ok` is false), finished, handed on, or
+# closed (the path where `h is Open` is false).
 #
 #   * `if h.ok:` narrows: the then-branch holds an open handle, the else-branch
 #     none (and `if not h.ok:` the other way round);
@@ -15,8 +16,16 @@
 #     TK-RS14 (an error: a finished slot may already belong to someone else);
 #   * returning it, storing it, or passing it to a fn that takes it over (one
 #     that finishes, stores, returns or passes it on itself; a body-less one
-#     that declares `[keeps: p]`) hands it on; passing it to any other fn
-#     lends it for the call;
+#     that declares `[keeps: p]`; any task, which is connected to it on
+#     receipt) hands it on; passing it to any other fn lends it for the call;
+#   * a task's end ends its connections (lowering_connections), so no path
+#     of a task's body leaves one open;
+#   * where `h is Open` (or a `match h:`) says `Closed`, the table closed the
+#     object under it: reading it is TK-RS14, but the handle is still the
+#     holder's to finish, hand on or `discard @h`. A handle in hand is open
+#     (it is `[handover]`: no copy of it was finished), so that path is the
+#     runtime's backstop for one from C or a `--lib` caller;
+#   * `discard @h` lets it go on purpose: the end of the program closes it;
 #   * a handle that can reach an exit open, its `defer:` blocks run, is
 #     TK-RS12 (a warning: a program may hold one until exit on purpose, where
 #     OPEN RESOURCES lists it).
@@ -30,7 +39,7 @@ import ast, ast_ops, ast_query, resolution, diagnostics, flow_walk, typecheck_ut
 from ownership_rules import payloadOf
 
 type
-  HState = enum hOpen, hAbsent, hDone, hMoved
+  HState = enum hOpen, hAbsent, hDone, hMoved, hClosed
   HStates = set[HState]
 
   Env = object
@@ -47,9 +56,11 @@ type
     kindOf: Table[string, string]   ## handle -> its kind
     lineOf: Table[string, int]      ## handle -> where it was bound
     finishedSomewhere: HashSet[string]
+    plain: HashSet[string]       ## names of a handle itself, not a `?H`
     warned: HashSet[string]
     takes: Table[string, bool]      ## memo: "fn\0param" takes the handle over
     sends: Table[string, string]    ## memo: "fn\0param" -> the actor it sends it to
+    inTask: bool                    ## a task's end ends its connections: none is left open
 
 proc deadOf(t: typedesc[Env]): Env = Env(dead: true)
 proc isDead(s: Env): bool = s.dead
@@ -182,6 +193,7 @@ proc takesParam(w: var Walk, d: Decl, p: string): bool =
   ## a body-less one when it declares `[keeps: p]`.
   if d == nil: return false
   if d.fnBody == nil: return p in d.externKeeps
+  if d.kind == dkTask: return true             # it is connected on receipt (lowering_connections)
   let key = $d.id.uint32 & "\0" & d.name & "\0" & p
   if key in w.takes: return w.takes[key]
   w.takes[key] = false                         # asked again while answering: borrows
@@ -203,8 +215,13 @@ proc warnOnce(w: var Walk, key: string, msg: string, line, col: int) =
   warn(dcRsUnfinished, msg, line, col)
 
 proc use(w: var Walk, h: string, s: Env, e: Expr, what: string) =
-  ## A use of `h` that needs it open: TK-RS14 when it can be finished.
+  ## A use of `h` that needs it open: TK-RS14 when it can be finished, or,
+  ## for a read of its object, closed under it.
   let st = s.hs[h]
+  if hClosed in st and what == "read":
+    fail(dcRsUsedAfterFinish, "'" & h & "' " & (if st == {hClosed}: "is" else: "can be") &
+      " closed here (a " & w.kindOf[h] & " handle), so it cannot be read: the table " &
+      "closed its object. Fix: read it where it is `Open`", e.span)
   if hDone in st:
     fail(dcRsUsedAfterFinish, "'" & h & "' " & (if st == {hDone}: "is" else: "can be") &
       " finished here (a " & w.kindOf[h] & " handle), so it cannot be " & what &
@@ -237,6 +254,7 @@ proc renamed(w: var Walk, src, to: string, s: Env): Env =
     if now == src: result.aka[old] = to
   result.aka[src] = to
   w.bindHandle(to, w.kindOf[src], w.lineOf[src])
+  w.plain.incl to
 
 proc assignFlow(w: var Walk, e: Expr, s: Env): Env =
   let v = e.assignVal
@@ -301,6 +319,12 @@ proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
   of exkHandleOpen:                              # a test, not a use
     if named(e.openHandle, s) != "": return s
     result = w.flowChildren(e, s)
+  of exkDiscard:                                 # `h discard`: let go on purpose
+    let v = e.discardVal
+    let h = named(v, s)
+    if h == "": return w.flowChildren(e, s)
+    result = s
+    result.hs[h] = {hMoved}
   of exkStruct, exkList: result = w.storeFlow(e, s)
   of exkSend: result = w.storeFlow(e, s)
   of exkField:
@@ -342,21 +366,24 @@ proc okTest(cond: Expr, s: Env): (string, bool) =
     return (c.receiver.name, negated)
   ("", false)
 
-proc openTest(cond: Expr, s: Env): (Env, Env) =
+proc openTest(w: var Walk, cond: Expr, s: Env): (Env, Env) =
   ## `match h:` — open in the `Open:` arm, whatever was finished before it;
-  ## finished in the `Closed:` one.
+  ## finished in the `Closed:` one. Asked after the holder's own `finish`, it
+  ## has one answer, so the question is a mistake (TK-RS14).
   let h = named(cond.openHandle, s)
   if h == "": return (s, s)
+  w.use(h, s, cond, "asked whether it is Open")
   var yes = s
   var no = s
   let st = s.hs[h]
-  yes.hs[h] = if st == {hDone}: {hAbsent} else: st - {hDone}   # an arm never taken owes nothing
-  no.hs[h] = {hDone}
+  let open = st - {hDone, hClosed}                 # open here, whatever an earlier test said
+  yes.hs[h] = if open == {}: {hAbsent} else: open  # an arm never taken owes nothing
+  no.hs[h] = if st == {hDone}: {hDone} else: {hClosed}
   (yes, no)
 
 proc narrowIf(w: var Walk, cond: Expr, s: Env): (Env, Env) =
   ## `if h.ok:` — the then-branch holds it, the else-branch does not.
-  if cond != nil and cond.kind == exkHandleOpen: return openTest(cond, s)
+  if cond != nil and cond.kind == exkHandleOpen: return w.openTest(cond, s)
   let (h, negated) = okTest(cond, s)
   if h == "": return (s, s)
   var yes = s
@@ -374,6 +401,7 @@ proc onReturn(w: var Walk, val: Expr, s: Env): Env =
 
 proc atExit(w: var Walk, s: Env, line: int) =
   ## The end of a path, its `defer:` blocks run: no handle may be open.
+  if w.inTask: return
   var names: seq[string]
   for h in s.hs.keys: names.add h
   for h in names.sorted:
@@ -383,18 +411,22 @@ proc atExit(w: var Walk, s: Env, line: int) =
     let how = if h in w.finishedSomewhere:
                 "does not finish on every path: it can reach line " & $line & " still open"
               else: "never finishes and never hands on"
+    let fix = if h in w.plain: "`finish " & h & ", " & kind & "` once it is done with, " &
+                                 "or `" & h & " discard` to let it go on purpose"
+              else: "`finish " & h & ".value, " & kind & "` once it is done with — in a " &
+                    "`defer:` right after the `if " & h & ".ok:` guard, so every path releases it"
     w.warnOnce(h & $at, "'" & h & "' holds a " & kind & " handle that '" & w.fnName &
       "' " & how & ", so it stays open until exit, where OPEN RESOURCES reports it. " &
-      "Fix: `finish " & h & ".value, " & kind & "` once it is done with — in a " &
-      "`defer:` right after the `if " & h & ".ok:` guard, so every path releases it",
-      at, 1)
+      "Fix: " & fix, at, 1)
 
 proc checkFn(w: var Walk, d: Decl) =
   var s = Env()
   w.kindOf.clear
   w.lineOf.clear
   w.finishedSomewhere.clear
+  w.plain.clear
   w.fnName = d.name
+  w.inTask = d.kind == dkTask
   for n in d.fnBody.nodes:                       # what some path finishes
     if n.kind == exkFinish and n.finishHandle != nil:
       let f = n.finishHandle
@@ -405,6 +437,7 @@ proc checkFn(w: var Walk, d: Decl) =
     let kind = handleKind(p.typ, w.kinds)
     if kind == "": continue
     w.kindOf[p.name] = kind
+    w.plain.incl p.name
     # a parameter the fn takes over is held to every path; one it only reads
     # is the caller's (line 0: never reported at exit)
     w.lineOf[p.name] = if w.takesParam(d, p.name): d.span.line else: 0
