@@ -75,7 +75,7 @@ proc dataOnly(d: Decl, file: string): Decl =
       if m != nil and not (m.kind == dkFn):
         refuse(d, "it composes another declaration (`+ ...`)")
     result = Decl(kind: dkObject, name: d.name, objFields: d.objFields,
-                  span: d.span)
+                  objAttrs: d.objAttrs, span: d.span)
   else:
     if d.typeMembers.len > 0:
       refuse(d, "it has member fns, which stay with their module")

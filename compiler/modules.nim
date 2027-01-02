@@ -533,7 +533,7 @@ proc importedShape(d: Decl, sp: Span): Decl =
                        fnGenerics: m.fnGenerics,
                        fnGenericBounds: m.fnGenericBounds,
                        fnErrorTypes: m.fnErrorTypes, span: sp)
-    Decl(kind: dkObject, name: d.name, objFields: d.objFields,
+    Decl(kind: dkObject, name: d.name, objFields: d.objFields, objAttrs: d.objAttrs,
          satisfies: d.satisfies, satisfiesRenames: d.satisfiesRenames,
          objMembers: members, span: sp)
 

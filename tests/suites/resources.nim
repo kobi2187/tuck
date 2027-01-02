@@ -542,6 +542,59 @@ fn main() -> int [io, resource: conn]:
   t.src door.replace("{h: @old.value}", "{h: waiting.value}\n      discard @old")
   t.badCheck "...and a plain name of it only looks", "TK-TR06.*Hand over `@waiting.value`"
 
+  # An object's `?T` field is the same as an actor's: `@self.conn` hands over
+  # what it holds and leaves `none`, so the member changes `self` and the
+  # object is `[handover]` too (TK-TR07), declared as a `type` is.
+  let line = """
+import console
+
+type Socket:
+  fd: int
+
+resources:
+  net = Socket [cap: 4]
+
+fn closeSocket({s: Socket}) -> void [io]:
+  {text: "close"} printLine
+
+object Line [handover]:
+  conn: ?NetHandle
+  fn hangUp({self: Self}) -> int [resource: net]:
+    let @c = @self.conn
+    if c.ok:
+      finish @c.value, net
+      return 1
+    return 0
+  fn plug({self: Self, h: NetHandle}) -> void [resource: net]:
+    if self.conn.ok:
+      finish @h, net
+      return
+    self.conn = @h
+
+fn main() -> int [io, resource: net]:
+  let @h = acquire {fd: 3} Socket, net, :closeSocket
+  if not h.ok:
+    return 9
+  var @l = {conn: none} Line
+  l.plug {h: @h.value}
+  let first = l.hangUp
+  let second = l.hangUp
+  discard @l
+  return first * 10 + second
+"""
+  t.src line
+  t.hostRuns "an object's `?T` field is handed over with `@self.conn`, and `none` is left",
+             10, "^close\n$"
+  t.src line.replace("object Line [handover]:", "object Line:")
+  t.badCheck "...and the object says `[handover]`", "TK-TR07.*`object Line \\[handover\\]:`"
+  t.src line.replace("    if self.conn.ok:\n      finish @h, net\n      return\n", "")
+  t.badCheck "...stored again only where it is known to be empty",
+             "TK-TR06.*`self.conn` can still hold"
+  t.src line.replace("    let @c = @self.conn\n", "    let @c = @self.conn\n    discard @self.conn\n")
+  t.badCheck "...handed over once", "TK-TR06.*`@self.conn` was already handed over"
+  t.src line.replace("let @c = @self.conn", "let @c = self.conn")
+  t.badCheck "...and a plain name of it only looks", "TK-TR06.*Hand over `@self.conn`"
+
   # A value that is handed over is taken apart by a `let {...} = @t`: each
   # part handed over is named with `@`, each copied part without (spec 4.4d).
   let tls = """
@@ -1882,6 +1935,34 @@ fn a({h: FileHandle}) -> int:
     Closed: h.fd
 """
   t.badCheck "the `Closed:` arm cannot read the object", "TK-RS14"
+  # Where `h is Open` is false the object is closed, not the handle finished:
+  # it is still the holder's to let go of, and nothing says it was finished.
+  t.src matched & """
+fn a({h: FileHandle}) -> int [resource: file]:
+  if h is Open:
+    finish @h, file
+    return 1
+  discard @h
+  return 0
+"""
+  t.okCheck "...but the handle is still the holder's to let go of"
+  t.src matched & """
+fn a({h: FileHandle}) -> int [resource: file]:
+  if h is Open:
+    finish @h, file
+    return 1
+  return h.fd
+"""
+  t.badCheck "...and there its object is not read", "TK-RS14.*closed here"
+  t.src matched & """
+fn main() -> int [resource: file]:
+  let @h = acquire {fd: 3} File, file, :closeFile
+  if not h.ok:
+    return 1
+  discard @h
+  return 0
+"""
+  t.checkSilent "`discard @h` lets a handle go on purpose: nothing warns", "TK-RS12"
   t.src matched & """
 fn a({h: FileHandle}) -> int:
   finish @h, file

@@ -2257,7 +2257,12 @@ Three things to know:
   path (`finish @h.value, udp`, a send, a store, a return, `discard @h`).
   `h.sent = 5` changes the one object. A list of them is emptied by `for @h in
   @hs:`, a record holding one is taken apart by `let {conn: @c} = @s`, and an actor keeps one in a `?T` field, which
-  `@conn` leaves `none`.
+  `@conn` leaves `none`. An object does the same: its `?T` field is handed
+  over by `@self.conn` in a member, which changes `self`, and the object says
+  so, `object Line [handover]:` (TK-TR07, as a `type` does).
+  Where `h is Open` is false the table has closed the object under the
+  handle: it is not read there (TK-RS14), but the handle is still yours to
+  let go of.
   A handle whose object is gone is a caught error rather than a write to the
   wrong file, which closes the fd-reuse bug class by construction. Two kinds'
   handles are different types.

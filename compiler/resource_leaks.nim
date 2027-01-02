@@ -5,7 +5,8 @@
 #
 # Each local holding a handle — from `acquire`, from a call that returns one,
 # or a parameter its fn takes over — is in one of four states on each path:
-# open, absent (a `?Handle` whose `.ok` is false), finished, or handed on.
+# open, absent (a `?Handle` whose `.ok` is false), finished, handed on, or
+# closed (the path where `h is Open` is false).
 #
 #   * `if h.ok:` narrows: the then-branch holds an open handle, the else-branch
 #     none (and `if not h.ok:` the other way round);
@@ -17,6 +18,12 @@
 #     that finishes, stores, returns or passes it on itself; a body-less one
 #     that declares `[keeps: p]`) hands it on; passing it to any other fn
 #     lends it for the call;
+#   * where `h is Open` (or a `match h:`) says `Closed`, the table closed the
+#     object under it: reading it is TK-RS14, but the handle is still the
+#     holder's to finish, hand on or `discard @h`. A handle in hand is open
+#     (it is `[handover]`: no copy of it was finished), so that path is the
+#     runtime's backstop for one from C or a `--lib` caller;
+#   * `discard @h` lets it go on purpose: the end of the program closes it;
 #   * a handle that can reach an exit open, its `defer:` blocks run, is
 #     TK-RS12 (a warning: a program may hold one until exit on purpose, where
 #     OPEN RESOURCES lists it).
@@ -30,7 +37,7 @@ import ast, ast_ops, ast_query, resolution, diagnostics, flow_walk, typecheck_ut
 from ownership_rules import payloadOf
 
 type
-  HState = enum hOpen, hAbsent, hDone, hMoved
+  HState = enum hOpen, hAbsent, hDone, hMoved, hClosed
   HStates = set[HState]
 
   Env = object
@@ -203,8 +210,13 @@ proc warnOnce(w: var Walk, key: string, msg: string, line, col: int) =
   warn(dcRsUnfinished, msg, line, col)
 
 proc use(w: var Walk, h: string, s: Env, e: Expr, what: string) =
-  ## A use of `h` that needs it open: TK-RS14 when it can be finished.
+  ## A use of `h` that needs it open: TK-RS14 when it can be finished, or,
+  ## for a read of its object, closed under it.
   let st = s.hs[h]
+  if hClosed in st and what == "read":
+    fail(dcRsUsedAfterFinish, "'" & h & "' " & (if st == {hClosed}: "is" else: "can be") &
+      " closed here (a " & w.kindOf[h] & " handle), so it cannot be read: the table " &
+      "closed its object. Fix: read it where it is `Open`", e.span)
   if hDone in st:
     fail(dcRsUsedAfterFinish, "'" & h & "' " & (if st == {hDone}: "is" else: "can be") &
       " finished here (a " & w.kindOf[h] & " handle), so it cannot be " & what &
@@ -301,6 +313,12 @@ proc step(w: var Walk, e: Expr, s: Env, handled: var bool): Env =
   of exkHandleOpen:                              # a test, not a use
     if named(e.openHandle, s) != "": return s
     result = w.flowChildren(e, s)
+  of exkDiscard:                                 # `discard @h`: let go on purpose
+    let v = e.discardVal
+    let h = if v != nil and v.kind == exkVar and v.handsOver: named(v, s) else: ""
+    if h == "": return w.flowChildren(e, s)
+    result = s
+    result.hs[h] = {hMoved}
   of exkStruct, exkList: result = w.storeFlow(e, s)
   of exkSend: result = w.storeFlow(e, s)
   of exkField:
@@ -350,8 +368,9 @@ proc openTest(cond: Expr, s: Env): (Env, Env) =
   var yes = s
   var no = s
   let st = s.hs[h]
-  yes.hs[h] = if st == {hDone}: {hAbsent} else: st - {hDone}   # an arm never taken owes nothing
-  no.hs[h] = {hDone}
+  let open = st - {hDone, hClosed}                 # open here, whatever an earlier test said
+  yes.hs[h] = if open == {}: {hAbsent} else: open  # an arm never taken owes nothing
+  no.hs[h] = if st == {hDone}: {hDone} else: {hClosed}
   (yes, no)
 
 proc narrowIf(w: var Walk, cond: Expr, s: Env): (Env, Env) =

@@ -9,9 +9,10 @@
 # What is handed over is said where the type is declared, never inferred: a
 # resource kind's handle is, a type declared `[handover]` is, and a type that
 # holds one of either in a field must say `[handover]` too (TK-TR07), so a
-# reader sees it at the declaration. A `?T`, a `Seq[T]` or any type applied to
+# reader sees it at the declaration. An `object` is a type with members, and
+# says it the same way: `object Line [handover]:`. A `?T`, a `Seq[T]` or any type applied to
 # one is handed over as well: it holds one.
-import std/[tables, sets, sequtils]
+import std/[tables, sets, sequtils, strutils]
 import ast, ast_query, resolution, typecheck_util, diagnostics
 from type_layout import typeDeclOf
 
@@ -22,7 +23,8 @@ proc declaresHandover*(t: Type): bool =
 proc handoverNamed(res: Resolution, m: Module, name: string): bool =
   if name in res.handleTypes: return true
   let d = res.typeDeclOf(m, Type(kind: tkNamed, name: name))
-  d != nil and d.kind == dkType and d.typeBody.declaresHandover
+  d != nil and (d.kind == dkType and d.typeBody.declaresHandover or
+                d.kind == dkObject and d.objAttrs.anyIt(it.name == "handover"))
 
 proc isHandover*(res: Resolution, m: Module, t: Type): bool =
   ## Is a value of `t` handed over rather than copied?
@@ -52,11 +54,19 @@ proc recordFields*(res: Resolution, m: Module, t: Type): seq[FieldDef] =
   let d = res.typeDeclOf(m, t)
   if d != nil and d.kind == dkType and d.typeBody != nil and d.typeBody.kind == tkRecord:
     result = d.typeBody.fields
+  elif d != nil and d.kind == dkObject:
+    result = d.objFields
 
 proc isAbsentable*(t: Type): bool =
   ## `?T`: a place that may hold nothing, so handing over what it holds can
   ## leave `none` in it.
   t != nil and t.isWrapper and t.base.name == "?"
+
+proc declaredFields(d: Decl): seq[FieldDef] =
+  ## The fields a `type` or an `object` declares; none for anything else.
+  if d.kind == dkObject: d.objFields
+  elif d.kind == dkType and d.typeBody != nil: d.typeBody.fieldsOf
+  else: @[]
 
 proc checkActorFields(res: Resolution, m: Module, d: Decl) =
   ## An actor's field that holds a handed-over value is `?T`: `@conn` hands
@@ -72,11 +82,13 @@ proc checkHandoverDecls*(res: Resolution, m: Module) =
   ## TK-TR07: a type that holds a handed-over value says so.
   for d in m.decls:
     if d != nil and d.kind == dkActor and not d.isImportedCopy: res.checkActorFields(m, d)
-    if d == nil or d.kind != dkType or d.typeBody == nil or d.isImportedCopy: continue
-    if d.typeBody.declaresHandover: continue
-    for f in d.typeBody.fieldsOf:
+    if d == nil or d.isImportedCopy: continue
+    let fields = d.declaredFields
+    if fields.len == 0 or res.handoverNamed(m, d.name): continue
+    let word = if d.kind == dkObject: "object" else: "type"
+    for f in fields:
       if res.isHandover(m, f.typ):
-        fail(dcTrHandoverUndeclared, "Type '" & d.name & "' holds a value that is " &
+        fail(dcTrHandoverUndeclared, word.capitalizeAscii & " '" & d.name & "' holds a value that is " &
              "handed over, never copied, in field '" & f.name & "', so it is handed " &
-             "over too. Say so where it is declared: `type " & d.name & " [handover]:`",
+             "over too. Say so where it is declared: `" & word & " " & d.name & " [handover]:`",
              d.span)

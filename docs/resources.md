@@ -43,7 +43,7 @@ resources:
 | Any other use after it | TK-RS14 where seen, else the program stops |
 | The table is full | `acquire` answers absent and the object stays the caller's, unclosed. A lazy table closes its finished objects first |
 | May the handle be copied, passed on, kept? | Passed on and kept, yes; copied, no. It is `[handover]`: bound with `@`, given away as `@h` exactly once on every path (TK-TR06). A type holding one is `[handover]` too (TK-TR07) |
-| Kept in a list, a record, an actor? | A list is emptied by `for @h in @hs:`, a record taken apart by `let {conn: @c} = @s`, an actor's field is `?T` and `@conn` leaves `none` |
+| Kept in a list, a record, an actor? | A list is emptied by `for @h in @hs:`, a record taken apart by `let {conn: @c} = @s`, an actor's field is `?T` and `@conn` leaves `none`; an object's is `?T` too, `@self.conn` leaves `none`, and the object is `[handover]` |
 | Left open on purpose? | `discard @h`: the object stays in the table, and the end of the program closes and reports it |
 | Whose is the table? | the program's: one per kind, used by main, actors and library code alike (ruled 2026-12-30) |
 | May a handle be sent to an actor? | Yes, as `@h`, and it is the actor's from then on: a look at it after the send is TK-TR06 |

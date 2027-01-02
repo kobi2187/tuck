@@ -1121,6 +1121,8 @@ type
         ## not listed is implemented under its own name. Read through
         ## ast_query.implementingName, never directly.
       objMembers*: seq[Decl]
+      objAttrs*: seq[TypeAttr]  ## `object Line [handover]:`, the attributes
+                                ## a `type` takes (spec 4.4d)
     of dkRegistry:
       variants*: seq[VariantDef]
     of dkPool:
