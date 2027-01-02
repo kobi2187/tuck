@@ -1,6 +1,6 @@
 # Resources as connections: design, 2027-01-02
 
-Status: agreed with the owner on 2027-01-02; section 1.1 is proposed. It replaces the move-only
+Status: agreed with the owner on 2027-01-02. It replaces the move-only
 (`[handover]`) handles of 2026-12-30, for resources.
 
 **Principle: friendly and simple.** There are no ownership or memory rules to
@@ -51,6 +51,55 @@ as the last task using it ended. So:
   `main` has from acquiring it lasts to the end.
 
 In one sentence, for the user: **whoever still needs it keeps it open.**
+
+### 1.2 Holders: who is connected (built in)
+
+Whoever is connected to a resource is its **holder**: a task, an actor, or
+another resource. `Holder` is a built-in type, the one registration id for
+every kind. The runtime makes one for each task, actor and resource entry, and
+the user never constructs one. A registration is the pair (entry, holder): a
+holder is connected to an entry at most once.
+
+It is built in because only the runtime knows which task is running, and only
+the compiler can connect a task at a hand-off (1.1), or see that a resource's
+object holds another's handle.
+
+- **A resource can hold another.** A TLS session holds the socket under it, a
+  pipeline stage holds its source, a mounted volume holds its disk. The
+  compiler registers this from the field's type. **So closing order is
+  deterministic:** a resource closes only after every resource holding it
+  has. A cycle never closes on its own; the program's end closes it, and
+  `OPEN RESOURCES` names it.
+- **A kind may keep state per holder, and run a fn when one leaves.** This is
+  how a stream keeps each reader's position, and how a database could keep a
+  transaction per holder. Inside the kind's module, `h.mine` is the calling
+  holder's state:
+  ```tuck
+  resources:
+    pipe = Pipe [per_holder: Reader, leave: :dropReader]
+  ```
+  When a holder leaves, `leave` runs for it. When the last one leaves, the
+  closing fn runs.
+- **A kind may declare one holder at a time** (a raw terminal, a lock file, a
+  device that can't be shared). A second holder connecting gets `Busy`, which
+  names who has it.
+- **Reports name holders:** "held by `serveClient` #12, acquired at line 40".
+
+### 1.3 Sharing is normal
+
+Many real programs use one resource from several tasks:
+
+- a TCP connection with a reader task and a writer task;
+- one UDP socket for every client (Mumble's voice);
+- a child process with one task writing its stdin and another reading its
+  stdout (from one task, that is the classic pipe deadlock);
+- one database or log file for every request handler;
+- a file read by several workers at their own offsets;
+- a listener shared by several accepting tasks;
+- a pipeline's branches.
+
+Rules 2 and 5 are what make these safe: each holder has its own position, and
+no message or line is ever interleaved.
 
 ## 2. One fn cannot botch it for the other parts
 
@@ -213,14 +262,22 @@ and `finish` a stream early to abandon a branch.
 
 ## 7. Order of work
 
-1. Handles as plain names; connections; last out closes. Docs.
-2. Rule 4, then rule 5 and `[single]`.
-3. The `Stream` group and the `mem` kind, with `stream.tuck` written once.
-   Then pipelines: registered readers, the deque, unit floors, caps per
-   stage, and refetch from a source that can be read again.
-4. `socket`, `net-http/client`, `process`, `sqlite`.
-5. The Mumble server: one listener; each connection's task gets its handle as
-   an ordinary parameter.
+**The essence is connecting to the outside world (ruled 2027-01-02).** First
+the built-in machinery, then the basic connections: files, TCP and UDP sockets,
+listeners, child processes, stdio, devices. Helpers, abstractions, formats and
+specific algorithms come later, built on top, as ordinary Tuck.
+
+1. Handles as plain names. `Holder`. Connections: connect on acquire, use or
+   receipt; hand-off at last use; `finish` ends yours; last out closes; a
+   task's end ends its connections. On all four backends.
+2. Resources holding resources, with the close order that follows. State per
+   holder and `leave`. One holder at a time.
+3. Rule 4 (only the kind's module touches the object), rule 5 (whole
+   operations), `[single]`.
+4. The basic connections on this model: `file`, `tcp`, `udp`, `listener`,
+   `child`, stdio, with the `Stream` group and the `mem` kind.
+5. Pipelines (the deque, unit floors, caps per stage, refetch).
+6. The Mumble server, then `sqlite`, then helpers on top.
 
 ## 8. Rulings of 2027-01-02
 
@@ -236,3 +293,9 @@ and `finish` a stream early to abandon a branch.
 - A reader registers when it connects and confirms each chunk by asking for
   the next one. The buffer drops from the front what no branch still needs.
 - One fn cannot botch a resource for the other parts that use it.
+- Whoever still needs it keeps it open (1.1). The registration id is a
+  built-in type, `Holder` (1.2).
+- Deterministic closing order: a resource closes after every resource that
+  holds it.
+- Connecting to the outside world is the essence. The rest of the libraries
+  need no new language support.
