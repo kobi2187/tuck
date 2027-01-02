@@ -1,0 +1,238 @@
+# Resources as connections: design, 2027-01-02
+
+Status: agreed with the owner on 2027-01-02; section 1.1 is proposed. It replaces the move-only
+(`[handover]`) handles of 2026-12-30, for resources.
+
+**Principle: friendly and simple.** There are no ownership or memory rules to
+learn. Tuck is hard to get wrong because the runtime and the checker catch the
+mistakes, not because the programmer has to master idioms. The model matches
+reality: the OS already holds the socket, and the program names it.
+
+## 1. Five rules
+
+1. **A resource lives in its kind's table, and code names it.** A handle is a
+   small plain value (a slot and a generation). It is copied like an int:
+   stored, passed, sent to an actor. There is no `@` and nothing to give back.
+2. **Each task that uses a resource is connected to it,** on first use. For a
+   stream, the connection carries that task's own position.
+3. **`finish` ends your own connection.** The last connection out closes the
+   resource, and its closing fn runs once. A task's connections end when the
+   task ends. `main`'s end at the program's end.
+4. **Only the kind's own module touches the object's insides.** Everyone else
+   uses its fns (`readLine`, `sendAll`, `waitFor`), so `.fd` never leaves the
+   library. The checker enforces this.
+5. **Each operation on a resource is whole.** A fn of the kind's module that
+   works on an entry holds it for the call.
+
+### 1.1 When a task is connected
+
+A server shows why rules 2 and 3 need this section:
+
+```tuck
+for true:
+  let c = {l: listener} acceptOne     # main acquires the client's socket
+  {c: c.value} serveClient            # a task per client
+```
+
+If acquiring connected `main` for good, no client socket would close until
+`main` ended: the fork-server bug, where the parent forgets its copy. If
+acquiring never connected, a singleton acquired in `main` would close as soon
+as the last task using it ended. So:
+
+- **A task is connected when it acquires a resource, uses it, or receives it**
+  (as a task's parameter, or in an actor's message).
+- **Giving a handle to a task or an actor at your last use of it gives them
+  your connection.** This is the same last-use analysis that decides moves for
+  values. In the loop above, `main` never touches `c` again, so the task holds
+  the only connection, and the socket closes when the task is done.
+- **Using the handle after giving it keeps you connected.** Both sides share
+  it, and it closes when both are done.
+- **A singleton is reached by name and never given away,** so the connection
+  `main` has from acquiring it lasts to the end.
+
+In one sentence, for the user: **whoever still needs it keeps it open.**
+
+## 2. One fn cannot botch it for the other parts
+
+| What a careless fn might do | Why it can't hurt others |
+|---|---|
+| Close the resource under them | `finish` ends only its own connection, and the others stay open |
+| Take bytes another part was waiting for | Each task reads at its own position |
+| Interleave its writes into another's message | Each operation is whole |
+| Corrupt the object's state (`fd`, position) | Only the kind's module can change it |
+| Use it after it closed | The generation no longer matches, so the name answers `Closed` (`match h: Open/Closed`, or the library fn's own error), never another object. The fd-reuse bug class stays closed. |
+| Leak it | Its task's connections end with the task. The checker reports a path that never finishes where it can see one (TK-RS12), and `OPEN RESOURCES` at exit names anything left, with where it was acquired. |
+| `finish` twice | TK-RS13 where the checker sees it. At run time the second one does nothing: that task is no longer connected. |
+| A full table | The library closes the object through its own closing fn and returns its error's `Full`. |
+
+## 3. A singleton is a kind with one entry: the kind's name is its handle
+
+```tuck
+resources:
+  store = Db [single]
+
+fn main() -> int [io, resource: store]:
+  acquire {path: "app.db"} openDb, store, :closeDb     # once, at start
+  ...
+
+fn addUser({name: str}) -> !void [io, resource: store, error: DbError]:
+  return {db: store, sql: "INSERT INTO users(name) VALUES (?)", params: [name]} run
+```
+
+- Nothing is threaded through: any fn that says `[resource: store]` reaches it
+  by name.
+- Before it is acquired, or after its last connection ends, `store` answers
+  `Closed`, like any handle.
+- **Mocking:** a test acquires a different object into `store`, such as an
+  in-memory database. Code that uses `store` can't tell the difference.
+
+## 4. Streams and pipelines
+
+A stream is a resource, and so is every buffer in a pipeline. The same table,
+the same closing fns and the same reports apply to them.
+
+```tuck
+fn rip({track: int, name: str}) -> !void [io, resource: pipe, error: RipError]:
+  let pcm  = {track: track} cdda                            # a source: 2352-byte sectors
+  let wav  = {s: pcm} toWav                                 # a stage
+  let mp3  = {s: wav, kbps: 192} mp3Encode [buffer: 8 MB]   # 4608 bytes per frame
+  let flac = {s: wav} flacEncode [buffer: 2 MB]             # a second branch off `wav`
+  let a = {s: mp3,  path: name + ".mp3"}  saveTo
+  let b = {s: flac, path: name + ".flac"} saveTo
+  return {all: [a, b]} finished
+```
+
+### 4.1 Readers register
+
+- **Starting a stage from a stream registers a reader at that point.** Each
+  reader has its own position, so a source or stage can have several branches.
+  Each branch sees every byte from where it joined (ruled 2027-01-02: a branch
+  is a tee).
+- **Each task reads at its own position (rule 2).** Inside one task, fns
+  share that position, as sequential code does: a helper that reads the header
+  leaves its caller just after it. A stage is a task, so a branch is simply
+  another task connected to the same stream.
+- **A reader confirms a chunk by asking for the next one.** The runtime does
+  this, so there is no call to forget. When a stage ends, its reader is
+  removed.
+- **Nothing flows until a sink starts.** Building the graph is naming the
+  pieces.
+
+### 4.2 The buffer is a deque
+
+- It holds the bytes from the slowest reader's position up to the writer's
+  position.
+- Bytes every reader has confirmed are dropped from the front.
+- **Each stage declares its unit.** `cdda` writes 2352 bytes at a time and
+  `mp3Encode` reads 4608. The buffer's floor is the writer's unit, plus the
+  largest reader's unit, minus one. Below that, the writer and a reader would
+  wait on each other forever.
+- **The buffer grows from the floor up to the stage's cap** (`[buffer: N]`,
+  ruled 2027-01-02: per stage). A cap below the floor is a compile error that
+  names both stages' units. Where units are known only at run time, the same
+  check runs when the stage starts.
+
+### 4.3 When branches drift apart
+
+When the cap is reached because one branch is far behind another:
+
+- **If the source can be read again** (a file, a CD, a `mem` stream: its
+  provider offers `readAt`), the buffer drops the middle. It keeps a window
+  around each reader and evicts the span between them, and the slow branch
+  fetches that span again when it gets there. Nobody waits.
+- **Otherwise** (a socket, a live process), the fast branch waits for the slow
+  one (ruled 2027-01-02: the slowest sets the pace). Memory stays bounded and
+  nothing is lost.
+- **Later:** a stage with no `[io]` effect is pure, so the runtime could in
+  principle recompute its output instead of waiting. This needs a map from
+  output offsets to input offsets (compressed frames make that hard), so it
+  stays out of the first version.
+
+### 4.4 Ending and failing
+
+- **A source that ends:** each stage drains what it has, then ends its output.
+  The sink's closing fn flushes its file complete.
+- **A stage that fails:** its output pipe is finished with the error. Each
+  sink downstream reports it. Upstream stops, because nobody is reading.
+- **In both cases,** every entry's closing fn runs once and the table ends up
+  empty. Anything left would be named by `OPEN RESOURCES`.
+- **A branch that goes nowhere** (no sink) is reported by the checker, as a
+  handle that is never finished is (TK-RS12).
+
+### 4.5 One set of stream algorithms
+
+```tuck
+group Stream:
+  fn pull({s: Self, max: int}) -> !Seq[u8] [io, error: StreamError]
+  fn put({s: Self, data: Seq[u8]}) -> !void [io, error: StreamError]
+  # optional: a source that can be read again
+  fn readAt({s: Self, at: u64, max: int}) -> !Seq[u8] [io, error: StreamError]
+```
+
+- `readLine`, `readExactly`, `readAll`, `writeAll` and `copyTo` are written
+  once, over any stream.
+- The providers are a socket, a child's pipes, a file, a `mem` stream, and a
+  pipe between stages.
+- A test builds the same pipeline with `mem` as its source.
+
+### 4.6 What the programmer never does
+
+They never size a buffer by hand below what the stages need, never free one,
+never lock one, and never confirm a chunk. What they may do: set a stage's cap,
+and `finish` a stream early to abandon a branch.
+
+## 5. The library kinds
+
+| Kind | Object | Closing fn | Notes |
+|---|---|---|---|
+| `tcp` | a connected socket | close | `dial`, `acceptOne` |
+| `listener` | a listening port | close | `serve` |
+| `child` | pid and pipes | close stdin, wait if not yet reaped, close the rest | `waitFor` answers and records the status, and the handle stays usable (to read the last of stderr); `signalTo` after the end answers false |
+| `db` | an sqlite connection | `sqlite3_close` | statements stay inside one call |
+| `mem` | bytes and a position | nothing | a stream, and the mock |
+
+- Each kind has no cap by default. An app that wants a budget writes
+  `tcp [cap: 64]`.
+- The raw fd stays inside its module. The library offers everything callers
+  need (a read with a deadline, `sendAll`), so nobody reaches for `.fd`.
+
+## 6. What changes in the compiler
+
+- **Resource handles stop being `[handover]`.** `@h` on a handle is refused
+  with a plain fix: "a handle is a name, write `h`". `[handover]` stays, only
+  for types a programmer marks (`takeOut` values).
+- **Connections (rules 2 and 3).** Each table entry keeps the tasks connected
+  to it. `finish` ends the caller's connection, the closing fn runs when the
+  last one ends, and a task's end ends its connections.
+- **Rule 4.** Reading or writing `h.field` outside the module that declares
+  the kind is refused, with a fix naming that module.
+- **Rule 5.** A call of a fn of the kind's module, on an entry, holds the
+  entry's lock for the call.
+- **`[single]`.** The kind's name is a value of its handle type. It has a cap
+  of 1, and any fn that declares the kind can reach it.
+
+## 7. Order of work
+
+1. Handles as plain names; connections; last out closes. Docs.
+2. Rule 4, then rule 5 and `[single]`.
+3. The `Stream` group and the `mem` kind, with `stream.tuck` written once.
+   Then pipelines: registered readers, the deque, unit floors, caps per
+   stage, and refetch from a source that can be read again.
+4. `socket`, `net-http/client`, `process`, `sqlite`.
+5. The Mumble server: one listener; each connection's task gets its handle as
+   an ordinary parameter.
+
+## 8. Rulings of 2027-01-02
+
+- A resource is fetched from its table by name, not threaded through fns; a
+  fn may make a mock one.
+- The user writes no Rust-like idioms. Tuck is friendly and simple, with no
+  hard-to-figure memory rules, and hard to get wrong.
+- A branch off a stream is a tee: every branch sees every byte from where it
+  joined.
+- A slow branch sets the pace. When the source can be read again, the middle
+  is dropped and fetched again instead.
+- A buffer's cap is set per stage.
+- A reader registers when it connects and confirms each chunk by asking for
+  the next one. The buffer drops from the front what no branch still needs.
+- One fn cannot botch a resource for the other parts that use it.
